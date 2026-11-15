@@ -1,1 +1,37 @@
-ewogICJuYW1lIjogInNlbGVjdGl2ZS1tZW1vcnktYnJhaW4iLAogICJ2ZXJzaW9uIjogIjEuMC4wIiwKICAidHlwZSI6ICJtb2R1bGUiLAogICJzY3JpcHRzIjogewogICAgInN0YXJ0IjogInRzeCBzZXJ2ZXIudHMiLAogICAgInR5cGVjaGVjayI6ICJ0c2MgLS1ub0VtaXQiLAogICAgInRlc3QiOiAiTk9ERV9FTlY9dGVzdCB0c3ggLS10ZXN0IHRlc3QvKi50ZXN0LnRzIiwKICAgICJ0ZXN0OmxpdmUtc2VtYW50aWMiOiAiTk9ERV9FTlY9dGVzdCB0c3ggLS10ZXN0IHRlc3Qvc2VtYW50aWMtbGl2ZS1jb3JwdXMudGVzdC50cyIsCiAgICAid2FybXVwIjogInRzeCAtZSBcImltcG9ydCgnLi9lbWJlZGRpbmdzLnRzJykudGhlbihtID0+IG0uZW1iZWQoJ3dhcm0gdXAnKSkudGhlbigoKSA9PiBjb25zb2xlLmxvZygnZW1iZWRkaW5nIG1vZGVsIHJlYWR5JykpXCIiCiAgfSwKICAiZGVwZW5kZW5jaWVzIjogewogICAgIkBtb2RlbGNvbnRleHRwcm90b2NvbC9zZGsiOiAiXjEuMC4wIiwKICAgICJleHByZXNzIjogIl41LjIuMSIsCiAgICAidGFyLXN0cmVhbSI6ICJeMi4yLjAiLAogICAgInpvZCI6ICJeMy4yNS4wIgogIH0sCiAgImRldkRlcGVuZGVuY2llcyI6IHsKICAgICJAdHlwZXMvYmV0dGVyLXNxbGl0ZTMiOiAiXjcuNi4xMyIsCiAgICAiQHR5cGVzL2V4cHJlc3MiOiAiXjUuMC4wIiwKICAgICJAdHlwZXMvbm9kZSI6ICJeMjUuOS4zIiwKICAgICJwbGF5d3JpZ2h0IjogIl4xLjY0LjEiLAogICAgInRzeCI6ICJeNC4xOS4wIiwKICAgICJ0eXBlc2NyaXB0IjogIl41LjYuMCIKICB9LAogICJvcHRpb25hbERlcGVuZGVuY2llcyI6IHsKICAgICJAZ29vZ2xlLWNsb3VkL3N0b3JhZ2UiOiAiXjcuMjEuMCIsCiAgICAiQHN1cGFiYXNlL3N1cGFiYXNlLWpzIjogIl4yLjQ1LjAiLAogICAgIkB4ZW5vdmEvdHJhbnNmb3JtZXJzIjogIl4yLjE3LjIiLAogICAgImJldHRlci1zcWxpdGUzIjogIl4xMS4wLjAiLAogICAgImZpcmViYXNlLWFkbWluIjogIl4xMy4xMC4wIgogIH0sCiAgImVuZ2luZXMiOiB7CiAgICAibm9kZSI6ICI+PTIwIgogIH0sCiAgImRlc2NyaXB0aW9uIjogIlBvcnRhYmxlLCB2ZW5kb3ItbmV1dHJhbCBBSSBtZW1vcnk6IGFuIE1DUCBzZXJ2ZXIgd2l0aCBzZWxlY3RpdmUgcmVjYWxsIG92ZXIgYSBicmFpbiB5b3Ugb3duLiIKfQo=
+{
+  "name": "selective-memory-brain",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "tsx server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "NODE_ENV=test tsx --test test/*.test.ts",
+    "test:live-semantic": "NODE_ENV=test tsx --test test/semantic-live-corpus.test.ts",
+    "warmup": "tsx -e \"import('./embeddings.ts').then(m => m.embed('warm up')).then(() => console.log('embedding model ready'))\""
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "express": "^5.2.1",
+    "tar-stream": "^2.2.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/express": "^5.0.0",
+    "@types/node": "^25.9.3",
+    "playwright": "^1.64.1",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  },
+  "optionalDependencies": {
+    "@google-cloud/storage": "^7.21.0",
+    "@supabase/supabase-js": "^2.45.0",
+    "@xenova/transformers": "^2.17.2",
+    "better-sqlite3": "^11.0.0",
+    "firebase-admin": "^13.10.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "description": "Portable, vendor-neutral AI memory: an MCP server with selective recall over a brain you own."
+}
