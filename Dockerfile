@@ -1,1 +1,14 @@
-IyBEZXBsb3ltZW50IGltYWdlIChDbG91ZCBSdW4gb3IgYW55IGNvbnRhaW5lciBob3N0KS4gRm9yIGxvY2FsIHVzZSB5b3UgZG8gbm90CiMgbmVlZCBEb2NrZXI6IGBucG0gaW5zdGFsbCAmJiBucG0gc3RhcnRgLCBvciBNQ1BfSFRUUD1zdGRpbyBmb3IgZGVza3RvcCBjbGllbnRzLgpGUk9NIG5vZGU6MjItc2xpbQpXT1JLRElSIC9hcHAKQ09QWSBwYWNrYWdlLmpzb24gcGFja2FnZS1sb2NrLmpzb24gLi8KIyBPcHRpb25hbCBkZXBlbmRlbmNpZXMgYXJlIGluc3RhbGxlZCBvbiBwdXJwb3NlOiB0aGV5IGNhcnJ5IHRoZSBTUUxpdGUgYmFja2VuZCwKIyB0aGUgbG9jYWwgZW1iZWRkaW5nIG1vZGVsIHJ1bnRpbWUsIGFuZCB0aGUgU3VwYWJhc2UgYW5kIEdvb2dsZSBDbG91ZCBjbGllbnRzLgpSVU4gbnBtIGNpIC0tbm8tYXVkaXQgLS1uby1mdW5kCkNPUFkgLiAuCiMgUHJvZHVjdGlvbiBtb2RlIGZhaWxzIGNsb3NlZDogc3RhcnR1cCByZXF1aXJlcyBPQVVUSF9UT0tFTl9TRUNSRVQgYW5kCiMgT0FVVEhfQlJBSU5fSUQgKHNlZSAuZW52LmV4YW1wbGUpLiBTZWNyZXRzIGNvbWUgZnJvbSB0aGUgZW52aXJvbm1lbnQuCkVOViBOT0RFX0VOVj1wcm9kdWN0aW9uCkVYUE9TRSA4MDgwCkNNRCBbIm5weCIsICJ0c3giLCAic2VydmVyLnRzIl0K
+# Deployment image (Cloud Run or any container host). For local use you do not
+# need Docker: `npm install && npm start`, or MCP_HTTP=stdio for desktop clients.
+FROM node:22-slim
+WORKDIR /app
+COPY package.json package-lock.json ./
+# Optional dependencies are installed on purpose: they carry the SQLite backend,
+# the local embedding model runtime, and the Supabase and Google Cloud clients.
+RUN npm ci --no-audit --no-fund
+COPY . .
+# Production mode fails closed: startup requires OAUTH_TOKEN_SECRET and
+# OAUTH_BRAIN_ID (see .env.example). Secrets come from the environment.
+ENV NODE_ENV=production
+EXPOSE 8080
+CMD ["npx", "tsx", "server.ts"]
