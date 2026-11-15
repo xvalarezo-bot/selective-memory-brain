@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    name: typecheck + full test suite (incl. OAuth browser test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - run: npm ci
+
+      # Required, not best-effort: test/oauth-authorize-callback-browser.test.ts
+      # is the only test that can observe browser-enforced CSP navigation
+      # blocking (plain HTTP tests have no CSP engine at all). With CI=true
+      # (set automatically by GitHub Actions) that test never silently
+      # skips -- it either runs against a real Chromium or fails the job.
+      # If this install step fails, the job fails here rather than letting
+      # the test step quietly skip and report green.
+      - name: Install Chromium for the OAuth browser regression test
+        run: npx playwright install --with-deps chromium
+
+      - run: npm run typecheck
+
+      - run: npm test
