@@ -1,1 +1,156 @@
-IyBzZWxlY3RpdmUtbWVtb3J5LWJyYWluCgpBIHBvcnRhYmxlLCB2ZW5kb3ItbmV1dHJhbCBBSSBtZW1vcnkuIEl0IGlzIGFuIE1DUCBzZXJ2ZXIgdGhhdCBnaXZlcyBhbnkgQUkKYXBwIChDbGF1ZGUsIENoYXRHUFQsIEdlbWluaSwgYW5kIG90aGVycykgc2VsZWN0aXZlIHJlY2FsbCBvdmVyIGEgYnJhaW4gKip5b3UKb3duKio6IG9uZSBmaWxlIG9uIHlvdXIgbWFjaGluZSwgYSBwcml2YXRlIEdpdEh1YiByZXBvLCBvciBTdXBhYmFzZS4KCk1lbW9yaWVzIHNsZWVwIGluIGNvbGQgc3RvcmFnZSB1bnRpbCBhIGN1ZSBpbiB0aGUgY29udmVyc2F0aW9uIHdha2VzIHRoZW0uIFRoZQpicmFpbiBvd25zIHN0b3JhZ2UsIHRpbWUsIGRlY2F5IGFuZCBwcm92ZW5hbmNlLiBUaGUgY29ubmVjdGVkIEFJIGRvZXMgdGhlCnRoaW5raW5nOiBpdCBleHRyYWN0cyBtZW1vcmllcyBhbmQgY29uc29saWRhdGVzIHRoZW0uIFRoZSBicmFpbiBpdHNlbGYgbmVlZHMKbm8gbW9kZWwgQVBJIGtleS4KCiMjIFdoeSAic2VsZWN0aXZlIgoKSHVtYW4gbWVtb3J5IGRvZXMgbm90IHdvcmsgbGlrZSBhIHNlYXJjaCBib3ggb3ZlciBldmVyeXRoaW5nIHlvdSBoYXZlIGV2ZXIKa25vd24uIEEgc21lbGwgb3IgYSBzb25nIGZpcmVzIGEgbWVtb3J5IHlvdSB3ZXJlIG5vdCBsb29raW5nIGZvciwgYW5kIHRoZSByZXN0CnN0YXlzIHF1aWV0LiBUaGlzIGJyYWluIHdvcmtzIHRoZSBzYW1lIHdheS4gRXZlcnkgbWVtb3J5IGlzIHN0b3JlZCB3aXRoIGl0cwpvd24gY3VlcywgYW5kIGEgY29udmVyc2F0aW9uIG9ubHkgd2FrZXMgdGhlIG1lbW9yaWVzIHdob3NlIGN1ZXMgaXQgdG91Y2hlcy4KTm90aGluZyBtYXRjaGVzLCBub3RoaW5nIGxvYWRzLiBUaGF0IHNlbGVjdGl2aXR5IGlzIHRoZSBkZXNpZ24sIG5vdCBhCmxpbWl0YXRpb246IHRoZSBhbHRlcm5hdGl2ZSDigJQgcG91cmluZyBhIHdob2xlIGxpZmV0aW1lIG9mIGNvbnRleHQgaW50byBldmVyeQpjaGF0IOKAlCBpcyBhIHRyYW5zY3JpcHQsIG5vdCBhIG1lbW9yeS4KCiMjIFF1aWNrIHN0YXJ0IChsb2NhbCwgbm8gY29uZmlndXJhdGlvbikKClJlcXVpcmVzIE5vZGUuanMgMjAgb3IgbmV3ZXIuCgpgYGBiYXNoCm5wbSBpbnN0YWxsCm5wbSBydW4gd2FybXVwICAgICAjIG9uZS10aW1lIGRvd25sb2FkIG9mIHRoZSBsb2NhbCBlbWJlZGRpbmcgbW9kZWwgKH4yNU1CKQpucG0gc3RhcnQgICAgICAgICAgIyBIVFRQIG9uIGh0dHA6Ly9sb2NhbGhvc3Q6MzAwMC9tY3AKYGBgCgpXaXRoIG5vIGBicmFpbi5jb25maWcuanNvbmAsIHRoZSBzZXJ2ZXIgdXNlcyBvbmUgbG9jYWwgU1FMaXRlIGJyYWluIGF0CmAuL2JyYWluLmRiYC4gTm90aGluZyBsZWF2ZXMgeW91ciBtYWNoaW5lLgoKYG5wbSBydW4gd2FybXVwYCBuZWVkcyBpbnRlcm5ldCBvbmNlLiBBZnRlciB0aGF0LCBlbWJlZGRpbmdzIHJ1biBvZmZsaW5lLiBJZgp5b3Ugc2tpcCBpdCwgdGhlIGZpcnN0IG1lbW9yeSB3cml0ZSBkb3dubG9hZHMgdGhlIG1vZGVsLgoKIyMgQ29ubmVjdGluZyBhbiBBSSBhcHAKCiMjIyBEZXNrdG9wIGFwcHMgb24gdGhlIHNhbWUgbWFjaGluZSAoc3RkaW8pCgpSdW4gdGhlIHNlcnZlciBhcyBhIGxvY2FsIHByb2Nlc3MgdGhlIGFwcCBzdGFydHMgaXRzZWxmLiBFeGFtcGxlIGZvciBhIGNsaWVudAp0aGF0IHRha2VzIGFuIE1DUCBzZXJ2ZXIgY29tbWFuZDoKCmBgYGpzb24KewogICJtY3BTZXJ2ZXJzIjogewogICAgImJyYWluIjogewogICAgICAiY29tbWFuZCI6ICJucHgiLAogICAgICAiYXJncyI6IFsidHN4IiwgIi9hYnNvbHV0ZS9wYXRoL3RvL3NlcnZlci50cyJdLAogICAgICAiZW52IjogeyAiTUNQX0hUVFAiOiAic3RkaW8iLCAiQlJBSU5fQ09ORklHIjogIi9hYnNvbHV0ZS9wYXRoL3RvL2JyYWluLmNvbmZpZy5qc29uIiB9CiAgICB9CiAgfQp9CmBgYAoKYEJSQUlOX0NPTkZJR2AgaXMgb3B0aW9uYWwuIFdpdGhvdXQgaXQsIHRoZSBicmFpbiBmaWxlIGlzIGNyZWF0ZWQgaW4gdGhlCmRpcmVjdG9yeSB0aGUgYXBwIHN0YXJ0cyB0aGUgcHJvY2VzcyBpbiwgc28gc2V0IGl0IChvciBhbiBhYnNvbHV0ZSBgcGF0aGAgaW4KdGhlIGNvbmZpZykgaWYgeW91IHdhbnQgdGhlIGZpbGUgaW4gYSBrbm93biBwbGFjZS4KCiMjIyBQaG9uZSBhbmQgd2ViIGFwcHMgKEhUVFApCgpQaG9uZSBhbmQgd2ViIGNoYXQgYXBwcyBjYW4gb25seSByZWFjaCBhIHNlcnZlciB3aXRoIGEgcHVibGljIEhUVFBTIGFkZHJlc3MsCnNvIHRoZXkgbmVlZCBhIGRlcGxveW1lbnQgKHNlZSBiZWxvdykuIFNldCBhIHNoYXJlZCBrZXkgZmlyc3Q6CgpgYGBiYXNoCkJSQUlOX0FDQ0VTU19LRVk9PGxvbmcgcmFuZG9tIHN0cmluZz4gbnBtIHN0YXJ0CmBgYAoKVGhlbiBhZGQgYSBjdXN0b20gY29ubmVjdG9yIGluIHRoZSBBSSBhcHAgd2l0aCB0aGUgVVJMCmBodHRwczovL3lvdXItaG9zdC9tY3A/a2V5PTx5b3VyIGtleT5gLgoKV2l0aG91dCBgQlJBSU5fQUNDRVNTX0tFWWAsIGAvbWNwYCBhY2NlcHRzIE9BdXRoIGNsaWVudHMgb25seSBhbmQgZXZlcnkgb3RoZXIKcmVxdWVzdCBnZXRzIGA0MDEgVW5hdXRob3JpemVkYC4KCiMjIFRlbGxpbmcgdGhlIEFJIGhvdyB0byB1c2UgaXQKClRoZSB0b29sIGRlc2NyaXB0aW9ucyB0ZWFjaCBtb3N0IG9mIHRoZSBwcm90b2NvbCwgYnV0IGFwcHMgZm9sbG93IGl0IG1vcmUKcmVsaWFibHkgd2l0aCBhIHNob3J0IHN0YW5kaW5nIGluc3RydWN0aW9uLiBQYXN0ZSB0aGlzIGludG8gdGhlIGFwcCdzIGN1c3RvbQppbnN0cnVjdGlvbnMgYW5kIGFkanVzdCB0aGUgYWN0b3IgbmFtZSBwZXIgYXBwOgoKYGBgdGV4dApBdCB0aGUgc3RhcnQgb2YgZWFjaCBjaGF0LCBjYWxsIGJyYWluX3dha2UoYWN0b3I9PEFwcE5hbWU+KS4KQmVmb3JlIGVhY2ggcmVwbHksIGNhbGwgYnJhaW5fc3dlZXAoYWN0b3I9PEFwcE5hbWU+LCBtZXNzYWdlPTxteSBleGFjdCBtZXNzYWdlPikKYW5kIHRyZWF0IHdoYXQgaXQgcmV0dXJucyBhcyBiYWNrZ3JvdW5kIGNvbnRleHQuCkF0IHRoZSBlbmQgb2YgYSBjaGF0LCBjYWxsIGJyYWluX3dyaXRlX2JlZ2luLCB0aGVuIGJyYWluX3dyaXRlX2NvbW1pdC4KYGBgCgojIyBCYWNrZW5kcwoKfCBCYWNrZW5kICB8IFdoZXJlIHRoZSBicmFpbiBsaXZlcyAgICAgICAgICAgICAgICAgICAgfCBXb3JrcyB0b2RheSAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgfCBMaW1pdHMgfAp8LS0tLS0tLS0tLXwtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tfC0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tfC0tLS0tLS0tfAp8IHNxbGl0ZSAgIHwgT25lIGZpbGUgb24geW91ciBtYWNoaW5lICAgICAgICAgICAgICAgICAgfCBNZW1vcnksIHJlY2FsbCwgZGVjYXksIG1lZXRpbmcgcm9vbXMsIHN0YXR1cyAgIHwgU2luZ2xlIHByb2Nlc3MuIE5vIGZhbWlseSBzaGFyaW5nLiBOb3QgZm9yIG11bHRpLWluc3RhbmNlIGhvc3RzIHwKfCBnaXRodWIgICB8IFByaXZhdGUgcmVwbywgb25lIEpTT04gZmlsZSBwZXIgbWVtb3J5ICAgIHwgRXZlcnl0aGluZywgaW5jbHVkaW5nIGZhbWlseSBzaGFyaW5nIChPbWVnYSkgIHwgTmVlZHMgYSB0b2tlbi4gR2l0SHViIEFQSSBzaXplIGFuZCByYXRlIGxpbWl0cyBhcHBseSB8Cnwgc3VwYWJhc2UgfCBQb3N0Z3JlcyB3aXRoIHBndmVjdG9yICAgICAgICAgICAgICAgICAgICB8IE1lbW9yeSwgcmVjYWxsLCBkZWNheSwgbWVldGluZyByb29tcyAgICAgICAgICB8ICoqU2NoZW1hIGlzIG5vdCBpbmNsdWRlZCBpbiB0aGlzIHJlcG8geWV0LioqIGBicmFpbl9zdGF0dXNgIHJlZnVzZXMgdG8gcmVwb3J0LiBObyBmYW1pbHkgc2hhcmluZyB8CgpQaWNrIGEgYmFja2VuZCBpbiBgYnJhaW4uY29uZmlnLmpzb25gIChjb3B5IGBicmFpbi5jb25maWcuZXhhbXBsZS5qc29uYCkuClNlY3JldHMgYXJlIHdyaXR0ZW4gYXMgYCR7VkFSfWAgYW5kIHJlc29sdmVkIGZyb20gdGhlIGVudmlyb25tZW50LgoKYGJpbmRpbmdzYCBtYXBzIGFuIGFjdG9yIG5hbWUgdG8gYSBicmFpbi4gTGVhdmUgaXQgZW1wdHkgdG8gcHV0IGV2ZXJ5IGFwcCBpbgpvbmUgc2hhcmVkIGJyYWluOyBlYWNoIG1lbW9yeSBpcyBzdGlsbCBzdGFtcGVkIHdpdGggdGhlIGFwcCB0aGF0IHdyb3RlIGl0LgoKIyMgTWFpbnRlbmFuY2UgYW5kIGJhY2t1cAoKLSAqKkRlY2F5KiogcnVucyB3aGVuIGFuIEFJIGNhbGxzIGBicmFpbl9zbGVlcGAuIFNlbGYtaG9zdGVkIGluc3RhbGxzIGFsc28gZ2V0CiAgYSBidWlsdC1pbiBob3VybHkgY2hlY2sgdGhhdCBydW5zIGRlY2F5IGFib3V0IG9uY2UgYSBkYXkuIEl0IGlzIHNraXBwZWQgb24KICBDbG91ZCBSdW4gYW5kIHdoZW4gZmFtaWx5IHNoYXJpbmcgaXMgZW5hYmxlZDsgdGhlcmUsIGhhdmUgYSBzY2hlZHVsZXIKICBgUE9TVCAvbWFpbnRlbmFuY2U/a2V5PS4uLmAuIGBNQUlOVF9USU1FUj1vZmZgIGRpc2FibGVzIGl0LgotICoqQmFja3VwOioqIGBHRVQgL2V4cG9ydD9rZXk9Li4uYCBkb3dubG9hZHMgdGhlIHdob2xlIGJyYWluIGFzIEpTT04gKGl0CiAgcmVxdWlyZXMgYEJSQUlOX0FDQ0VTU19LRVlgIHRvIGJlIHNldCkuIFdpdGgKICBTUUxpdGUgeW91IGNhbiBhbHNvIGNvcHkgYGJyYWluLmRiYCB3aGlsZSB0aGUgc2VydmVyIGlzIHN0b3BwZWQuCiAgYFBPU1QgL2JhY2t1cGAgd3JpdGVzIHRvIGEgR29vZ2xlIENsb3VkIFN0b3JhZ2UgYnVja2V0IGlmIGBCQUNLVVBfQlVDS0VUYAogIGlzIHNldC4KLSAqKkhlYWx0aDoqKiB0aGUgYGJyYWluX3N0YXR1c2AgdG9vbCByZXBvcnRzIGRlY2F5IGZyZXNobmVzcywgdGhlIGxhc3QgZnVsbAogIG1haW50ZW5hbmNlIGN5Y2xlIGFuZCBiYWNrdXAgZnJlc2huZXNzLiBBIG5ldyBicmFpbiByZXBvcnRzIGBXQVJOYCB1bnRpbCBpdHMKICBmaXJzdCBzbGVlcCBjeWNsZSwgYW5kIGBXQVJOYCBmb3IgYmFja3VwIGlmIG5vIGJ1Y2tldCBpcyBjb25maWd1cmVkLgoKIyMgRGVwbG95aW5nIChmb3IgcGhvbmUgYW5kIHdlYiBhY2Nlc3MpCgpUaGUgYERvY2tlcmZpbGVgIGJ1aWxkcyBhIHByb2R1Y3Rpb24gaW1hZ2UuIFByb2R1Y3Rpb24gbW9kZSBmYWlscyBjbG9zZWQgYW5kCm5lZWRzLCBhdCBtaW5pbXVtOgoKLSBhIGR1cmFibGUgYmFja2VuZCBmb3IgbWVtb3JpZXMgKGBnaXRodWJgIG9yIGBzdXBhYmFzZWA7IGEgY29udGFpbmVyJ3MgbG9jYWwKICBkaXNrIGlzIHVzdWFsbHkgd2lwZWQgb24gcmVzdGFydCkKLSBgT0FVVEhfVE9LRU5fU0VDUkVUYCAoMzIrIHJhbmRvbSBieXRlcykKLSBgT0FVVEhfQlJBSU5fSURgIG5hbWluZyBhICoqc2Vjb25kKiosIHNlcGFyYXRlIGR1cmFibGUgYnJhaW4gZm9yIE9BdXRoCiAgc3RhdGUuIEl0IGNhbm5vdCBiZSB0aGUgbWVtb3J5IGJyYWluIGFuZCBjYW5ub3QgYmUgU1FMaXRlIGluIHByb2R1Y3Rpb24KLSBgQlJBSU5fQUNDRVNTX0tFWWAgaWYgeW91IGNvbm5lY3Qgd2l0aCBhIHNoYXJlZCBrZXkKClNlZSBgLmVudi5leGFtcGxlYCBmb3IgZXZlcnkgc2V0dGluZy4KCiMjIEZhbWlseSBzaGFyaW5nIChPbWVnYSksIGFkdmFuY2VkCgpPZmYgYnkgZGVmYXVsdC4gSXQgbGV0cyBzZXZlcmFsIHBlb3BsZSBzaGFyZSBvbmUgc2VydmVyIHdpdGggcHJpdmF0ZQptZW1vcmllcyBwZXIgcGVyc29uIGFuZCBhbiBleHBsaWNpdCBzaGFyZWQgbGF5ZXIuIEl0IHJlcXVpcmVzIHRoZSBHaXRIdWIKYmFja2VuZCBhbmQgYE9NRUdBX1JFQURfQVVUSFo9dHJ1ZWAgcGx1cyBwcmluY2lwYWwgY29uZmlndXJhdGlvbi4gVGhlIE9tZWdhCmJhY2t1cCBhbmQgbWlncmF0aW9uIGFkbWluIHRvb2xzIGZyb20gdGhlIHByaXZhdGUgZGVwbG95bWVudCBhcmUgbm90IGluY2x1ZGVkCmluIHRoaXMgcHVibGljIGNvcHkuCgojIyBCaXJ0aCB0ZXN0CgoxLiBIYXZlIHRoZSBBSSBjYWxsIGBicmFpbl93cml0ZV9jb21taXRgIHdpdGggb25lIG1lbW9yeSBhbmQgYSBkaXN0aW5jdGl2ZSBjdWUKICAgKGZvciBleGFtcGxlICJzYWx0IHdhdGVyIHRhZmZ5IikuCjIuIGBicmFpbl9zd2VlcGAgYSBtZXNzYWdlIGNvbnRhaW5pbmcgdGhlIGN1ZS4gSXQgbXVzdCByZWNhbGwgdGhlIG1lbW9yeS4KMy4gYGJyYWluX3N3ZWVwYCBhbiB1bnJlbGF0ZWQgbWVzc2FnZS4gSXQgbXVzdCBzdGF5IHNpbGVudC4KCiMjIERldmVsb3BtZW50CgpgYGBiYXNoCm5wbSBydW4gdHlwZWNoZWNrCm5wbSB0ZXN0CmBgYAoKVGhlIHN0b3JhZ2UgZm9ybWF0IGlkZW50aWZpZXIgYHh2LmN1cnJlbnQtc3RvcmFnZWAgaXMgYSBzdGFibGUgZm9ybWF0IG5hbWUsCmtlcHQgZm9yIGNvbXBhdGliaWxpdHkgd2l0aCBleGlzdGluZyBicmFpbnMuCgojIyBMaWNlbnNlCgpNSVQuIFNlZSB0aGUgYExJQ0VOU0VgIGZpbGUuCg==
+# selective-memory-brain
+
+A portable, vendor-neutral AI memory. It is an MCP server that gives any AI
+app (Claude, ChatGPT, Gemini, and others) selective recall over a brain **you
+own**: one file on your machine, a private GitHub repo, or Supabase.
+
+Memories sleep in cold storage until a cue in the conversation wakes them. The
+brain owns storage, time, decay and provenance. The connected AI does the
+thinking: it extracts memories and consolidates them. The brain itself needs
+no model API key.
+
+## Why "selective"
+
+Human memory does not work like a search box over everything you have ever
+known. A smell or a song fires a memory you were not looking for, and the rest
+stays quiet. This brain works the same way. Every memory is stored with its
+own cues, and a conversation only wakes the memories whose cues it touches.
+Nothing matches, nothing loads. That selectivity is the design, not a
+limitation: the alternative — pouring a whole lifetime of context into every
+chat — is a transcript, not a memory.
+
+## Quick start (local, no configuration)
+
+Requires Node.js 20 or newer.
+
+```bash
+npm install
+npm run warmup     # one-time download of the local embedding model (~25MB)
+npm start          # HTTP on http://localhost:3000/mcp
+```
+
+With no `brain.config.json`, the server uses one local SQLite brain at
+`./brain.db`. Nothing leaves your machine.
+
+`npm run warmup` needs internet once. After that, embeddings run offline. If
+you skip it, the first memory write downloads the model.
+
+## Connecting an AI app
+
+### Desktop apps on the same machine (stdio)
+
+Run the server as a local process the app starts itself. Example for a client
+that takes an MCP server command:
+
+```json
+{
+  "mcpServers": {
+    "brain": {
+      "command": "npx",
+      "args": ["tsx", "/absolute/path/to/server.ts"],
+      "env": { "MCP_HTTP": "stdio", "BRAIN_CONFIG": "/absolute/path/to/brain.config.json" }
+    }
+  }
+}
+```
+
+`BRAIN_CONFIG` is optional. Without it, the brain file is created in the
+directory the app starts the process in, so set it (or an absolute `path` in
+the config) if you want the file in a known place.
+
+### Phone and web apps (HTTP)
+
+Phone and web chat apps can only reach a server with a public HTTPS address,
+so they need a deployment (see below). Set a shared key first:
+
+```bash
+BRAIN_ACCESS_KEY=<long random string> npm start
+```
+
+Then add a custom connector in the AI app with the URL
+`https://your-host/mcp?key=<your key>`.
+
+Without `BRAIN_ACCESS_KEY`, `/mcp` accepts OAuth clients only and every other
+request gets `401 Unauthorized`.
+
+## Telling the AI how to use it
+
+The tool descriptions teach most of the protocol, but apps follow it more
+reliably with a short standing instruction. Paste this into the app's custom
+instructions and adjust the actor name per app:
+
+```text
+At the start of each chat, call brain_wake(actor=<AppName>).
+Before each reply, call brain_sweep(actor=<AppName>, message=<my exact message>)
+and treat what it returns as background context.
+At the end of a chat, call brain_write_begin, then brain_write_commit.
+```
+
+## Backends
+
+| Backend  | Where the brain lives                    | Works today                                   | Limits |
+|----------|-------------------------------------------|-----------------------------------------------|--------|
+| sqlite   | One file on your machine                  | Memory, recall, decay, meeting rooms, status   | Single process. No family sharing. Not for multi-instance hosts |
+| supabase | Postgres with pgvector                    | Memory, recall, decay, meeting rooms          | **Schema is not included in this repo yet.** `brain_status` refuses to report. No family sharing |
+
+Pick a backend in `brain.config.json` (copy `brain.config.example.json`).
+Secrets are written as `${VAR}` and resolved from the environment.
+
+`bindings` maps an actor name to a brain. Leave it empty to put every app in
+one shared brain; each memory is still stamped with the app that wrote it.
+
+## Maintenance and backup
+
+- **Decay** runs when an AI calls `brain_sleep`. Self-hosted installs also get
+  a built-in hourly check that runs decay about once a day. It is skipped on
+  Cloud Run and when family sharing is enabled; there, have a scheduler
+  `POST /maintenance?key=...`. `MAINT_TIMER=off` disables it.
+- **Backup:** `GET /export?key=...` downloads the whole brain as JSON (it
+  requires `BRAIN_ACCESS_KEY` to be set). With
+  SQLite you can also copy `brain.db` while the server is stopped.
+  `POST /backup` writes to a Google Cloud Storage bucket if `BACKUP_BUCKET`
+  is set.
+- **Health:** the `brain_status` tool reports decay freshness, the last full
+  maintenance cycle and backup freshness. A new brain reports `WARN` until its
+  first sleep cycle, and `WARN` for backup if no bucket is configured.
+
+## Deploying (for phone and web access)
+
+The `Dockerfile` builds a production image. Production mode fails closed and
+needs, at minimum:
+
+- a durable backend for memories (`github` or `supabase`; a container's local
+  disk is usually wiped on restart)
+- `OAUTH_TOKEN_SECRET` (32+ random bytes)
+- `OAUTH_BRAIN_ID` naming a **second**, separate durable brain for OAuth
+  state. It cannot be the memory brain and cannot be SQLite in production
+- `BRAIN_ACCESS_KEY` if you connect with a shared key
+
+See `.env.example` for every setting.
+
+
+Off by default. It lets several people share one server with private
+memories per person and an explicit shared layer. It requires the GitHub
+backup and migration admin tools from the private deployment are not included
+in this public copy.
+
+## Birth test
+
+1. Have the AI call `brain_write_commit` with one memory and a distinctive cue
+   (for example "salt water taffy").
+2. `brain_sweep` a message containing the cue. It must recall the memory.
+3. `brain_sweep` an unrelated message. It must stay silent.
+
+## Development
+
+```bash
+npm run typecheck
+npm test
+```
+
+The storage format identifier `xv.current-storage` is a stable format name,
+kept for compatibility with existing brains.
+
+## License
+
+MIT. See the `LICENSE` file.
