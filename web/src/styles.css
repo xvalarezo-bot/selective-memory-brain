@@ -135,6 +135,35 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 500; }
 .progress li.now { border-color: var(--accent); color: var(--text); font-weight: 600; }
 .progress li.done { border-color: var(--accent); }
 
+/* Landing page: the memory graph beside the sign-in card. Always dark, like a night sky. */
+.landing { grid-template-columns: minmax(0, 1.25fr) minmax(0, 440px); gap: clamp(1rem, 3vw, 2.5rem); align-content: center; justify-content: center; max-width: 1180px; margin: 0 auto; }
+.landing > .card { margin-bottom: 0; width: 100%; }
+.card-top { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
+.seg.lang button { padding: .2rem .55rem; font-size: .78rem; letter-spacing: .04em; }
+.memory-graph { margin: 0; display: flex; flex-direction: column; gap: .6rem; min-width: 0; width: 100%; }
+.memory-graph-stage {
+  position: relative; overflow: hidden; aspect-ratio: 4 / 3; min-height: 260px; border-radius: 18px;
+  border: 1px solid #24394d; background: radial-gradient(ellipse at 50% 45%, #142b43, #060911 72%);
+}
+.memory-graph-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.memory-graph-cue {
+  position: absolute; top: 1rem; left: 1rem; right: 1rem; text-align: center; color: #e1edff;
+  font-size: clamp(.9rem, 1.6vw, 1.05rem); animation: cue-in .6s ease-out both;
+}
+.memory-graph-tag { font: 600 .68rem ui-monospace, Menlo, monospace; letter-spacing: .12em; text-transform: uppercase; color: #5eead4; margin-right: .35rem; }
+.memory-graph-label {
+  position: absolute; left: 50%; top: 50%; opacity: 0; transform: translate(-50%, calc(-100% - 14px)); pointer-events: none; white-space: nowrap;
+  background: rgba(11, 24, 40, .92); color: #e6fffa; border: 1px solid #5eead4; border-radius: 8px; padding: .2rem .55rem; font-size: .82rem;
+}
+.memory-graph figcaption { color: var(--muted); font-size: .85rem; text-align: center; }
+@keyframes cue-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .memory-graph-cue { animation: none; } }
+@media (max-width: 900px) {
+  .landing { grid-template-columns: minmax(0, 1fr); justify-items: center; }
+  .landing .memory-graph { width: min(440px, 100%); }
+  .memory-graph-stage { aspect-ratio: 16 / 11; min-height: 220px; }
+}
+
 @media (max-width: 760px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
   .page-head, .token, .room-head { flex-wrap: wrap; }

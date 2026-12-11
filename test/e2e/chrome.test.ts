@@ -65,6 +65,70 @@ test("the app loads under its Content-Security-Policy with no errors", { skip },
   assert.deepEqual(problems, []);
 });
 
+test("the landing page's memory graph draws, and a cue wakes one memory", { skip }, async () => {
+  await page.goto(`${h.base}/`);
+  await page.locator(".memory-graph canvas").waitFor();
+  await see(/cue/i);
+  // A memory label shows within one cycle (about five seconds).
+  await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".memory-graph-label")!).opacity) > 0.5, null, { timeout: 8_000 });
+  const pixels = await page.evaluate(() => {
+    const c = document.querySelector(".memory-graph canvas") as HTMLCanvasElement;
+    const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+    let drawn = 0, lit = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] > 0) drawn++;
+      if (d[i + 3] > 150 && d[i + 1] > 200 && d[i] > 150) lit++;   // the woken memory's pale teal
+    }
+    return { drawn, lit, w: c.width, h: c.height };
+  });
+  assert.ok(pixels.w > 200 && pixels.h > 150, `canvas is ${pixels.w}x${pixels.h}`);
+  assert.ok(pixels.drawn > 2000, `the web is drawn (${pixels.drawn} pixels)`);
+  assert.ok(pixels.lit > 0, "one memory is lit");
+  assert.deepEqual(problems, []);
+});
+
+test("with reduced motion the graph is a still picture with one memory awake", { skip }, async () => {
+  const ctx = await browser.newContext({ reducedMotion: "reduce" });
+  const p = await ctx.newPage();
+  watch(p);
+  await p.goto(`${h.base}/`);
+  await p.locator(".memory-graph canvas").waitFor();
+  await p.waitForFunction(() => Number(getComputedStyle(document.querySelector(".memory-graph-label")!).opacity) === 1, null, { timeout: 5_000 });
+  const snap = () => p.evaluate(() => (document.querySelector(".memory-graph canvas") as HTMLCanvasElement).toDataURL());
+  const first = await snap();
+  await p.waitForTimeout(700);
+  assert.equal(await snap(), first, "nothing moves");
+  await ctx.close();
+  assert.deepEqual(problems, []);
+});
+
+test("the landing page fits a phone screen", { skip }, async () => {
+  await page.setViewportSize({ width: 375, height: 740 });
+  await page.goto(`${h.base}/`);
+  await page.locator(".memory-graph canvas").waitFor();
+  const r = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
+  assert.ok(r.scroll <= r.client + 1, `landing is ${r.scroll}px wide on a ${r.client}px screen`);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  assert.deepEqual(problems, []);
+});
+
+test("the landing page switches to Spanish and remembers it", { skip }, async () => {
+  const ctx = await browser.newContext();
+  const p = await ctx.newPage();
+  watch(p);
+  await p.goto(`${h.base}/`);
+  await p.getByRole("button", { name: "ES", exact: true }).click();
+  await p.getByText("Una memoria privada para tus apps de IA").first().waitFor();
+  await p.getByRole("tab", { name: "Iniciar sesión" }).waitFor();
+  assert.equal(await p.evaluate(() => document.documentElement.lang), "es");
+  await p.reload();
+  await p.getByText("Una memoria privada para tus apps de IA").first().waitFor();
+  await p.getByRole("button", { name: "EN", exact: true }).click();
+  await p.getByText("A private memory for your AI apps").first().waitFor();
+  await ctx.close();
+  assert.deepEqual(problems, []);
+});
+
 test("sign up, onboarding and a first recall work in Chrome", { skip }, async () => {
   await page.getByRole("tab", { name: "Create account" }).click();
   await field("Email").fill(email);
