@@ -64,10 +64,16 @@ function validChallenge(v: unknown): v is string {
   return typeof v === "string" && /^[A-Za-z0-9\-_]{43}$/.test(v);
 }
 
-function resourceOk(cfg: AppConfig, resource: unknown): boolean {
+export function resourceOk(cfg: AppConfig, resource: unknown): boolean {
   if (resource === undefined || resource === null || resource === "") return true;
   if (typeof resource !== "string") return false;
-  try { return new URL(resource).origin === new URL(cfg.publicUrl).origin; } catch { return false; }
+  // The resource must name this server's MCP endpoint (or the server itself),
+  // not just any path on the same host.
+  let u: URL;
+  try { u = new URL(resource); } catch { return false; }
+  if (u.search || u.hash || u.username || u.password) return false;
+  const given = `${u.origin}${u.pathname.replace(/\/+$/, "")}`;
+  return given === `${cfg.publicUrl}/mcp` || given === cfg.publicUrl;
 }
 
 function tokenError(res: Response, error: string, description: string, status = 400) {

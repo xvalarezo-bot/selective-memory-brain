@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ago, api, STANDING_INSTRUCTION, type Me } from "../api";
 import { CodeLine, CopyButton, ErrorNote } from "../ui";
 
-interface Token { id: string; name: string; scope: "read" | "write"; created_at: string; last_used_at: string | null; client_id?: string }
+interface Token { id: string; name: string; scope: "read" | "write"; created_at: string; last_used_at: string | null; expires_at?: string | null; client_id?: string }
 
 export function ConnectPage({ me }: { me: Me }) {
   return (
@@ -40,7 +40,8 @@ function Connections({ me }: { me: Me }) {
   const [apps, setApps] = useState<Token[]>([]);
   const [name, setName] = useState("");
   const [scope, setScope] = useState<"write" | "read">("write");
-  const [created, setCreated] = useState<{ token: string; name: string } | null>(null);
+  const [days, setDays] = useState(90);
+  const [created, setCreated] = useState<{ token: string; name: string; expires_at: string | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -52,7 +53,7 @@ function Connections({ me }: { me: Me }) {
   async function create(e: FormEvent) {
     e.preventDefault();
     try {
-      const r = await api<{ token: string; name: string }>("/tokens", { body: { name, scope } });
+      const r = await api<{ token: string; name: string; expires_at: string | null }>("/tokens", { body: { name, scope, expires_in_days: days } });
       setCreated(r); setName(""); setError(null); await load();
     } catch (err: any) { setError(err.message); }
   }
@@ -78,7 +79,7 @@ function Connections({ me }: { me: Me }) {
       {personal.map(t => (
         <div className="token" key={t.id}>
           <div><strong>{t.name}</strong> <span className="pill">{t.scope === "read" ? "read only" : "read and write"}</span>
-            <div className="muted small">made {ago(t.created_at)} · last used {ago(t.last_used_at)}</div></div>
+            <div className="muted small">made {ago(t.created_at)} · last used {ago(t.last_used_at)} · {t.expires_at ? `expires ${new Date(t.expires_at).toLocaleDateString()}` : "never expires"}</div></div>
           <button className="btn small danger" onClick={() => revoke(t.id, t.name)}>Revoke</button>
         </div>
       ))}
@@ -86,7 +87,8 @@ function Connections({ me }: { me: Me }) {
         <div className="notice" data-testid="new-token">
           <p><strong>{created.name}</strong> is ready. Copy it now: it won't be shown again.</p>
           <CodeLine text={created.token} />
-          <p className="muted small">Use it as a Bearer token, or add it to the address: <code>{me.mcp_url}?token=…</code></p>
+          <p className="muted small">Send it as a Bearer token in the Authorization header.
+            {created.expires_at ? <> If your app can't set headers, add it to the address instead: <code>{me.mcp_url}?token=…</code></> : " Tokens that never expire only work in the header, because addresses end up in logs."}</p>
           <button className="btn small ghost" onClick={() => setCreated(null)}>Done</button>
         </div>
       )}
@@ -95,6 +97,12 @@ function Connections({ me }: { me: Me }) {
         <select value={scope} onChange={e => setScope(e.target.value as "read" | "write")} aria-label="Access">
           <option value="write">Read and write</option>
           <option value="read">Read only</option>
+        </select>
+        <select value={days} onChange={e => setDays(Number(e.target.value))} aria-label="Expires">
+          <option value={30}>Expires in 30 days</option>
+          <option value={90}>Expires in 90 days</option>
+          <option value={365}>Expires in a year</option>
+          <option value={0}>Never expires</option>
         </select>
         <button className="btn" type="submit">Make token</button>
       </form>

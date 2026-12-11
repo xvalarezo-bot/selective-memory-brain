@@ -7,7 +7,7 @@
 // every turn. Closing saves the summary as a memory and deletes the turns.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { Brain, BrainError, isUuid } from "./brain.js";
+import { Brain, BrainError, isUuid, pageAll } from "./brain.js";
 import { parseTurn } from "./text.js";
 
 export const ROOM_MAX_TURN_CHARS = 50_000;
@@ -69,10 +69,11 @@ export class Rooms {
   }
 
   async turns(roomId: string, afterSeq = 0): Promise<Turn[]> {
-    const { data, error } = await this.db.from("room_turns").select(TURN_COLUMNS)
-      .eq("owner_id", this.ownerId).eq("room_id", roomId).gt("seq", afterSeq).order("seq", { ascending: true });
-    fail("read turns", error);
-    return (data ?? []) as Turn[];
+    // Read every page: a long room can pass the 1000-row limit of one request,
+    // and consensus must see the whole transcript.
+    return pageAll<Turn>((from, to) => this.db.from("room_turns").select(TURN_COLUMNS)
+      .eq("owner_id", this.ownerId).eq("room_id", roomId).gt("seq", afterSeq).order("seq", { ascending: true })
+      .range(from, to), "read turns");
   }
 
   private async lastSeen(roomId: string, actor: string): Promise<number> {
@@ -161,11 +162,12 @@ export class Rooms {
     return { room, seq, since };
   }
 
-  async read(actor: string, roomId: string) {
+  async read(actor: string, roomId: string, opts: { readOnly?: boolean } = {}) {
     const room = await this.get(roomId);
     if (!room) throw new BrainError("room not found", 404);
     const turns = await this.turns(roomId);
-    if (room.state !== "closed") await this.markSeen(roomId, actor, turns.at(-1)?.seq ?? 0);
+    // A read-only connection can follow the room but leaves no trace in it.
+    if (room.state !== "closed" && !opts.readOnly) await this.markSeen(roomId, actor, turns.at(-1)?.seq ?? 0);
     return { room, turns, presence: await this.presence(roomId), consensus: consensus(turns) };
   }
 

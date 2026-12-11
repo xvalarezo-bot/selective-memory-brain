@@ -47,3 +47,16 @@ test("bearer parsing and actor names", () => {
   assert.equal(actorFromLabel("Claude (connector)"), "Claude");
   assert.equal(actorFromLabel("()"), "assistant");
 });
+
+test("the resource must be this server's MCP endpoint, not just the same host", async () => {
+  const { resourceOk } = await import("../../src/oauth.js");
+  const cfg = testConfig();
+  assert.equal(resourceOk(cfg, undefined), true);
+  assert.equal(resourceOk(cfg, "http://localhost:3999/mcp"), true);
+  assert.equal(resourceOk(cfg, "http://localhost:3999/mcp/"), true);
+  assert.equal(resourceOk(cfg, "http://localhost:3999"), true);
+  assert.equal(resourceOk(cfg, "http://localhost:3999/other"), false);
+  assert.equal(resourceOk(cfg, "http://localhost:3999/mcp?x=1"), false);
+  assert.equal(resourceOk(cfg, "http://evil.example/mcp"), false);
+  assert.equal(resourceOk(cfg, 42), false);
+});

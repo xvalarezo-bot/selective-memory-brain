@@ -17,11 +17,18 @@ Desktop, Cursor) can also use `http://localhost:3000/mcp`.
 - **OAuth (recommended).** The app registers itself, sends you to your brain's consent page, and you
   choose **Allow read and write**, **Allow read only** or **Deny**. Access tokens last an hour and
   refresh on their own. You can see and disconnect every connected app on the Connect page.
-- **Personal token.** For apps without OAuth. Create one on the Connect page (read or write), copy it
-  once, and send it as `Authorization: Bearer smb_pat_…`. Apps that can't set headers can add
-  `?token=smb_pat_…` to the URL, but a header is safer because URLs end up in logs.
+- **Personal token.** For apps without OAuth. Create one on the Connect page (read or write, and how
+  long it lasts: 30 days, 90 days, a year or never), copy it once, and send it as
+  `Authorization: Bearer smb_pat_…`. Apps that can't set headers can add `?token=smb_pat_…` to the
+  URL, but only with a token that expires, because URLs end up in logs.
 
 Read-only connections only get `brain_wake`, `brain_sweep`, `brain_recall` and `brain_room_read`.
+They change nothing: recalling doesn't strengthen a memory, reminders aren't used up, and reading a
+meeting room leaves no trace in it.
+
+Each connection has a name (the app's name, or the name you gave a token). An app may name itself in
+the `actor` field, but the name stays tied to its connection: if your ChatGPT connection says it is
+Claude, it shows as "Claude (via ChatGPT)". No app can use the name "chair".
 
 ## Claude (claude.ai, desktop and mobile)
 

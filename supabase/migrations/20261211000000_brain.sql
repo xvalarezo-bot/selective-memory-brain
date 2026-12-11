@@ -178,13 +178,11 @@ alter table public.oauth_clients   enable row level security;
 alter table public.brain_settings  enable row level security;
 alter table public.oauth_codes     enable row level security;
 
+-- Signed-in users may READ their own rows directly. Every change goes through
+-- the server (service role), which enforces pause, limits, cue rules and
+-- normalisation, so there are no write policies and no write grants.
 create policy "owner reads memories"   on public.memories for select to authenticated using (owner_id = (select auth.uid()));
-create policy "owner writes memories"  on public.memories for insert to authenticated with check (owner_id = (select auth.uid()));
-create policy "owner updates memories" on public.memories for update to authenticated using (owner_id = (select auth.uid())) with check (owner_id = (select auth.uid()));
-create policy "owner deletes memories" on public.memories for delete to authenticated using (owner_id = (select auth.uid()));
-
 create policy "owner reads cues"   on public.memory_cues for select to authenticated using (owner_id = (select auth.uid()));
-create policy "owner deletes cues" on public.memory_cues for delete to authenticated using (owner_id = (select auth.uid()));
 
 create policy "owner reads sessions" on public.brain_sessions for select to authenticated using (owner_id = (select auth.uid()));
 
@@ -201,7 +199,13 @@ revoke all on public.oauth_codes    from anon, authenticated;
 revoke all on public.session_recalls from anon, authenticated;
 -- Nothing is readable without signing in.
 revoke all on public.memories, public.memory_cues, public.brain_sessions,
-              public.rooms, public.room_turns, public.room_presence from anon;
+              public.rooms, public.room_turns, public.room_presence,
+              public.brain_settings from anon;
+-- Signed-in users can read their own rows (policies above) and change nothing.
+revoke insert, update, delete, truncate, references, trigger
+  on public.memories, public.memory_cues, public.brain_sessions,
+     public.rooms, public.room_turns, public.room_presence,
+     public.brain_settings from authenticated;
 
 -- ------------------------------------------------------------------ recall
 -- Best cue match per memory for one owner: an exact phrase hit always wins,

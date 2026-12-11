@@ -16,8 +16,9 @@ cued, and easy to take with you or delete.
 ## Who can see it
 
 - **Only you.** Every row has an owner. Postgres row-level security lets a signed-in user read only
-  their own rows, and lets no one write directly. The browser key can't read anyone else's data;
-  the end-to-end tests check this with a second account's key.
+  their own rows, and nobody, owners included, can change rows directly with a browser key: every
+  change goes through the server, which applies pause, limits and cue rules. The end-to-end tests
+  check both, with a second account's key and with the owner's own key.
 - **The server** uses the Supabase secret key and always filters by the account the request
   belongs to. That key stays on the server and is never sent to the browser.
 - **Connected AI apps** see what the tools return for your account: woken memories, recall results,
@@ -34,7 +35,9 @@ terms.
 
 ## Your controls (web app)
 
-- **Pause memory**: nothing is recalled or saved until you resume. Apps are told memory is paused.
+- **Pause memory**: until you resume, connected apps get nothing back and change nothing. Sweep,
+  recall, write, forget and every meeting room tool answer only that memory is paused, and wake
+  shows no rules, reminders or rooms. You can still see and edit everything in the web app.
 - **Connections**: see every connected app and personal token, when it was last used, and
   disconnect it. Disconnecting ends its access and refresh tokens at once.
 - **Archive, restore, delete** any memory.
@@ -47,7 +50,11 @@ terms.
 - OAuth 2.1 with PKCE (S256 only), exact redirect matching, single-use codes that expire in
   minutes, hour-long access tokens, refresh token rotation. Reusing an old refresh token ends the
   whole connection, which stops a stolen token from being used quietly.
-- Tokens are random 256-bit values, stored only as hashes.
+- Tokens are random 256-bit values, stored only as hashes. Personal tokens expire after 90 days
+  unless you choose otherwise, and a token that never expires is refused in a URL.
+- Read-only connections can't change memories, use up reminders or leave a trace in a room.
+- Rate limits use the visitor's address as your host's proxy reports it (`TRUST_PROXY`), so they
+  can't be dodged by sending a made-up forwarding header.
 - The consent page shows the app's name and where it will send you, and lets you choose read only.
 
 To report a security problem, open a private security advisory on the GitHub repository rather

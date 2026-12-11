@@ -26,7 +26,7 @@ export async function startServer(over: Partial<AppConfig> = {}): Promise<Harnes
     port, publicUrl: `http://127.0.0.1:${port}`,
     supabaseUrl: env("SUPABASE_URL"), supabaseAnonKey: env("SUPABASE_ANON_KEY"), supabaseServiceKey: env("SUPABASE_SERVICE_ROLE_KEY"),
     embedProvider: "hash", semanticThreshold: 0.45, sweepLimit: 5,
-    accessTokenTtlSeconds: 3600, refreshTokenTtlSeconds: 86400, maxMemories: 0, webDir: process.env.WEB_DIR ?? null,
+    accessTokenTtlSeconds: 3600, refreshTokenTtlSeconds: 86400, maxMemories: 0, webDir: process.env.WEB_DIR ?? null, trustProxy: 0,
     ...over,
   };
   const server: Server = createApp({ cfg }).listen(port, "127.0.0.1");
@@ -62,8 +62,8 @@ export async function web<T = any>(h: Harness, user: User | null, path: string, 
   return { status: res.status, body: (text ? JSON.parse(text) : undefined) as T };
 }
 
-export async function personalToken(h: Harness, user: User, scope: "read" | "write" = "write", name = "Claude") {
-  const r = await web<{ token: string; id: string }>(h, user, "/tokens", { body: { name, scope } });
+export async function personalToken(h: Harness, user: User, scope: "read" | "write" = "write", name = "Claude", expiresInDays = 90) {
+  const r = await web<{ token: string; id: string; expires_at: string | null }>(h, user, "/tokens", { body: { name, scope, expires_in_days: expiresInDays } });
   if (r.status !== 201) throw new Error(`token: ${JSON.stringify(r.body)}`);
   return r.body;
 }

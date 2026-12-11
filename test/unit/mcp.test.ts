@@ -15,11 +15,34 @@ async function toolsFor(canWrite: boolean) {
   return tools.map(t => t.name).sort();
 }
 
+test("exactly the nine brain tools are offered, and nothing else", async () => {
   const names = await toolsFor(true);
   assert.deepEqual(names, [...TOOL_NAMES].sort());
   assert.equal(names.length, 9);
+  assert.ok(names.every(n => n.startsWith("brain_") && !/checkpoint|scope|dream|consolidate/i.test(n)));
 });
 
 test("a read-only connection gets no tools that change anything", async () => {
   assert.deepEqual(await toolsFor(false), [...READ_ONLY_TOOL_NAMES].sort());
+});
+
+test("an app's name is tied to its connection and can't be the chair", async () => {
+  const { boundActor } = await import("../../src/mcp.js");
+  assert.equal(boundActor(undefined, "Claude"), "Claude");
+  assert.equal(boundActor("claude", "Claude"), "Claude");
+  assert.equal(boundActor("Claude", "ChatGPT"), "Claude (via ChatGPT)");
+  assert.equal(boundActor("chair", "ChatGPT"), "ChatGPT");
+  assert.equal(boundActor("Chair!", "ChatGPT"), "ChatGPT");
+  assert.equal(boundActor(undefined, "owner"), "owner app");
+  assert.ok(boundActor("x".repeat(100), "ChatGPT").length <= 64);
+});
+
+test("pageAll reads every page past the 1000-row limit", async () => {
+  const { pageAll, PAGE_SIZE } = await import("../../src/brain.js");
+  const rows = Array.from({ length: PAGE_SIZE * 2 + 7 }, (_, i) => i);
+  const calls: [number, number][] = [];
+  const all = await pageAll<number>(async (from, to) => { calls.push([from, to]); return { data: rows.slice(from, to + 1), error: null }; }, "test");
+  assert.equal(all.length, rows.length);
+  assert.deepEqual(calls.map(c => c[0]), [0, PAGE_SIZE, PAGE_SIZE * 2]);
+  await assert.rejects(pageAll(async () => ({ data: null, error: { message: "boom" } }), "read x"), /read x: boom/);
 });

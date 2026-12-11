@@ -42,7 +42,9 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
 
   const app = express();
   app.disable("x-powered-by");
-  app.set("trust proxy", true);
+  // Only trust X-Forwarded-For from the proxies the host puts in front of us;
+  // otherwise anyone could pick their own IP and get round the rate limits.
+  app.set("trust proxy", cfg.trustProxy > 0 ? cfg.trustProxy : false);
 
   app.use((req, res, next) => {
     res.set("X-Content-Type-Options", "nosniff");
@@ -82,11 +84,13 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   };
 
   app.post("/mcp", express.json({ limit: "4mb" }), async (req, res) => {
-    const token = bearerFrom(req.get("authorization")) ??
-      (typeof req.query.token === "string" ? req.query.token : null) ??
-      (typeof req.query.key === "string" ? req.query.key : null);
-    const caller = await resolveBrainToken(db, token).catch(() => null);
+    const header = bearerFrom(req.get("authorization"));
+    const fromUrl = typeof req.query.token === "string" ? req.query.token
+      : typeof req.query.key === "string" ? req.query.key : null;
+    const caller = await resolveBrainToken(db, header ?? fromUrl).catch(() => null);
     if (!caller) return unauthorized(res);
+    // A token in a URL ends up in logs, so only tokens that expire may be used that way.
+    if (!header && !caller.expiresAt) return unauthorized(res);
     const brain = brainFor(caller.ownerId);
     const server = createMcpServer({
       brain, rooms: roomsFor(caller.ownerId, brain), defaultActor: actorFromLabel(caller.label), canWrite: caller.canWrite,
@@ -232,10 +236,14 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     const name = String(req.body?.name ?? "").trim().slice(0, 100);
     if (!name) return void res.status(400).json({ error: "give the token a name, such as Claude" });
     const scope = req.body?.scope === "read" ? "read" : "write";
+    const days = req.body?.expires_in_days === undefined ? 90 : Number(req.body.expires_in_days);
+    if (![0, 30, 90, 365].includes(days))
+      return void res.status(400).json({ error: "expires_in_days must be 30, 90, 365 or 0 for no expiry" });
+    const expires_at = days ? new Date(Date.now() + days * 86_400_000).toISOString() : null;
     const token = newToken("personal");
     const { data, error } = await db.from("access_tokens").insert({
-      owner_id: req.ownerId!, kind: "personal", name, scope, token_hash: hashToken(token),
-    }).select("id, name, scope, created_at").single();
+      owner_id: req.ownerId!, kind: "personal", name, scope, token_hash: hashToken(token), expires_at,
+    }).select("id, name, scope, created_at, expires_at").single();
     if (error) throw new Error(error.message);
     res.status(201).json({ ...data, token, mcp_url: `${cfg.publicUrl}/mcp` });
   }));

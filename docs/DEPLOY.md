@@ -51,6 +51,7 @@ Set these environment variables on your host (see `.env.example` for all of them
 | `SUPABASE_ANON_KEY` | anon / publishable key |
 | `SUPABASE_SERVICE_ROLE_KEY` | service_role / secret key (mark it secret) |
 | `PORT` | usually set by the host; defaults to 3000 |
+| `TRUST_PROXY` | `1` on Render, Fly.io, Cloud Run, Railway and other hosts that put a proxy in front of your container. Leave it unset (0) only if people reach the server directly |
 | `EMBED_PROVIDER` | `local` (default) or `openai` with `OPENAI_API_KEY` |
 
 Give the container at least **1 GB of memory** with `EMBED_PROVIDER=local`; the model needs it.
@@ -63,7 +64,7 @@ path: `/healthz`. Pick an instance with 1 GB or more.
 ### Fly.io
 ```bash
 fly launch --no-deploy            # uses the Dockerfile; set internal port 3000
-fly secrets set SUPABASE_URL=… SUPABASE_ANON_KEY=… SUPABASE_SERVICE_ROLE_KEY=… PUBLIC_URL=https://<app>.fly.dev
+fly secrets set SUPABASE_URL=… SUPABASE_ANON_KEY=… SUPABASE_SERVICE_ROLE_KEY=… PUBLIC_URL=https://<app>.fly.dev TRUST_PROXY=1
 fly scale memory 1024
 fly deploy
 ```
@@ -71,7 +72,7 @@ fly deploy
 ### Google Cloud Run
 ```bash
 gcloud run deploy selective-memory-brain --source . --port 3000 --memory 1Gi \
-  --allow-unauthenticated --set-env-vars PUBLIC_URL=https://…,SUPABASE_URL=…,SUPABASE_ANON_KEY=… \
+  --allow-unauthenticated --set-env-vars PUBLIC_URL=https://…,TRUST_PROXY=1,SUPABASE_URL=…,SUPABASE_ANON_KEY=… \
   --set-secrets SUPABASE_SERVICE_ROLE_KEY=<secret-name>:latest
 ```
 `--allow-unauthenticated` is needed because AI apps and browsers reach the server directly; the

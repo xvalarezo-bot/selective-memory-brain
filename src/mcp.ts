@@ -56,10 +56,31 @@ function guard<A>(fn: (args: A) => Promise<string>) {
   };
 }
 
+/** Names an app may not take, because they mean the account owner. */
+const RESERVED_ACTORS = new Set(["chair", "owner", "user", "you", "system", "admin", "human"]);
+
+/** The name a call is recorded under. An app may name itself, but the name is
+ *  tied to its connection: a connection named ChatGPT that says it is Claude
+ *  is recorded as "Claude (via ChatGPT)", so one app can't pose as another in
+ *  a meeting room, and no app can pose as the chair. */
+export function boundActor(actor: string | undefined, connection: string): string {
+  const conn = cleanActor(connection, "assistant");
+  const said = cleanActor(actor, conn);
+  const reserved = (v: string) => RESERVED_ACTORS.has(v.toLowerCase().replace(/[^a-z]/g, ""));
+  const base = reserved(conn) ? `${conn} app` : conn;
+  if (said.toLowerCase() === conn.toLowerCase() || reserved(said)) return base.slice(0, 64);
+  const suffix = ` (via ${base})`;
+  return said.slice(0, Math.max(1, 64 - suffix.length)) + suffix;
+}
+
 export function createMcpServer(ctx: Ctx): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: INSTRUCTIONS });
-  const who = (actor?: string) => cleanActor(actor, ctx.defaultActor);
+  const who = (actor?: string) => boundActor(actor, ctx.defaultActor);
   const canWrite = ctx.canWrite !== false;
+  const readOnly = !canWrite;
+  // While the owner has paused memory, apps get nothing back and change nothing.
+  const awake = () => ctx.brain.assertAwake();
+  const roomLine = async (actor: string, paused: boolean) => paused ? null : ctx.rooms.statusLine(actor);
 
   server.registerTool("brain_wake", {
     title: "Wake the brain",
@@ -67,8 +88,8 @@ export function createMcpServer(ctx: Ctx): McpServer {
     inputSchema: { actor: actorField },
   }, guard(async ({ actor }) => {
     const a = who(actor);
-    const w = await ctx.brain.wake(a);
-    return Brain.formatWake(w, await ctx.rooms.statusLine(a));
+    const w = await ctx.brain.wake(a, new Date(), { readOnly });
+    return Brain.formatWake(w, await roomLine(a, w.paused));
   }));
 
   server.registerTool("brain_sweep", {
@@ -80,8 +101,8 @@ export function createMcpServer(ctx: Ctx): McpServer {
       actor: actorField,
     },
   }, guard(async ({ message, session_id, actor }) => {
-    const s = await ctx.brain.sweep(message, session_id ?? null);
-    return Brain.formatSweep(s, await ctx.rooms.statusLine(who(actor)));
+    const s = await ctx.brain.sweep(message, session_id ?? null, new Date(), { readOnly });
+    return Brain.formatSweep(s, await roomLine(who(actor), s.paused));
   }));
 
   server.registerTool("brain_recall", {
@@ -93,6 +114,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
       actor: actorField,
     },
   }, guard(async ({ id, query }) => {
+    await awake();
     if (id) {
       const m = await ctx.brain.get(id);
       if (!m) throw new BrainError("no memory with that id");
@@ -118,6 +140,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
     description: "Archive a memory so it no longer wakes. The owner can restore or delete it for good in the web app.",
     inputSchema: { id: z.string(), actor: actorField },
   }, guard(async ({ id }) => {
+    await awake();
     if (!(await ctx.brain.archive(id))) throw new BrainError("no memory with that id");
     return `archived [${id}]`;
   }));
@@ -127,6 +150,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
     description: "Open a meeting room on a topic so several AI apps can talk it through with the user as chair. Only one room is live at a time: if one is already open, this joins it and returns its id.",
     inputSchema: { topic: z.string().min(1).max(200), actor: actorField },
   }, guard(async ({ topic, actor }) => {
+    await awake();
     const { room, joined } = await ctx.rooms.open(who(actor), topic);
     return `${joined ? "joined the room that is already open" : "opened a new room"}\n${Rooms.formatRoom(room)}\n` +
       "Read it with brain_room_read, then post with brain_room_post.";
@@ -143,6 +167,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
       actor: actorField,
     },
   }, guard(async ({ room_id, content, post_type, prompt, actor }) => {
+    await awake();
     const r = await ctx.rooms.post(who(actor), room_id, content, post_type ?? "TURN", prompt);
     return `posted turn #${r.seq}\n\nturns since your last visit:\n${Rooms.formatTurns(r.since)}`;
   }));
@@ -152,7 +177,8 @@ export function createMcpServer(ctx: Ctx): McpServer {
     description: "Read the whole room: header, who has read how far, whether everyone is ready, and every turn.",
     inputSchema: { room_id: z.string(), actor: actorField },
   }, guard(async ({ room_id, actor }) => {
-    const r = await ctx.rooms.read(who(actor), room_id);
+    await awake();
+    const r = await ctx.rooms.read(who(actor), room_id, { readOnly });
     const presence = r.presence.map(p => `${p.actor} read to #${p.last_seen_seq}`).join(", ") || "nobody yet";
     return `${Rooms.formatRoom(r.room)}\npresence: ${presence}\nready: ${r.consensus.detail}\n\n${Rooms.formatTurns(r.turns)}`;
   }));
@@ -168,6 +194,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
       actor: actorField,
     },
   }, guard(async ({ room_id, summary, body, cues, actor }) => {
+    await awake();
     const r = await ctx.rooms.close(who(actor), room_id, { summary, body, cues });
     return `room closed. Summary saved as memory [${r.memory_id}].`;
   }));

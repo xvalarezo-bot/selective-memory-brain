@@ -14,6 +14,7 @@ export interface Caller {
   ownerId: string;
   tokenId: string;
   label: string;      // token or connector name, used as the default actor
+  expiresAt: string | null;
   canWrite: boolean;  // false for read-only connections
 }
 
@@ -50,7 +51,7 @@ export async function resolveBrainToken(db: SupabaseClient, token: string | null
   if (!data.last_used_at || Date.now() - new Date(data.last_used_at).getTime() > 60_000) {
     await db.from("access_tokens").update({ last_used_at: new Date().toISOString() }).eq("id", data.id);
   }
-  return { ownerId: data.owner_id, tokenId: data.id, label: data.name, canWrite: data.scope !== "read" };
+  return { ownerId: data.owner_id, tokenId: data.id, label: data.name, canWrite: data.scope !== "read", expiresAt: data.expires_at ?? null };
 }
 
 /** Resolve a Supabase session token from the web app to its user. */

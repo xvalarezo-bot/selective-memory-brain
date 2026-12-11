@@ -106,6 +106,21 @@ test("memories are private to their owner", async () => {
   const asAlice = createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, { global: { headers: { Authorization: `Bearer ${alice.jwt}` } }, auth: { persistSession: false } });
   const { data: aliceRows } = await asAlice.from("memories").select("id").eq("id", id);
   assert.equal(aliceRows?.length, 1);
+
+  // Owners can read their rows directly but can't change them that way: every
+  // change goes through the server, which enforces pause, limits and cue rules.
+  const ins = await asAlice.from("memories").insert({ owner_id: alice.id, summary: "sneaky", actor: "x" }).select("id");
+  assert.ok(ins.error || !ins.data?.length, "direct insert must be refused");
+  const upd = await asAlice.from("memories").update({ summary: "changed" }).eq("id", id).select("id");
+  assert.ok(upd.error || !upd.data?.length, "direct update must be refused");
+  const del = await asAlice.from("memory_cues").delete().eq("memory_id", id).select("id");
+  assert.ok(del.error || !del.data?.length, "direct cue delete must be refused");
+  const setPause = await asAlice.from("brain_settings").upsert({ owner_id: alice.id, paused: true }).select("owner_id");
+  assert.ok(setPause.error || !setPause.data?.length, "direct settings write must be refused");
+  const { data: stillThere } = await asAlice.from("memories").select("summary").eq("id", id).single();
+  assert.equal(stillThere?.summary, "Secret project codename is Bluebird");
+  const anonSettings = await anon.from("brain_settings").select("owner_id");
+  assert.ok(anonSettings.error || anonSettings.data?.length === 0);
 });
 
 test("tokens: bad ones are refused, read-only ones can't write, revoked ones stop working", async () => {
@@ -124,11 +139,21 @@ test("tokens: bad ones are refused, read-only ones can't write, revoked ones sto
   assert.equal((await web(h, alice, "/search?q=x")).body.hits.filter((x: any) => x.summary === "x").length, 0);
   await c.close();
 
-  // ?token= works for apps that can't set headers.
+  // ?token= works for apps that can't set headers, but only with a token that expires.
   const q = await fetch(`${h.base}/mcp?token=${ro.token}`, { method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
   assert.equal(q.status, 200);
+  const forever = await personalToken(h, alice, "read", "Forever", 0);
+  assert.equal(forever.expires_at, null);
+  const qForever = await fetch(`${h.base}/mcp?token=${forever.token}`, { method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+  assert.equal(qForever.status, 401, "a token that never expires only works in the header");
+  const hForever = await mcp(h, forever.token);
+  assert.ok((await hForever.client.listTools()).tools.length > 0);
+  await hForever.close();
+  assert.equal((await web(h, alice, "/tokens", { body: { name: "bad", expires_in_days: 7 } })).status, 400);
 
   assert.equal((await web(h, alice, `/tokens/${ro.id}`, { method: "DELETE" })).status, 204);
   const after = await fetch(`${h.base}/mcp?token=${ro.token}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
@@ -138,17 +163,86 @@ test("tokens: bad ones are refused, read-only ones can't write, revoked ones sto
   assert.ok(!JSON.stringify(list.body).includes("smb_pat_"), "token values are never listed");
 });
 
-test("pausing stops recall and saving until resumed", async () => {
+test("pausing stops recall, saving and the meeting room until resumed", async () => {
   const u = await signUp();
   const c = await mcp(h, (await personalToken(h, u)).token);
-  await c.call("brain_write", { memories: [{ summary: "Dog is called Biscuit", cues: ["my dog"] }] });
+  const [dogId] = idsIn((await c.call("brain_write", { memories: [{ summary: "Dog is called Biscuit", cues: ["my dog"] }] })).text);
+  const opened = await c.call("brain_room_open", { topic: "Holiday plans" });
+  const roomId = /room ([0-9a-f-]{36})/.exec(opened.text)![1];
   assert.equal((await web(h, u, "/settings", { method: "PATCH", body: { paused: true } })).body.paused, true);
-  assert.match((await c.call("brain_sweep", { message: "walking my dog" })).text, /paused/);
-  const w = await c.call("brain_write", { memories: [{ summary: "x", cues: ["y"] }] });
-  assert.equal(w.isError, true);
-  assert.match((await c.call("brain_wake")).text, /PAUSED/);
+
+  const sweep = await c.call("brain_sweep", { message: "walking my dog" });
+  assert.match(sweep.text, /paused/);
+  assert.doesNotMatch(sweep.text, /Biscuit|meeting room|Holiday/);
+  const wake = await c.call("brain_wake");
+  assert.match(wake.text, /PAUSED/);
+  assert.doesNotMatch(wake.text, /meeting room|Holiday/);
+  for (const [tool, args] of [
+    ["brain_write", { memories: [{ summary: "x", cues: ["y"] }] }],
+    ["brain_recall", { id: dogId }],
+    ["brain_recall", { query: "dog" }],
+    ["brain_forget", { id: dogId }],
+    ["brain_room_open", { topic: "Another" }],
+    ["brain_room_read", { room_id: roomId }],
+    ["brain_room_post", { room_id: roomId, content: "My turn\nInput\nhi\nReady: yes\nHandoff: none" }],
+    ["brain_room_close", { room_id: roomId, summary: "done", cues: ["holiday"] }],
+  ] as const) {
+    const r = await c.call(tool, args as Record<string, unknown>);
+    assert.equal(r.isError, true, `${tool} must be refused while paused`);
+    assert.match(r.text, /paused/);
+    assert.doesNotMatch(r.text, /Biscuit/);
+  }
+  // Nothing changed while paused, and the owner can still see everything in the web app.
+  assert.equal((await web(h, u, `/memories/${dogId}`)).body.status, "active");
+  assert.equal((await web(h, u, `/rooms/${roomId}`)).body.turns.length, 0);
+
   await web(h, u, "/settings", { method: "PATCH", body: { paused: false } });
   assert.match((await c.call("brain_sweep", { message: "walking my dog" })).text, /Biscuit/);
+  assert.equal((await c.call("brain_recall", { id: dogId })).isError, false);
+  assert.equal((await c.call("brain_room_read", { room_id: roomId })).isError, false);
+  await c.close();
+});
+
+test("a read-only app doesn't use up reminders, strengthen memories or mark itself present in a room", async () => {
+  const u = await signUp();
+  const w = await mcp(h, (await personalToken(h, u)).token);
+  const [id] = idsIn((await w.call("brain_write", { memories: [
+    { summary: "Renew the passport", cues: ["passport"], remind_at: new Date(Date.now() - 60_000).toISOString() },
+  ] })).text);
+  const opened = await w.call("brain_room_open", { topic: "Read-only check" });
+  const roomId = /room ([0-9a-f-]{36})/.exec(opened.text)![1];
+  const before = (await web(h, u, `/memories/${id}`)).body;
+
+  const r = await mcp(h, (await personalToken(h, u, "read", "Reader")).token);
+  const wake = await r.call("brain_wake");
+  assert.match(wake.text, /reminders due:\n- \[.*\] Renew the passport/);
+  const sid = /session_id: (\S+)/.exec(wake.text)![1];
+  assert.doesNotMatch((await r.call("brain_sweep", { message: "hello", session_id: sid })).text, /Renew/, "not repeated in the same chat");
+  assert.match((await r.call("brain_sweep", { message: "my passport", session_id: sid })).text, /\(nothing woke\)|Renew/);
+  assert.equal((await r.call("brain_room_read", { room_id: roomId })).isError, false);
+  await r.close();
+
+  const after = (await web(h, u, `/memories/${id}`)).body;
+  assert.equal(after.fire_count, before.fire_count, "read-only recall doesn't strengthen");
+  assert.equal(after.strength, before.strength);
+  const room = (await web(h, u, `/rooms/${roomId}`)).body;
+  assert.ok(!room.presence.some((p: any) => p.actor === "Reader"), "read-only reader leaves no presence");
+  // The writing app still gets the reminder, because the reader didn't use it up.
+  assert.match((await w.call("brain_wake")).text, /Renew the passport/);
+  await w.close();
+});
+
+test("an app can't pose as the chair or as another app", async () => {
+  const u = await signUp();
+  const c = await mcp(h, (await personalToken(h, u, "write", "ChatGPT")).token);
+  const opened = await c.call("brain_room_open", { topic: "Names", actor: "chair" });
+  const roomId = /room ([0-9a-f-]{36})/.exec(opened.text)![1];
+  assert.match(opened.text, /opened by ChatGPT/);
+  await c.call("brain_room_post", { room_id: roomId, actor: "Claude", content: "My turn\nInput\nhi\nReady: yes\nHandoff: none" });
+  const read = await c.call("brain_room_read", { room_id: roomId });
+  assert.match(read.text, /#1 Claude \(via ChatGPT\) \[TURN\]/);
+  const [mid] = idsIn((await c.call("brain_write", { actor: "Owner", memories: [{ summary: "Name test", cues: ["name test"] }] })).text);
+  assert.equal((await web(h, u, `/memories/${mid}`)).body.actor, "ChatGPT");
   await c.close();
 });
 
@@ -229,4 +323,36 @@ test("the plan limit hook caps memories per account", async () => {
     assert.match(third.text, /at most 2 active memories/);
     await c.close();
   } finally { await capped.stop(); }
+});
+
+test("export and the meeting room read past the 1000-row limit of one database request", async () => {
+  const u = await signUp();
+  const admin = createClient(h.cfg.supabaseUrl, h.cfg.supabaseServiceKey, { auth: { persistSession: false } });
+  const rows = Array.from({ length: 1205 }, (_, i) => ({ owner_id: u.id, summary: `Bulk memory ${i}`, summary_norm: `bulk memory ${i}`, actor: "e2e" }));
+  for (let i = 0; i < rows.length; i += 500) {
+    const { error } = await admin.from("memories").insert(rows.slice(i, i + 500));
+    assert.equal(error, null);
+  }
+  const exp = await web(h, u, "/export");
+  assert.equal(exp.status, 200);
+  assert.equal(exp.body.memories.length, 1205);
+  assert.equal(exp.body.count, 1205);
+
+  const c = await mcp(h, (await personalToken(h, u)).token);
+  const roomId = /room ([0-9a-f-]{36})/.exec((await c.call("brain_room_open", { topic: "Long room" })).text)![1];
+  const turns = Array.from({ length: 1100 }, (_, i) => ({
+    room_id: roomId, owner_id: u.id, seq: i + 1, actor: i === 1099 ? "Gemini" : "Claude", post_type: "TURN",
+    content: `My turn\nInput\npoint ${i}\nReady: no\nHandoff: none`, ready: false, handoff: "none",
+  }));
+  turns[1098].ready = true; // Claude's latest TURN says ready
+  for (let i = 0; i < turns.length; i += 500) {
+    const { error } = await admin.from("room_turns").insert(turns.slice(i, i + 500));
+    assert.equal(error, null);
+  }
+  const view = await web(h, u, `/rooms/${roomId}`);
+  assert.equal(view.body.turns.length, 1100);
+  assert.equal(view.body.consensus.detail, "waiting on Gemini", "consensus sees the turns past row 1000");
+  const read = await c.call("brain_room_read", { room_id: roomId });
+  assert.match(read.text, /#1100 Gemini/);
+  await c.close();
 });

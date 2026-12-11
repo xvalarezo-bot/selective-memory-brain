@@ -13,6 +13,7 @@ export interface AppConfig {
   refreshTokenTtlSeconds: number;
   maxMemories: number;          // 0 = unlimited
   webDir: string | null;        // built frontend to serve, if present
+  trustProxy: number;           // proxy hops in front of the server (0 = reached directly)
 }
 
 function required(name: string): string {
@@ -51,5 +52,6 @@ export function loadConfig(): AppConfig {
     refreshTokenTtlSeconds: num("OAUTH_REFRESH_TOKEN_TTL", 60 * 60 * 24 * 90, 3600, 60 * 60 * 24 * 365),
     maxMemories: num("MAX_MEMORIES_PER_ACCOUNT", 0, 0, 10_000_000),
     webDir: process.env.WEB_DIR ?? null,
+    trustProxy: num("TRUST_PROXY", 0, 0, 10),
   };
 }

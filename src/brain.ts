@@ -65,6 +65,24 @@ const MEMORY_COLUMNS = "id, actor, type, summary, body, salience, strength, fire
 const MAX_CUES = 12;
 const CUE_COLUMNS = "id, kind, cue_text, auto, fires_after, fires_until, fired_at";
 
+/** PostgREST returns at most max_rows (1000 by default) rows per request, and
+ *  cuts the rest off silently. Read every page so nothing is lost. The query
+ *  must have a stable order. */
+export const PAGE_SIZE = 1000;
+export async function pageAll<T>(
+  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+  context: string,
+): Promise<T[]> {
+  const all: T[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await page(from, from + PAGE_SIZE - 1);
+    fail(context, error);
+    const rows = data ?? [];
+    all.push(...rows);
+    if (rows.length < PAGE_SIZE) return all;
+  }
+}
+
 function fail(context: string, error: { message: string } | null): asserts error is null {
   if (error) throw new Error(`${context}: ${error.message}`);
 }
@@ -100,8 +118,15 @@ export class Brain {
       throw new BrainError("memory is paused by its owner, so nothing was saved. They can resume it in the web app.", 423);
   }
 
+  /** For AI apps: while paused, nothing is recalled or changed. The owner can
+   *  still use the web app. */
+  async assertAwake() {
+    if ((await this.settings()).paused)
+      throw new BrainError("memory is paused by its owner: nothing can be recalled or saved until they resume it in the web app.", 423);
+  }
+
   // ------------------------------------------------------------- wake
-  async wake(actor: string, now = new Date()) {
+  async wake(actor: string, now = new Date(), opts: { readOnly?: boolean } = {}) {
     const paused = (await this.settings()).paused;
     const { data: prev, error: prevErr } = await this.db.from("brain_sessions")
       .select("started_at, actor").eq("owner_id", this.ownerId)
@@ -121,7 +146,14 @@ export class Brain {
       .gte("salience", 0.7).order("salience", { ascending: false }).limit(8);
     fail("read standing rules", rulesErr);
 
-    const reminders = paused ? [] : await this.dueReminders(now);
+    const reminders = paused ? [] : await this.dueReminders(now, !opts.readOnly);
+    if (opts.readOnly && reminders.length) {
+      // Not spent by a read-only app, but not repeated in this chat either.
+      const { error: recErr } = await this.db.from("session_recalls").upsert(
+        reminders.map(r => ({ session_id: session!.id, memory_id: r.id, owner_id: this.ownerId })),
+        { onConflict: "session_id,memory_id", ignoreDuplicates: true });
+      fail("note session recalls", recErr);
+    }
     const last = prev?.[0];
     return {
       session_id: session!.id as string,
@@ -248,7 +280,7 @@ export class Brain {
   // ------------------------------------------------------------- sweep
   /** Passive recall for one user message. Wakes only memories whose cues the
    *  message touches; returns nothing when nothing matches. */
-  async sweep(message: string, sessionId: string | null, now = new Date(), opts: { dryRun?: boolean } = {}) {
+  async sweep(message: string, sessionId: string | null, now = new Date(), opts: { dryRun?: boolean; readOnly?: boolean } = {}) {
     if (!opts.dryRun && (await this.settings()).paused)
       return { now: now.toISOString(), hits: [] as RecallHit[], reminders: [] as Reminder[], embedding_error: null as string | null, paused: true };
     const text = (message ?? "").slice(0, 8000);
@@ -297,10 +329,24 @@ export class Brain {
     }
     hits = hits.slice(0, this.opts.sweepLimit);
 
-    if (hits.length && !opts.dryRun) {
-      const ids = hits.map(h => h.id);
-      const { error: touchErr } = await this.db.rpc("brain_touch_memories", { p_owner: this.ownerId, p_ids: ids });
+    // A read-only connection leaves memories and reminders as they are: it does
+    // not strengthen what it recalls or use up a reminder. It still notes what
+    // this chat has seen, so the same thing isn't repeated on every message.
+    let reminders: Reminder[] = opts.dryRun ? [] : await this.dueReminders(now, !opts.readOnly);
+    if (opts.readOnly && validSession && reminders.length) {
+      const { data: seenR, error: seenRErr } = await this.db.from("session_recalls").select("memory_id")
+        .eq("owner_id", this.ownerId).eq("session_id", validSession).in("memory_id", reminders.map(r => r.id));
+      fail("read session recalls", seenRErr);
+      const seenIds = new Set((seenR ?? []).map(r => r.memory_id as string));
+      reminders = reminders.filter(r => !seenIds.has(r.id));
+    }
+    const noted = [...hits.map(h => h.id), ...(opts.readOnly ? reminders.map(r => r.id) : [])];
+    if (hits.length && !opts.dryRun && !opts.readOnly) {
+      const { error: touchErr } = await this.db.rpc("brain_touch_memories", { p_owner: this.ownerId, p_ids: hits.map(h => h.id) });
       fail("strengthen memories", touchErr);
+    }
+    if (noted.length && !opts.dryRun) {
+      const ids = [...new Set(noted)];
       if (validSession) {
         const { error: recErr } = await this.db.from("session_recalls").upsert(
           ids.map(id => ({ session_id: validSession, memory_id: id, owner_id: this.ownerId })),
@@ -308,7 +354,6 @@ export class Brain {
         fail("note session recalls", recErr);
       }
     }
-    const reminders = opts.dryRun ? [] : await this.dueReminders(now);
     return { now: now.toISOString(), hits, reminders, embedding_error: embeddingError, paused: false };
   }
 
@@ -334,7 +379,7 @@ export class Brain {
   }
 
   /** Temporal cues whose window has opened fire once and are then spent. */
-  private async dueReminders(now: Date): Promise<Reminder[]> {
+  private async dueReminders(now: Date, claim = true): Promise<Reminder[]> {
     const iso = now.toISOString();
     const { data, error } = await this.db.from("memory_cues")
       .select("id, memory_id, cue_text, fires_until, memories!inner(summary, status)")
@@ -343,6 +388,7 @@ export class Brain {
     fail("read reminders", error);
     const due = (data ?? []).filter((r: any) => !r.fires_until || r.fires_until >= iso);
     if (!due.length) return [];
+    if (!claim) return due.map((r: any) => ({ id: r.memory_id, summary: r.memories.summary, cue: r.cue_text }));
     const { data: claimed, error: upErr } = await this.db.from("memory_cues").update({ fired_at: iso })
       .eq("owner_id", this.ownerId).in("id", due.map((r: any) => r.id)).is("fired_at", null).select("id");
     fail("mark reminders fired", upErr);
@@ -511,11 +557,11 @@ export class Brain {
   }
 
   async exportAll() {
-    const { data: memories, error } = await this.db.from("memories")
+    const memories = await pageAll<Record<string, unknown>>((from, to) => this.db.from("memories")
       .select(`${MEMORY_COLUMNS}, memory_cues(kind, cue_text, auto, fires_after, fires_until, fired_at)`)
-      .eq("owner_id", this.ownerId).order("created_at", { ascending: true });
-    fail("export memories", error);
-    return { exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", memories: memories ?? [] };
+      .eq("owner_id", this.ownerId).order("created_at", { ascending: true }).order("id", { ascending: true })
+      .range(from, to), "export memories");
+    return { exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories };
   }
 
   static formatMemory(m: Memory): string {
