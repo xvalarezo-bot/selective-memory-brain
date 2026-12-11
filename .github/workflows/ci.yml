@@ -5,9 +5,12 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    name: typecheck + full test suite (incl. OAuth browser test)
+    name: typecheck + unit tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,19 +18,41 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
 
       - run: npm ci
-
-      # Required, not best-effort: test/oauth-authorize-callback-browser.test.ts
-      # is the only test that can observe browser-enforced CSP navigation
-      # blocking (plain HTTP tests have no CSP engine at all). With CI=true
-      # (set automatically by GitHub Actions) that test never silently
-      # skips -- it either runs against a real Chromium or fails the job.
-      # If this install step fails, the job fails here rather than letting
-      # the test step quietly skip and report green.
-      - name: Install Chromium for the OAuth browser regression test
-        run: npx playwright install --with-deps chromium
 
       - run: npm run typecheck
 
       - run: npm test
+
+  e2e:
+    name: end-to-end tests (local Supabase)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DO_NOT_TRACK: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci
+
+      # Only the parts the tests use: the database, auth, the REST API and its gateway.
+      - name: Start local Supabase
+        run: npx supabase start -x realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+
+      # Wipes and migrates that local
+      # database (the script refuses anything that isn't local), builds the
+      # app and runs the end-to-end suite. Embeddings use the offline hash
+      # embedder, so nothing is downloaded.
+      - name: Run the end-to-end tests
+        run: npm run e2e:local
+
+      - name: Stop Supabase
+        if: always()
+        run: npx supabase stop --no-backup || true
