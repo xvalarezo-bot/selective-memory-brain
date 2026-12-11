@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { supabase } from "../api";
 import { ErrorNote } from "../ui";
+import { MemoryGraph } from "../MemoryGraph";
 
 export function AuthPage({ intro }: { intro?: string }) {
   const [mode, setMode] = useState<"signin" | "signup">("signin");
@@ -37,8 +38,11 @@ export function AuthPage({ intro }: { intro?: string }) {
     if (error) setError(error.message); else setNote("We sent you a sign-in link.");
   }
 
+  // The landing page shows how recall works beside the form; the sign-in an app
+  // asks for (intro set) stays a plain form.
   return (
-    <main className="center-page">
+    <main className={intro ? "center-page" : "center-page landing"}>
+      {!intro && <MemoryGraph />}
       <div className="card narrow">
         <div className="brand big"><span className="logo" aria-hidden>◉</span> Selective Memory</div>
         <p className="lead">{intro ?? "A private memory for your AI apps. It stays quiet until something in the conversation reminds it."}</p>
