@@ -112,6 +112,23 @@ test("the landing page fits a phone screen", { skip }, async () => {
   assert.deepEqual(problems, []);
 });
 
+test("the landing page switches to Spanish and remembers it", { skip }, async () => {
+  const ctx = await browser.newContext();
+  const p = await ctx.newPage();
+  watch(p);
+  await p.goto(`${h.base}/`);
+  await p.getByRole("button", { name: "ES", exact: true }).click();
+  await p.getByText("Una memoria privada para tus apps de IA").first().waitFor();
+  await p.getByRole("tab", { name: "Iniciar sesión" }).waitFor();
+  assert.equal(await p.evaluate(() => document.documentElement.lang), "es");
+  await p.reload();
+  await p.getByText("Una memoria privada para tus apps de IA").first().waitFor();
+  await p.getByRole("button", { name: "EN", exact: true }).click();
+  await p.getByText("A private memory for your AI apps").first().waitFor();
+  await ctx.close();
+  assert.deepEqual(problems, []);
+});
+
 test("sign up, onboarding and a first recall work in Chrome", { skip }, async () => {
   await page.getByRole("tab", { name: "Create account" }).click();
   await field("Email").fill(email);

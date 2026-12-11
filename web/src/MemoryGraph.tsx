@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { buildWeb, pathBetween, type Pt } from "./memoryWeb";
+import type { Strings } from "./i18n";
 
 // The landing page's picture of how recall works: a web of sleeping memories,
 // a cue arrives, a signal runs through the web and wakes the one memory it
@@ -12,11 +13,8 @@ import { buildWeb, pathBetween, type Pt } from "./memoryWeb";
 // drawing when it is off screen or the tab is hidden, and shows a still picture
 // to people who ask their system for less motion.
 
-const SCENES = [
-  { cue: "Is this sauce safe to eat?", memory: "Peanut allergy", at: [-0.42, 0.18] },
-  { cue: "Book my flight home", memory: "Prefers aisle seats", at: [0.46, -0.22] },
-  { cue: "What should I pack for Tokyo?", memory: "Tokyo trip in March", at: [0.06, 0.58] },
-] as const;
+// Where each example memory sits in the web; the words come from i18n.ts.
+const SPOTS = [[-0.42, 0.18], [0.46, -0.22], [0.06, 0.58]] as const;
 
 const CYCLE = 5.2;            // seconds per cue
 const TRAVEL = [0.6, 2.0];    // the signal runs through the web
@@ -29,7 +27,7 @@ const farthest = (nodes: Pt[], from: number) =>
 const clamp = (v: number) => Math.max(0, Math.min(1, v));
 const ease = (v: number) => v * v * (3 - 2 * v);
 
-export function MemoryGraph() {
+export function MemoryGraph({ t: words }: { t: Strings }) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const label = useRef<HTMLDivElement>(null);
@@ -41,8 +39,8 @@ export function MemoryGraph() {
     if (!el || !box || !ctx) return;   // no canvas (old browser, test DOM): the caption still explains it
 
     const { nodes, edges } = buildWeb();
-    const plans = SCENES.map(s => {
-      const target = nearest(nodes, s.at[0], s.at[1]);
+    const plans = SPOTS.map(([x, y]) => {
+      const target = nearest(nodes, x, y);
       const path = pathBetween(edges, nodes.length, farthest(nodes, target), target);
       const onPath = new Set<string>();
       for (let i = 1; i < path.length; i++) onPath.add(`${Math.min(path[i - 1], path[i])}-${Math.max(path[i - 1], path[i])}`);
@@ -61,7 +59,7 @@ export function MemoryGraph() {
 
     const draw = (now: number) => {
       const t = still ? LIT[0] + 0.8 : (now - start) / 1000;
-      const which = still ? 0 : Math.floor(t / CYCLE) % SCENES.length;
+      const which = still ? 0 : Math.floor(t / CYCLE) % SPOTS.length;
       const local = still ? LIT[0] + 0.8 : t % CYCLE;
       if (which !== shown) { shown = which; setScene(which); }
       const plan = plans[which];
@@ -138,17 +136,17 @@ export function MemoryGraph() {
     return () => { stop(); resize?.disconnect(); io?.disconnect(); document.removeEventListener("visibilitychange", update); };
   }, []);
 
-  const s = SCENES[scene];
+  const s = words.scenes[scene];
   return (
     <figure className="memory-graph">
       <div className="memory-graph-stage" ref={wrap}>
         <canvas ref={canvas} aria-hidden="true" />
         <div className="memory-graph-cue" aria-hidden="true" key={scene}>
-          <span className="memory-graph-tag">cue</span> “{s.cue}”
+          <span className="memory-graph-tag">{words.cueTag}</span> “{s.cue}”
         </div>
         <div className="memory-graph-label" ref={label} aria-hidden="true">{s.memory}</div>
       </div>
-      <figcaption>A cue in the conversation wakes the one memory it matches. The rest stay asleep.</figcaption>
+      <figcaption>{words.caption}</figcaption>
     </figure>
   );
 }

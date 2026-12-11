@@ -138,6 +138,8 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 500; }
 /* Landing page: the memory graph beside the sign-in card. Always dark, like a night sky. */
 .landing { grid-template-columns: minmax(0, 1.25fr) minmax(0, 440px); gap: clamp(1rem, 3vw, 2.5rem); align-content: center; justify-content: center; max-width: 1180px; margin: 0 auto; }
 .landing > .card { margin-bottom: 0; width: 100%; }
+.card-top { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
+.seg.lang button { padding: .2rem .55rem; font-size: .78rem; letter-spacing: .04em; }
 .memory-graph { margin: 0; display: flex; flex-direction: column; gap: .6rem; min-width: 0; width: 100%; }
 .memory-graph-stage {
   position: relative; overflow: hidden; aspect-ratio: 4 / 3; min-height: 260px; border-radius: 18px;
