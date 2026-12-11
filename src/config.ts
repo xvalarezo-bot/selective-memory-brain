@@ -30,6 +30,14 @@ function num(name: string, fallback: number, min: number, max: number): number {
   return n;
 }
 
+/** Default meaning threshold per embedder. local (all-MiniLM-L6-v2) was set from
+ *  `npm run calibrate:recall` on the labelled cases: at 0.4 it fired the right
+ *  memory for 2 of 3 paraphrases with 83% precision, where 0.5 missed 3 of 5.
+ *  openai has not been calibrated; run the script with it before relying on 0.5. */
+export function defaultThreshold(provider: "local" | "openai" | "hash"): number {
+  return provider === "hash" ? 0.45 : provider === "local" ? 0.4 : 0.5;
+}
+
 export function loadConfig(): AppConfig {
   const port = num("PORT", 3000, 1, 65535);
   const provider = (process.env.EMBED_PROVIDER ?? "local").trim();
@@ -52,7 +60,7 @@ export function loadConfig(): AppConfig {
     supabaseAnonKey: required("SUPABASE_ANON_KEY"),
     supabaseServiceKey: required("SUPABASE_SERVICE_ROLE_KEY"),
     embedProvider: provider,
-    semanticThreshold: num("SEMANTIC_THRESHOLD", provider === "hash" ? 0.45 : 0.5, 0, 1),
+    semanticThreshold: num("SEMANTIC_THRESHOLD", defaultThreshold(provider), 0, 1),
     sweepLimit: num("SWEEP_LIMIT", 5, 1, 20),
     accessTokenTtlSeconds: num("OAUTH_ACCESS_TOKEN_TTL", 3600, 60, 60 * 60 * 24 * 30),
     refreshTokenTtlSeconds: num("OAUTH_REFRESH_TOKEN_TTL", 60 * 60 * 24 * 90, 3600, 60 * 60 * 24 * 365),

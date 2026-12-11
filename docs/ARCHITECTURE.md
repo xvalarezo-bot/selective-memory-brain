@@ -9,7 +9,7 @@ When a message arrives (`brain_sweep`), the server:
 
 1. Normalizes the message (lower case, punctuation removed) and embeds it once.
 2. Finds cues that either **appear in the message as a phrase** (exact match) or are **close in
-   meaning** (cosine similarity at or above `SEMANTIC_THRESHOLD`, default 0.5), using a pgvector
+   meaning** (cosine similarity at or above `SEMANTIC_THRESHOLD`, default 0.4 for the local model, set from `npm run calibrate:recall`), using a pgvector
    HNSW index inside the `brain_match_cues` database function.
 3. Ranks the memories those cues belong to, exact matches first, then by match strength, importance, how strong the memory is
    and how recently it was used (strength fades with a 90-day half-life and grows a little each time

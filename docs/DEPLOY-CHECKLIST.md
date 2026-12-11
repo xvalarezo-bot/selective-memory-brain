@@ -21,8 +21,9 @@ for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
       saved again. There is no re-embedding tool yet.
 - [ ] **Recall checked with that embedder.** On a machine with internet access run
       `npm run calibrate:recall` (or `EMBED_PROVIDER=openai npm run calibrate:recall`). It scores
-      labelled examples across thresholds and prints the best one. If it differs clearly from the
-      default 0.5, set `SEMANTIC_THRESHOLD` to it.
+      labelled examples across thresholds and prints the best one. The default for `local` (0.4)
+      comes from this check, which runs on every PR. With `openai` the default 0.5 is not
+      calibrated yet: run the script and set `SEMANTIC_THRESHOLD` from it.
 
 ## Host settings
 

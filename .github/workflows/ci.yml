@@ -56,3 +56,35 @@ jobs:
       - name: Stop Supabase
         if: always()
         run: npx supabase stop --no-backup || true
+
+  recall:
+    name: recall with the real model (MiniLM)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DO_NOT_TRACK: "1"
+      EMBED_PROVIDER: local
+      TRANSFORMERS_CACHE: ${{ github.workspace }}/.cache/models
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci
+
+      # The ~25 MB model is downloaded once and reused by later runs.
+      - name: Restore the embedding model
+        uses: actions/cache@v4
+        with:
+          path: .cache/models
+          key: minilm-${{ runner.os }}-${{ hashFiles('src/embeddings.ts') }}
+
+      - run: npm run warmup
+
+      # Scores the labelled cases in scripts/recall-cases.ts at every threshold
+      # and fails if the server's default threshold scores below the bar.
+      - name: Check recall at the default threshold
+        run: npm run calibrate:recall -- --check --verbose

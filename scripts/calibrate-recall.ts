@@ -10,11 +10,11 @@
 // reaches the threshold, the same rule the database uses.
 
 import { createEmbedder } from "../src/embeddings.js";
+import { defaultThreshold } from "../src/config.js";
 import { RECALL_CASES } from "./recall-cases.js";
 
 const provider = (process.env.EMBED_PROVIDER ?? "local") as "local" | "openai" | "hash";
-const defaultThreshold = provider === "hash" ? 0.45 : 0.5;
-const current = Number(process.env.SEMANTIC_THRESHOLD ?? defaultThreshold);
+const current = Number(process.env.SEMANTIC_THRESHOLD ?? defaultThreshold(provider));
 const check = process.argv.includes("--check");
 
 const cos = (a: number[], b: number[]) => a.reduce((s, x, i) => s + x * b[i], 0);
@@ -65,6 +65,16 @@ async function main() {
       const should = m.target === k, did = s >= current;
       if (should !== did) console.log(`${did ? "WRONG" : "MISS "} ${s.toFixed(3)}  "${m.text}"  ->  ${memories[k].summary}`);
     }));
+  }
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    const { appendFileSync } = await import("node:fs");
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
+      `### Recall with ${embedder.name}`, "",
+      `Current threshold **${current}**: precision ${now.precision.toFixed(2)}, recall ${now.recall.toFixed(2)}, F1 ${now.f1.toFixed(3)}. ` +
+      `Best threshold **${top.t}**: precision ${top.precision.toFixed(2)}, recall ${top.recall.toFixed(2)}, F1 ${top.f1.toFixed(3)}.`, "",
+      "| threshold | precision | recall | F1 | wrong fires | missed |", "|---|---|---|---|---|---|",
+      ...rows.map(r => `| ${r.t.toFixed(3)} | ${r.precision.toFixed(2)} | ${r.recall.toFixed(2)} | ${r.f1.toFixed(3)} | ${r.fp} | ${r.fn} |`), "",
+    ].join("\n"));
   }
   if (check && (now.precision < 0.8 || now.recall < 0.6)) {
     console.error(`\nthe current threshold scores below the bar (precision >= 0.8, recall >= 0.6)`);
