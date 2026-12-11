@@ -42,7 +42,7 @@ before(async () => {
   if (skip) return;
   h = await startServer();
   browser = await chromium.launch({ executablePath: chromePath, headless: true });
-  page = await browser.newPage();
+  page = await (await browser.newContext()).newPage();
   watch(page);
 }, { timeout: 60_000 });
 after(async () => {
@@ -129,13 +129,22 @@ test("an app asking to connect gets the consent screen", { skip }, async () => {
 
 test("the main pages fit a phone screen without sideways scrolling", { skip }, async () => {
   await page.setViewportSize({ width: 375, height: 740 });
+  const tooWide: string[] = [];
   for (const path of ["/memories", "/recall", "/rooms", "/connect-apps", "/privacy"]) {
     await page.goto(`${h.base}${path}`);
     await page.waitForLoadState("networkidle");
-    const { scroll, client } = await page.evaluate(() =>
-      ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
-    assert.ok(scroll <= client + 1, `${path} is ${scroll}px wide on a ${client}px screen`);
+    const r = await page.evaluate(() => {
+      const client = document.documentElement.clientWidth;
+      // Name the outermost elements that stick out, so a failure says what to fix.
+      const out = [...document.querySelectorAll("body *")].filter(el => {
+        const b = el.getBoundingClientRect();
+        return b.width > 0 && b.right > client + 1 && !(el.parentElement && el.parentElement.getBoundingClientRect().right > client + 1);
+      }).slice(0, 5).map(el => `${el.tagName.toLowerCase()}${el.className ? "." + String(el.className).split(" ").join(".") : ""} (right edge ${Math.round(el.getBoundingClientRect().right)}px)`);
+      return { scroll: document.documentElement.scrollWidth, client, out };
+    });
+    if (r.scroll > r.client + 1) tooWide.push(`${path} is ${r.scroll}px wide on a ${r.client}px screen: ${r.out.join(", ")}`);
   }
+  assert.deepEqual(tooWide, []);
   assert.deepEqual(problems, []);
 });
 
