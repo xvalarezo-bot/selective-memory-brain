@@ -163,6 +163,13 @@ test("tokens: bad ones are refused, read-only ones can't write, revoked ones sto
   assert.ok(!JSON.stringify(list.body).includes("smb_pat_"), "token values are never listed");
 });
 
+async function sessionCount(u: User) {
+  const admin = createClient(h.cfg.supabaseUrl, h.cfg.supabaseServiceKey, { auth: { persistSession: false } });
+  const { count, error } = await admin.from("brain_sessions").select("id", { count: "exact", head: true }).eq("owner_id", u.id);
+  assert.ifError(error);
+  return count ?? 0;
+}
+
 test("pausing stops recall, saving and the meeting room until resumed", async () => {
   const u = await signUp();
   const c = await mcp(h, (await personalToken(h, u)).token);
@@ -174,9 +181,13 @@ test("pausing stops recall, saving and the meeting room until resumed", async ()
   const sweep = await c.call("brain_sweep", { message: "walking my dog" });
   assert.match(sweep.text, /paused/);
   assert.doesNotMatch(sweep.text, /Biscuit|meeting room|Holiday/);
+  const sessionsBefore = await sessionCount(u);
   const wake = await c.call("brain_wake");
   assert.match(wake.text, /PAUSED/);
   assert.doesNotMatch(wake.text, /meeting room|Holiday/);
+  // Nothing about the memory leaks while paused: no count, no last session, no session recorded.
+  assert.doesNotMatch(wake.text, /memories:|last session|session_id/);
+  assert.equal(await sessionCount(u), sessionsBefore);
   for (const [tool, args] of [
     ["brain_write", { memories: [{ summary: "x", cues: ["y"] }] }],
     ["brain_recall", { id: dogId }],

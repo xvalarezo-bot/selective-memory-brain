@@ -1,0 +1,162 @@
+// Drives the built web app in real Google Chrome (headless) against the real
+// server and local Supabase. The happy-dom test (ui.test.ts) covers the flows in
+// detail; this one checks what only a real browser shows: the page loads under
+// the strict Content-Security-Policy with no console errors, real navigation and
+// reloads work, and the main pages fit a phone screen.
+//
+// Chrome is found at CHROME_PATH or the usual install paths. GitHub's Ubuntu
+// runners ship Chrome, so in CI (CI=true) a missing Chrome fails the test. On a
+// machine without Chrome it is skipped and says so.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
+import { chromium, type Browser, type Page } from "playwright-core";
+import { startServer, type Harness } from "./harness.js";
+import { pkceChallenge } from "../../src/oauth.js";
+
+const CANDIDATES = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
+  "/opt/google/chrome/chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].filter(Boolean) as string[];
+const chromePath = CANDIDATES.find(p => existsSync(p));
+const inCI = !!process.env.CI;
+if (!chromePath && inCI) throw new Error("Chrome was not found on the CI runner; set CHROME_PATH");
+const skip = chromePath ? false : "Chrome is not installed here (set CHROME_PATH to run this test)";
+
+let h: Harness;
+let browser: Browser;
+let page: Page;
+const problems: string[] = [];
+
+function watch(p: Page) {
+  p.on("console", m => { if (m.type() === "error") problems.push(`console: ${m.text()}`); });
+  p.on("pageerror", e => problems.push(`page error: ${e.message}`));
+  // A request cut off by our own navigation (ERR_ABORTED) is not a fault.
+  p.on("requestfailed", r => {
+    const why = r.failure()?.errorText ?? "";
+    if (!/ERR_ABORTED/.test(why)) problems.push(`request failed: ${r.method()} ${r.url()} ${why}`);
+  });
+}
+
+before(async () => {
+  if (skip) return;
+  h = await startServer();
+  browser = await chromium.launch({ executablePath: chromePath, headless: true });
+  page = await (await browser.newContext()).newPage();
+  watch(page);
+}, { timeout: 60_000 });
+after(async () => {
+  if (skip) return;
+  await browser?.close();
+  await h?.stop();
+});
+
+const email = `chrome-${randomUUID()}@example.com`;
+const password = "correct horse battery staple";
+const field = (label: string) => page.getByLabel(label).first();
+const button = (name: string) => page.getByRole("button", { name, exact: true }).first();
+const see = (t: string | RegExp) => page.getByText(t).first().waitFor({ timeout: 10_000 });
+
+test("the app loads under its Content-Security-Policy with no errors", { skip }, async () => {
+  const res = await page.goto(`${h.base}/`);
+  assert.equal(res?.status(), 200);
+  assert.match(res!.headers()["content-security-policy"] ?? "", /script-src 'self'/);
+  await see("A private memory for your AI apps");
+  assert.deepEqual(problems, []);
+});
+
+test("sign up, onboarding and a first recall work in Chrome", { skip }, async () => {
+  await page.getByRole("tab", { name: "Create account" }).click();
+  await field("Email").fill(email);
+  await field("Password").fill(password);
+  await page.locator('button[type="submit"]', { hasText: "Create account" }).click();
+  await see("A memory that wakes up when it's relevant");
+  assert.equal(new URL(page.url()).pathname, "/welcome");
+  await button("Next").click();
+  await field("Memory").fill("My favourite beach snack is salt water taffy");
+  await page.getByLabel("New cue").fill("salt water taffy");
+  await page.getByLabel("New cue").press("Enter");
+  await page.locator('button[type="submit"]', { hasText: "Save it" }).click();
+  await see("Saved. Now try a message");
+  await field("Test message").fill("Packing salt water taffy for the beach");
+  await button("See what wakes").click();
+  await see("Woke: My favourite beach snack is salt water taffy");
+  await button("Next").click();
+  await see("Connect an AI app");
+  assert.equal(await page.getByTestId("mcp-url").textContent(), `${h.base}/mcp`);
+  await button("Go to my brain").click();
+  await page.waitForURL(/\/memories$/);
+  await see("1 active memory");
+  assert.deepEqual(problems, []);
+});
+
+test("deep links survive a reload and the session survives a new tab", { skip }, async () => {
+  await page.goto(`${h.base}/recall`);
+  await field("Message").fill("bringing salt water taffy to the beach");
+  await button("See what wakes").click();
+  await see("woken by the cue");
+  await page.reload();
+  assert.equal(new URL(page.url()).pathname, "/recall");
+  await see("See what wakes");
+  const tab = await page.context().newPage();
+  watch(tab);
+  await tab.goto(`${h.base}/memories`);
+  await tab.getByText("1 active memory").first().waitFor({ timeout: 10_000 });
+  await tab.close();
+  assert.deepEqual(problems, []);
+});
+
+test("pause and resume from the privacy page", { skip }, async () => {
+  await page.goto(`${h.base}/privacy`);
+  await button("Pause memory").click();
+  await see("Memory paused");
+  await button("Resume memory").click();
+  await page.getByText("Memory paused").first().waitFor({ state: "hidden", timeout: 10_000 });
+  assert.deepEqual(problems, []);
+});
+
+test("an app asking to connect gets the consent screen", { skip }, async () => {
+  const reg = await (await fetch(`${h.base}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_name: "Claude", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] }) })).json();
+  const q = new URLSearchParams({ client_id: reg.client_id, redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+    code_challenge: pkceChallenge(randomBytes(32).toString("base64url")), code_challenge_method: "S256", state: "abc" });
+  await page.goto(`${h.base}/connect?${q}`);
+  await see("Connect Claude?");
+  await see("claude.ai");
+  assert.ok(await button("Allow read only").isVisible());
+  assert.deepEqual(problems, []);
+});
+
+test("the main pages fit a phone screen without sideways scrolling", { skip }, async () => {
+  await page.setViewportSize({ width: 375, height: 740 });
+  const tooWide: string[] = [];
+  for (const path of ["/memories", "/recall", "/rooms", "/connect-apps", "/privacy"]) {
+    await page.goto(`${h.base}${path}`);
+    await page.waitForLoadState("networkidle");
+    const r = await page.evaluate(() => {
+      const client = document.documentElement.clientWidth;
+      // Name the outermost elements that stick out, so a failure says what to fix.
+      const out = [...document.querySelectorAll("body *")].filter(el => {
+        const b = el.getBoundingClientRect();
+        return b.width > 0 && b.right > client + 1 && !(el.parentElement && el.parentElement.getBoundingClientRect().right > client + 1);
+      }).slice(0, 5).map(el => `${el.tagName.toLowerCase()}${el.className ? "." + String(el.className).split(" ").join(".") : ""} (right edge ${Math.round(el.getBoundingClientRect().right)}px)`);
+      return { scroll: document.documentElement.scrollWidth, client, out };
+    });
+    if (r.scroll > r.client + 1) tooWide.push(`${path} is ${r.scroll}px wide on a ${r.client}px screen: ${r.out.join(", ")}`);
+  }
+  assert.deepEqual(tooWide, []);
+  assert.deepEqual(problems, []);
+});
+
+test("signing out returns to the landing page, and signing back in works", { skip }, async () => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`${h.base}/memories`);
+  await button("Sign out").click();
+  await see("A private memory for your AI apps");
+  await page.getByRole("tab", { name: "Sign in" }).click();
+  await field("Email").fill(email);
+  await field("Password").fill(password);
+  await page.locator('button[type="submit"]', { hasText: "Sign in" }).click();
+  await see("1 active memory");
+  assert.deepEqual(problems, []);
+});

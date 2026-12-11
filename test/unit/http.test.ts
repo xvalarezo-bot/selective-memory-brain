@@ -57,3 +57,14 @@ test("pages can't be framed by other sites and only talk to this server and Supa
   assert.match(csp, /script-src 'self'(;|$)/);
   assert.match(csp, new RegExp(`connect-src 'self' ${new URL(testConfig().supabaseUrl).origin.replace(/[.]/g, "\\.")}`));
 });
+
+test("an https server tells browsers to stay on https; a local http one does not", async () => {
+  assert.equal((await fetch(`${base}/healthz`)).headers.get("strict-transport-security"), null);
+  const app = createApp({ cfg: testConfig({ publicUrl: "https://brain.example.com" }), db: noDb, embedder: new HashEmbedder() });
+  const s = app.listen(0);
+  await new Promise(r => s.once("listening", r));
+  try {
+    const r = await fetch(`http://127.0.0.1:${(s.address() as AddressInfo).port}/healthz`);
+    assert.match(r.headers.get("strict-transport-security") ?? "", /max-age=31536000/);
+  } finally { s.close(); }
+});

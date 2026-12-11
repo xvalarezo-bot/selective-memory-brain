@@ -19,7 +19,9 @@
     "setup:local": "bash scripts/setup-local.sh",
     "db:start": "supabase start",
     "db:reset": "supabase db reset",
-    "db:push": "supabase db push"
+    "db:push": "supabase db push",
+    "calibrate:recall": "tsx scripts/calibrate-recall.ts",
+    "check:deploy": "tsx scripts/check-deploy.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -36,6 +38,7 @@
     "@vitejs/plugin-react": "^6.3.1",
     "concurrently": "^9.1.0",
     "happy-dom": "^21.0.4",
+    "playwright-core": "^1.66.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "supabase": "^3.6.0",

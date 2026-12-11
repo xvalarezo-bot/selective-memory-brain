@@ -57,6 +57,18 @@ export interface BrainOptions {
 
 export interface BrainSettings { paused: boolean; onboarded: boolean }
 
+export interface WakeResult {
+  /** null while memory is paused: no session is recorded. */
+  session_id: string | null;
+  now: string;
+  last_session: { at: string; actor: string; gap_seconds: number } | null;
+  /** null while memory is paused. */
+  memory_count: number | null;
+  standing_rules: { id: string; summary: string }[];
+  reminders: Reminder[];
+  paused: boolean;
+}
+
 export class BrainError extends Error {
   constructor(message: string, readonly status = 400) { super(message); this.name = "BrainError"; }
 }
@@ -126,8 +138,12 @@ export class Brain {
   }
 
   // ------------------------------------------------------------- wake
-  async wake(actor: string, now = new Date(), opts: { readOnly?: boolean } = {}) {
-    const paused = (await this.settings()).paused;
+  async wake(actor: string, now = new Date(), opts: { readOnly?: boolean } = {}): Promise<WakeResult> {
+    // While paused, an app learns only that memory is paused: no count, no
+    // last session, no rules or reminders, and no session is recorded.
+    if ((await this.settings()).paused)
+      return { session_id: null, now: now.toISOString(), last_session: null, memory_count: null,
+        standing_rules: [], reminders: [], paused: true };
     const { data: prev, error: prevErr } = await this.db.from("brain_sessions")
       .select("started_at, actor").eq("owner_id", this.ownerId)
       .order("started_at", { ascending: false }).limit(1);
@@ -146,7 +162,7 @@ export class Brain {
       .gte("salience", 0.7).order("salience", { ascending: false }).limit(8);
     fail("read standing rules", rulesErr);
 
-    const reminders = paused ? [] : await this.dueReminders(now, !opts.readOnly);
+    const reminders = await this.dueReminders(now, !opts.readOnly);
     if (opts.readOnly && reminders.length) {
       // Not spent by a read-only app, but not repeated in this chat either.
       const { error: recErr } = await this.db.from("session_recalls").upsert(
@@ -164,19 +180,21 @@ export class Brain {
         gap_seconds: Math.max(0, (now.getTime() - new Date(last.started_at).getTime()) / 1000),
       } : null,
       memory_count: count ?? 0,
-      standing_rules: paused ? [] : (rules ?? []) as { id: string; summary: string }[],
-      reminders: paused ? [] : reminders,
-      paused,
+      standing_rules: (rules ?? []) as { id: string; summary: string }[],
+      reminders,
+      paused: false,
     };
   }
 
-  static formatWake(w: Awaited<ReturnType<Brain["wake"]>>, roomLine: string | null): string {
+  static formatWake(w: WakeResult, roomLine: string | null): string {
+    if (w.paused)
+      return [`now: ${w.now}`,
+        "memory is PAUSED by its owner: nothing will be recalled or saved until they resume it in the web app."].join("\n");
     const lines = [`now: ${w.now}`, `session_id: ${w.session_id}`];
     lines.push(w.last_session
       ? `last session: ${humanGap(w.last_session.gap_seconds)} ago (${w.last_session.actor})`
       : "last session: none, this is the first");
     lines.push(`memories: ${w.memory_count} active`);
-    if (w.paused) lines.push("memory is PAUSED by its owner: nothing will be recalled or saved until they resume it.");
     if (w.standing_rules.length) {
       lines.push("standing rules:");
       for (const r of w.standing_rules) lines.push(`- [${r.id}] ${r.summary}`);
