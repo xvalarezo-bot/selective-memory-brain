@@ -14,7 +14,7 @@ and a **host for the server** that runs a Docker container. Plan on about 20 min
    ```bash
    npx supabase login
    npx supabase link --project-ref <your-project-ref>   # the id in your project's URL
-   npx supabase db push
+   npx supabase db push --remote      # without --remote it targets a local stack
    ```
 
    This applies `supabase/migrations/`, which turns on `pgvector`, creates the tables and locks
@@ -61,7 +61,7 @@ With `openai`, 512 MB is enough, and you can build with `--build-arg WARM_MODEL=
 
 ### Render
 New > Web Service > connect your fork > Runtime **Docker**. Add the variables above. Health check
-path: `/healthz`. Pick an instance with 1 GB or more.
+path: `/health`. Pick an instance with 1 GB or more.
 
 ### Fly.io
 ```bash
@@ -79,6 +79,8 @@ gcloud run deploy selective-memory-brain --source . --port 3000 --memory 1Gi \
 ```
 `--allow-unauthenticated` is needed because AI apps and browsers reach the server directly; the
 server checks every request itself.
+Cloud Run keeps every path that ends in `z` for itself, so its own front end answers `/healthz`
+with a 404. Use `/health` for any health check there.
 
 ### Railway or any Docker host
 Deploy from the Dockerfile, set the variables, expose the port in `PORT`.
@@ -96,7 +98,7 @@ unencrypted. Once it is https, the server also tells browsers to always use http
 
 ## Updating
 
-Pull the latest code, run `npx supabase db push` if there are new files in `supabase/migrations/`,
+Pull the latest code, run `npx supabase db push --remote` if there are new files in `supabase/migrations/`,
 then redeploy the container and run `npm run check:deploy` again.
 
 ## Limits for a shared server

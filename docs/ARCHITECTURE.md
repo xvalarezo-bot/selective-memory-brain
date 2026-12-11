@@ -65,6 +65,6 @@ test/e2e/         real server + real local Supabase, including the web pages
 | `/api/*` | the web app | Supabase session (JWT) |
 | `/.well-known/oauth-*`, `/oauth/*` | AI apps during sign-in | OAuth |
 | `/connect` | you, during sign-in | the consent page |
-| `/healthz` | your host | none |
+| `/health` | your host | none |
 
 The MCP endpoint is stateless (a fresh MCP server per request), so it scales horizontally.

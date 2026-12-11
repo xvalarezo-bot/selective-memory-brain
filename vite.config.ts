@@ -9,6 +9,6 @@ export default defineConfig({
   build: { outDir: "../dist/web", emptyOutDir: true },
   server: {
     port: 5173,
-    proxy: Object.fromEntries(["/api", "/mcp", "/oauth", "/.well-known", "/config.js", "/healthz"].map(p => [p, api])),
+    proxy: Object.fromEntries(["/api", "/mcp", "/oauth", "/.well-known", "/config.js", "/health"].map(p => [p, api])),
   },
 });
