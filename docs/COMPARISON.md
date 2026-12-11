@@ -21,7 +21,8 @@ memory, broad recall), **Alma** (a full memory app with quick setup).
 Every product people actually use had these, so this rebuild has them too:
 
 - Sign-up and a short first-run setup that ends with a working recall.
-- Browse, search, edit, archive and delete memories in a web app.
+- Browse, search, edit, archive and delete memories in a web app, as a list or as a graph of shared cues.
+- The web app in English and Spanish.
 - Clear connection steps for each AI app, with OAuth, and read-only connections.
 - Privacy controls: pause, see and disconnect apps, export, import, delete account.
 - Easy self-hosting and plain docs.

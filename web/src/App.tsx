@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, configured, supabase, type Me, type Session } from "./api";
-import { Link, navigate, usePath } from "./ui";
+import { LangToggle, Link, navigate, usePath } from "./ui";
+import { LangProvider, useT } from "./i18n";
 import { AuthPage } from "./pages/Auth";
 import { MemoriesPage } from "./pages/Memories";
 import { RecallPage } from "./pages/Recall";
@@ -11,14 +12,19 @@ import { OnboardingPage } from "./pages/Onboarding";
 import { ConsentPage } from "./pages/Consent";
 
 const NAV = [
-  { to: "/memories", label: "Memories" },
-  { to: "/recall", label: "Try recall" },
-  { to: "/rooms", label: "Meeting room" },
-  { to: "/connect-apps", label: "Connect apps" },
-  { to: "/privacy", label: "Privacy & data" },
-];
+  { to: "/memories", key: "memories" },
+  { to: "/recall", key: "recall" },
+  { to: "/rooms", key: "rooms" },
+  { to: "/connect-apps", key: "connect" },
+  { to: "/privacy", key: "privacy" },
+] as const;
 
 export function App() {
+  return <LangProvider><Shell /></LangProvider>;
+}
+
+function Shell() {
+  const { t } = useT();
   const path = usePath();
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [me, setMe] = useState<Me | null>(null);
@@ -36,18 +42,18 @@ export function App() {
 
   if (!configured) {
     return <main className="center-page"><div className="card narrow">
-      <h1>Almost there</h1>
-      <p>This server has no Supabase settings yet. Set <code>SUPABASE_URL</code>, <code>SUPABASE_ANON_KEY</code> and
-        <code> SUPABASE_SERVICE_ROLE_KEY</code>, then restart it. The README walks through it.</p>
+      <div className="card-top"><h1>{t.setup.title}</h1><LangToggle /></div>
+      <p>{t.setup.before} <code>SUPABASE_URL</code>, <code>SUPABASE_ANON_KEY</code>,
+        <code> SUPABASE_SERVICE_ROLE_KEY</code>; {t.setup.after}</p>
     </div></main>;
   }
-  if (session === undefined) return <main className="center-page"><p className="muted">Loading…</p></main>;
+  if (session === undefined) return <main className="center-page"><p className="muted">{t.shell.loading}</p></main>;
 
   // The OAuth consent screen works signed in or out.
   if (path === "/connect") return <ConsentPage session={session} />;
 
   if (!session) return <AuthPage />;
-  if (!me) return <main className="center-page"><p className="muted">Loading your brain…</p></main>;
+  if (!me) return <main className="center-page"><p className="muted">{t.shell.loadingBrain}</p></main>;
 
   if (!me.settings.onboarded && path !== "/welcome") { navigate("/welcome"); return null; }
   if (path === "/welcome") return <OnboardingPage me={me} onDone={async () => { await refreshMe(); navigate("/memories"); }} />;
@@ -58,13 +64,16 @@ export function App() {
       <aside className="sidebar">
         <div className="brand"><span className="logo" aria-hidden>◉</span> Selective Memory</div>
         <nav>
-          {NAV.map(n => <Link key={n.to} to={n.to} className={path.startsWith(n.to) ? "active" : ""}>{n.label}</Link>)}
+          {NAV.map(n => <Link key={n.to} to={n.to} className={path.startsWith(n.to) ? "active" : ""}>{t.shell.nav[n.key]}</Link>)}
         </nav>
         <div className="sidebar-foot">
-          {me.settings.paused && <p className="pill warn">Memory paused</p>}
-          <p className="muted small">{me.memory_count} memories{me.memory_limit ? ` of ${me.memory_limit}` : ""}</p>
+          {me.settings.paused && <p className="pill warn">{t.shell.paused}</p>}
+          <p className="muted small">{t.shell.count(me.memory_count, me.memory_limit)}</p>
           <p className="muted small" title={me.email ?? ""}>{me.email}</p>
-          <button className="btn ghost small" onClick={() => supabase.auth.signOut()}>Sign out</button>
+          <div className="sidebar-actions">
+            <button className="btn ghost small" onClick={() => supabase.auth.signOut()}>{t.shell.signOut}</button>
+            <LangToggle />
+          </div>
         </div>
       </aside>
       <main className="content">

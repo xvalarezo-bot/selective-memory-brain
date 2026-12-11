@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { ago, api, STANDING_INSTRUCTION, type Me } from "../api";
+import { api, type Me } from "../api";
+import { useT } from "../i18n";
 import { CodeLine, CopyButton, ErrorNote } from "../ui";
 
 interface Token { id: string; name: string; scope: "read" | "write"; created_at: string; last_used_at: string | null; expires_at?: string | null; client_id?: string }
 
 export function ConnectPage({ me }: { me: Me }) {
+  const { t } = useT();
   return (
     <section>
       <header className="page-head"><div>
-        <h1>Connect apps</h1>
-        <p className="muted">Any AI app that supports MCP custom connectors can use your brain. Each connection can be read-only or read and write, and you can cut it off here at any time.</p>
+        <h1>{t.connect.title}</h1>
+        <p className="muted">{t.connect.lead}</p>
       </div></header>
       <ConnectSteps me={me} />
       <Connections me={me} />
@@ -18,24 +20,26 @@ export function ConnectPage({ me }: { me: Me }) {
 }
 
 export function ConnectSteps({ me }: { me: Me }) {
+  const { t } = useT();
   return (
     <div className="card stack">
-      <h2>1. Add the connector</h2>
-      <p>Your connector address:</p>
+      <h2>{t.connect.step1}</h2>
+      <p>{t.connect.address}</p>
       <CodeLine text={me.mcp_url} testId="mcp-url" />
       <ul className="steps">
-        <li><strong>Claude (web, desktop, mobile):</strong> Settings, Connectors, Add custom connector. Paste the address, then sign in here when asked and choose what it may do.</li>
-        <li><strong>ChatGPT, Cursor, Claude Code and other MCP apps:</strong> add it as a remote MCP server with the same address. Apps that can't sign in can use a personal token below.</li>
+        <li><strong>{t.connect.claude}</strong> {t.connect.claudeHow}</li>
+        <li><strong>{t.connect.others}</strong> {t.connect.othersHow}</li>
       </ul>
-      <h2>2. Tell the app how to use it</h2>
-      <p>Paste this into the app's custom instructions (in Claude: Settings, Profile, or a project's instructions):</p>
-      <pre className="block">{STANDING_INSTRUCTION}</pre>
-      <div><CopyButton text={STANDING_INSTRUCTION} label="Copy instructions" /></div>
+      <h2>{t.connect.step2}</h2>
+      <p>{t.connect.step2How}</p>
+      <pre className="block">{t.connect.instruction}</pre>
+      <div><CopyButton text={t.connect.instruction} label={t.connect.copyInstructions} /></div>
     </div>
   );
 }
 
 function Connections({ me }: { me: Me }) {
+  const { t, lang } = useT();
   const [personal, setPersonal] = useState<Token[]>([]);
   const [apps, setApps] = useState<Token[]>([]);
   const [name, setName] = useState("");
@@ -58,53 +62,53 @@ function Connections({ me }: { me: Me }) {
     } catch (err: any) { setError(err.message); }
   }
   async function revoke(id: string, label: string) {
-    if (!confirm(`Disconnect ${label}? It will lose access right away.`)) return;
+    if (!confirm(t.connect.disconnectConfirm(label))) return;
     await api(`/tokens/${id}`, { method: "DELETE" }); await load();
   }
 
   return (
     <div className="card stack">
-      <h2>Connected apps</h2>
-      {apps.length === 0 && <p className="muted">No app has signed in yet.</p>}
+      <h2>{t.connect.appsTitle}</h2>
+      {apps.length === 0 && <p className="muted">{t.connect.noApps}</p>}
       {apps.map(a => (
         <div className="token" key={a.id}>
-          <div><strong>{a.name}</strong> <span className="pill">{a.scope === "read" ? "read only" : "read and write"}</span>
-            <div className="muted small">connected {ago(a.created_at)} · last used {ago(a.last_used_at)}</div></div>
-          <button className="btn small danger" onClick={() => revoke(a.id, a.name)}>Disconnect</button>
+          <div><strong>{a.name}</strong> <span className="pill">{a.scope === "read" ? t.connect.readOnly : t.connect.readWrite}</span>
+            <div className="muted small">{t.connect.appMeta(t.ago(a.created_at), t.ago(a.last_used_at))}</div></div>
+          <button className="btn small danger" onClick={() => revoke(a.id, a.name)}>{t.connect.disconnect}</button>
         </div>
       ))}
 
-      <h2>Personal tokens</h2>
-      <p className="muted small">For apps that can't sign in. A token works like a password for your brain: keep it out of shared files.</p>
-      {personal.map(t => (
-        <div className="token" key={t.id}>
-          <div><strong>{t.name}</strong> <span className="pill">{t.scope === "read" ? "read only" : "read and write"}</span>
-            <div className="muted small">made {ago(t.created_at)} · last used {ago(t.last_used_at)} · {t.expires_at ? `expires ${new Date(t.expires_at).toLocaleDateString()}` : "never expires"}</div></div>
-          <button className="btn small danger" onClick={() => revoke(t.id, t.name)}>Revoke</button>
+      <h2>{t.connect.tokensTitle}</h2>
+      <p className="muted small">{t.connect.tokensNote}</p>
+      {personal.map(tok => (
+        <div className="token" key={tok.id}>
+          <div><strong>{tok.name}</strong> <span className="pill">{tok.scope === "read" ? t.connect.readOnly : t.connect.readWrite}</span>
+            <div className="muted small">{t.connect.tokenMeta(t.ago(tok.created_at), t.ago(tok.last_used_at), tok.expires_at ? new Date(tok.expires_at).toLocaleDateString(lang) : null)}</div></div>
+          <button className="btn small danger" onClick={() => revoke(tok.id, tok.name)}>{t.connect.revoke}</button>
         </div>
       ))}
       {created && (
         <div className="notice" data-testid="new-token">
-          <p><strong>{created.name}</strong> is ready. Copy it now: it won't be shown again.</p>
+          <p><strong>{created.name}</strong> {t.connect.ready}</p>
           <CodeLine text={created.token} />
-          <p className="muted small">Send it as a Bearer token in the Authorization header.
-            {created.expires_at ? <> If your app can't set headers, add it to the address instead: <code>{me.mcp_url}?token=…</code></> : " Tokens that never expire only work in the header, because addresses end up in logs."}</p>
-          <button className="btn small ghost" onClick={() => setCreated(null)}>Done</button>
+          <p className="muted small">{t.connect.bearer}
+            {created.expires_at ? <> {t.connect.inAddress} <code>{me.mcp_url}?token=…</code></> : ` ${t.connect.headerOnly}`}</p>
+          <button className="btn small ghost" onClick={() => setCreated(null)}>{t.connect.done}</button>
         </div>
       )}
       <form onSubmit={create} className="row-form">
-        <input value={name} onChange={e => setName(e.target.value)} placeholder="Name, such as Cursor on my laptop" aria-label="Token name" required />
-        <select value={scope} onChange={e => setScope(e.target.value as "read" | "write")} aria-label="Access">
-          <option value="write">Read and write</option>
-          <option value="read">Read only</option>
+        <input value={name} onChange={e => setName(e.target.value)} placeholder={t.connect.namePlaceholder} aria-label={t.connect.nameLabel} required />
+        <select value={scope} onChange={e => setScope(e.target.value as "read" | "write")} aria-label={t.connect.access}>
+          <option value="write">{t.connect.write}</option>
+          <option value="read">{t.connect.read}</option>
         </select>
-        <select value={days} onChange={e => setDays(Number(e.target.value))} aria-label="Expires">
-          <option value={30}>Expires in 30 days</option>
-          <option value={90}>Expires in 90 days</option>
-          <option value={365}>Expires in a year</option>
-          <option value={0}>Never expires</option>
+        <select value={days} onChange={e => setDays(Number(e.target.value))} aria-label={t.connect.expires}>
+          <option value={30}>{t.connect.days30}</option>
+          <option value={90}>{t.connect.days90}</option>
+          <option value={365}>{t.connect.days365}</option>
+          <option value={0}>{t.connect.never}</option>
         </select>
-        <button className="btn" type="submit">Make token</button>
+        <button className="btn" type="submit">{t.connect.make}</button>
       </form>
       <ErrorNote error={error} />
     </div>

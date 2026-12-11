@@ -1,0 +1,261 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { api, type Hit, type Memory } from "./api";
+import { cueLinks, degrees, fit, settle, startLayout, stepLayout, woken } from "./graphLayout";
+import type { Strings } from "./i18n";
+import { ErrorNote } from "./ui";
+
+// The Memories screen as a web: each dot is one of your memories, and a line
+// joins two memories that share a cue. Point at a dot (or tap it) to preview the
+// memory, click it to open it. Type a message and the memories it would wake
+// light up, with the cue links that carry the matching cue.
+//
+// Fast on purpose: one 2D canvas, a small force layout that settles in about a
+// second and then stops drawing, and frames only while something moves (the
+// layout settling, or the glow of woken memories while it is on screen). Each
+// dot also has a real, invisible button on top, so it works with a keyboard and
+// a screen reader. Nothing is loaded from elsewhere: the page's
+// Content-Security-Policy allows only this server's own scripts.
+
+const COLOR: Record<Memory["type"], string> = { semantic: "147, 197, 253", episodic: "251, 191, 119", procedural: "196, 181, 253" };
+const LIT = "94, 234, 212";
+const PAD = 26;
+const GAP = 16;     // space between a dot and its preview card
+const userCues = (m: Memory) => m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text);
+const clamp = (v: number) => Math.max(0, Math.min(1, v));
+const short = (s: string, n = 34) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+export function MemoriesGraph({ memories, total, t, onOpen }: {
+  memories: Memory[]; total: number; t: Strings; onOpen: (id: string) => void;
+}) {
+  const ids = useMemo(() => memories.map(m => m.id), [memories]);
+  const links = useMemo(() => cueLinks(memories.map(m => ({ id: m.id, cues: userCues(m) }))), [memories]);
+  const degree = useMemo(() => degrees(memories.length, links), [memories, links]);
+  const [hits, setHits] = useState<Hit[] | null>(null);
+  const lit = useMemo(() => woken(ids, links, hits ?? []), [ids, links, hits]);
+  const [focus, setFocus] = useState<number | null>(null);
+  const [pinned, setPinned] = useState(false);     // a tap on a phone keeps the preview open
+  const [active, setActive] = useState(0);         // the one dot reachable with Tab
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const wrap = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const preview = useRef<HTMLDivElement>(null);
+  const dots = useRef<(HTMLButtonElement | null)[]>([]);
+  const pointer = useRef("mouse");
+  const kick = useRef<() => void>(() => {});
+  // What the drawing needs from React, read on each frame.
+  const view = useRef({ lit, focus: null as number | null, near: new Set<number>(), since: 0, pos: { px: new Float64Array(0), py: new Float64Array(0) } as { px: Float64Array; py: Float64Array } });
+
+  useEffect(() => {
+    const near = new Set<number>();
+    if (focus !== null) for (const l of links) { if (l.a === focus) near.add(l.b); if (l.b === focus) near.add(l.a); }
+    view.current.focus = focus;
+    view.current.near = near;
+    kick.current();
+  }, [focus, pinned, links]);
+  useEffect(() => {
+    view.current.lit = lit;
+    view.current.since = performance.now();
+    kick.current();
+  }, [lit]);
+
+  useEffect(() => {
+    const el = canvas.current, box = wrap.current;
+    if (!el || !box) return;
+    const ctx = (() => { try { return el.getContext("2d"); } catch { return null; } })();
+    const n = memories.length;
+    const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const layout = startLayout(n);
+    if (still || !ctx) settle(layout, links);
+    let w = 0, h = 0, frame = 0, visible = true;
+
+    const size = () => {
+      const r = box.getBoundingClientRect(), d = Math.min(window.devicePixelRatio || 1, 2);
+      w = r.width; h = r.height;
+      if (ctx) { el.width = Math.round(w * d); el.height = Math.round(h * d); ctx.setTransform(d, 0, 0, d, 0, 0); }
+    };
+
+    // Move the invisible buttons (and an open preview) onto their dots.
+    const place = () => {
+      const pos = fit(layout, w, h, PAD);
+      view.current.pos = pos;
+      for (let i = 0; i < n; i++) {
+        const b = dots.current[i];
+        if (b) b.style.transform = `translate(${pos.px[i]}px, ${pos.py[i]}px)`;
+      }
+      const f = view.current.focus, p = preview.current;
+      if (p && f !== null && f < n) {
+        // Keep the whole card inside the picture: above the dot if it fits, else below, else as close as it can.
+        const half = p.offsetWidth / 2 + 8, ph = p.offsetHeight, y = pos.py[f];
+        const above = y - GAP - ph, below = y + GAP;
+        const side = above >= 8 ? "above" : below + ph <= h - 8 ? "below" : above >= h - 8 - (below + ph) ? "above" : "below";
+        const top = side === "above" ? Math.max(8, above) : Math.min(below, Math.max(8, h - 8 - ph));
+        p.style.left = `${Math.max(half, Math.min(w - half, pos.px[f]))}px`;
+        p.style.top = `${top}px`;
+        p.dataset.side = side;
+      }
+    };
+
+    const paint = (now: number) => {
+      if (!ctx) return;
+      const { px, py } = view.current.pos;
+      const { lit: wake, focus: f, near, since } = view.current;
+      const ramp = still ? 1 : clamp((now - since) / 900);
+      const quiet = wake.nodes.size > 0 || f !== null;    // something is lit: the rest goes dim
+      ctx.clearRect(0, 0, w, h);
+
+      links.forEach((l, k) => {
+        const hot = wake.links.has(k);
+        const touched = f !== null && (l.a === f || l.b === f);
+        ctx.lineWidth = hot ? 1.8 : touched ? 1.4 : 1;
+        ctx.strokeStyle = hot ? `rgba(${LIT}, ${0.3 + 0.6 * ramp})`
+          : touched ? "rgba(214, 224, 255, 0.75)"
+          : `rgba(100, 141, 165, ${quiet ? 0.12 : 0.34})`;
+        ctx.beginPath(); ctx.moveTo(px[l.a], py[l.a]); ctx.lineTo(px[l.b], py[l.b]); ctx.stroke();
+        // While a recall lights up, a spark runs out from the woken memory along each lit link.
+        if (hot && ramp < 1) {
+          const [s, e] = wake.nodes.has(l.a) ? [l.a, l.b] : [l.b, l.a];
+          ctx.fillStyle = "#e6fffa";
+          ctx.beginPath(); ctx.arc(px[s] + (px[e] - px[s]) * ramp, py[s] + (py[e] - py[s]) * ramp, 2.4, 0, Math.PI * 2); ctx.fill();
+        }
+      });
+
+      for (let i = 0; i < n; i++) {
+        const m = memories[i];
+        const r = 2.6 + 3.2 * m.salience + Math.min(2, Math.log2(1 + m.fire_count) * 0.6);
+        const awake = wake.nodes.has(i);
+        if (awake) {
+          const pulse = still ? 1 : 0.85 + 0.15 * Math.sin(now / 420 + i);
+          const R = r * 5 * pulse;
+          const halo = ctx.createRadialGradient(px[i], py[i], 0, px[i], py[i], R);
+          halo.addColorStop(0, `rgba(${LIT}, ${0.5 * ramp})`);
+          halo.addColorStop(1, `rgba(${LIT}, 0)`);
+          ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(px[i], py[i], R, 0, Math.PI * 2); ctx.fill();
+        }
+        const dim = quiet && !awake && i !== f && !near.has(i);
+        ctx.fillStyle = awake ? `rgba(185, 255, 242, ${0.6 + 0.4 * ramp})` : `rgba(${COLOR[m.type]}, ${dim ? 0.22 : 0.95})`;
+        ctx.beginPath(); ctx.arc(px[i], py[i], awake ? r + 1.5 : r, 0, Math.PI * 2); ctx.fill();
+        if (i === f) { ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(px[i], py[i], r + 3.5, 0, Math.PI * 2); ctx.stroke(); }
+      }
+
+      // Name the woken memories right on the web.
+      if (wake.nodes.size) {
+        ctx.font = "12px ui-sans-serif, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        for (const i of wake.nodes) {
+          if (i === f) continue;
+          const text = short(memories[i].summary);
+          const tw = ctx.measureText(text).width;
+          const x = Math.max(tw / 2 + 6, Math.min(w - tw / 2 - 6, px[i])), y = py[i] - 14;
+          ctx.fillStyle = `rgba(11, 24, 40, ${0.85 * ramp})`;
+          ctx.fillRect(x - tw / 2 - 5, y - 13, tw + 10, 18);
+          ctx.fillStyle = `rgba(230, 255, 250, ${ramp})`;
+          ctx.fillText(text, x, y);
+        }
+      }
+    };
+
+    const render = (now: number) => {
+      frame = 0;
+      let moving = false;
+      if (!still && ctx) for (let s = 0; s < 4; s++) moving = stepLayout(layout, links) || moving;
+      place();
+      paint(now);
+      const glowing = !still && view.current.lit.nodes.size > 0;
+      if ((moving || glowing) && visible && ctx) frame = requestAnimationFrame(render);
+    };
+    kick.current = () => { if (!frame) { if (ctx && visible) frame = requestAnimationFrame(render); else render(performance.now()); } };
+
+    size();
+    render(performance.now());
+
+    const resize = typeof ResizeObserver === "function" ? new ResizeObserver(() => { size(); kick.current(); }) : null;
+    resize?.observe(box);
+    let onScreen = true;
+    const update = () => { const v = onScreen && !document.hidden; if (v !== visible) { visible = v; if (v) kick.current(); } };
+    const io = typeof IntersectionObserver === "function" ? new IntersectionObserver(([e]) => { onScreen = e.isIntersecting; update(); }) : null;
+    io?.observe(box);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      cancelAnimationFrame(frame); frame = 1;   // nothing restarts it
+      kick.current = () => {};
+      resize?.disconnect(); io?.disconnect(); document.removeEventListener("visibilitychange", update);
+    };
+  }, [memories, links]);
+
+  // A new set of memories can leave the preview pointing past the end.
+  useEffect(() => { setFocus(null); setPinned(false); setActive(0); }, [memories]);
+
+  async function wake(e: FormEvent) {
+    e.preventDefault();
+    if (!message.trim()) { setHits(null); return; }
+    try { setHits((await api<{ hits: Hit[] }>("/sweep", { body: { message } })).hits); setError(null); }
+    catch (err: any) { setError(err.message); }
+  }
+
+  function show(i: number) { setFocus(i); setActive(i); }
+  function hide() { setFocus(null); setPinned(false); }
+  function press(i: number) {
+    // On a phone the first tap previews; a second tap on the same memory opens it.
+    if (pointer.current === "touch" && !(pinned && focus === i)) { show(i); setPinned(true); return; }
+    onOpen(ids[i]);
+  }
+  function key(e: KeyboardEvent, i: number) {
+    pointer.current = "keyboard";
+    const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (step) { e.preventDefault(); const next = (i + step + ids.length) % ids.length; setActive(next); dots.current[next]?.focus(); }
+    if (e.key === "Escape") { hide(); }
+  }
+
+  const m = focus !== null ? memories[focus] : null;
+  const hit = m && hits?.find(x => x.id === m.id);
+  const lead = hits === null ? null : hits.length ? t.graph.woke(hits.length) : t.graph.nothingWoke;
+
+  return (
+    <div className="mgraph" data-testid="memory-graph">
+      <form onSubmit={wake} className="row-form">
+        <input value={message} onChange={e => { setMessage(e.target.value); if (!e.target.value) setHits(null); }}
+          placeholder={t.graph.tryPlaceholder} aria-label={t.graph.tryLabel} />
+        <button className="btn" type="submit">{t.graph.wake}</button>
+        {hits && <button className="btn ghost" type="button" onClick={() => { setHits(null); setMessage(""); }}>{t.graph.clear}</button>}
+      </form>
+      <ErrorNote error={error} />
+      <p className="muted small" role="status">
+        {t.graph.stats(memories.length, links.length)}{total > memories.length ? ` ${t.graph.partial(memories.length, total)}` : ""}
+        {lead && <> · <span className={hits?.length ? "mgraph-lit" : ""}>{lead}</span></>}
+      </p>
+      <div className="mgraph-stage" ref={wrap} role="group" aria-label={t.graph.label}
+        onPointerDown={e => { pointer.current = e.pointerType; if (e.target === canvas.current) hide(); }}>
+        <canvas ref={canvas} aria-hidden="true" />
+        {memories.map((mem, i) => (
+          <button key={mem.id} type="button" className={`mgraph-dot${lit.nodes.has(i) ? " woken" : ""}`}
+            ref={b => { dots.current[i] = b; }} tabIndex={i === active ? 0 : -1}
+            aria-label={mem.summary} aria-describedby={focus === i ? "mgraph-preview" : undefined}
+            onPointerEnter={e => { if (e.pointerType === "mouse") show(i); }}
+            onPointerLeave={e => { if (e.pointerType === "mouse" && !pinned) hide(); }}
+            onFocus={() => show(i)}
+            onBlur={e => { if (!preview.current?.contains(e.relatedTarget as Node)) hide(); }}
+            onClick={() => press(i)} onKeyDown={e => key(e, i)} />
+        ))}
+        {m && (
+          <div className={`mgraph-preview${pinned ? " pinned" : ""}`} ref={preview} id="mgraph-preview" role="tooltip">
+            <strong>{m.summary}</strong>
+            <span className="row-meta">{t.types[m.type]} · {t.graph.recalled(m.fire_count)} · {t.ago(m.last_fired_at ?? m.created_at)}</span>
+            {hit && <span className="mgraph-lit small">{t.graph.wokenBy(hit.matched_cue)}</span>}
+            <span className="chips">{userCues(m).slice(0, 6).map(c => <span className="chip" key={c}>{c}</span>)}</span>
+            {degree[focus!] > 0 && <span className="row-meta">{t.graph.sharedWith(degree[focus!])}</span>}
+            {pinned && <button type="button" className="btn small primary" onClick={() => onOpen(m.id)}>{t.graph.open}</button>}
+          </div>
+        )}
+      </div>
+      {memories.length > 1 && links.length === 0 && <p className="muted small">{t.graph.noLinks}</p>}
+      <div className="mgraph-foot">
+        <p className="muted small">{t.graph.hint}</p>
+        <ul className="mgraph-legend" aria-hidden="true">
+          {(Object.keys(COLOR) as Memory["type"][]).map(k => <li key={k}><i style={{ background: `rgb(${COLOR[k]})` }} />{t.types[k]}</li>)}
+        </ul>
+      </div>
+    </div>
+  );
+}

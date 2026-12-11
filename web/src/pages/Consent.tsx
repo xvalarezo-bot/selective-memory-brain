@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type Session } from "../api";
-import { ErrorNote } from "../ui";
+import { ErrorNote, LangToggle } from "../ui";
+import { useT } from "../i18n";
 import { AuthPage } from "./Auth";
 
 const PARAMS = ["client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope", "response_type"];
 
 export function ConsentPage({ session }: { session: Session | null }) {
+  const { t } = useT();
   const params = useMemo(() => {
     const q = new URLSearchParams(window.location.search);
     return Object.fromEntries(PARAMS.filter(k => q.has(k)).map(k => [k, q.get(k)!]));
@@ -20,7 +22,7 @@ export function ConsentPage({ session }: { session: Session | null }) {
       .then(setClient).catch(e => setError(e.message));
   }, [session, params]);
 
-  if (!session) return <AuthPage intro="Sign in to connect an app to your brain." />;
+  if (!session) return <AuthPage intro />;
 
   async function decide(approve: boolean, access: "write" | "read" = "write") {
     setBusy(true);
@@ -33,21 +35,21 @@ export function ConsentPage({ session }: { session: Session | null }) {
   return (
     <main className="center-page">
       <div className="card narrow stack" data-testid="consent">
-        <div className="brand"><span className="logo" aria-hidden>◉</span> Selective Memory</div>
-        {error && <><h1>This link can't be used</h1><ErrorNote error={error} /></>}
-        {!error && !client && <p className="muted">Checking the request…</p>}
+        <div className="card-top"><div className="brand"><span className="logo" aria-hidden>◉</span> Selective Memory</div><LangToggle /></div>
+        {error && <><h1>{t.consent.bad}</h1><ErrorNote error={error} /></>}
+        {!error && !client && <p className="muted">{t.consent.checking}</p>}
         {!error && client && <>
-          <h1>Connect {client.client_name}?</h1>
-          <p><strong>{client.client_name}</strong> wants to use your brain. After you approve, you'll go back to <code>{client.redirect_host}</code>.</p>
+          <h1>{t.consent.title(client.client_name)}</h1>
+          <p><strong>{client.client_name}</strong> {t.consent.wants} <code>{client.redirect_host}</code>.</p>
           <ul className="steps">
-            <li><strong>Read and write:</strong> it can recall memories, save new ones, forget ones it is told to, and join meetings.</li>
-            <li><strong>Read only:</strong> it can recall and read meetings, but can't change anything.</li>
+            <li><strong>{t.consent.rw}</strong> {t.consent.rwHow}</li>
+            <li><strong>{t.consent.ro}</strong> {t.consent.roHow}</li>
           </ul>
-          <p className="muted small">Only approve apps you added yourself. You can disconnect it any time under Connect apps.</p>
+          <p className="muted small">{t.consent.only}</p>
           <div className="actions">
-            <button className="btn primary" disabled={busy} onClick={() => decide(true, "write")}>Allow read and write</button>
-            <button className="btn" disabled={busy} onClick={() => decide(true, "read")}>Allow read only</button>
-            <button className="btn ghost" disabled={busy} onClick={() => decide(false)}>Deny</button>
+            <button className="btn primary" disabled={busy} onClick={() => decide(true, "write")}>{t.consent.allowWrite}</button>
+            <button className="btn" disabled={busy} onClick={() => decide(true, "read")}>{t.consent.allowRead}</button>
+            <button className="btn ghost" disabled={busy} onClick={() => decide(false)}>{t.consent.deny}</button>
           </div>
         </>}
       </div>
