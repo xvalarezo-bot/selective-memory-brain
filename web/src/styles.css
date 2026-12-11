@@ -164,6 +164,41 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 500; }
   .memory-graph-stage { aspect-ratio: 16 / 11; min-height: 220px; }
 }
 
+/* Memories as a graph. Dark like the landing page, so the woken memories glow. */
+.sidebar-actions { display: flex; justify-content: space-between; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.mgraph { display: flex; flex-direction: column; gap: .6rem; margin-bottom: 1rem; }
+.mgraph .row-form input { flex: 1; min-width: 0; }
+.mgraph-stage {
+  position: relative; overflow: hidden; aspect-ratio: 16 / 10; min-height: 320px; max-height: 72vh; border-radius: 16px;
+  border: 1px solid #24394d; background: radial-gradient(ellipse at 50% 45%, #142b43, #060911 75%); touch-action: manipulation;
+}
+.mgraph-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.mgraph-dot {
+  position: absolute; left: 0; top: 0; width: 22px; height: 22px; margin: -11px 0 0 -11px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; cursor: pointer;
+}
+.mgraph-dot:focus-visible { outline: 2px solid #e6fffa; outline-offset: 1px; }
+.mgraph-preview {
+  position: absolute; z-index: 2; width: min(290px, calc(100% - 16px)); transform: translate(-50%, calc(-100% - 16px));
+  display: flex; flex-direction: column; gap: .3rem; pointer-events: none;
+  background: rgba(11, 24, 40, .96); color: #e6edf7; border: 1px solid #3b5670; border-radius: 10px; padding: .6rem .75rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .35); font-size: .88rem; animation: cue-in .15s ease-out both;
+}
+.mgraph-preview[data-side="below"] { transform: translate(-50%, 16px); }
+.mgraph-preview:not([data-side]) { visibility: hidden; }
+.mgraph-preview.pinned { pointer-events: auto; }
+.mgraph-preview .row-meta { color: #9fb3c8; }
+.mgraph-preview .chip { background: rgba(143, 131, 255, .2); color: #d4ceff; }
+.mgraph-preview .btn { align-self: flex-start; }
+.mgraph-lit { color: #0f9f8c; font-weight: 550; }
+.mgraph-preview .mgraph-lit { color: #5eead4; }
+@media (prefers-color-scheme: dark) { .mgraph-lit { color: #5eead4; } }
+.mgraph-foot { display: flex; justify-content: space-between; gap: .75rem 1.5rem; flex-wrap: wrap; align-items: baseline; }
+.mgraph-legend { list-style: none; margin: 0; padding: 0; display: flex; gap: .9rem; flex-wrap: wrap; font-size: .8rem; color: var(--muted); }
+.mgraph-legend i { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; margin-right: .35rem; vertical-align: middle; }
+@media (prefers-reduced-motion: reduce) { .mgraph-preview { animation: none; } }
+@media (max-width: 760px) { .mgraph-stage { aspect-ratio: 4 / 5; min-height: 300px; } }
+
 @media (max-width: 760px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
   .page-head, .token, .room-head { flex-wrap: wrap; }

@@ -1,18 +1,17 @@
 import { useState, type FormEvent } from "react";
 import { supabase } from "../api";
-import { ErrorNote } from "../ui";
+import { ErrorNote, LangToggle } from "../ui";
 import { MemoryGraph } from "../MemoryGraph";
-import { LANGS, STRINGS, useLang } from "../i18n";
+import { useT } from "../i18n";
 
-export function AuthPage({ intro }: { intro?: string }) {
+export function AuthPage({ intro }: { intro?: boolean }) {
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [lang, setLang] = useLang();
-  const t = STRINGS[lang];
+  const { t } = useT();
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -49,11 +48,9 @@ export function AuthPage({ intro }: { intro?: string }) {
       <div className="card narrow">
         <div className="card-top">
           <div className="brand big"><span className="logo" aria-hidden>◉</span> Selective Memory</div>
-          <div className="seg lang" role="group" aria-label={t.language}>
-            {LANGS.map(l => <button key={l} type="button" lang={l} aria-pressed={lang === l} className={lang === l ? "active" : ""} onClick={() => setLang(l)}>{l.toUpperCase()}</button>)}
-          </div>
+          <LangToggle />
         </div>
-        <p className="lead">{intro ?? t.lead}</p>
+        <p className="lead">{intro ? t.consent.intro : t.lead}</p>
         <div className="tabs" role="tablist">
           <button role="tab" aria-selected={mode === "signin"} className={mode === "signin" ? "active" : ""} onClick={() => setMode("signin")}>{t.signIn}</button>
           <button role="tab" aria-selected={mode === "signup"} className={mode === "signup" ? "active" : ""} onClick={() => setMode("signup")}>{t.createAccount}</button>

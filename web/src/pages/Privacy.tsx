@@ -1,8 +1,10 @@
 import { useRef, useState } from "react";
 import { api, supabase, type Me } from "../api";
 import { ErrorNote } from "../ui";
+import { useT } from "../i18n";
 
 export function PrivacyPage({ me, onChange }: { me: Me; onChange: () => void }) {
+  const { t } = useT();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmText, setConfirmText] = useState("");
@@ -24,8 +26,8 @@ export function PrivacyPage({ me, onChange }: { me: Me; onChange: () => void }) 
     try {
       const json = JSON.parse(await file.text());
       const r = await api<{ imported: number; merged: number; skipped: number }>("/import", { body: json });
-      setNotice(`Imported ${r.imported}, merged ${r.merged} with ones you had, skipped ${r.skipped}.`); setError(null); onChange();
-    } catch (e: any) { setError(e instanceof SyntaxError ? "That file isn't valid JSON." : e.message); }
+      setNotice(t.privacy.imported(r.imported, r.merged, r.skipped)); setError(null); onChange();
+    } catch (e: any) { setError(e instanceof SyntaxError ? t.privacy.badJson : e.message); }
   }
   async function deleteAccount() {
     try {
@@ -37,36 +39,36 @@ export function PrivacyPage({ me, onChange }: { me: Me; onChange: () => void }) 
   return (
     <section>
       <header className="page-head"><div>
-        <h1>Privacy & data</h1>
-        <p className="muted">Your brain is private to your account. No other account can read it, and apps only reach it through connections you approve.</p>
+        <h1>{t.privacy.title}</h1>
+        <p className="muted">{t.privacy.lead}</p>
       </div></header>
       <ErrorNote error={error} />
       {notice && <p className="ok">{notice}</p>}
 
       <div className="card stack">
-        <h2>Pause memory</h2>
-        <p>While paused, connected apps can't recall or save anything. Your memories stay as they are.</p>
+        <h2>{t.privacy.pauseTitle}</h2>
+        <p>{t.privacy.pauseBody}</p>
         <div><button className={`btn ${me.settings.paused ? "primary" : ""}`} onClick={togglePause} data-testid="pause-toggle">
-          {me.settings.paused ? "Resume memory" : "Pause memory"}</button></div>
+          {me.settings.paused ? t.privacy.resume : t.privacy.pause}</button></div>
       </div>
 
       <div className="card stack">
-        <h2>Take your data with you</h2>
-        <p>Export every memory and its cues as JSON. You can import that file here or into another copy of this app.</p>
+        <h2>{t.privacy.dataTitle}</h2>
+        <p>{t.privacy.dataBody}</p>
         <div className="actions">
-          <button className="btn" onClick={exportAll}>Export JSON</button>
-          <button className="btn" onClick={() => fileRef.current?.click()}>Import JSON</button>
-          <input ref={fileRef} type="file" accept="application/json,.json" hidden aria-label="Import file"
+          <button className="btn" onClick={exportAll}>{t.privacy.export}</button>
+          <button className="btn" onClick={() => fileRef.current?.click()}>{t.privacy.import}</button>
+          <input ref={fileRef} type="file" accept="application/json,.json" hidden aria-label={t.privacy.importLabel}
             onChange={e => { const f = e.target.files?.[0]; if (f) void importFile(f); e.target.value = ""; }} />
         </div>
       </div>
 
       <div className="card stack danger-zone">
-        <h2>Delete my account</h2>
-        <p>This deletes your account, every memory, meeting and connection. It can't be undone, so export first if you want a copy.</p>
-        <label>Type <code>delete my brain</code> to confirm
-          <input value={confirmText} onChange={e => setConfirmText(e.target.value)} aria-label="Confirm delete" /></label>
-        <div><button className="btn danger" disabled={confirmText !== "delete my brain"} onClick={deleteAccount}>Delete everything</button></div>
+        <h2>{t.privacy.deleteTitle}</h2>
+        <p>{t.privacy.deleteBody}</p>
+        <label>{t.privacy.typeBefore} <code>{t.privacy.phrase}</code> {t.privacy.typeAfter}
+          <input value={confirmText} onChange={e => setConfirmText(e.target.value)} aria-label={t.privacy.confirmLabel} /></label>
+        <div><button className="btn danger" disabled={confirmText.trim().toLowerCase() !== t.privacy.phrase} onClick={deleteAccount}>{t.privacy.deleteAll}</button></div>
       </div>
     </section>
   );

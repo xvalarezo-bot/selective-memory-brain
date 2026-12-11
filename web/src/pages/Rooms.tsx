@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { ago, api, type Room, type Turn } from "../api";
+import { api, type Room, type Turn } from "../api";
+import { useT, type Strings } from "../i18n";
 import { CueEditor, Empty, ErrorNote } from "../ui";
 
 interface RoomView {
@@ -9,6 +10,7 @@ interface RoomView {
 }
 
 export function RoomsPage() {
+  const { t } = useT();
   const [rooms, setRooms] = useState<Room[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -25,18 +27,18 @@ export function RoomsPage() {
   return (
     <section>
       <header className="page-head"><div>
-        <h1>Meeting room</h1>
-        <p className="muted">When you ask two or more AI apps to work something out together, they take turns here. You chair: read along, add notes, and decide when it closes. The outcome is saved as a memory.</p>
+        <h1>{t.rooms.title}</h1>
+        <p className="muted">{t.rooms.lead}</p>
       </div></header>
       <ErrorNote error={error} />
-      {rooms.length === 0 && <Empty title="No meetings yet">Ask a connected AI app to “open a meeting room about …”. It will show up here.</Empty>}
+      {rooms.length === 0 && <Empty title={t.rooms.emptyTitle}>{t.rooms.emptyBody}</Empty>}
       {rooms.length > 0 && (
         <div className="split">
           <div className="list compact">
             {rooms.map(r => (
               <button key={r.id} className={`row ${selected === r.id ? "selected" : ""}`} onClick={() => setSelected(r.id)}>
                 <span className="row-title">{r.topic}</span>
-                <span className="row-meta"><span className={`state ${r.state}`}>{r.state}</span> · opened by {r.opened_by} · {ago(r.opened_at)}</span>
+                <span className="row-meta"><span className={`state ${r.state}`}>{t.rooms.state[r.state]}</span> · {t.rooms.openedBy(r.opened_by, t.ago(r.opened_at))}</span>
               </button>
             ))}
           </div>
@@ -48,6 +50,7 @@ export function RoomsPage() {
 }
 
 function RoomDetail({ id, onChanged, onGone }: { id: string; onChanged: () => void; onGone: () => void }) {
+  const { t } = useT();
   const [view, setView] = useState<RoomView | null>(null);
   const [note, setNote] = useState("");
   const [closing, setClosing] = useState(false);
@@ -80,67 +83,75 @@ function RoomDetail({ id, onChanged, onGone }: { id: string; onChanged: () => vo
     setClosing(false);
   }
   async function discard() {
-    if (!confirm("Delete this meeting and its turns? Nothing is saved.")) return;
+    if (!confirm(t.rooms.discardConfirm)) return;
     try { await api(`/rooms/${id}`, { method: "DELETE" }); onGone(); } catch (e: any) { setError(e.message); }
   }
 
-  if (!view) return <div className="card"><p className="muted">Loading…</p><ErrorNote error={error} /></div>;
+  if (!view) return <div className="card"><p className="muted">{t.rooms.loading}</p><ErrorNote error={error} /></div>;
   const { room, turns, presence, consensus } = view;
   const live = room.state !== "closed";
   return (
     <div className="card room" data-testid="room-detail">
       <div className="room-head">
         <h2>{room.topic}</h2>
-        <span className={`state ${room.state}`}>{room.state === "closing" ? "closing approved" : room.state}</span>
+        <span className={`state ${room.state}`}>{room.state === "closing" ? t.rooms.closingApproved : t.rooms.state[room.state]}</span>
       </div>
       {live && (
         <p className="muted small">
-          {consensus.detail}.{" "}
-          {presence.length > 0 && <>In the room: {presence.map(p => `${p.actor} (read up to #${p.last_seen_seq})`).join(", ")}.</>}
+          {readiness(consensus.participants, t)}.{" "}
+          {presence.length > 0 && t.rooms.inRoom(presence.map(p => t.rooms.readUpTo(p.actor, p.last_seen_seq)))}
         </p>
       )}
-      {!live && <p className="muted small">Closed {ago(room.closed_at)} by {room.closed_by}. The outcome was saved as a memory and the turns were cleared.</p>}
+      {!live && <p className="muted small">{t.rooms.closedNote(t.ago(room.closed_at), room.closed_by)}</p>}
 
       <ol className="turns">
-        {turns.map(t => (
-          <li key={t.seq} className={`turn ${t.post_type.toLowerCase()}`}>
+        {turns.map(turn => (
+          <li key={turn.seq} className={`turn ${turn.post_type.toLowerCase()}`}>
             <div className="turn-head">
-              <strong>{t.post_type === "CHAIR" ? "You (chair)" : t.actor}</strong>
-              <span className="muted small">#{t.seq} · {t.post_type}{t.ready !== null ? ` · ready: ${t.ready ? "yes" : "no"}` : ""}{t.handoff ? ` · handoff: ${t.handoff}` : ""} · {ago(t.created_at)}</span>
+              <strong>{turn.post_type === "CHAIR" ? t.rooms.you : turn.actor}</strong>
+              <span className="muted small">#{turn.seq} · {turn.post_type}{turn.ready !== null ? ` · ${t.rooms.ready(turn.ready)}` : ""}{turn.handoff ? ` · ${t.rooms.handoff(turn.handoff)}` : ""} · {t.ago(turn.created_at)}</span>
             </div>
-            <pre>{t.content}</pre>
+            <pre>{turn.content}</pre>
           </li>
         ))}
-        {live && turns.length === 0 && <li className="muted">No turns yet.</li>}
+        {live && turns.length === 0 && <li className="muted">{t.rooms.noTurns}</li>}
       </ol>
       <ErrorNote error={error} />
 
       {live && !closing && (
         <>
           <form onSubmit={sendNote} className="row-form">
-            <input value={note} onChange={e => setNote(e.target.value)} placeholder="Add a note as chair" aria-label="Chair note" />
-            <button className="btn" type="submit">Post note</button>
+            <input value={note} onChange={e => setNote(e.target.value)} placeholder={t.rooms.notePlaceholder} aria-label={t.rooms.noteLabel} />
+            <button className="btn" type="submit">{t.rooms.postNote}</button>
           </form>
           <div className="actions">
             {room.state === "open"
-              ? <button className="btn" onClick={() => act(() => api(`/rooms/${id}/approve-close`, { body: {} }))}>Let them close</button>
-              : <button className="btn" onClick={() => act(() => api(`/rooms/${id}/reopen`, { body: {} }))}>Keep it open</button>}
-            <button className="btn primary" onClick={() => { setClosing(true); setSummary(""); setCues([room.topic]); }}>Close and save outcome</button>
+              ? <button className="btn" onClick={() => act(() => api(`/rooms/${id}/approve-close`, { body: {} }))}>{t.rooms.letClose}</button>
+              : <button className="btn" onClick={() => act(() => api(`/rooms/${id}/reopen`, { body: {} }))}>{t.rooms.keepOpen}</button>}
+            <button className="btn primary" onClick={() => { setClosing(true); setSummary(""); setCues([room.topic]); }}>{t.rooms.closeAndSave}</button>
             <span className="spacer" />
-            <button className="btn danger" onClick={discard}>Discard</button>
+            <button className="btn danger" onClick={discard}>{t.rooms.discard}</button>
           </div>
         </>
       )}
       {live && closing && (
         <form onSubmit={close} className="stack">
-          <label>Outcome<textarea required rows={3} value={summary} onChange={e => setSummary(e.target.value)} placeholder="What was decided" /></label>
-          <label>Cues<CueEditor cues={cues} onChange={setCues} /></label>
+          <label>{t.rooms.outcome}<textarea required rows={3} value={summary} onChange={e => setSummary(e.target.value)} placeholder={t.rooms.outcomePlaceholder} /></label>
+          <label>{t.rooms.cues}<CueEditor cues={cues} onChange={setCues} /></label>
           <div className="actions">
-            <button className="btn primary" type="submit">Save and close</button>
-            <button className="btn ghost" type="button" onClick={() => setClosing(false)}>Cancel</button>
+            <button className="btn primary" type="submit">{t.rooms.saveAndClose}</button>
+            <button className="btn ghost" type="button" onClick={() => setClosing(false)}>{t.rooms.cancel}</button>
           </div>
         </form>
       )}
     </div>
   );
+}
+
+/** Who the room is waiting on, worked out here so it reads in the page's language. */
+function readiness(participants: Record<string, boolean>, t: Strings): string {
+  const all = Object.keys(participants);
+  if (!all.length) return t.rooms.noTurnYet;
+  const waiting = all.filter(a => !participants[a]);
+  return waiting.length ? t.rooms.waitingOn(waiting) : t.rooms.allReady;
 }

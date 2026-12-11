@@ -224,3 +224,94 @@ test("signing out returns to the landing page, and signing back in works", { ski
   await see("1 active memory");
   assert.deepEqual(problems, []);
 });
+
+// These two run last: they add memories, which the tests above count.
+test("the Memories graph draws real memories, previews on hover, lights a recall and opens on click", { skip }, async () => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`${h.base}/memories`);
+  await see("1 active memory");
+  for (const [summary, cues] of [["Lake days need SPF 50", ["lake trip", "sunscreen"]], ["Lake house keys are with Ana", ["lake trip", "keys"]]] as const) {
+    await button("New memory").click();
+    await field("Summary").fill(summary);
+    for (const c of cues) { await page.getByLabel("New cue").fill(c); await page.getByLabel("New cue").press("Enter"); }
+    await page.locator('button[type="submit"]', { hasText: "Save" }).click();
+    await page.getByRole("form", { name: "Memory editor" }).waitFor({ state: "hidden" });
+  }
+  await see("3 active memories");
+  await button("Graph").click();
+  const stage = page.locator(".mgraph-stage");
+  await stage.locator("canvas").waitFor();
+  await see("3 memories · 1 cue link");
+  assert.equal(await page.locator(".mgraph-dot").count(), 3);
+  const drawn = await page.evaluate(() => {
+    const c = document.querySelector(".mgraph-stage canvas") as HTMLCanvasElement;
+    const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+    let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
+    return n;
+  });
+  assert.ok(drawn > 100, `the graph is drawn (${drawn} pixels)`);
+
+  // Pointing at a memory previews it, inside the picture.
+  const keys = page.locator('.mgraph-dot[aria-label="Lake house keys are with Ana"]');
+  await page.waitForTimeout(1500);   // let the layout settle
+  await keys.hover();
+  const preview = page.locator("#mgraph-preview");
+  await preview.getByText("Lake house keys are with Ana").waitFor();
+  await preview.getByText("shares cues with 1").waitFor();
+  const [pb, sb] = await Promise.all([preview.boundingBox(), stage.boundingBox()]);
+  assert.ok(pb && sb && pb.x >= sb.x - 1 && pb.x + pb.width <= sb.x + sb.width + 1 && pb.y >= sb.y - 1 && pb.y + pb.height <= sb.y + sb.height + 1, "the preview stays inside the graph");
+
+  // A recall lights the woken memories and their link.
+  await page.mouse.move(5, 5);
+  await field("Message to test").fill("Planning a lake trip this weekend");
+  await button("Wake").click();
+  await see(/2 memories woke/);
+  assert.equal(await page.locator(".mgraph-dot.woken").count(), 2);
+  await page.waitForTimeout(1200);
+  const lit = await page.evaluate(() => {
+    const c = document.querySelector(".mgraph-stage canvas") as HTMLCanvasElement;
+    const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+    let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 150 && d[i + 1] > 200 && d[i] > 150 && d[i + 2] > 200) n++;
+    return n;
+  });
+  assert.ok(lit > 0, "woken memories glow");
+
+  // With nothing woken and the layout settled, it stops drawing.
+  await button("Clear").click();
+  await page.waitForTimeout(2500);
+  const snap = () => page.evaluate(() => (document.querySelector(".mgraph-stage canvas") as HTMLCanvasElement).toDataURL());
+  const still = await snap();
+  await page.waitForTimeout(600);
+  assert.equal(await snap(), still, "no frames while nothing moves");
+
+  // Clicking a memory opens it.
+  await page.locator('.mgraph-dot[aria-label="Lake days need SPF 50"]').click();
+  await see("Edit memory");
+  await button("Cancel").click();
+
+  // The graph view is remembered and fits a phone.
+  await page.reload();
+  await stage.locator("canvas").waitFor();
+  await page.setViewportSize({ width: 375, height: 740 });
+  await page.waitForTimeout(300);
+  const r = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
+  assert.ok(r.scroll <= r.client + 1, `the graph page is ${r.scroll}px wide on a ${r.client}px screen`);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await button("List").click();
+  assert.deepEqual(problems, []);
+});
+
+test("the signed-in app switches to Spanish and stays Spanish after a reload", { skip }, async () => {
+  await page.goto(`${h.base}/memories`);
+  await see("3 active memories");
+  await button("ES").click();
+  await see("3 recuerdos activos");
+  assert.equal(await page.evaluate(() => document.documentElement.lang), "es");
+  await page.reload();
+  await see("3 recuerdos activos");
+  await page.getByRole("link", { name: "Privacidad y datos" }).click();
+  await see("Pausar la memoria");
+  await button("EN").click();
+  await see("Pause memory");
+  assert.deepEqual(problems, []);
+});

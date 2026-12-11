@@ -12,7 +12,8 @@ It runs as one small Node server with:
 
 - **An MCP endpoint** (`/mcp`) that Claude, ChatGPT and other AI apps connect to with OAuth.
 - **A web app** to sign up, browse, search, edit, archive and delete memories, try recall, chair
-  meeting rooms, manage connections, pause memory, export, import and delete your account.
+  meeting rooms, manage connections, pause memory, export, import and delete your account. It is
+  in English and Spanish, and shows your memories as a list or as a graph of the cues they share.
 - **Supabase** for storage, vector search (pgvector) and sign-in.
 
 Free to self-host under the MIT license.

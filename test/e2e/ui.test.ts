@@ -151,6 +151,40 @@ test("memories can be added, searched, edited, archived and restored", async () 
   await see("2 active memories");
 });
 
+test("memories show as a graph: cue links, a preview, open on click, and a recall lights what wakes", async () => {
+  await click("New memory");
+  await type("Summary", "Likes the exit row on red-eye trips");
+  await addCue("aisle seat");
+  await addCue("red-eye");
+  await submit("Save");
+  await see("3 active memories");
+  await click("Graph");
+  await until("graph", () => document.querySelector('[data-testid="memory-graph"]'));
+  assert.equal(localStorage.getItem("memoriesView"), "graph", "the view is remembered");
+  await see("3 memories · 1 cue link");
+  const dot = (summary: string) => document.querySelector(`.mgraph-dot[aria-label="${summary}"]`) as HTMLButtonElement;
+  assert.equal(document.querySelectorAll(".mgraph-dot").length, 3, "one dot per memory");
+  // Focus (or pointing at) a dot previews its memory.
+  await act(async () => { dot("Likes the exit row on red-eye trips").focus(); });
+  const preview = await until("preview", () => document.querySelector("#mgraph-preview"));
+  assert.match(preview.textContent ?? "", /Likes the exit row on red-eye trips/);
+  assert.match(preview.textContent ?? "", /shares cues with 1/);
+  assert.match(preview.textContent ?? "", /red-eye/);
+  // A recall lights the memories it wakes.
+  await type("Message to test", "Can I get an aisle seat?");
+  await click("Wake");
+  await see(/2 memories woke/);
+  assert.equal(document.querySelectorAll(".mgraph-dot.woken").length, 2);
+  assert.ok(!dot("My favourite beach snack is salt water taffy").classList.contains("woken"));
+  // Clicking a dot opens the memory.
+  await act(async () => { dot("Prefers window seats on long flights").click(); });
+  await see("Edit memory");
+  await click("Cancel");
+  await click("List");
+  await until("list", () => document.querySelector('[data-testid="memory-list"]'));
+  assert.equal(localStorage.getItem("memoriesView"), "list");
+});
+
 test("try recall shows what a message would wake, and nothing else", async () => {
   await go("/recall");
   await type("Message", "I need an aisle seat to Tokyo");
@@ -184,7 +218,7 @@ test("the chair follows a meeting live, adds a note and closes it", async () => 
   await go("/rooms");
   await see("Choose a dinner spot");
   await see("The noodle place on 5th.");
-  await see("waiting on Claude");
+  await see("Waiting on Claude");
   await type("Chair note", "Somewhere quiet please");
   await click("Post note");
   await see("You (chair)");
@@ -205,6 +239,36 @@ test("privacy: pause and resume, export is offered, delete needs the phrase", as
   assert.equal(button("Delete everything")!.disabled, true);
   await type("Confirm delete", "delete my brain");
   assert.equal(button("Delete everything")!.disabled, false);
+});
+
+test("the signed-in app switches to Spanish everywhere and remembers it", async () => {
+  await go("/privacy");
+  await click("ES");
+  await see("Privacidad y datos");
+  await see("Pausar la memoria");
+  assert.equal(document.documentElement.lang, "es");
+  assert.equal(localStorage.getItem("lang"), "es");
+  for (const label of ["Recuerdos", "Probar memoria", "Sala de reuniones", "Conectar apps", "Cerrar sesión"]) assert.ok(button(label) || text().includes(label), label);
+  // The delete phrase follows the language; the server still gets its own.
+  assert.equal(button("Eliminar todo")!.disabled, true);
+  await type("Confirmar eliminación", "borrar mi cerebro");
+  assert.equal(button("Eliminar todo")!.disabled, false);
+  await go("/memories");
+  await see("4 recuerdos activos");   // the closed meeting added one
+  await see("Nuevo recuerdo");
+  await go("/rooms");
+  await see("Sala de reuniones");
+  await see("cerrada");
+  await go("/connect-apps");
+  await see("Apps conectadas");
+  await see("Tienes una herramienta de memoria llamada brain");
+  await go("/recall");
+  await type("Mensaje", "I need an aisle seat");
+  await click("Ver qué despierta");
+  await see("despertado por la pista");
+  await click("EN");
+  await see("Try recall");
+  assert.equal(localStorage.getItem("lang"), "en");
 });
 
 test("an app asking to connect gets a clear consent screen", async () => {

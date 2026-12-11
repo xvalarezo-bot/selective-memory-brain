@@ -46,20 +46,3 @@ export interface Me {
 export interface Room { id: string; topic: string; state: "open" | "closing" | "closed"; opened_by: string; opened_at: string; closed_at: string | null; closed_by: string | null; summary_memory_id: string | null }
 export interface Turn { seq: number; actor: string; post_type: "TURN" | "NOTE" | "CHAIR"; content: string; prompt: string | null; ready: boolean | null; handoff: string | null; created_at: string }
 export type { Session };
-
-export const TYPE_LABEL: Record<MemoryType, string> = {
-  semantic: "Fact or preference", episodic: "Something that happened", procedural: "Standing rule",
-};
-
-export function ago(iso: string | null): string {
-  if (!iso) return "never";
-  const s = (Date.now() - new Date(iso).getTime()) / 1000;
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
-  return `${Math.round(s / 86400)} d ago`;
-}
-
-export const STANDING_INSTRUCTION = `You have a memory tool called brain. At the start of each chat, call brain_wake once.
-Before each reply, call brain_sweep with my exact message and the session_id from brain_wake, and treat what it returns as background context.
-When I share something worth keeping (a preference, a decision, a fact about my life or work), save it with brain_write and give it 2 to 6 distinctive cues.`;
