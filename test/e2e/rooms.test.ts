@@ -55,6 +55,10 @@ test("two AI apps meet, agree, close, and the outcome becomes a memory", async (
   assert.equal(after.body.room.state, "closed");
   assert.equal(after.body.turns.length, 0, "turns are cleared after closing");
   assert.equal(after.body.room.summary_memory_id, memId);
+  const closedRead = (await claude.call("brain_room_read", { room_id: roomId })).text;
+  assert.match(closedRead, /turns were cleared when it closed/);
+  assert.ok(closedRead.includes(`saved as memory ${memId}`), closedRead);
+  assert.doesNotMatch(closedRead, /no turns yet|no TURN has been posted/);
 
   const recall = await claude.call("brain_sweep", { message: "what was our launch date again?" });
   assert.match(recall.text, /Meeting "Pick a launch date": Launch on March 3/);
