@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { api, type Hit, type Memory, type MemoryType } from "../api";
+import { api, type DeepMemory, type Hit, type Memory, type MemoryType, type TimelineRow } from "../api";
 import { CueEditor, Empty, ErrorNote } from "../ui";
 import { useT } from "../i18n";
 import { MemoriesGraph } from "../MemoriesGraph";
 
-type View = "list" | "graph";
+type View = "list" | "graph" | "timeline";
+const VIEWS: View[] = ["list", "graph", "timeline"];
 const VIEW_KEY = "memoriesView";
-const savedView = (): View => { try { return localStorage.getItem(VIEW_KEY) === "graph" ? "graph" : "list"; } catch { return "list"; } };
+const savedView = (): View => {
+  try { const v = localStorage.getItem(VIEW_KEY) as View; return VIEWS.includes(v) ? v : "list"; } catch { return "list"; }
+};
 
-type Draft = { id?: string; summary: string; body: string; type: MemoryType; salience: number; cues: string[]; status?: "active" | "archived" };
+type Draft = {
+  id?: string; summary: string; body: string; type: MemoryType; salience: number; cues: string[];
+  status?: Memory["status"]; deep?: DeepMemory;
+};
 const blank: Draft = { summary: "", body: "", type: "semantic", salience: 0.5, cues: [] };
 
 export function MemoriesPage({ onChange }: { onChange: () => void }) {
@@ -49,9 +55,9 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
   }
 
   async function open(id: string) {
-    const m = await api<Memory>(`/memories/${id}`);
+    const [m, deep] = await Promise.all([api<Memory>(`/memories/${id}`), api<DeepMemory>(`/memories/${id}/deep`).catch(() => undefined)]);
     setDraft({
-      id: m.id, summary: m.summary, body: m.body ?? "", type: m.type, salience: m.salience, status: m.status,
+      id: m.id, summary: m.summary, body: m.body ?? "", type: m.type, salience: m.salience, status: m.status, deep,
       cues: m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text),
     });
   }
@@ -69,7 +75,7 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
     await api(`/memories/${id}`, { method: "DELETE" }); setDraft(null); reload(); onChange();
   }
 
-  const shown = hits ? null : memories;
+  const shown = hits || view === "timeline" ? null : memories;
   return (
     <section>
       <header className="page-head">
@@ -86,13 +92,14 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
             onChange={e => { setQuery(e.target.value); if (!e.target.value) setHits(null); }} />
           <button className="btn" type="submit">{t.memories.search}</button>
         </form>
-        <div className="seg" role="group" aria-label={t.memories.show}>
+        {view !== "timeline" && <div className="seg" role="group" aria-label={t.memories.show}>
           <button aria-pressed={status === "active"} className={status === "active" ? "active" : ""} onClick={() => { setStatus("active"); setHits(null); }}>{t.memories.active}</button>
           <button aria-pressed={status === "archived"} className={status === "archived" ? "active" : ""} onClick={() => { setStatus("archived"); setHits(null); }}>{t.memories.archived}</button>
-        </div>
+        </div>}
         <div className="seg" role="group" aria-label={t.memories.view}>
           <button aria-pressed={view === "list"} className={view === "list" ? "active" : ""} onClick={() => setView("list")}>{t.memories.list}</button>
           <button aria-pressed={view === "graph"} className={view === "graph" ? "active" : ""} onClick={() => setView("graph")}>{t.memories.graph}</button>
+          <button aria-pressed={view === "timeline"} className={view === "timeline" ? "active" : ""} onClick={() => { setView("timeline"); setHits(null); }}>{t.memories.timeline}</button>
         </div>
       </div>
       <ErrorNote error={error} />
@@ -123,17 +130,29 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
       {shown && shown.length > 0 && view === "list" && (
         <div className="list" data-testid="memory-list">
           <p className="muted small">{t.memories.count(total, status)}</p>
-          {shown.map(m => (
-            <button key={m.id} className="row" onClick={() => open(m.id)}>
-              <span className="row-title">{m.summary}</span>
-              <span className="row-meta">
-                {t.types[m.type]} · {t.memories.meta(m.actor, m.fire_count, t.ago(m.last_fired_at ?? m.created_at))}
-              </span>
-              <span className="chips">{m.cues.filter(c => c.kind === "semantic" && !c.auto).slice(0, 6).map(c => <span className="chip" key={c.id}>{c.cue_text}</span>)}</span>
-            </button>
-          ))}
+          {shown.map(m => {
+            const row = (
+              <button key={m.id} className="row" onClick={() => open(m.id)}>
+                <span className="row-title">{m.summary}</span>
+                <span className="row-meta">
+                  {t.types[m.type]} · {t.memories.meta(m.actor, m.fire_count, t.ago(m.last_fired_at ?? m.created_at))}
+                </span>
+                <span className="chips">
+                  {m.status === "archived" && <span className="pill warn" data-testid="archive-reason">{t.memories.reasons[m.archive_reason ?? "FORGOTTEN"]}</span>}
+                  {m.cues.filter(c => c.kind === "semantic" && !c.auto).slice(0, 6).map(c => <span className="chip" key={c.id}>{c.cue_text}</span>)}
+                </span>
+              </button>
+            );
+            return m.status !== "archived" ? row : (
+              <div key={m.id} className="row-with-action">
+                {row}
+                <button className="btn small" aria-label={t.memories.restoreLabel(m.summary)} onClick={() => void setMemoryStatus(m.id, "active")}>{t.memories.restore}</button>
+              </div>
+            );
+          })}
         </div>
       )}
+      {view === "timeline" && !hits && <Timeline onOpen={id => void open(id)} reloads={reloads} />}
 
       {draft && <Editor draft={draft} onClose={() => setDraft(null)} onSave={save}
         onArchive={id => setMemoryStatus(id, "archived")} onRestore={id => setMemoryStatus(id, "active")} onDelete={remove} />}
@@ -183,6 +202,7 @@ function Editor({ draft, onClose, onSave, onArchive, onRestore, onDelete }: {
               : t.editor.ruleHidden}
           </span>
         )}
+        {d.deep && <About m={d.deep} />}
         <ErrorNote error={error} />
         <div className="actions">
           <button className="btn primary" disabled={busy} type="submit">{t.editor.save}</button>
@@ -193,6 +213,93 @@ function Editor({ draft, onClose, onSave, onArchive, onRestore, onDelete }: {
           {d.id && <button className="btn danger" type="button" onClick={() => onDelete(d.id!)}>{t.editor.delete}</button>}
         </div>
       </form>
+    </div>
+  );
+}
+
+/** Strength, how it was used, and its history: the deep recall, read-only. */
+function About({ m }: { m: DeepMemory }) {
+  const { t } = useT();
+  const pct = Math.round(m.strength * 100);
+  const feeling = m.valence <= -0.5 ? "painful" : m.valence < -0.1 ? "negative" : m.valence > 0.1 ? "positive" : "neutral";
+  return (
+    <div className="about stack" data-testid="memory-about">
+      <h3>{t.detail.title}</h3>
+      {m.status === "staged" && <p className="pill warn">{t.detail.staged}</p>}
+      <div>
+        <span data-testid="memory-strength">{t.detail.strength(pct)}</span>
+        <div className="meter one" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label={t.detail.strength(pct)}>
+          <i className="strong" style={{ width: `${pct}%` }} />
+        </div>
+        <span className="hint">{t.detail.strengthHint}</span>
+      </div>
+      <p className="small">
+        {t.detail.recalled(m.fire_count)}{m.last_fired_at && <> · {t.detail.lastRecalled(t.ago(m.last_fired_at))}</>}
+        {m.evidence_count > 1 && <> · {t.detail.evidence(m.evidence_count)}</>}
+        {m.claim_kind && <> · {t.detail.kinds[m.claim_kind]}</>}
+        {feeling !== "neutral" && <> · {t.detail.feeling}: {t.detail.feelings[feeling]}</>}
+      </p>
+      {m.superseded_by && <p className="small">{t.detail.replacedBy}: {m.superseded_by.summary}</p>}
+      {m.replaces.length > 0 && <div className="small">{t.detail.replaces}:
+        <ul>{m.replaces.map(r => <li key={r.id}>{r.summary}{r.reason && <span className="muted"> ({t.memories.reasons[r.reason]})</span>}</li>)}</ul>
+      </div>}
+      {m.origin_body !== null && m.origin_body !== m.body && <details className="small">
+        <summary>{t.detail.firstVersion}</summary><pre className="block">{m.origin_body}</pre>
+      </details>}
+    </div>
+  );
+}
+
+/** Active memories laid out by the day they were made, around a chosen date. */
+function Timeline({ onOpen, reloads }: { onOpen: (id: string) => void; reloads: number }) {
+  const { t, lang } = useT();
+  const [around, setAround] = useState(() => new Date().toISOString().slice(0, 10));
+  const [days, setDays] = useState(7);
+  const [rows, setRows] = useState<TimelineRow[] | null>(null);
+  const [more, setMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    const at = new Date(`${around}T12:00:00`);
+    if (Number.isNaN(at.getTime())) return;
+    api<{ rows: TimelineRow[]; more: boolean }>(`/timeline?around=${encodeURIComponent(at.toISOString())}&days=${days}`)
+      .then(r => { if (live) { setRows(r.rows); setMore(r.more); setError(null); } })
+      .catch(e => { if (live) setError(e.message); });
+    return () => { live = false; };
+  }, [around, days, reloads]);
+
+  const groups = new Map<string, TimelineRow[]>();
+  for (const r of rows ?? []) {
+    const key = new Date(r.created_at).toLocaleDateString(lang, { weekday: "short", year: "numeric", month: "short", day: "numeric" });
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+  return (
+    <div className="timeline" data-testid="memory-timeline">
+      <div className="row-form">
+        <label className="inline">{t.timeline.around}<input type="date" value={around} onChange={e => setAround(e.target.value)} /></label>
+        <label className="inline">{t.timeline.window}
+          <select value={days} onChange={e => setDays(Number(e.target.value))}>
+            {[1, 3, 7, 14, 30, 90].map(n => <option key={n} value={n}>{t.timeline.days(n)}</option>)}
+          </select>
+        </label>
+      </div>
+      <ErrorNote error={error} />
+      <p className="muted small">{t.timeline.lead}{rows ? ` ${t.timeline.count(rows.length)}.` : ""}</p>
+      {rows && rows.length === 0 && <Empty title={t.timeline.empty} />}
+      <ol className="days">
+        {[...groups].map(([day, items]) => (
+          <li key={day}>
+            <h3 className="day">{day}</h3>
+            <ul>{items.map(r => (
+              <li key={r.id}><button className="row" onClick={() => onOpen(r.id)}>
+                <span className="row-title">{r.summary}</span>
+                <span className="row-meta">{new Date(r.created_at).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" })} · {t.types[r.type]}</span>
+              </button></li>
+            ))}</ul>
+          </li>
+        ))}
+      </ol>
+      {more && <p className="muted small">{t.timeline.more}</p>}
     </div>
   );
 }

@@ -6,6 +6,8 @@ import { AuthPage } from "./pages/Auth";
 import { MemoriesPage } from "./pages/Memories";
 import { RecallPage } from "./pages/Recall";
 import { RoomsPage } from "./pages/Rooms";
+import { ReviewPage } from "./pages/Review";
+import { StatusPage } from "./pages/Status";
 import { ConnectPage } from "./pages/Connect";
 import { PrivacyPage } from "./pages/Privacy";
 import { OnboardingPage } from "./pages/Onboarding";
@@ -13,6 +15,8 @@ import { ConsentPage } from "./pages/Consent";
 
 const NAV = [
   { to: "/memories", key: "memories" },
+  { to: "/review", key: "review" },
+  { to: "/status", key: "status" },
   { to: "/recall", key: "recall" },
   { to: "/rooms", key: "rooms" },
   { to: "/connect-apps", key: "connect" },
@@ -64,7 +68,10 @@ function Shell() {
       <aside className="sidebar">
         <div className="brand"><span className="logo" aria-hidden>◉</span> Selective Memory</div>
         <nav>
-          {NAV.map(n => <Link key={n.to} to={n.to} className={path.startsWith(n.to) ? "active" : ""}>{t.shell.nav[n.key]}</Link>)}
+          {NAV.map(n => <Link key={n.to} to={n.to} className={path.startsWith(n.to) ? "active" : ""}>
+            {t.shell.nav[n.key]}
+            {n.key === "review" && me.staged_count > 0 && <span className="badge" aria-label={t.shell.waiting(me.staged_count)} data-testid="review-badge">{me.staged_count}</span>}
+          </Link>)}
         </nav>
         <div className="sidebar-foot">
           {me.settings.paused && <p className="pill warn">{t.shell.paused}</p>}
@@ -78,6 +85,8 @@ function Shell() {
       </aside>
       <main className="content">
         {path.startsWith("/memories") && <MemoriesPage onChange={refreshMe} />}
+        {path.startsWith("/review") && <ReviewPage me={me} onChange={refreshMe} />}
+        {path.startsWith("/status") && <StatusPage me={me} onChange={refreshMe} />}
         {path.startsWith("/recall") && <RecallPage />}
         {path.startsWith("/rooms") && <RoomsPage />}
         {path.startsWith("/connect-apps") && <ConnectPage me={me} />}
