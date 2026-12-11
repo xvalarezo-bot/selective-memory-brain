@@ -1,0 +1,271 @@
+// OAuth 2.1 for MCP connectors (Claude custom connectors and other MCP clients).
+//
+// Flow: the client discovers this server through the well-known documents,
+// registers itself (dynamic client registration), and sends the user to
+// /oauth/authorize. That page hands off to the web app's /connect screen,
+// where the user signs in with Supabase and approves. The web app asks the
+// API for a one-time code, the client swaps it (with its PKCE verifier) for an
+// access token and a refresh token at /oauth/token. Tokens are stored hashed.
+
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import type { Request, Response, Router } from "express";
+import express from "express";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { AppConfig } from "./config.js";
+import { hashToken, newToken, safeEqual } from "./auth.js";
+
+const CODE_TTL_MS = 10 * 60 * 1000;
+const MAX_REDIRECTS = 10;
+
+export function protectedResourceMetadata(cfg: AppConfig) {
+  return {
+    resource: `${cfg.publicUrl}/mcp`,
+    authorization_servers: [cfg.publicUrl],
+    bearer_methods_supported: ["header"],
+    scopes_supported: ["brain"],
+    resource_name: "Selective Memory Brain",
+  };
+}
+
+export function authorizationServerMetadata(cfg: AppConfig) {
+  return {
+    issuer: cfg.publicUrl,
+    authorization_endpoint: `${cfg.publicUrl}/oauth/authorize`,
+    token_endpoint: `${cfg.publicUrl}/oauth/token`,
+    registration_endpoint: `${cfg.publicUrl}/oauth/register`,
+    revocation_endpoint: `${cfg.publicUrl}/oauth/revoke`,
+    response_types_supported: ["code"],
+    grant_types_supported: ["authorization_code", "refresh_token"],
+    code_challenge_methods_supported: ["S256"],
+    token_endpoint_auth_methods_supported: ["none"],
+    revocation_endpoint_auth_methods_supported: ["none"],
+    scopes_supported: ["brain"],
+  };
+}
+
+export function validRedirectUri(uri: string): boolean {
+  let u: URL;
+  try { u = new URL(uri); } catch { return false; }
+  if (u.hash) return false;
+  if (u.protocol === "https:") return true;
+  if (u.protocol === "http:") return ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+  return false;
+}
+
+export function pkceChallenge(verifier: string): string {
+  return createHash("sha256").update(verifier).digest("base64url");
+}
+
+function validVerifier(v: unknown): v is string {
+  return typeof v === "string" && /^[A-Za-z0-9\-._~]{43,128}$/.test(v);
+}
+
+function validChallenge(v: unknown): v is string {
+  return typeof v === "string" && /^[A-Za-z0-9\-_]{43}$/.test(v);
+}
+
+export function resourceOk(cfg: AppConfig, resource: unknown): boolean {
+  if (resource === undefined || resource === null || resource === "") return true;
+  if (typeof resource !== "string") return false;
+  // The resource must name this server's MCP endpoint (or the server itself),
+  // not just any path on the same host.
+  let u: URL;
+  try { u = new URL(resource); } catch { return false; }
+  if (u.search || u.hash || u.username || u.password) return false;
+  const given = `${u.origin}${u.pathname.replace(/\/+$/, "")}`;
+  return given === `${cfg.publicUrl}/mcp` || given === cfg.publicUrl;
+}
+
+function tokenError(res: Response, error: string, description: string, status = 400) {
+  res.status(status).set("Cache-Control", "no-store").json({ error, error_description: description });
+}
+
+/** Simple fixed-window limiter per client IP, kept in memory. */
+function limiter(max: number, windowMs: number) {
+  const hits = new Map<string, { n: number; reset: number }>();
+  return (req: Request, res: Response, next: () => void) => {
+    const now = Date.now();
+    const key = req.ip ?? "unknown";
+    const h = hits.get(key);
+    if (!h || h.reset < now) hits.set(key, { n: 1, reset: now + windowMs });
+    else if (++h.n > max) { res.status(429).json({ error: "too_many_requests" }); return; }
+    if (hits.size > 10_000) for (const [k, v] of hits) if (v.reset < now) hits.delete(k);
+    next();
+  };
+}
+
+export interface ClientRow { client_id: string; client_name: string; redirect_uris: string[] }
+
+export async function getClient(db: SupabaseClient, clientId: unknown): Promise<ClientRow | null> {
+  if (typeof clientId !== "string" || clientId.length > 100) return null;
+  const { data } = await db.from("oauth_clients").select("client_id, client_name, redirect_uris").eq("client_id", clientId).maybeSingle();
+  return (data as ClientRow) ?? null;
+}
+
+export interface AuthorizeParams {
+  client_id: string; redirect_uri: string; code_challenge: string; state?: string; resource?: string;
+}
+
+/** Checks shared by /oauth/authorize and the approval API. Returns an error message or null. */
+export async function checkAuthorize(db: SupabaseClient, cfg: AppConfig, p: Record<string, unknown>):
+  Promise<{ error: string; redirectable: boolean } | { client: ClientRow; params: AuthorizeParams }> {
+  const client = await getClient(db, p.client_id);
+  if (!client) return { error: "unknown client_id; the app must register first", redirectable: false };
+  if (typeof p.redirect_uri !== "string" || !client.redirect_uris.includes(p.redirect_uri))
+    return { error: "redirect_uri does not match what this app registered", redirectable: false };
+  if (p.response_type !== undefined && p.response_type !== "code")
+    return { error: "unsupported_response_type", redirectable: true };
+  if (!validChallenge(p.code_challenge) || (p.code_challenge_method ?? "S256") !== "S256")
+    return { error: "invalid_request: PKCE with code_challenge_method=S256 is required", redirectable: true };
+  if (!resourceOk(cfg, p.resource)) return { error: "invalid_target", redirectable: true };
+  if (p.state !== undefined && (typeof p.state !== "string" || p.state.length > 1000))
+    return { error: "invalid_request: bad state", redirectable: true };
+  return {
+    client,
+    params: {
+      client_id: client.client_id, redirect_uri: p.redirect_uri, code_challenge: p.code_challenge as string,
+      state: p.state as string | undefined, resource: p.resource as string | undefined,
+    },
+  };
+}
+
+function withParams(uri: string, params: Record<string, string | undefined>): string {
+  const u = new URL(uri);
+  for (const [k, v] of Object.entries(params)) if (v !== undefined) u.searchParams.set(k, v);
+  return u.toString();
+}
+
+/** Called by the web app once the signed-in user approves or denies. */
+export async function decide(db: SupabaseClient, cfg: AppConfig, ownerId: string, body: Record<string, unknown>, approve: boolean) {
+  const checked = await checkAuthorize(db, cfg, { ...body, response_type: "code" });
+  if ("error" in checked) return { status: 400, body: { error: checked.error } };
+  const { params } = checked;
+  if (!approve) return { status: 200, body: { redirect_to: withParams(params.redirect_uri, { error: "access_denied", state: params.state }) } };
+  const code = randomBytes(32).toString("base64url");
+  const { error } = await db.from("oauth_codes").insert({
+    code_hash: hashToken(code), client_id: params.client_id, owner_id: ownerId, redirect_uri: params.redirect_uri,
+    code_challenge: params.code_challenge, resource: params.resource ?? null,
+    scope: body.access === "read" ? "read" : "write",
+    expires_at: new Date(Date.now() + CODE_TTL_MS).toISOString(),
+  });
+  if (error) throw new Error(`save code: ${error.message}`);
+  return { status: 200, body: { redirect_to: withParams(params.redirect_uri, { code, state: params.state, iss: cfg.publicUrl }) } };
+}
+
+async function issueTokens(db: SupabaseClient, cfg: AppConfig, ownerId: string, client: ClientRow, grantId: string, scope: "read" | "write") {
+  const access = newToken("oauth");
+  const refresh = newToken("refresh");
+  const now = Date.now();
+  const name = `${client.client_name}`.slice(0, 100);
+  const { error } = await db.from("access_tokens").insert([
+    { owner_id: ownerId, kind: "oauth", name, scope, token_hash: hashToken(access), client_id: client.client_id,
+      grant_id: grantId, expires_at: new Date(now + cfg.accessTokenTtlSeconds * 1000).toISOString() },
+    { owner_id: ownerId, kind: "refresh", name, scope, token_hash: hashToken(refresh), client_id: client.client_id,
+      grant_id: grantId, expires_at: new Date(now + cfg.refreshTokenTtlSeconds * 1000).toISOString() },
+  ]);
+  if (error) throw new Error(`issue tokens: ${error.message}`);
+  return { access_token: access, token_type: "Bearer", expires_in: cfg.accessTokenTtlSeconds, refresh_token: refresh, scope: "brain" };
+}
+
+export function oauthRouter(db: SupabaseClient, cfg: AppConfig): Router {
+  const r = express.Router();
+  const form = [express.urlencoded({ extended: false, limit: "16kb" }), express.json({ limit: "16kb" })];
+
+  r.get(["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"], (_req, res) => {
+    res.json(protectedResourceMetadata(cfg));
+  });
+  r.get(["/.well-known/oauth-authorization-server", "/.well-known/oauth-authorization-server/mcp",
+    "/.well-known/openid-configuration"], (_req, res) => {
+    res.json(authorizationServerMetadata(cfg));
+  });
+
+  r.post("/oauth/register", limiter(30, 60 * 60 * 1000), ...form, async (req, res) => {
+    const b = req.body ?? {};
+    const uris = b.redirect_uris;
+    if (!Array.isArray(uris) || !uris.length || uris.length > MAX_REDIRECTS || !uris.every(u => typeof u === "string" && u.length <= 2000 && validRedirectUri(u)))
+      return void res.status(400).json({ error: "invalid_redirect_uri", error_description: "redirect_uris must be https URLs (or http on localhost)" });
+    const name = (typeof b.client_name === "string" && b.client_name.trim() ? b.client_name.trim() : "MCP client").slice(0, 80);
+    const clientId = `smb_client_${randomUUID()}`;
+    const { error } = await db.from("oauth_clients").insert({ client_id: clientId, client_name: name, redirect_uris: uris });
+    if (error) return void res.status(500).json({ error: "server_error" });
+    res.status(201).json({
+      client_id: clientId, client_name: name, redirect_uris: uris, client_id_issued_at: Math.floor(Date.now() / 1000),
+      token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"],
+    });
+  });
+
+  r.get("/oauth/authorize", async (req, res) => {
+    const q = req.query as Record<string, unknown>;
+    const checked = await checkAuthorize(db, cfg, q);
+    if ("error" in checked) {
+      if (checked.redirectable && typeof q.redirect_uri === "string") {
+        const [code, ...rest] = checked.error.split(": ");
+        return void res.redirect(withParams(q.redirect_uri, {
+          error: code, error_description: rest.join(": ") || undefined, state: typeof q.state === "string" ? q.state : undefined,
+        }));
+      }
+      return void res.status(400).type("text/plain").send(`Cannot connect: ${checked.error}`);
+    }
+    const p = checked.params;
+    const target = new URL(`${cfg.publicUrl}/connect`);
+    for (const [k, v] of Object.entries({ ...p, code_challenge_method: "S256" })) if (v !== undefined) target.searchParams.set(k, v);
+    res.redirect(target.toString());
+  });
+
+  r.post("/oauth/token", limiter(120, 60 * 1000), ...form, async (req, res) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    if (b.grant_type === "authorization_code") {
+      if (typeof b.code !== "string" || !validVerifier(b.code_verifier))
+        return tokenError(res, "invalid_request", "code and a valid code_verifier are required");
+      const { data: row } = await db.from("oauth_codes").select("*").eq("code_hash", hashToken(b.code)).maybeSingle();
+      if (!row || row.used_at || new Date(row.expires_at).getTime() < Date.now())
+        return tokenError(res, "invalid_grant", "the code is unknown, used or expired");
+      if (typeof b.client_id === "string" && b.client_id !== row.client_id)
+        return tokenError(res, "invalid_grant", "client_id does not match");
+      if (b.redirect_uri !== undefined && b.redirect_uri !== row.redirect_uri)
+        return tokenError(res, "invalid_grant", "redirect_uri does not match");
+      if (!safeEqual(pkceChallenge(b.code_verifier as string), row.code_challenge))
+        return tokenError(res, "invalid_grant", "PKCE verification failed");
+      const { data: claimed } = await db.from("oauth_codes").update({ used_at: new Date().toISOString() })
+        .eq("code_hash", row.code_hash).is("used_at", null).select("code_hash");
+      if (!claimed?.length) return tokenError(res, "invalid_grant", "the code was already used");
+      const client = await getClient(db, row.client_id);
+      if (!client) return tokenError(res, "invalid_client", "client no longer exists", 401);
+      return void res.set("Cache-Control", "no-store").json(await issueTokens(db, cfg, row.owner_id, client, randomUUID(), row.scope === "read" ? "read" : "write"));
+    }
+    if (b.grant_type === "refresh_token") {
+      if (typeof b.refresh_token !== "string") return tokenError(res, "invalid_request", "refresh_token is required");
+      const { data: row } = await db.from("access_tokens").select("id, owner_id, kind, scope, client_id, grant_id, expires_at, revoked_at")
+        .eq("token_hash", hashToken(b.refresh_token)).maybeSingle();
+      if (row?.kind === "refresh" && row.revoked_at) {
+        // A spent refresh token came back: someone may have copied it. End the whole grant.
+        await db.from("access_tokens").update({ revoked_at: new Date().toISOString() }).eq("grant_id", row.grant_id).is("revoked_at", null);
+        return tokenError(res, "invalid_grant", "refresh token was already used; the connection was ended for safety");
+      }
+      if (!row || row.kind !== "refresh" || (row.expires_at && new Date(row.expires_at).getTime() < Date.now()))
+        return tokenError(res, "invalid_grant", "refresh token is unknown, revoked or expired");
+      if (typeof b.client_id === "string" && b.client_id !== row.client_id)
+        return tokenError(res, "invalid_grant", "client_id does not match");
+      const { data: spent } = await db.from("access_tokens").update({ revoked_at: new Date().toISOString() })
+        .eq("id", row.id).is("revoked_at", null).select("id");
+      if (!spent?.length) return tokenError(res, "invalid_grant", "refresh token was already used");
+      const client = await getClient(db, row.client_id);
+      if (!client) return tokenError(res, "invalid_client", "client no longer exists", 401);
+      return void res.set("Cache-Control", "no-store").json(await issueTokens(db, cfg, row.owner_id, client, row.grant_id, row.scope === "read" ? "read" : "write"));
+    }
+    tokenError(res, "unsupported_grant_type", "use authorization_code or refresh_token");
+  });
+
+  // RFC 7009: always answers 200, revokes the whole grant the token belongs to.
+  r.post("/oauth/revoke", ...form, async (req, res) => {
+    const t = (req.body ?? {}).token;
+    if (typeof t === "string" && t.length <= 200) {
+      const { data } = await db.from("access_tokens").select("grant_id, kind").eq("token_hash", hashToken(t)).maybeSingle();
+      if (data && data.kind !== "personal")
+        await db.from("access_tokens").update({ revoked_at: new Date().toISOString() }).eq("grant_id", data.grant_id).is("revoked_at", null);
+    }
+    res.status(200).end();
+  });
+
+  return r;
+}

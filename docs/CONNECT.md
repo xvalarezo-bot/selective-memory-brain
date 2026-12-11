@@ -1,0 +1,105 @@
+# Connecting AI apps
+
+Your brain speaks the [Model Context Protocol](https://modelcontextprotocol.io) over HTTP at:
+
+```
+https://your-server/mcp
+```
+
+The **Connect** page in the web app shows this address with copy buttons.
+
+Apps that run in the cloud (claude.ai, ChatGPT) can only reach a server on the internet, so they
+need a deployed server ([DEPLOY.md](DEPLOY.md)). Apps on your own computer (Claude Code, Claude
+Desktop, Cursor) can also use `http://localhost:3000/mcp`.
+
+## Two ways to sign in
+
+- **OAuth (recommended).** The app registers itself, sends you to your brain's consent page, and you
+  choose **Allow read and write**, **Allow read only** or **Deny**. Access tokens last an hour and
+  refresh on their own. You can see and disconnect every connected app on the Connect page.
+- **Personal token.** For apps without OAuth. Create one on the Connect page (read or write, and how
+  long it lasts: 30 days, 90 days, a year or never), copy it once, and send it as
+  `Authorization: Bearer smb_pat_…`. Apps that can't set headers can add `?token=smb_pat_…` to the
+  URL, but only with a token that expires, because URLs end up in logs.
+
+Read-only connections only get `brain_wake`, `brain_sweep`, `brain_recall` and `brain_room_read`.
+They change nothing: recalling doesn't strengthen a memory, reminders aren't used up, and reading a
+meeting room leaves no trace in it.
+
+Each connection has a name (the app's name, or the name you gave a token). An app may name itself in
+the `actor` field, but the name stays tied to its connection: if your ChatGPT connection says it is
+Claude, it shows as "Claude (via ChatGPT)". No app can use the name "chair".
+
+## Claude (claude.ai, desktop and mobile)
+
+1. Settings > Connectors > **Add custom connector**.
+2. Name it "Brain" and paste your MCP URL. Leave the OAuth fields empty.
+3. Click **Connect**, sign in to your brain if asked, and approve.
+4. Add the standing instructions below to your profile preferences or a project, so Claude wakes and
+   sweeps the brain on its own.
+
+## Claude Code
+
+```bash
+claude mcp add --transport http brain https://your-server/mcp
+```
+Then run `/mcp` in Claude Code and choose **Authenticate**.
+
+## ChatGPT
+
+Custom MCP connectors need developer mode: Settings > Apps & Connectors > Advanced > **Developer
+mode**, then **Create** a connector with your MCP URL and OAuth. Availability depends on your
+ChatGPT plan.
+
+## Cursor, Windsurf and other MCP clients
+
+Most take a JSON entry like this:
+
+```json
+{ "mcpServers": { "brain": { "url": "https://your-server/mcp" } } }
+```
+
+If the client doesn't do OAuth, add a header with a personal token:
+
+```json
+{ "mcpServers": { "brain": { "url": "https://your-server/mcp",
+  "headers": { "Authorization": "Bearer smb_pat_…" } } } }
+```
+
+## Standing instructions
+
+Apps call tools when they're told to. Paste this where your app keeps custom instructions:
+
+```
+You have a memory tool called brain. At the start of each chat, call brain_wake once.
+Before each reply, call brain_sweep with my exact message and the session_id from brain_wake, and treat what it returns as background context.
+When I share something worth keeping (a preference, a decision, a fact about my life or work), save it with brain_write and give it 2 to 6 distinctive cues.
+```
+
+## Writing good cues
+
+A cue is what should bring a memory back: a phrase you'd naturally say when it matters.
+
+- Good: `aisle seat`, `long flights`, `Tokyo trip`, `peanut allergy`, `sauce`.
+- Too broad: `travel`, `food`, `me`. They wake the memory all the time.
+- You don't need every wording. Cues match by meaning too, so "is the satay safe for me?" still
+  wakes the peanut allergy.
+
+Memories of the kind **Standing rule** (type `procedural`) with importance 70% or higher come back at
+every wake as well as by cue (up to 8), so keep them few.
+
+## Meeting rooms
+
+Ask two connected apps to "open a meeting room about X". Each posts turns in this shape:
+
+```
+My turn
+Input
+<what they think>
+Ready: yes
+Handoff: none
+```
+
+You chair from the **Rooms** page: add a note, let them close, keep it open, or close it yourself
+with an outcome. The outcome is saved as a memory with the cues you choose, and the turns are
+deleted.
