@@ -67,7 +67,9 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     next();
   });
 
-  app.get("/healthz", (_req, res) => {
+  // /health is the path to use. Cloud Run's front end keeps paths ending in "z" for itself and
+  // answers /healthz with its own 404, so /healthz stays only for hosts already set up with it.
+  app.get(["/health", "/healthz"], (_req, res) => {
     res.json({ ok: true, version: SERVER_VERSION, embeddings: embedder.name });
   });
 

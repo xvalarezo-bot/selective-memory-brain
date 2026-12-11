@@ -19,6 +19,12 @@ before(async () => {
 after(() => { server.close(); });
 
 test("health check", async () => {
+  const r = await fetch(`${base}/health`);
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).ok, true);
+});
+
+test("the old /healthz path still answers, for hosts already set up with it", async () => {
   const r = await fetch(`${base}/healthz`);
   assert.equal(r.status, 200);
   assert.equal((await r.json()).ok, true);
@@ -50,7 +56,7 @@ test("the web API needs a session", async () => {
 });
 
 test("pages can't be framed by other sites and only talk to this server and Supabase", async () => {
-  const r = await fetch(`${base}/healthz`);
+  const r = await fetch(`${base}/health`);
   assert.equal(r.headers.get("x-frame-options"), "DENY");
   const csp = r.headers.get("content-security-policy") ?? "";
   assert.match(csp, /frame-ancestors 'none'/);
@@ -59,12 +65,12 @@ test("pages can't be framed by other sites and only talk to this server and Supa
 });
 
 test("an https server tells browsers to stay on https; a local http one does not", async () => {
-  assert.equal((await fetch(`${base}/healthz`)).headers.get("strict-transport-security"), null);
+  assert.equal((await fetch(`${base}/health`)).headers.get("strict-transport-security"), null);
   const app = createApp({ cfg: testConfig({ publicUrl: "https://brain.example.com" }), db: noDb, embedder: new HashEmbedder() });
   const s = app.listen(0);
   await new Promise(r => s.once("listening", r));
   try {
-    const r = await fetch(`http://127.0.0.1:${(s.address() as AddressInfo).port}/healthz`);
+    const r = await fetch(`http://127.0.0.1:${(s.address() as AddressInfo).port}/health`);
     assert.match(r.headers.get("strict-transport-security") ?? "", /max-age=31536000/);
   } finally { s.close(); }
 });

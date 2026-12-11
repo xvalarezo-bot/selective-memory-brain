@@ -24,7 +24,7 @@ async function get(path: string, init?: RequestInit) {
 async function main() {
   ok("address uses https", base.startsWith("https://") || local, local ? "local address, skipped" : base);
 
-  const health = await get("/healthz");
+  const health = await get("/health");
   const h: any = health.status === 200 ? await health.json() : {};
   ok("health check answers", h.ok === true, `status ${health.status}`);
   ok("meaning-based recall uses a real model", typeof h.embeddings === "string" && h.embeddings !== "hash", h.embeddings ?? "unknown");

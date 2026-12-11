@@ -7,7 +7,7 @@ for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
 
 - [ ] **Supabase project created** in a region near your host, with the database password saved in
       a password manager.
-- [ ] **Migrations applied** with `npx supabase db push`. In the Supabase dashboard, **Table Editor**
+- [ ] **Migrations applied** with `npx supabase db push --remote`. In the Supabase dashboard, **Table Editor**
       shows `memories`, `memory_cues`, `rooms` and the other tables, each marked *RLS enabled*.
 - [ ] **Auth URLs set** under Authentication > URL Configuration: Site URL is your `PUBLIC_URL`,
       Redirect URLs include `PUBLIC_URL/**`.
@@ -34,7 +34,7 @@ for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
 - [ ] `TRUST_PROXY=1` on Render, Fly.io, Cloud Run, Railway or any host with a proxy in front.
       Without it, every visitor looks like the proxy and per-person rate limits stop working.
 - [ ] Memory: at least 1 GB with `EMBED_PROVIDER=local`.
-- [ ] Health check path `/healthz`.
+- [ ] Health check path `/health`.
 - [ ] Optional: `MAX_MEMORIES_PER_ACCOUNT` if strangers can sign up.
 
 ## Right after the first deploy
@@ -56,7 +56,7 @@ for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
       now and then, or use a paid plan's daily backups.
 - [ ] **Free-plan pausing.** Supabase pauses free projects after a week without use; the server
       then fails its health check until you resume the project in the dashboard.
-- [ ] **Updates.** Pull the latest code, run `npx supabase db push` if `supabase/migrations/` has
+- [ ] **Updates.** Pull the latest code, run `npx supabase db push --remote` if `supabase/migrations/` has
       new files, redeploy, then run `npm run check:deploy` again.
 - [ ] **Leaked key.** If the service key ever leaks, rotate it in Supabase (Project Settings > API),
       update the host secret and redeploy. People's AI app connections keep working; they are
