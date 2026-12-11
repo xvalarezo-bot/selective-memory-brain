@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildWeb, pathBetween } from "../../web/src/memoryWeb.js";
+import { buildWeb, pathBetween, sceneAt } from "../../web/src/memoryWeb.js";
 
 test("the landing page's memory web is one connected web of dots inside the disc", () => {
   const { nodes, edges } = buildWeb();
@@ -24,4 +24,10 @@ test("the signal's route follows lines of the web", () => {
   for (let i = 1; i < path.length; i++)
     assert.ok(linked.has(`${Math.min(path[i - 1], path[i])}-${Math.max(path[i - 1], path[i])}`));
   assert.deepEqual(pathBetween(edges, nodes.length, 7, 7), [7]);
+});
+
+test("the first frame can come a moment before the start and still shows the first example", () => {
+  assert.deepEqual(sceneAt(-0.004, 3, 5.2), { which: 0, local: 0 });
+  assert.equal(sceneAt(5.3, 3, 5.2).which, 1);
+  assert.equal(sceneAt(5.2 * 3 + 0.1, 3, 5.2).which, 0, "it loops");
 });

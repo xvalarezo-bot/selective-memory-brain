@@ -38,3 +38,10 @@ export function pathBetween(edges: [number, number][], count: number, from: numb
   while (path[path.length - 1] !== from) path.push(prev[path[path.length - 1]]);
   return path.reverse();
 }
+
+/** Which example is showing and how far into it we are, `seconds` after the drawing started.
+ *  A frame's timestamp can be a moment earlier than the start, so a slightly negative time counts as 0. */
+export function sceneAt(seconds: number, count: number, cycle: number): { which: number; local: number } {
+  const t = Math.max(0, seconds);
+  return { which: Math.floor(t / cycle) % count, local: t % cycle };
+}

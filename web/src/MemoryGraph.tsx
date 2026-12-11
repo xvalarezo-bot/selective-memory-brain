@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { buildWeb, pathBetween, type Pt } from "./memoryWeb";
+import { buildWeb, pathBetween, sceneAt, type Pt } from "./memoryWeb";
 import type { Strings } from "./i18n";
 
 // The landing page's picture of how recall works: a web of sleeping memories,
@@ -58,9 +58,8 @@ export function MemoryGraph({ t: words }: { t: Strings }) {
     };
 
     const draw = (now: number) => {
-      const t = still ? LIT[0] + 0.8 : (now - start) / 1000;
-      const which = still ? 0 : Math.floor(t / CYCLE) % SPOTS.length;
-      const local = still ? LIT[0] + 0.8 : t % CYCLE;
+      const t = still ? LIT[0] + 0.8 : Math.max(0, (now - start) / 1000);
+      const { which, local } = still ? { which: 0, local: LIT[0] + 0.8 } : sceneAt(t, SPOTS.length, CYCLE);
       if (which !== shown) { shown = which; setScene(which); }
       const plan = plans[which];
       const travel = clamp((local - TRAVEL[0]) / (TRAVEL[1] - TRAVEL[0]));
