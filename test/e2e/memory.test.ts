@@ -1,0 +1,232 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { createClient } from "@supabase/supabase-js";
+import { idsIn, mcp, personalToken, signUp, startServer, web, type Harness, type User } from "./harness.js";
+import { TOOL_NAMES, READ_ONLY_TOOL_NAMES } from "../../src/mcp.js";
+
+let h: Harness; let alice: User; let bob: User;
+before(async () => { h = await startServer(); [alice, bob] = await Promise.all([signUp(), signUp()]); });
+after(async () => { await h.stop(); });
+
+test("an AI app connects over MCP and sees exactly the brain tools", async () => {
+  const { token } = await personalToken(h, alice);
+  const c = await mcp(h, token);
+  const { tools } = await c.client.listTools();
+  assert.deepEqual(tools.map(t => t.name).sort(), [...TOOL_NAMES].sort());
+  await c.close();
+});
+
+test("wake, write, sweep by cue, dedupe, recall, forget", async () => {
+  const { token } = await personalToken(h, alice);
+  const c = await mcp(h, token);
+
+  const wake = await c.call("brain_wake", { actor: "Claude" });
+  assert.match(wake.text, /last session: none/);
+  const session = /session_id: (\S+)/.exec(wake.text)![1];
+
+  const w = await c.call("brain_write", { actor: "Claude", memories: [
+    { summary: "Favourite beach snack is salt water taffy", cues: ["salt water taffy", "beach snacks"], salience: 0.6 },
+    { summary: "Always answer in short paragraphs", type: "procedural", cues: ["writing style"], salience: 0.9 },
+  ] });
+  assert.equal(w.isError, false, w.text);
+  const [taffyId] = idsIn(w.text);
+
+  const hit = await c.call("brain_sweep", { message: "Any ideas for beach snacks this weekend?", session_id: session });
+  assert.match(hit.text, /salt water taffy/);
+  assert.match(hit.text, /exact cue/);
+
+  const again = await c.call("brain_sweep", { message: "More beach snacks please", session_id: session });
+  assert.match(again.text, /\(nothing woke\)/, "a memory wakes once per session");
+
+  const unrelated = await c.call("brain_sweep", { message: "Remind me how to file my quarterly taxes", session_id: session });
+  assert.match(unrelated.text, /\(nothing woke\)/, "nothing loads unless cued");
+
+  const otherSession = /session_id: (\S+)/.exec((await c.call("brain_wake", { actor: "Claude" })).text)![1];
+  const fuzzy = await c.call("brain_sweep", { message: "I could go for some salt-water TAFFY", session_id: otherSession });
+  assert.match(fuzzy.text, /salt water taffy/, "punctuation and case don't matter");
+
+  const wake2 = await c.call("brain_wake", { actor: "Claude" });
+  assert.match(wake2.text, /standing rules:\n- \[[0-9a-f-]+\] Always answer in short paragraphs/);
+  assert.match(wake2.text, /last session: .* ago/);
+
+  const full = await c.call("brain_recall", { id: taffyId });
+  assert.match(full.text, /Favourite beach snack/);
+  assert.match(full.text, /recalled 2/i);
+  const search = await c.call("brain_recall", { query: "taffy" });
+  assert.match(search.text, new RegExp(taffyId));
+
+  const merged = await c.call("brain_write", { memories: [{ summary: "favourite beach snack is Salt Water Taffy!", cues: ["candy"] }] });
+  assert.match(merged.text, /^merged/);
+
+  assert.match((await c.call("brain_forget", { id: taffyId })).text, /archived/);
+  const gone = await c.call("brain_sweep", { message: "salt water taffy" });
+  assert.match(gone.text, /\(nothing woke\)/);
+  await c.close();
+});
+
+test("recall works by meaning, not only exact words", async () => {
+  const u = await signUp();
+  const c = await mcp(h, (await personalToken(h, u)).token);
+  await c.call("brain_write", { memories: [{ summary: "Allergic to peanuts, avoid peanut sauces", cues: ["peanut allergy"] }] });
+  // No cue phrase appears word for word here, so only the meaning path can match.
+  // (The tests use the offline "hash" embedder; real deploys use MiniLM, which matches looser paraphrases.)
+  const r = await c.call("brain_sweep", { message: "allergic to peanuts here, is the sauce safe?" });
+  assert.match(r.text, /Allergic to peanuts/);
+  assert.match(r.text, /semantic/);
+  await c.close();
+});
+
+test("memories are private to their owner", async () => {
+  const a = await mcp(h, (await personalToken(h, alice)).token);
+  const saved = await a.call("brain_write", { memories: [{ summary: "Secret project codename is Bluebird", cues: ["bluebird"] }] });
+  const [id] = idsIn(saved.text);
+  await a.close();
+
+  const b = await mcp(h, (await personalToken(h, bob)).token);
+  assert.match((await b.call("brain_sweep", { message: "tell me about bluebird" })).text, /\(nothing woke\)/);
+  assert.equal((await b.call("brain_recall", { id })).isError, true);
+  assert.match((await b.call("brain_recall", { query: "bluebird" })).text, /no memories matched/);
+  assert.equal((await b.call("brain_forget", { id })).isError, true);
+  await b.close();
+  assert.equal((await web(h, bob, `/memories/${id}`)).status, 404);
+  assert.equal((await web(h, bob, `/memories/${id}`, { method: "DELETE" })).status, 404);
+
+  // Straight to the database API: row-level security hides other people's rows,
+  // and anonymous callers see nothing at all.
+  const asBob = createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, { global: { headers: { Authorization: `Bearer ${bob.jwt}` } }, auth: { persistSession: false } });
+  const { data: bobRows } = await asBob.from("memories").select("id").eq("id", id);
+  assert.deepEqual(bobRows, []);
+  const { data: tokRows, error: tokErr } = await asBob.from("access_tokens").select("id");
+  assert.ok(tokErr || tokRows?.length === 0);
+  const anon = createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, { auth: { persistSession: false } });
+  const { data: anonRows, error: anonErr } = await anon.from("memories").select("id");
+  assert.ok(anonErr || anonRows?.length === 0);
+  const { error: rpcErr } = await anon.rpc("brain_touch_memories", { p_owner: alice.id, p_ids: [id] });
+  assert.ok(rpcErr, "anon may not call the service functions");
+  const asAlice = createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, { global: { headers: { Authorization: `Bearer ${alice.jwt}` } }, auth: { persistSession: false } });
+  const { data: aliceRows } = await asAlice.from("memories").select("id").eq("id", id);
+  assert.equal(aliceRows?.length, 1);
+});
+
+test("tokens: bad ones are refused, read-only ones can't write, revoked ones stop working", async () => {
+  const noToken = await fetch(`${h.base}/mcp`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  assert.equal(noToken.status, 401);
+  assert.match(noToken.headers.get("www-authenticate") ?? "", /resource_metadata=/);
+  const fake = await fetch(`${h.base}/mcp`, { method: "POST", headers: { Authorization: "Bearer smb_pat_nope", "Content-Type": "application/json" }, body: "{}" });
+  assert.equal(fake.status, 401);
+
+  const ro = await personalToken(h, alice, "read", "Reader");
+  const c = await mcp(h, ro.token);
+  const names = (await c.client.listTools()).tools.map(t => t.name).sort();
+  assert.deepEqual(names, [...READ_ONLY_TOOL_NAMES].sort());
+  const denied = await c.call("brain_write", { memories: [{ summary: "x", cues: ["x"] }] });
+  assert.equal(denied.isError, true);
+  assert.equal((await web(h, alice, "/search?q=x")).body.hits.filter((x: any) => x.summary === "x").length, 0);
+  await c.close();
+
+  // ?token= works for apps that can't set headers.
+  const q = await fetch(`${h.base}/mcp?token=${ro.token}`, { method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+  assert.equal(q.status, 200);
+
+  assert.equal((await web(h, alice, `/tokens/${ro.id}`, { method: "DELETE" })).status, 204);
+  const after = await fetch(`${h.base}/mcp?token=${ro.token}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  assert.equal(after.status, 401);
+  const list = await web(h, alice, "/tokens");
+  assert.ok(!list.body.personal.some((t: any) => t.id === ro.id));
+  assert.ok(!JSON.stringify(list.body).includes("smb_pat_"), "token values are never listed");
+});
+
+test("pausing stops recall and saving until resumed", async () => {
+  const u = await signUp();
+  const c = await mcp(h, (await personalToken(h, u)).token);
+  await c.call("brain_write", { memories: [{ summary: "Dog is called Biscuit", cues: ["my dog"] }] });
+  assert.equal((await web(h, u, "/settings", { method: "PATCH", body: { paused: true } })).body.paused, true);
+  assert.match((await c.call("brain_sweep", { message: "walking my dog" })).text, /paused/);
+  const w = await c.call("brain_write", { memories: [{ summary: "x", cues: ["y"] }] });
+  assert.equal(w.isError, true);
+  assert.match((await c.call("brain_wake")).text, /PAUSED/);
+  await web(h, u, "/settings", { method: "PATCH", body: { paused: false } });
+  assert.match((await c.call("brain_sweep", { message: "walking my dog" })).text, /Biscuit/);
+  await c.close();
+});
+
+test("a reminder surfaces once after its time", async () => {
+  const u = await signUp();
+  const c = await mcp(h, (await personalToken(h, u)).token);
+  const w = await c.call("brain_write", { memories: [{ summary: "Call the dentist to move the cleaning", cues: ["dentist"], remind_at: new Date(Date.now() - 60_000).toISOString() }] });
+  assert.equal(w.isError, false, w.text);
+  const first = await c.call("brain_wake");
+  assert.match(first.text, /reminders due:\n- \[.*\] Call the dentist/);
+  assert.doesNotMatch((await c.call("brain_wake")).text, /reminders due/);
+  await c.close();
+});
+
+test("the web API lists, edits, archives, searches, previews recall, imports, exports and deletes", async () => {
+  const u = await signUp();
+  const me = await web(h, u, "/me");
+  assert.equal(me.status, 200);
+  assert.equal(me.body.settings.onboarded, false);
+  assert.equal(me.body.mcp_url, `${h.base}/mcp`);
+
+  const created = await web(h, u, "/memories", { body: { summary: "Prefers aisle seats on long flights", cues: ["aisle seat", "long flight"] } });
+  assert.equal(created.status, 201);
+  const id = created.body.id;
+  assert.equal(created.body.memory.actor, "web");
+  assert.ok(created.body.memory.cues.some((c: any) => c.auto), "the summary is also a cue by meaning");
+
+  const edited = await web(h, u, `/memories/${id}`, { method: "PATCH", body: { summary: "Prefers window seats on long flights", cues: ["window seat"] } });
+  assert.equal(edited.status, 200);
+  const preview = await web(h, u, "/sweep", { body: { message: "booking a window seat for Tokyo" } });
+  assert.equal(preview.body.hits[0].id, id);
+  const stillFresh = await web(h, u, `/memories/${id}`);
+  assert.equal(stillFresh.body.fire_count, 0, "a preview does not count as a recall");
+  assert.equal((await web(h, u, "/search?q=window")).body.hits[0].id, id);
+
+  await web(h, u, `/memories/${id}`, { method: "PATCH", body: { status: "archived" } });
+  assert.equal((await web(h, u, "/memories?status=archived")).body.memories.length, 1);
+  assert.equal((await web(h, u, "/memories")).body.memories.length, 0);
+  await web(h, u, `/memories/${id}`, { method: "PATCH", body: { status: "active" } });
+
+  const exported = await web(h, u, "/export");
+  assert.equal(exported.body.format, "selective-memory-brain/v2");
+  assert.equal(exported.body.memories.length, 1);
+
+  const v = await signUp();
+  const imported = await web(h, v, "/import", { body: exported.body });
+  assert.deepEqual(imported.body, { imported: 1, merged: 0, skipped: 0 });
+  assert.equal((await web(h, v, "/sweep", { body: { message: "window seat please" } })).body.hits.length, 1);
+
+  assert.equal((await web(h, u, "/settings", { method: "PATCH", body: { onboarded: true } })).body.onboarded, true);
+  assert.equal((await web(h, u, `/memories/${id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await web(h, u, `/memories/${id}`)).status, 404);
+  assert.equal((await web(h, u, "/memories", { body: { summary: "no cues" } })).status, 400);
+  assert.equal((await web(h, null, "/me")).status, 401);
+});
+
+test("deleting the account removes everything it owned", async () => {
+  const u = await signUp();
+  const { token } = await personalToken(h, u);
+  await web(h, u, "/memories", { body: { summary: "Temporary fact", cues: ["temp"] } });
+  assert.equal((await web(h, u, "/account", { method: "DELETE", body: {} })).status, 400, "needs the confirm phrase");
+  assert.equal((await web(h, u, "/account", { method: "DELETE", body: { confirm: "delete my brain" } })).status, 204);
+  const admin = createClient(h.cfg.supabaseUrl, h.cfg.supabaseServiceKey, { auth: { persistSession: false } });
+  const { count } = await admin.from("memories").select("id", { count: "exact", head: true }).eq("owner_id", u.id);
+  assert.equal(count, 0);
+  const r = await fetch(`${h.base}/mcp?token=${token}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  assert.equal(r.status, 401);
+});
+
+test("the plan limit hook caps memories per account", async () => {
+  const capped = await startServer({ maxMemories: 2 });
+  try {
+    const u = await signUp();
+    const c = await mcp(capped, (await personalToken(capped, u)).token);
+    await c.call("brain_write", { memories: [{ summary: "one", cues: ["a1"] }, { summary: "two", cues: ["a2"] }] });
+    const third = await c.call("brain_write", { memories: [{ summary: "three", cues: ["a3"] }] });
+    assert.equal(third.isError, true);
+    assert.match(third.text, /at most 2 active memories/);
+    await c.close();
+  } finally { await capped.stop(); }
+});

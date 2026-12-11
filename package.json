@@ -1,37 +1,50 @@
 {
   "name": "selective-memory-brain",
-  "version": "1.0.0",
+  "version": "2.0.0",
+  "description": "A private, cue-driven memory for your AI apps: an MCP server with a web app, backed by Supabase.",
+  "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=20.12"
+  },
   "scripts": {
-    "start": "tsx server.ts",
-    "typecheck": "tsc --noEmit",
-    "test": "NODE_ENV=test tsx --test test/*.test.ts",
-    "test:live-semantic": "NODE_ENV=test tsx --test test/semantic-live-corpus.test.ts",
-    "warmup": "tsx -e \"import('./embeddings.ts').then(m => m.embed('warm up')).then(() => console.log('embedding model ready'))\""
+    "dev": "concurrently -k -n server,web \"tsx watch src/index.ts\" \"vite\"",
+    "build": "vite build && tsc -p tsconfig.build.json",
+    "start": "node dist/server/index.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json",
+    "test": "NODE_ENV=test tsx --test test/unit/*.test.ts",
+    "test:e2e": "NODE_ENV=test TSX_TSCONFIG_PATH=web/tsconfig.json tsx --test --test-concurrency=1 test/e2e/*.test.ts",
+    "e2e:local": "bash scripts/e2e-local.sh",
+    "warmup": "tsx src/warmup.ts",
+    "setup:local": "bash scripts/setup-local.sh",
+    "db:start": "supabase start",
+    "db:reset": "supabase db reset",
+    "db:push": "supabase db push"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@supabase/supabase-js": "^2.120.0",
     "express": "^5.2.1",
-    "tar-stream": "^2.2.0",
-    "zod": "^3.25.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.13",
-    "@types/express": "^5.0.0",
-    "@types/node": "^25.9.3",
-    "playwright": "^1.64.1",
-    "tsx": "^4.19.0",
-    "typescript": "^5.6.0"
+    "@happy-dom/global-registrator": "^21.0.4",
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^9.1.0",
+    "happy-dom": "^21.0.4",
+    "playwright": "^1.66.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "supabase": "^3.6.0",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.2"
   },
   "optionalDependencies": {
-    "@google-cloud/storage": "^7.21.0",
-    "@supabase/supabase-js": "^2.45.0",
-    "@xenova/transformers": "^2.17.2",
-    "better-sqlite3": "^11.0.0",
-    "firebase-admin": "^13.10.0"
-  },
-  "engines": {
-    "node": ">=20"
-  },
-  "description": "Portable, vendor-neutral AI memory: an MCP server with selective recall over a brain you own."
+    "@huggingface/transformers": "^4.3.2"
+  }
 }

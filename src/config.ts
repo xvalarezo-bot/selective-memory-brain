@@ -1,0 +1,55 @@
+// Runtime configuration, read once from the environment.
+
+export interface AppConfig {
+  port: number;
+  publicUrl: string;            // where people and AI apps reach this server
+  supabaseUrl: string;
+  supabaseAnonKey: string;      // sent to the browser for sign-in
+  supabaseServiceKey: string;   // server only, never sent anywhere
+  embedProvider: "local" | "openai" | "hash";
+  semanticThreshold: number;
+  sweepLimit: number;
+  accessTokenTtlSeconds: number;
+  refreshTokenTtlSeconds: number;
+  maxMemories: number;          // 0 = unlimited
+  webDir: string | null;        // built frontend to serve, if present
+}
+
+function required(name: string): string {
+  const v = process.env[name];
+  if (!v || !v.trim()) throw new Error(`missing required environment variable ${name} (see .env.example)`);
+  return v.trim();
+}
+
+function num(name: string, fallback: number, min: number, max: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < min || n > max) throw new Error(`${name} must be a number between ${min} and ${max}`);
+  return n;
+}
+
+export function loadConfig(): AppConfig {
+  const port = num("PORT", 3000, 1, 65535);
+  const provider = (process.env.EMBED_PROVIDER ?? "local").trim();
+  if (provider !== "local" && provider !== "openai" && provider !== "hash")
+    throw new Error("EMBED_PROVIDER must be local, openai or hash");
+  if (provider === "openai" && !process.env.OPENAI_API_KEY)
+    throw new Error("EMBED_PROVIDER=openai needs OPENAI_API_KEY");
+  const publicUrl = (process.env.PUBLIC_URL ?? `http://localhost:${port}`).trim().replace(/\/+$/, "");
+  try { new URL(publicUrl); } catch { throw new Error("PUBLIC_URL must be a full URL such as https://brain.example.com"); }
+  return {
+    port,
+    publicUrl,
+    supabaseUrl: required("SUPABASE_URL").replace(/\/+$/, ""),
+    supabaseAnonKey: required("SUPABASE_ANON_KEY"),
+    supabaseServiceKey: required("SUPABASE_SERVICE_ROLE_KEY"),
+    embedProvider: provider,
+    semanticThreshold: num("SEMANTIC_THRESHOLD", provider === "hash" ? 0.45 : 0.5, 0, 1),
+    sweepLimit: num("SWEEP_LIMIT", 5, 1, 20),
+    accessTokenTtlSeconds: num("OAUTH_ACCESS_TOKEN_TTL", 3600, 60, 60 * 60 * 24 * 30),
+    refreshTokenTtlSeconds: num("OAUTH_REFRESH_TOKEN_TTL", 60 * 60 * 24 * 90, 3600, 60 * 60 * 24 * 365),
+    maxMemories: num("MAX_MEMORIES_PER_ACCOUNT", 0, 0, 10_000_000),
+    webDir: process.env.WEB_DIR ?? null,
+  };
+}

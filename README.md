@@ -1,156 +1,95 @@
-# selective-memory-brain
+# Selective Memory Brain
 
-A portable, vendor-neutral AI memory. It is an MCP server that gives any AI
-app (Claude, ChatGPT, Gemini, and others) selective recall over a brain **you
-own**: one file on your machine, a private GitHub repo, or Supabase.
+A private memory for your AI apps that remembers the way people do: **by cues**.
 
-Memories sleep in cold storage until a cue in the conversation wakes them. The
-brain owns storage, time, decay and provenance. The connected AI does the
-thinking: it extracts memories and consolidates them. The brain itself needs
-no model API key.
+Most AI memory either loads everything it knows into every chat, or waits for you to type exact
+trigger words. Selective Memory does neither. Each memory carries a few short cues ("aisle seat",
+"Tokyo trip", "peanut allergy"). When you write a message, the brain checks it against every cue,
+by exact phrase **and by meaning**, and wakes only the memories it touches. A song brings back a
+summer; "is the sauce safe?" brings back the allergy. Nothing else is loaded.
 
-## Why "selective"
+It runs as one small Node server with:
 
-Human memory does not work like a search box over everything you have ever
-known. A smell or a song fires a memory you were not looking for, and the rest
-stays quiet. This brain works the same way. Every memory is stored with its
-own cues, and a conversation only wakes the memories whose cues it touches.
-Nothing matches, nothing loads. That selectivity is the design, not a
-limitation: the alternative — pouring a whole lifetime of context into every
-chat — is a transcript, not a memory.
+- **An MCP endpoint** (`/mcp`) that Claude, ChatGPT and other AI apps connect to with OAuth.
+- **A web app** to sign up, browse, search, edit, archive and delete memories, try recall, chair
+  meeting rooms, manage connections, pause memory, export, import and delete your account.
+- **Supabase** for storage, vector search (pgvector) and sign-in.
 
-## Quick start (local, no configuration)
+Free to self-host under the MIT license.
 
-Requires Node.js 20 or newer.
+## What it does
+
+| | |
+|---|---|
+| **Wake** | `brain_wake` starts a chat: the time, how long since you last talked, your standing rules, due reminders, any open meeting room, and a session id. |
+| **Sweep** | `brain_sweep` runs on each message and returns only the memories whose cues the message touches. The same memory isn't repeated in one chat. If nothing matches, nothing loads. |
+| **Recall** | `brain_recall` reads one memory by id, or searches by words and meaning when you ask directly. |
+| **Write** | `brain_write` saves memories with 2 to 6 cues each. A one-line summary is always a cue too. A memory whose summary matches an existing one is merged, not duplicated. Reminders fire once at their time. |
+| **Forget** | `brain_forget` archives a memory. You restore or delete it for good in the web app. |
+| **Meeting room** | `brain_room_open/post/read/close` let several AI apps talk a question through with you as chair. Turns follow a simple format, the room closes when everyone is ready or you approve, and the outcome is saved as a memory. |
+
+**Private by default.** Every memory belongs to one account. Row-level security in Postgres means
+no account can read another's data, even with a stolen browser key. Connections can be read-only.
+You can pause memory, see every app that's connected and disconnect it, export everything as JSON,
+and delete your account with all its data.
+
+How it compares with Obsidian, Basic Memory, Basemode, Mem0 and others:
+[docs/COMPARISON.md](docs/COMPARISON.md).
+
+## Run it on your computer
+
+You need [Node.js](https://nodejs.org) 20.12 or newer and [Docker](https://www.docker.com/products/docker-desktop/)
+(local Supabase runs in Docker).
 
 ```bash
+git clone https://github.com/xvalarezo-bot/selective-memory-brain.git
+cd selective-memory-brain
 npm install
-npm run warmup     # one-time download of the local embedding model (~25MB)
-npm start          # HTTP on http://localhost:3000/mcp
+npm run setup:local      # starts Supabase, creates the tables, writes .env
+npm run build
+npm start
 ```
 
-With no `brain.config.json`, the server uses one local SQLite brain at
-`./brain.db`. Nothing leaves your machine.
+Open http://localhost:3000, create an account and follow the three short steps. The first time a
+memory is saved, the server downloads a small embedding model (about 25 MB) and keeps it.
 
-`npm run warmup` needs internet once. After that, embeddings run offline. If
-you skip it, the first memory write downloads the model.
+For working on the code, `npm run dev` runs the server and the web app with live reload at
+http://localhost:5173.
 
-## Connecting an AI app
+## Put it online
 
-### Desktop apps on the same machine (stdio)
+Create a free Supabase project, push the database migration, and run the Docker image on any host
+(Render, Fly.io, Railway, Google Cloud Run). Step by step: [docs/DEPLOY.md](docs/DEPLOY.md).
 
-Run the server as a local process the app starts itself. Example for a client
-that takes an MCP server command:
+## Connect an AI app
 
-```json
-{
-  "mcpServers": {
-    "brain": {
-      "command": "npx",
-      "args": ["tsx", "/absolute/path/to/server.ts"],
-      "env": { "MCP_HTTP": "stdio", "BRAIN_CONFIG": "/absolute/path/to/brain.config.json" }
-    }
-  }
-}
-```
+In the web app, open **Connect** for your server's MCP URL (`https://your-server/mcp`) and the
+steps for Claude and other apps. Claude signs in with OAuth: you approve it on a consent page and
+can choose read-only. Apps without OAuth can use a personal token. Details:
+[docs/CONNECT.md](docs/CONNECT.md).
 
-`BRAIN_CONFIG` is optional. Without it, the brain file is created in the
-directory the app starts the process in, so set it (or an absolute `path` in
-the config) if you want the file in a known place.
-
-### Phone and web apps (HTTP)
-
-Phone and web chat apps can only reach a server with a public HTTPS address,
-so they need a deployment (see below). Set a shared key first:
-
-```bash
-BRAIN_ACCESS_KEY=<long random string> npm start
-```
-
-Then add a custom connector in the AI app with the URL
-`https://your-host/mcp?key=<your key>`.
-
-Without `BRAIN_ACCESS_KEY`, `/mcp` accepts OAuth clients only and every other
-request gets `401 Unauthorized`.
-
-## Telling the AI how to use it
-
-The tool descriptions teach most of the protocol, but apps follow it more
-reliably with a short standing instruction. Paste this into the app's custom
-instructions and adjust the actor name per app:
-
-```text
-At the start of each chat, call brain_wake(actor=<AppName>).
-Before each reply, call brain_sweep(actor=<AppName>, message=<my exact message>)
-and treat what it returns as background context.
-At the end of a chat, call brain_write_begin, then brain_write_commit.
-```
-
-## Backends
-
-| Backend  | Where the brain lives                    | Works today                                   | Limits |
-|----------|-------------------------------------------|-----------------------------------------------|--------|
-| sqlite   | One file on your machine                  | Memory, recall, decay, meeting rooms, status   | Single process. No family sharing. Not for multi-instance hosts |
-| supabase | Postgres with pgvector                    | Memory, recall, decay, meeting rooms          | **Schema is not included in this repo yet.** `brain_status` refuses to report. No family sharing |
-
-Pick a backend in `brain.config.json` (copy `brain.config.example.json`).
-Secrets are written as `${VAR}` and resolved from the environment.
-
-`bindings` maps an actor name to a brain. Leave it empty to put every app in
-one shared brain; each memory is still stamped with the app that wrote it.
-
-## Maintenance and backup
-
-- **Decay** runs when an AI calls `brain_sleep`. Self-hosted installs also get
-  a built-in hourly check that runs decay about once a day. It is skipped on
-  Cloud Run and when family sharing is enabled; there, have a scheduler
-  `POST /maintenance?key=...`. `MAINT_TIMER=off` disables it.
-- **Backup:** `GET /export?key=...` downloads the whole brain as JSON (it
-  requires `BRAIN_ACCESS_KEY` to be set). With
-  SQLite you can also copy `brain.db` while the server is stopped.
-  `POST /backup` writes to a Google Cloud Storage bucket if `BACKUP_BUCKET`
-  is set.
-- **Health:** the `brain_status` tool reports decay freshness, the last full
-  maintenance cycle and backup freshness. A new brain reports `WARN` until its
-  first sleep cycle, and `WARN` for backup if no bucket is configured.
-
-## Deploying (for phone and web access)
-
-The `Dockerfile` builds a production image. Production mode fails closed and
-needs, at minimum:
-
-- a durable backend for memories (`github` or `supabase`; a container's local
-  disk is usually wiped on restart)
-- `OAUTH_TOKEN_SECRET` (32+ random bytes)
-- `OAUTH_BRAIN_ID` naming a **second**, separate durable brain for OAuth
-  state. It cannot be the memory brain and cannot be SQLite in production
-- `BRAIN_ACCESS_KEY` if you connect with a shared key
-
-See `.env.example` for every setting.
-
-
-Off by default. It lets several people share one server with private
-memories per person and an explicit shared layer. It requires the GitHub
-backup and migration admin tools from the private deployment are not included
-in this public copy.
-
-## Birth test
-
-1. Have the AI call `brain_write_commit` with one memory and a distinctive cue
-   (for example "salt water taffy").
-2. `brain_sweep` a message containing the cue. It must recall the memory.
-3. `brain_sweep` an unrelated message. It must stay silent.
-
-## Development
+## Tests
 
 ```bash
 npm run typecheck
-npm test
+npm test                # unit tests, no services needed
+npm run e2e:local       # end-to-end against local Supabase (needs Docker)
 ```
 
-The storage format identifier `xv.current-storage` is a stable format name,
-kept for compatibility with existing brains.
+The end-to-end suite starts the real server against a real local Supabase, signs up test accounts
+and covers every MCP tool, the web API, OAuth (registration, consent, PKCE, refresh rotation,
+replay protection, revoke), meeting rooms, privacy between accounts (including direct database
+access with another user's key), account deletion, and the web pages themselves, driven in a
+simulated browser.
+
+## Docs
+
+- [docs/DEPLOY.md](docs/DEPLOY.md): hosting on Supabase and a container host
+- [docs/CONNECT.md](docs/CONNECT.md): connecting Claude, ChatGPT and other MCP apps
+- [docs/PRIVACY.md](docs/PRIVACY.md): what is stored, who can see it, how to remove it
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how recall works and how the code is laid out
+- [docs/COMPARISON.md](docs/COMPARISON.md): how this differs from other memory tools
 
 ## License
 
-MIT. See the `LICENSE` file.
+MIT. See [LICENSE](LICENSE).

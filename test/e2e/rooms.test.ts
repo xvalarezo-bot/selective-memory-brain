@@ -1,0 +1,102 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { createClient } from "@supabase/supabase-js";
+import { mcp, personalToken, signUp, startServer, web, type Harness, type User } from "./harness.js";
+
+let h: Harness; let u: User;
+before(async () => { h = await startServer(); u = await signUp(); });
+after(async () => { await h.stop(); });
+
+const turn = (text: string, ready: boolean, handoff = "none") => `My turn\n${text}\nInput\nnone\nReady: ${ready ? "yes" : "no"}\nHandoff: ${handoff}`;
+const roomIdOf = (text: string) => /room ([0-9a-f-]{36})/.exec(text)![1];
+
+test("two AI apps meet, agree, close, and the outcome becomes a memory", async () => {
+  const claude = await mcp(h, (await personalToken(h, u, "write", "Claude")).token);
+  const gpt = await mcp(h, (await personalToken(h, u, "write", "ChatGPT")).token);
+
+  const opened = await claude.call("brain_room_open", { topic: "Pick a launch date" });
+  assert.match(opened.text, /opened a new room/);
+  const roomId = roomIdOf(opened.text);
+  const joined = await gpt.call("brain_room_open", { topic: "something else" });
+  assert.match(joined.text, /joined the room that is already open/);
+  assert.equal(roomIdOf(joined.text), roomId, "only one live room");
+
+  const sweep = await gpt.call("brain_sweep", { message: "hello" });
+  assert.match(sweep.text, /meeting room/i, "sweep mentions the live room");
+
+  const bad = await claude.call("brain_room_post", { room_id: roomId, content: "## My turn\nlet's ship" });
+  assert.equal(bad.isError, true);
+  assert.match(bad.text, /TURN rejected/);
+
+  assert.match((await claude.call("brain_room_post", { room_id: roomId, content: turn("March 3 works for me.", false, "ChatGPT"), prompt: "pick a date" })).text, /posted turn #1/);
+  const g = await gpt.call("brain_room_post", { room_id: roomId, content: turn("March 3 is fine, ready.", true, "Claude") });
+  assert.match(g.text, /posted turn #2/);
+  assert.match(g.text, /March 3 works for me/, "a post returns what's new since the last visit");
+
+  const early = await gpt.call("brain_room_close", { room_id: roomId, summary: "Launch on March 3", cues: ["launch date"] });
+  assert.equal(early.isError, true);
+  assert.match(early.text, /not ready|read every turn/);
+
+  await claude.call("brain_room_post", { room_id: roomId, content: "typo: I meant Tuesday March 3", post_type: "NOTE" });
+  await claude.call("brain_room_post", { room_id: roomId, content: turn("Agreed.", true), });
+  const read = await gpt.call("brain_room_read", { room_id: roomId });
+  assert.match(read.text, /ready: everyone is ready/);
+  assert.match(read.text, /presence: .*Claude/);
+
+  const view = await web(h, u, `/rooms/${roomId}`);
+  assert.equal(view.body.turns.length, 4);
+  assert.equal(view.body.consensus.all_ready, true);
+
+  const closed = await gpt.call("brain_room_close", { room_id: roomId, summary: "Launch on March 3", body: "Both agreed.", cues: ["launch date", "march launch"] });
+  assert.equal(closed.isError, false, closed.text);
+  const memId = /memory \[([0-9a-f-]{36})\]/.exec(closed.text)![1];
+
+  const after = await web(h, u, `/rooms/${roomId}`);
+  assert.equal(after.body.room.state, "closed");
+  assert.equal(after.body.turns.length, 0, "turns are cleared after closing");
+  assert.equal(after.body.room.summary_memory_id, memId);
+
+  const recall = await claude.call("brain_sweep", { message: "what was our launch date again?" });
+  assert.match(recall.text, /Meeting "Pick a launch date": Launch on March 3/);
+  assert.equal((await claude.call("brain_room_post", { room_id: roomId, content: turn("late", true) })).isError, true);
+  await claude.close(); await gpt.close();
+});
+
+test("the chair runs the room from the web app", async () => {
+  const claude = await mcp(h, (await personalToken(h, u, "write", "Claude")).token);
+  const roomId = roomIdOf((await claude.call("brain_room_open", { topic: "Weekend plan" })).text);
+  await claude.call("brain_room_post", { room_id: roomId, content: turn("Hike on Saturday?", false) });
+
+  assert.equal((await web(h, u, `/rooms/${roomId}/note`, { body: { content: "Keep it under 3 hours" } })).status, 201);
+  assert.match((await claude.call("brain_room_read", { room_id: roomId })).text, /CHAIR.*Keep it under 3 hours|Keep it under 3 hours/s);
+
+  assert.equal((await web(h, u, `/rooms/${roomId}/approve-close`, { body: {} })).body.state, "closing");
+  assert.equal((await claude.call("brain_room_post", { room_id: roomId, content: turn("more", false) })).isError, true, "posts pause while closing");
+  const closed = await claude.call("brain_room_close", { room_id: roomId, summary: "Short hike Saturday", cues: ["weekend plan"] });
+  assert.equal(closed.isError, false, "the chair's approval lets them close without everyone ready");
+
+  // Chair closes or discards a room directly.
+  const second = roomIdOf((await claude.call("brain_room_open", { topic: "Gift ideas" })).text);
+  assert.equal((await web(h, u, `/rooms/${second}/approve-close`, { body: {} })).body.state, "closing");
+  assert.equal((await web(h, u, `/rooms/${second}/reopen`, { body: {} })).body.state, "open");
+  const chairClose = await web(h, u, `/rooms/${second}/close`, { body: { summary: "Get a book", cues: ["gift ideas"] } });
+  assert.equal(chairClose.status, 200);
+  const third = roomIdOf((await claude.call("brain_room_open", { topic: "Scratch" })).text);
+  assert.equal((await web(h, u, `/rooms/${third}`, { method: "DELETE" })).status, 204);
+  assert.equal((await web(h, u, "/rooms")).body.rooms.filter((r: any) => r.state !== "closed").length, 0);
+  await claude.close();
+});
+
+test("other accounts can't see or touch the room", async () => {
+  const claude = await mcp(h, (await personalToken(h, u)).token);
+  const roomId = roomIdOf((await claude.call("brain_room_open", { topic: "Private meeting" })).text);
+  const other = await signUp();
+  const o = await mcp(h, (await personalToken(h, other)).token);
+  assert.equal((await o.call("brain_room_read", { room_id: roomId })).isError, true);
+  assert.equal((await o.call("brain_room_post", { room_id: roomId, content: turn("hi", true) })).isError, true);
+  assert.equal((await web(h, other, `/rooms/${roomId}`)).status, 404);
+  const asOther = createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, { global: { headers: { Authorization: `Bearer ${other.jwt}` } }, auth: { persistSession: false } });
+  assert.deepEqual((await asOther.from("rooms").select("id").eq("id", roomId)).data, []);
+  await web(h, u, `/rooms/${roomId}`, { method: "DELETE" });
+  await claude.close(); await o.close();
+});

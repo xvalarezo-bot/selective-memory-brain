@@ -1,8 +1,9 @@
 node_modules
+dist
 .git
-brain.db
-*.db
+.github
 .env
-test-*.ts
-test-*.mjs
-test-*.sh
+.env.*
+test-results
+supabase/.temp
+supabase/.branches

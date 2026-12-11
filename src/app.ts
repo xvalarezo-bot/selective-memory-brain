@@ -1,0 +1,289 @@
+// HTTP server: MCP endpoint, OAuth, the web app's API, and the web app itself.
+
+import { existsSync } from "node:fs";
+import path from "node:path";
+import express from "express";
+import type { NextFunction, Request, Response } from "express";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { AppConfig } from "./config.js";
+import { createEmbedder, type Embedder } from "./embeddings.js";
+import { Brain, BrainError } from "./brain.js";
+import { Rooms } from "./rooms.js";
+import { createMcpServer, SERVER_VERSION } from "./mcp.js";
+import { actorFromLabel, bearerFrom, hashToken, newToken, resolveBrainToken, resolveSupabaseUser } from "./auth.js";
+import { decide, getClient, checkAuthorize, oauthRouter } from "./oauth.js";
+
+export interface AppDeps { cfg: AppConfig; db?: SupabaseClient; embedder?: Embedder }
+
+type Authed = Request & { ownerId?: string; userEmail?: string | null };
+
+export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps) {
+  const db = givenDb ?? createClient(cfg.supabaseUrl, cfg.supabaseServiceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const embedder = givenEmbedder ?? createEmbedder(cfg.embedProvider);
+  const opts = { semanticThreshold: cfg.semanticThreshold, sweepLimit: cfg.sweepLimit, maxMemories: cfg.maxMemories };
+  const brainFor = (ownerId: string) => new Brain(db, ownerId, embedder, opts);
+  const roomsFor = (ownerId: string, brain = brainFor(ownerId)) => new Rooms(db, ownerId, brain);
+
+  const supabaseOrigin = new URL(cfg.supabaseUrl).origin;
+  const csp = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    `connect-src 'self' ${supabaseOrigin}`,
+    "frame-ancestors 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "object-src 'none'",
+  ].join("; ");
+
+  const app = express();
+  app.disable("x-powered-by");
+  app.set("trust proxy", true);
+
+  app.use((req, res, next) => {
+    res.set("X-Content-Type-Options", "nosniff");
+    res.set("Referrer-Policy", "no-referrer");
+    // No page of this app may be framed by another site (stops clickjacking on
+    // the OAuth consent page), and pages may only talk to this server and Supabase.
+    res.set("X-Frame-Options", "DENY");
+    res.set("Content-Security-Policy", csp);
+    // MCP clients, OAuth discovery and token calls may come from browsers.
+    if (req.path === "/mcp" || req.path.startsWith("/.well-known/") || req.path.startsWith("/oauth/") && req.path !== "/oauth/authorize") {
+      res.set("Access-Control-Allow-Origin", "*");
+      res.set("Access-Control-Allow-Headers", "Authorization, Content-Type, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID");
+      res.set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+      res.set("Access-Control-Expose-Headers", "Mcp-Session-Id, WWW-Authenticate");
+      if (req.method === "OPTIONS") return void res.status(204).end();
+    }
+    next();
+  });
+
+  app.get("/healthz", (_req, res) => {
+    res.json({ ok: true, version: SERVER_VERSION, embeddings: embedder.name });
+  });
+
+  // Runtime settings for the browser: only public values.
+  app.get("/config.js", (_req, res) => {
+    res.type("application/javascript").set("Cache-Control", "no-store").send(
+      `window.__BRAIN_CONFIG__ = ${JSON.stringify({ supabaseUrl: cfg.supabaseUrl, supabaseAnonKey: cfg.supabaseAnonKey, publicUrl: cfg.publicUrl })};`);
+  });
+
+  app.use(oauthRouter(db, cfg));
+
+  // ---------------------------------------------------------------- MCP
+  const unauthorized = (res: Response) => {
+    res.status(401)
+      .set("WWW-Authenticate", `Bearer resource_metadata="${cfg.publicUrl}/.well-known/oauth-protected-resource"`)
+      .json({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized: connect with OAuth or a brain token" }, id: null });
+  };
+
+  app.post("/mcp", express.json({ limit: "4mb" }), async (req, res) => {
+    const token = bearerFrom(req.get("authorization")) ??
+      (typeof req.query.token === "string" ? req.query.token : null) ??
+      (typeof req.query.key === "string" ? req.query.key : null);
+    const caller = await resolveBrainToken(db, token).catch(() => null);
+    if (!caller) return unauthorized(res);
+    const brain = brainFor(caller.ownerId);
+    const server = createMcpServer({
+      brain, rooms: roomsFor(caller.ownerId, brain), defaultActor: actorFromLabel(caller.label), canWrite: caller.canWrite,
+    });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    res.on("close", () => { void transport.close(); void server.close(); });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (err) {
+      console.error("mcp request failed", err);
+      if (!res.headersSent) res.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: "internal error" }, id: null });
+    }
+  });
+  app.all("/mcp", (_req, res) => {
+    res.status(405).set("Allow", "POST").json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed: this server is stateless, use POST" }, id: null });
+  });
+
+  // ---------------------------------------------------------------- web API
+  const api = express.Router();
+  api.use(express.json({ limit: "10mb" }));
+  api.use(async (req: Authed, res, next) => {
+    const user = await resolveSupabaseUser(db, bearerFrom(req.get("authorization"))).catch(() => null);
+    if (!user) return void res.status(401).json({ error: "sign in first" });
+    req.ownerId = user.id;
+    req.userEmail = user.email;
+    next();
+  });
+  const h = (fn: (req: Authed, res: Response) => Promise<unknown>) =>
+    (req: Authed, res: Response, next: NextFunction) => { fn(req, res).catch(next); };
+
+  api.get("/me", h(async (req, res) => {
+    const brain = brainFor(req.ownerId!);
+    const { count } = await db.from("memories").select("id", { count: "exact", head: true })
+      .eq("owner_id", req.ownerId!).eq("status", "active");
+    res.json({
+      id: req.ownerId, email: req.userEmail, mcp_url: `${cfg.publicUrl}/mcp`, embeddings: embedder.name,
+      settings: await brain.settings(), memory_count: count ?? 0, memory_limit: cfg.maxMemories || null,
+    });
+  }));
+  api.patch("/settings", h(async (req, res) => {
+    res.json(await brainFor(req.ownerId!).updateSettings({ paused: req.body?.paused, onboarded: req.body?.onboarded }));
+  }));
+  // Delete the account and, through the foreign keys, every row it owns.
+  api.delete("/account", h(async (req, res) => {
+    if (req.body?.confirm !== "delete my brain") return void res.status(400).json({ error: 'send {"confirm":"delete my brain"}' });
+    const { error } = await db.auth.admin.deleteUser(req.ownerId!);
+    if (error) throw new Error(error.message);
+    res.status(204).end();
+  }));
+
+  api.get("/memories", h(async (req, res) => {
+    const status = req.query.status === "archived" ? "archived" : "active";
+    res.json(await brainFor(req.ownerId!).list({
+      status, query: typeof req.query.q === "string" ? req.query.q : undefined,
+      limit: Number(req.query.limit) || 50, offset: Number(req.query.offset) || 0,
+    }));
+  }));
+  api.post("/memories", h(async (req, res) => {
+    const b = req.body ?? {};
+    const [saved] = await brainFor(req.ownerId!).write("web", [{
+      summary: String(b.summary ?? ""), body: b.body ?? null, type: b.type, salience: b.salience,
+      cues: Array.isArray(b.cues) ? b.cues.map(String) : [], remind_at: b.remind_at ?? null,
+    }]);
+    res.status(saved.merged ? 200 : 201).json({ ...saved, memory: await brainFor(req.ownerId!).get(saved.id) });
+  }));
+  api.get("/memories/:id", h(async (req, res) => {
+    const m = await brainFor(req.ownerId!).get(String(req.params.id));
+    if (!m) return void res.status(404).json({ error: "not found" });
+    res.json(m);
+  }));
+  api.patch("/memories/:id", h(async (req, res) => {
+    const b = req.body ?? {};
+    res.json(await brainFor(req.ownerId!).update(String(req.params.id), {
+      summary: b.summary, body: b.body, type: b.type, salience: b.salience,
+      cues: Array.isArray(b.cues) ? b.cues.map(String) : undefined, status: b.status,
+    }));
+  }));
+  api.delete("/memories/:id", h(async (req, res) => {
+    const ok = await brainFor(req.ownerId!).remove(String(req.params.id));
+    res.status(ok ? 204 : 404).end();
+  }));
+  api.post("/sweep", h(async (req, res) => {
+    const message = String(req.body?.message ?? "");
+    res.json(await brainFor(req.ownerId!).sweep(message, null, new Date(), { dryRun: true }));
+  }));
+  api.get("/search", h(async (req, res) => {
+    res.json({ hits: await brainFor(req.ownerId!).search(String(req.query.q ?? "")) });
+  }));
+  api.post("/import", h(async (req, res) => {
+    res.json(await brainFor(req.ownerId!).importMemories(req.body));
+  }));
+  api.get("/export", h(async (req, res) => {
+    res.set("Content-Disposition", 'attachment; filename="brain-export.json"').json(await brainFor(req.ownerId!).exportAll());
+  }));
+
+  // Meeting rooms, chaired by the signed-in owner.
+  api.get("/rooms", h(async (req, res) => { res.json({ rooms: await roomsFor(req.ownerId!).list() }); }));
+  api.get("/rooms/:id", h(async (req, res) => {
+    const rooms = roomsFor(req.ownerId!);
+    const room = await rooms.get(String(req.params.id));
+    if (!room) return void res.status(404).json({ error: "not found" });
+    const turns = await rooms.turns(room.id);
+    const { consensus } = await import("./rooms.js");
+    res.json({ room, turns, presence: await rooms.presence(room.id), consensus: consensus(turns) });
+  }));
+  api.post("/rooms/:id/approve-close", h(async (req, res) => { res.json(await roomsFor(req.ownerId!).chairApproveClose(String(req.params.id))); }));
+  api.post("/rooms/:id/reopen", h(async (req, res) => { res.json(await roomsFor(req.ownerId!).chairReopen(String(req.params.id))); }));
+  api.post("/rooms/:id/note", h(async (req, res) => {
+    await roomsFor(req.ownerId!).chairNote(String(req.params.id), String(req.body?.content ?? ""));
+    res.status(201).json({ ok: true });
+  }));
+  api.post("/rooms/:id/close", h(async (req, res) => {
+    const b = req.body ?? {};
+    res.json(await roomsFor(req.ownerId!).close("web", String(req.params.id), {
+      summary: String(b.summary ?? ""), body: b.body ?? null, cues: Array.isArray(b.cues) ? b.cues.map(String) : [],
+    }, { chair: true }));
+  }));
+  api.delete("/rooms/:id", h(async (req, res) => {
+    res.status((await roomsFor(req.ownerId!).discard(String(req.params.id))) ? 204 : 404).end();
+  }));
+
+  // Connections: personal tokens and OAuth-connected apps.
+  api.get("/tokens", h(async (req, res) => {
+    const { data, error } = await db.from("access_tokens")
+      .select("id, kind, name, scope, client_id, grant_id, created_at, last_used_at, expires_at")
+      .eq("owner_id", req.ownerId!).is("revoked_at", null).in("kind", ["personal", "oauth", "refresh"])
+      .order("created_at", { ascending: false });
+    if (error) throw new Error(error.message);
+    const personal = (data ?? []).filter(t => t.kind === "personal");
+    const grants = new Map<string, any>();
+    for (const t of data ?? []) {
+      if (t.kind === "personal") continue;
+      if (t.kind === "refresh" && t.expires_at && new Date(t.expires_at) < new Date()) continue;
+      const g = grants.get(t.grant_id) ?? { id: t.grant_id, name: t.name, scope: t.scope, client_id: t.client_id, created_at: t.created_at, last_used_at: null };
+      if (t.last_used_at && (!g.last_used_at || t.last_used_at > g.last_used_at)) g.last_used_at = t.last_used_at;
+      if (t.created_at < g.created_at) g.created_at = t.created_at;
+      grants.set(t.grant_id, g);
+    }
+    res.json({ personal, apps: [...grants.values()] });
+  }));
+  api.post("/tokens", h(async (req, res) => {
+    const name = String(req.body?.name ?? "").trim().slice(0, 100);
+    if (!name) return void res.status(400).json({ error: "give the token a name, such as Claude" });
+    const scope = req.body?.scope === "read" ? "read" : "write";
+    const token = newToken("personal");
+    const { data, error } = await db.from("access_tokens").insert({
+      owner_id: req.ownerId!, kind: "personal", name, scope, token_hash: hashToken(token),
+    }).select("id, name, scope, created_at").single();
+    if (error) throw new Error(error.message);
+    res.status(201).json({ ...data, token, mcp_url: `${cfg.publicUrl}/mcp` });
+  }));
+  api.delete("/tokens/:id", h(async (req, res) => {
+    const id = String(req.params.id);
+    const now = new Date().toISOString();
+    const byId = await db.from("access_tokens").update({ revoked_at: now })
+      .eq("owner_id", req.ownerId!).eq("id", id).eq("kind", "personal").is("revoked_at", null).select("id");
+    const byGrant = await db.from("access_tokens").update({ revoked_at: now })
+      .eq("owner_id", req.ownerId!).eq("grant_id", id).neq("kind", "personal").is("revoked_at", null).select("id");
+    if (byId.error || byGrant.error) throw new Error((byId.error ?? byGrant.error)!.message);
+    res.status((byId.data?.length || byGrant.data?.length) ? 204 : 404).end();
+  }));
+
+  // OAuth consent screen support.
+  api.get("/oauth/client", h(async (req, res) => {
+    const checked = await checkAuthorize(db, cfg, req.query as Record<string, unknown>);
+    if ("error" in checked) return void res.status(400).json({ error: checked.error });
+    const client = await getClient(db, checked.params.client_id);
+    res.json({ client_name: client!.client_name, redirect_host: new URL(checked.params.redirect_uri).host });
+  }));
+  api.post("/oauth/decision", h(async (req, res) => {
+    const r = await decide(db, cfg, req.ownerId!, req.body ?? {}, req.body?.approve === true);
+    res.status(r.status).json(r.body);
+  }));
+
+  api.use((_req, res) => { res.status(404).json({ error: "not found" }); });
+  app.use("/api", api);
+
+  // ---------------------------------------------------------------- web app
+  const webDir = cfg.webDir ?? path.resolve(process.cwd(), "dist/web");
+  if (existsSync(path.join(webDir, "index.html"))) {
+    app.use(express.static(webDir, { index: false, maxAge: "1h" }));
+    app.get(/^\/(?!api\/|mcp|oauth\/|\.well-known\/).*/, (_req, res) => {
+      res.set("Cache-Control", "no-store").sendFile(path.join(webDir, "index.html"));
+    });
+  } else {
+    app.get("/", (_req, res) => {
+      res.type("text/plain").send("selective-memory-brain is running. Build the web app with `npm run build` to serve it here.");
+    });
+  }
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof BrainError) return void res.status(err.status).json({ error: err.message });
+    if ((err as any)?.type === "entity.parse.failed") return void res.status(400).json({ error: "invalid JSON" });
+    console.error("request failed", err);
+    res.status(500).json({ error: "internal error" });
+  });
+
+  return app;
+}

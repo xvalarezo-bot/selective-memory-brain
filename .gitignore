@@ -1,6 +1,12 @@
 node_modules/
-.env
-brain.db
-*.db
 dist/
-.worktrees/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+supabase/.temp/
+supabase/.branches/
+test-results/
+playwright-report/
+.cache/

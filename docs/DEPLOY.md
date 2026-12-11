@@ -1,0 +1,97 @@
+# Putting your brain online
+
+You need two things: a **Supabase project** (database and sign-in, free tier is enough to start)
+and a **host for the server** that runs a Docker container. Plan on about 20 minutes.
+
+## 1. Create the Supabase project
+
+1. Sign up at [supabase.com](https://supabase.com) and create a new project. Pick a region close to
+   where you'll host the server and save the database password somewhere safe.
+2. From your copy of this repo, link the project and create the tables:
+
+   ```bash
+   npx supabase login
+   npx supabase link --project-ref <your-project-ref>   # the id in your project's URL
+   npx supabase db push
+   ```
+
+   This applies `supabase/migrations/`, which turns on `pgvector`, creates the tables and locks
+   every table to its owner with row-level security.
+3. In **Project Settings > API** note three values: the **Project URL**, the **anon / publishable
+   key** and the **service_role / secret key**. Keep the secret key out of git and out of chats;
+   it goes only into your host's secret settings.
+
+## 2. Choose a public address
+
+Decide where the server will live, for example `https://brain.example.com` or the address your host
+gives you, like `https://my-brain.onrender.com`. This is your `PUBLIC_URL`.
+
+In Supabase, open **Authentication > URL Configuration**:
+
+- **Site URL**: your `PUBLIC_URL`
+- **Redirect URLs**: add `PUBLIC_URL/**` (for example `https://brain.example.com/**`)
+
+Sign-in links and confirmation emails send people back to these addresses.
+
+**Email:** Supabase's built-in email sender is for testing and only sends a few emails an hour. If
+other people will sign up, add your own SMTP provider under **Authentication > Emails > SMTP
+Settings**. If it's only for you, you can leave email confirmation on and use the built-in sender.
+
+## 3. Run the server
+
+The repo's `Dockerfile` builds one image with the server, the MCP endpoint and the web app. It also
+bakes in the small embedding model, so the server starts without downloading anything.
+
+Set these environment variables on your host (see `.env.example` for all of them):
+
+| Variable | Value |
+|---|---|
+| `PUBLIC_URL` | your public address, `https://…`, no trailing slash |
+| `SUPABASE_URL` | Project URL from step 1 |
+| `SUPABASE_ANON_KEY` | anon / publishable key |
+| `SUPABASE_SERVICE_ROLE_KEY` | service_role / secret key (mark it secret) |
+| `PORT` | usually set by the host; defaults to 3000 |
+| `EMBED_PROVIDER` | `local` (default) or `openai` with `OPENAI_API_KEY` |
+
+Give the container at least **1 GB of memory** with `EMBED_PROVIDER=local`; the model needs it.
+With `openai`, 512 MB is enough, and you can build with `--build-arg WARM_MODEL=0`.
+
+### Render
+New > Web Service > connect your fork > Runtime **Docker**. Add the variables above. Health check
+path: `/healthz`. Pick an instance with 1 GB or more.
+
+### Fly.io
+```bash
+fly launch --no-deploy            # uses the Dockerfile; set internal port 3000
+fly secrets set SUPABASE_URL=… SUPABASE_ANON_KEY=… SUPABASE_SERVICE_ROLE_KEY=… PUBLIC_URL=https://<app>.fly.dev
+fly scale memory 1024
+fly deploy
+```
+
+### Google Cloud Run
+```bash
+gcloud run deploy selective-memory-brain --source . --port 3000 --memory 1Gi \
+  --allow-unauthenticated --set-env-vars PUBLIC_URL=https://…,SUPABASE_URL=…,SUPABASE_ANON_KEY=… \
+  --set-secrets SUPABASE_SERVICE_ROLE_KEY=<secret-name>:latest
+```
+`--allow-unauthenticated` is needed because AI apps and browsers reach the server directly; the
+server checks every request itself.
+
+### Railway or any Docker host
+Deploy from the Dockerfile, set the variables, expose the port in `PORT`.
+
+## 4. Check it
+
+1. `https://your-server/healthz` shows `"ok": true`.
+2. Open `https://your-server/`, create your account and finish the three setup steps.
+3. Connect an AI app: [CONNECT.md](CONNECT.md).
+
+## Updating
+
+Pull the latest code, run `npx supabase db push` if there are new files in `supabase/migrations/`,
+then redeploy the container.
+
+## Limits for a shared server
+
+`MAX_MEMORIES_PER_ACCOUNT` caps active memories per account (0 = no cap). There is no billing in
+this project; the cap is there so a free tier can be offered later.
