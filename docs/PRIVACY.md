@@ -36,8 +36,9 @@ terms.
 ## Your controls (web app)
 
 - **Pause memory**: until you resume, connected apps get nothing back and change nothing. Sweep,
-  recall, write, forget and every meeting room tool answer only that memory is paused, and wake
-  shows no rules, reminders or rooms. You can still see and edit everything in the web app.
+  recall, write, forget and every meeting room tool answer only that memory is paused. Wake answers
+  with the time and that memory is paused: no memory count, last session, rules, reminders or
+  rooms, and it records no session. You can still see and edit everything in the web app.
 - **Connections**: see every connected app and personal token, when it was last used, and
   disconnect it. Disconnecting ends its access and refresh tokens at once.
 - **Archive, restore, delete** any memory.

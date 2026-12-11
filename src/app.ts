@@ -28,6 +28,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   const roomsFor = (ownerId: string, brain = brainFor(ownerId)) => new Rooms(db, ownerId, brain);
 
   const supabaseOrigin = new URL(cfg.supabaseUrl).origin;
+  const https = cfg.publicUrl.startsWith("https://");
   const csp = [
     "default-src 'self'",
     "script-src 'self'",
@@ -53,6 +54,8 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     // the OAuth consent page), and pages may only talk to this server and Supabase.
     res.set("X-Frame-Options", "DENY");
     res.set("Content-Security-Policy", csp);
+    // Once served over https, browsers keep to https for this address.
+    if (https) res.set("Strict-Transport-Security", "max-age=31536000");
     // MCP clients, OAuth discovery and token calls may come from browsers.
     if (req.path === "/mcp" || req.path.startsWith("/.well-known/") || req.path.startsWith("/oauth/") && req.path !== "/oauth/authorize") {
       res.set("Access-Control-Allow-Origin", "*");

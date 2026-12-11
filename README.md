@@ -59,7 +59,8 @@ http://localhost:5173.
 ## Put it online
 
 Create a free Supabase project, push the database migration, and run the Docker image on any host
-(Render, Fly.io, Railway, Google Cloud Run). Step by step: [docs/DEPLOY.md](docs/DEPLOY.md).
+(Render, Fly.io, Railway, Google Cloud Run). Step by step: [docs/DEPLOY.md](docs/DEPLOY.md), and the
+[go-live checklist](docs/DEPLOY-CHECKLIST.md) to tick off.
 
 ## Connect an AI app
 
@@ -74,17 +75,20 @@ can choose read-only. Apps without OAuth can use a personal token. Details:
 npm run typecheck
 npm test                # unit tests, no services needed
 npm run e2e:local       # end-to-end against local Supabase (needs Docker)
+npm run calibrate:recall   # how well recall fires with the real model, by threshold
 ```
 
 The end-to-end suite starts the real server against a real local Supabase, signs up test accounts
 and covers every MCP tool, the web API, OAuth (registration, consent, PKCE, refresh rotation,
 replay protection, revoke), meeting rooms, privacy between accounts (including direct database
-access with another user's key), account deletion, and the web pages themselves, driven in a
-simulated browser.
+access with another user's key), account deletion, and the web pages themselves: in detail in a
+simulated browser, and in real headless Chrome when Chrome is installed (always on GitHub's
+checks): no console or security-policy errors, reloads, sign-in and phone-width layout.
 
 ## Docs
 
 - [docs/DEPLOY.md](docs/DEPLOY.md): hosting on Supabase and a container host
+- [docs/DEPLOY-CHECKLIST.md](docs/DEPLOY-CHECKLIST.md): the go-live checklist
 - [docs/CONNECT.md](docs/CONNECT.md): connecting Claude, ChatGPT and other MCP apps
 - [docs/PRIVACY.md](docs/PRIVACY.md): what is stored, who can see it, how to remove it
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how recall works and how the code is laid out

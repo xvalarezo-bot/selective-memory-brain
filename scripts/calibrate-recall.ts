@@ -1,0 +1,75 @@
+// Measures how well meaning-based cue recall fires on the labelled cases in
+// recall-cases.ts, across a range of thresholds, with the embedder the server
+// would use (EMBED_PROVIDER, default local MiniLM).
+//
+//   npm run calibrate:recall                 # local MiniLM (downloads ~25 MB once)
+//   EMBED_PROVIDER=openai npm run calibrate:recall
+//   npm run calibrate:recall -- --check      # exit 1 if the default threshold scores poorly
+//
+// A message "fires" a memory when its similarity to any cue (or the summary)
+// reaches the threshold, the same rule the database uses.
+
+import { createEmbedder } from "../src/embeddings.js";
+import { RECALL_CASES } from "./recall-cases.js";
+
+const provider = (process.env.EMBED_PROVIDER ?? "local") as "local" | "openai" | "hash";
+const defaultThreshold = provider === "hash" ? 0.45 : 0.5;
+const current = Number(process.env.SEMANTIC_THRESHOLD ?? defaultThreshold);
+const check = process.argv.includes("--check");
+
+const cos = (a: number[], b: number[]) => a.reduce((s, x, i) => s + x * b[i], 0);
+
+async function main() {
+  const embedder = createEmbedder(provider);
+  // Score every message against every memory, so a message can also wrongly
+  // wake a memory it was never written for.
+  const memories = RECALL_CASES.map(c => ({ summary: c.summary, cueTexts: [c.summary, ...c.cues] }));
+  const messages = RECALL_CASES.flatMap((c, i) => [
+    ...c.fires.map(text => ({ text, target: i })),
+    ...c.quiet.map(text => ({ text, target: -1 })),
+  ]);
+  const cueVecs = await Promise.all(memories.map(m => embedder.embedMany(m.cueTexts)));
+  const msgVecs = await embedder.embedMany(messages.map(m => m.text));
+
+  // best[m][k] = highest similarity of message m to any cue of memory k
+  const best = msgVecs.map(v => cueVecs.map(cs => Math.max(...cs.map(c => cos(v, c)))));
+
+  const score = (t: number) => {
+    let tp = 0, fp = 0, fn = 0;
+    messages.forEach((m, i) => best[i].forEach((s, k) => {
+      const should = m.target === k, did = s >= t;
+      if (should && did) tp++; else if (!should && did) fp++; else if (should && !did) fn++;
+    }));
+    const precision = tp + fp ? tp / (tp + fp) : 1;
+    const recall = tp + fn ? tp / (tp + fn) : 0;
+    const f1 = precision + recall ? (2 * precision * recall) / (precision + recall) : 0;
+    return { t, tp, fp, fn, precision, recall, f1 };
+  };
+
+  const rows = [];
+  for (let t = 0.2; t <= 0.8001; t += 0.025) rows.push(score(Math.round(t * 1000) / 1000));
+  const top = rows.reduce((a, b) => (b.f1 > a.f1 ? b : a));
+  const now = score(current);
+
+  console.log(`embedder: ${embedder.name}`);
+  console.log(`cases: ${memories.length} memories, ${messages.length} messages\n`);
+  console.log("threshold  precision  recall   f1     wrong-fires  missed");
+  for (const r of rows)
+    console.log(`${r.t.toFixed(3).padStart(9)}  ${r.precision.toFixed(2).padStart(9)}  ${r.recall.toFixed(2).padStart(6)}  ${r.f1.toFixed(3)}  ${String(r.fp).padStart(11)}  ${String(r.fn).padStart(6)}${r.t === top.t ? "  <- best" : ""}`);
+  console.log(`\ncurrent threshold ${current}: precision ${now.precision.toFixed(2)}, recall ${now.recall.toFixed(2)}, f1 ${now.f1.toFixed(3)}`);
+  console.log(`best threshold ${top.t}: precision ${top.precision.toFixed(2)}, recall ${top.recall.toFixed(2)}, f1 ${top.f1.toFixed(3)}`);
+
+  if (process.argv.includes("--verbose")) {
+    console.log(`\nmisses and wrong fires at ${current}:`);
+    messages.forEach((m, i) => best[i].forEach((s, k) => {
+      const should = m.target === k, did = s >= current;
+      if (should !== did) console.log(`${did ? "WRONG" : "MISS "} ${s.toFixed(3)}  "${m.text}"  ->  ${memories[k].summary}`);
+    }));
+  }
+  if (check && (now.precision < 0.8 || now.recall < 0.6)) {
+    console.error(`\nthe current threshold scores below the bar (precision >= 0.8, recall >= 0.6)`);
+    process.exit(1);
+  }
+}
+
+main().catch(err => { console.error(err instanceof Error ? err.message : err); process.exit(2); });

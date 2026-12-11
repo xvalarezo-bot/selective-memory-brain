@@ -1,0 +1,63 @@
+# Go-live checklist
+
+Work through this list when you put a brain online for real people, including yourself. The how-to
+for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
+
+## Before you deploy
+
+- [ ] **Supabase project created** in a region near your host, with the database password saved in
+      a password manager.
+- [ ] **Migrations applied** with `npx supabase db push`. In the Supabase dashboard, **Table Editor**
+      shows `memories`, `memory_cues`, `rooms` and the other tables, each marked *RLS enabled*.
+- [ ] **Auth URLs set** under Authentication > URL Configuration: Site URL is your `PUBLIC_URL`,
+      Redirect URLs include `PUBLIC_URL/**`.
+- [ ] **Email decided.** Only you: the built-in sender is fine. Other people: your own SMTP provider
+      under Authentication > Emails, or confirmation emails will stop after a few an hour.
+- [ ] **Sign-up decided.** If the server is only for you, turn off *Allow new users to sign up* under
+      Authentication > Sign In / Providers after you have made your own account.
+- [ ] **Embedder chosen, once.** `EMBED_PROVIDER=local` (free, runs in the server, needs 1 GB of
+      memory) or `openai`. Pick before you save memories: cues are stored as vectors from that
+      model, and switching later leaves old cues matching only by exact phrase until they are
+      saved again. There is no re-embedding tool yet.
+- [ ] **Recall checked with that embedder.** On a machine with internet access run
+      `npm run calibrate:recall` (or `EMBED_PROVIDER=openai npm run calibrate:recall`). It scores
+      labelled examples across thresholds and prints the best one. If it differs clearly from the
+      default 0.5, set `SEMANTIC_THRESHOLD` to it.
+
+## Host settings
+
+- [ ] `PUBLIC_URL` is the final `https://` address, with no trailing slash. In production the server
+      refuses to start with a plain `http://` address other than localhost.
+- [ ] `SUPABASE_URL`, `SUPABASE_ANON_KEY` set; `SUPABASE_SERVICE_ROLE_KEY` stored as a **secret**,
+      never in git, a chat or a screenshot.
+- [ ] `TRUST_PROXY=1` on Render, Fly.io, Cloud Run, Railway or any host with a proxy in front.
+      Without it, every visitor looks like the proxy and per-person rate limits stop working.
+- [ ] Memory: at least 1 GB with `EMBED_PROVIDER=local`.
+- [ ] Health check path `/healthz`.
+- [ ] Optional: `MAX_MEMORIES_PER_ACCOUNT` if strangers can sign up.
+
+## Right after the first deploy
+
+- [ ] `npm run check:deploy -- https://your-server` passes. It checks, from outside and without
+      keys: https, health, that a real embedding model is in use, security headers, that the browser
+      settings hold no secret, OAuth discovery, that `/mcp` refuses strangers, and deep links.
+- [ ] Open the site in a private window, create your account, finish the three setup steps, and see
+      your test memory wake on the *Try recall* page.
+- [ ] Connect one AI app ([CONNECT.md](CONNECT.md)), call `brain_wake`, save a memory with
+      `brain_write`, and see it wake with `brain_sweep`.
+- [ ] On the **Privacy** page, pause memory and check the app now gets only "memory is paused";
+      resume it.
+- [ ] Export your memories once from the Privacy page, so you know the export works.
+
+## Keeping it running
+
+- [ ] **Backups.** Supabase's free plan gives you no backups you can restore yourself. Export from the Privacy page
+      now and then, or use a paid plan's daily backups.
+- [ ] **Free-plan pausing.** Supabase pauses free projects after a week without use; the server
+      then fails its health check until you resume the project in the dashboard.
+- [ ] **Updates.** Pull the latest code, run `npx supabase db push` if `supabase/migrations/` has
+      new files, redeploy, then run `npm run check:deploy` again.
+- [ ] **Leaked key.** If the service key ever leaks, rotate it in Supabase (Project Settings > API),
+      update the host secret and redeploy. People's AI app connections keep working; they are
+      stored in the database, not tied to that key.
+- [ ] **Leaked app token.** Revoke it on the **Connect** page; it stops working at once.

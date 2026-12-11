@@ -1,5 +1,7 @@
 # Putting your brain online
 
+Going live for real use? Tick off [DEPLOY-CHECKLIST.md](DEPLOY-CHECKLIST.md) as you go.
+
 You need two things: a **Supabase project** (database and sign-in, free tier is enough to start)
 and a **host for the server** that runs a Docker container. Plan on about 20 minutes.
 
@@ -83,14 +85,19 @@ Deploy from the Dockerfile, set the variables, expose the port in `PORT`.
 
 ## 4. Check it
 
-1. `https://your-server/healthz` shows `"ok": true`.
+1. Run `npm run check:deploy -- https://your-server` from your copy of the repo. Every line should
+   say `ok`.
 2. Open `https://your-server/`, create your account and finish the three setup steps.
 3. Connect an AI app: [CONNECT.md](CONNECT.md).
+
+`PUBLIC_URL` must be an `https://` address in production; the server refuses to start with a plain
+`http://` one (except localhost), because AI apps won't sign in to it and tokens would travel
+unencrypted. Once it is https, the server also tells browsers to always use https.
 
 ## Updating
 
 Pull the latest code, run `npx supabase db push` if there are new files in `supabase/migrations/`,
-then redeploy the container.
+then redeploy the container and run `npm run check:deploy` again.
 
 ## Limits for a shared server
 

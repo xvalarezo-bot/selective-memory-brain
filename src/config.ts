@@ -38,7 +38,13 @@ export function loadConfig(): AppConfig {
   if (provider === "openai" && !process.env.OPENAI_API_KEY)
     throw new Error("EMBED_PROVIDER=openai needs OPENAI_API_KEY");
   const publicUrl = (process.env.PUBLIC_URL ?? `http://localhost:${port}`).trim().replace(/\/+$/, "");
-  try { new URL(publicUrl); } catch { throw new Error("PUBLIC_URL must be a full URL such as https://brain.example.com"); }
+  let parsed: URL;
+  try { parsed = new URL(publicUrl); } catch { throw new Error("PUBLIC_URL must be a full URL such as https://brain.example.com"); }
+  // AI apps refuse to sign in to a plain-http server, and tokens would travel
+  // in the clear, so a production server must have an https address.
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname);
+  if (process.env.NODE_ENV === "production" && parsed.protocol !== "https:" && !local)
+    throw new Error("PUBLIC_URL must start with https:// in production (it is the address AI apps and browsers use)");
   return {
     port,
     publicUrl,
