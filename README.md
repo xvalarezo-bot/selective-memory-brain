@@ -13,7 +13,8 @@ It runs as one small Node server with:
 - **An MCP endpoint** (`/mcp`) that Claude, ChatGPT and other AI apps connect to with OAuth.
 - **A web app** to sign up, browse, search, edit, archive and delete memories, try recall, chair
   meeting rooms, manage connections, pause memory, export, import and delete your account. It is
-  in English and Spanish, and shows your memories as a list or as a graph of the cues they share.
+  in English and Spanish, and shows your memories as a list, a graph of the cues they share, or a
+  timeline. It also has a review inbox for new memories and a brain status screen.
 - **Supabase** for storage, vector search (pgvector) and sign-in.
 
 Free to self-host under the MIT license.
@@ -27,6 +28,8 @@ Free to self-host under the MIT license.
 | **Recall** | `brain_recall` reads one memory by id, or searches by words and meaning when you ask directly. |
 | **Write** | `brain_write` saves memories with 2 to 6 cues each. A one-line summary is always a cue too. A memory whose summary matches an existing one is merged, not duplicated. Reminders fire once at their time. |
 | **Forget** | `brain_forget` archives a memory. You restore or delete it for good in the web app. |
+| **Upkeep** | `brain_sleep` weakens memories unused for a week and archives ones that faded out; the AI app then merges look-alikes and settles contradictions with `brain_consolidate_commit`. Recalling a memory, or saying it again, makes it stronger. `brain_status`, `brain_timeline`, `brain_recall_deep` (history and first version), `brain_memory_cue_audit` and `brain_memory_cues_commit` (add missing cues), `brain_checkpoint` (save and replace what it corrects) and `brain_memory_archive` (with a receipt) keep the brain healthy. Everything archived can be restored. |
+| **Review** | Turn on review and what your AI apps save waits in the web app until you approve, edit or reject it. |
 | **Meeting room** | `brain_room_open/post/read/close` let several AI apps talk a question through with you as chair. Turns follow a simple format, the room closes when everyone is ready or you approve, and the outcome is saved as a memory. |
 
 **Private by default.** Every memory belongs to one account. Row-level security in Postgres means
