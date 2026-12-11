@@ -179,7 +179,7 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 500; }
 }
 .mgraph-dot:focus-visible { outline: 2px solid #e6fffa; outline-offset: 1px; }
 .mgraph-preview {
-  position: absolute; z-index: 2; width: min(290px, calc(100% - 16px)); max-height: calc(100% - 16px); overflow: hidden; transform: translateX(-50%);
+  position: absolute; z-index: 2; width: min(290px, calc(100% - 16px)); max-height: calc(100% - 16px); overflow: hidden; translate: -50% 0;   /* not transform: the cue-in animation owns transform */
   display: flex; flex-direction: column; gap: .3rem; pointer-events: none;
   background: rgba(11, 24, 40, .96); color: #e6edf7; border: 1px solid #3b5670; border-radius: 10px; padding: .6rem .75rem;
   box-shadow: 0 8px 24px rgba(0, 0, 0, .35); font-size: .88rem; animation: cue-in .15s ease-out both;
