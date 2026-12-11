@@ -134,10 +134,13 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     res.json({
       id: req.ownerId, email: req.userEmail, mcp_url: `${cfg.publicUrl}/mcp`, embeddings: embedder.name,
       settings: await brain.settings(), memory_count: count ?? 0, memory_limit: cfg.maxMemories || null,
+      staged_count: await brain.stagedCount(),
     });
   }));
   api.patch("/settings", h(async (req, res) => {
-    res.json(await brainFor(req.ownerId!).updateSettings({ paused: req.body?.paused, onboarded: req.body?.onboarded }));
+    res.json(await brainFor(req.ownerId!).updateSettings({
+      paused: req.body?.paused, onboarded: req.body?.onboarded, review_writes: req.body?.review_writes,
+    }));
   }));
   // Delete the account and, through the foreign keys, every row it owns.
   api.delete("/account", h(async (req, res) => {
@@ -148,7 +151,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   }));
 
   api.get("/memories", h(async (req, res) => {
-    const status = req.query.status === "archived" ? "archived" : "active";
+    const status = req.query.status === "archived" ? "archived" : req.query.status === "staged" ? "staged" : "active";
     res.json(await brainFor(req.ownerId!).list({
       status, query: typeof req.query.q === "string" ? req.query.q : undefined,
       limit: Number(req.query.limit) || 50, offset: Number(req.query.offset) || 0,
@@ -178,6 +181,38 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     const ok = await brainFor(req.ownerId!).remove(String(req.params.id));
     res.status(ok ? 204 : 404).end();
   }));
+  api.get("/memories/:id/deep", h(async (req, res) => {
+    const m = await brainFor(req.ownerId!).deep(String(req.params.id));
+    if (!m) return void res.status(404).json({ error: "not found" });
+    res.json(m);
+  }));
+  // Staged review: what AI apps wrote while review is on waits here.
+  api.post("/memories/:id/approve", h(async (req, res) => {
+    res.json(await brainFor(req.ownerId!).approve(String(req.params.id)));
+  }));
+  api.post("/memories/:id/reject", h(async (req, res) => {
+    const ok = await brainFor(req.ownerId!).reject(String(req.params.id));
+    res.status(ok ? 204 : 404).end();
+  }));
+
+  // Upkeep: brain status, a sleep run by hand (decay only), cue audit and timeline.
+  api.get("/status", h(async (req, res) => { res.json(await brainFor(req.ownerId!).status()); }));
+  api.post("/sleep", h(async (req, res) => {
+    const r = await brainFor(req.ownerId!).sleep("web", new Date(), { consolidate: false });
+    res.json({ cycle_id: r.cycle_id, decay: r.decay });
+  }));
+  api.get("/cue-audit", h(async (req, res) => { res.json(await brainFor(req.ownerId!).cueAudit(100)); }));
+  api.post("/memories/:id/cues", h(async (req, res) => {
+    const cues = Array.isArray(req.body?.cues) ? req.body.cues.map(String) : [];
+    res.json(await brainFor(req.ownerId!).addCues([{ memory_id: String(req.params.id), cues }]));
+  }));
+  api.get("/timeline", h(async (req, res) => {
+    const around = new Date(typeof req.query.around === "string" ? req.query.around : Date.now());
+    if (Number.isNaN(around.getTime())) return void res.status(400).json({ error: "around must be a date" });
+    const days = Math.min(90, Math.max(1, Math.round(Number(req.query.days) || 7)));
+    res.json({ around: around.toISOString(), days, ...(await brainFor(req.ownerId!).timeline(around, days, 200)) });
+  }));
+
   api.post("/sweep", h(async (req, res) => {
     const message = String(req.body?.message ?? "");
     res.json(await brainFor(req.ownerId!).sweep(message, null, new Date(), { dryRun: true }));

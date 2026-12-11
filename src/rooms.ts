@@ -196,7 +196,7 @@ export class Rooms {
       type: "episodic",
       cues: summary.cues?.length ? summary.cues : [room.topic],
       salience: 0.7,
-    }]);
+    }], { fromApp: !opts.chair });
     const { data: closed, error } = await this.db.from("rooms").update({
       state: "closed", closed_at: new Date().toISOString(), closed_by: opts.chair ? `chair (${actor})` : actor,
       summary_memory_id: saved.id,
@@ -205,7 +205,7 @@ export class Rooms {
     if (!closed?.length) throw new BrainError("this room was closed by someone else a moment ago");
     const { error: delErr } = await this.db.from("room_turns").delete().eq("owner_id", this.ownerId).eq("room_id", roomId);
     fail("clear turns", delErr);
-    return { room: closed[0] as Room, memory_id: saved.id };
+    return { room: closed[0] as Room, memory_id: saved.id, staged: saved.staged };
   }
 
   /** Chair actions from the web app. */
