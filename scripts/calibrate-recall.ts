@@ -10,11 +10,11 @@
 // reaches the threshold, the same rule the database uses.
 
 import { createEmbedder } from "../src/embeddings.js";
+import { defaultThreshold } from "../src/config.js";
 import { RECALL_CASES } from "./recall-cases.js";
 
 const provider = (process.env.EMBED_PROVIDER ?? "local") as "local" | "openai" | "hash";
-const defaultThreshold = provider === "hash" ? 0.45 : 0.5;
-const current = Number(process.env.SEMANTIC_THRESHOLD ?? defaultThreshold);
+const current = Number(process.env.SEMANTIC_THRESHOLD ?? defaultThreshold(provider));
 const check = process.argv.includes("--check");
 
 const cos = (a: number[], b: number[]) => a.reduce((s, x, i) => s + x * b[i], 0);

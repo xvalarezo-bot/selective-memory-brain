@@ -21,3 +21,10 @@ test("production refuses a plain-http public address, but allows localhost", () 
   withEnv({ ...base, NODE_ENV: "test", PUBLIC_URL: "http://brain.example.com" }, () =>
     assert.equal(loadConfig().publicUrl, "http://brain.example.com"));
 });
+
+test("the local model's default threshold is the calibrated one", () => {
+  withEnv({ ...base, EMBED_PROVIDER: "local", SEMANTIC_THRESHOLD: undefined, NODE_ENV: "test" }, () =>
+    assert.equal(loadConfig().semanticThreshold, 0.4));
+  withEnv({ ...base, EMBED_PROVIDER: "local", SEMANTIC_THRESHOLD: "0.55", NODE_ENV: "test" }, () =>
+    assert.equal(loadConfig().semanticThreshold, 0.55));
+});
