@@ -19,6 +19,7 @@ import { ErrorNote } from "./ui";
 const COLOR: Record<Memory["type"], string> = { semantic: "147, 197, 253", episodic: "251, 191, 119", procedural: "196, 181, 253" };
 const LIT = "94, 234, 212";
 const PAD = 26;
+const GAP = 16;     // space between a dot and its preview card
 const userCues = (m: Memory) => m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text);
 const clamp = (v: number) => Math.max(0, Math.min(1, v));
 const short = (s: string, n = 34) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -52,7 +53,7 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
     view.current.focus = focus;
     view.current.near = near;
     kick.current();
-  }, [focus, links]);
+  }, [focus, pinned, links]);
   useEffect(() => {
     view.current.lit = lit;
     view.current.since = performance.now();
@@ -85,11 +86,14 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
       }
       const f = view.current.focus, p = preview.current;
       if (p && f !== null && f < n) {
-        const below = pos.py[f] < 150;
-        const half = p.offsetWidth / 2 + 8;   // keep the whole card inside the picture
+        // Keep the whole card inside the picture: above the dot if it fits, else below, else as close as it can.
+        const half = p.offsetWidth / 2 + 8, ph = p.offsetHeight, y = pos.py[f];
+        const above = y - GAP - ph, below = y + GAP;
+        const side = above >= 8 ? "above" : below + ph <= h - 8 ? "below" : above >= h - 8 - (below + ph) ? "above" : "below";
+        const top = side === "above" ? Math.max(8, above) : Math.min(below, Math.max(8, h - 8 - ph));
         p.style.left = `${Math.max(half, Math.min(w - half, pos.px[f]))}px`;
-        p.style.top = `${pos.py[f]}px`;
-        p.dataset.side = below ? "below" : "above";
+        p.style.top = `${top}px`;
+        p.dataset.side = side;
       }
     };
 
