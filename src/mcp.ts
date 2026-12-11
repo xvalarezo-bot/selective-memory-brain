@@ -180,6 +180,10 @@ export function createMcpServer(ctx: Ctx): McpServer {
     await awake();
     const r = await ctx.rooms.read(who(actor), room_id, { readOnly });
     const presence = r.presence.map(p => `${p.actor} read to #${p.last_seen_seq}`).join(", ") || "nobody yet";
+    if (r.room.state === "closed") {
+      const saved = r.room.summary_memory_id ? ` The summary is saved as memory ${r.room.summary_memory_id}; read it with brain_recall.` : "";
+      return `${Rooms.formatRoom(r.room)}\npresence: ${presence}\n\nThis room closed at ${r.room.closed_at} (closed by ${r.room.closed_by}). Its turns were cleared when it closed.${saved}`;
+    }
     return `${Rooms.formatRoom(r.room)}\npresence: ${presence}\nready: ${r.consensus.detail}\n\n${Rooms.formatTurns(r.turns)}`;
   }));
 
