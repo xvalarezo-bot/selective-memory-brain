@@ -35,8 +35,9 @@ for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
       Without it, every visitor looks like the proxy and per-person rate limits stop working.
 - [ ] Memory: at least 1 GB with `EMBED_PROVIDER=local`.
 - [ ] Health check path `/health`.
-- [ ] Optional: `MAX_MEMORIES_PER_ACCOUNT` if strangers can sign up, and `MAX_OPEN_TODOS_PER_ACCOUNT`
-      if 500 open to-dos per account is not the cap you want.
+- [ ] Optional: `MAX_MEMORIES_PER_ACCOUNT` if strangers can sign up, `MAX_OPEN_TODOS_PER_ACCOUNT`
+      if 500 open to-dos per account is not the cap you want, and `MAX_ACTIVE_PROJECTS_PER_ACCOUNT`
+      if 20 active projects per account is not.
 
 ## Right after the first deploy
 
@@ -58,7 +59,8 @@ for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
 - [ ] **Free-plan pausing.** Supabase pauses free projects after a week without use; the server
       then fails its health check until you resume the project in the dashboard.
 - [ ] **Updates.** Pull the latest code, run `npx supabase db push --remote` if `supabase/migrations/` has
-      new files, redeploy, then run `npm run check:deploy` again.
+      new files, redeploy, then run `npm run check:deploy` again. Apply migrations first: they only
+      add tables and columns, so the server still running keeps working until the new one is up.
 - [ ] **Leaked key.** If the service key ever leaks, rotate it in Supabase (Project Settings > API),
       update the host secret and redeploy. People's AI app connections keep working; they are
       stored in the database, not tied to that key.

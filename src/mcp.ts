@@ -5,6 +5,7 @@ import { z } from "zod";
 import { Brain, BrainError, type SavedMemory } from "./brain.js";
 import { Rooms } from "./rooms.js";
 import { TODO_TEXT_MAX, TodoList } from "./todos.js";
+import { PROJECT_LIMITS, Projects, UPDATE_KINDS } from "./projects.js";
 import { cleanActor } from "./text.js";
 import {
   CLAIM_KINDS, PlanError, TOOL_ARCHIVE_REASONS, formatConsolidation, formatCueAudit, formatDeep, formatSleep,
@@ -21,12 +22,13 @@ export const TOOL_NAMES = [
   "brain_sleep", "brain_consolidate_commit",
   "brain_memory_cue_audit", "brain_memory_cues_commit", "brain_memory_archive",
   "brain_todo_add", "brain_todo_list", "brain_todo_complete",
+  "brain_project_open", "brain_project_list", "brain_project_read", "brain_project_update", "brain_project_close",
 ] as const;
 /** Tools a read-only connection still gets. */
 export const READ_ONLY_TOOL_NAMES = [
   "brain_wake", "brain_sweep", "brain_recall", "brain_room_read",
   "brain_recall_deep", "brain_timeline", "brain_status", "brain_memory_cue_audit",
-  "brain_todo_list",
+  "brain_todo_list", "brain_project_list", "brain_project_read",
 ] as const;
 
 export const INSTRUCTIONS = `This server is the user's private, long-term memory. Memories stay asleep until a cue in the conversation wakes them.
@@ -36,9 +38,10 @@ export const INSTRUCTIONS = `This server is the user's private, long-term memory
 - Use brain_recall to search on purpose or to read a memory's full text by id. Use brain_forget when the user asks to forget something.
 - Meeting room: brain_room_open, brain_room_read, brain_room_post and brain_room_close let several AI apps talk a question through, with the user as chair.
 - Upkeep: memories that keep waking get stronger, and ones unused for weeks slowly fade when the brain sleeps (they stay active and can still wake; nothing is archived by decay). At the end of a long chat call brain_sleep and send back what it asks for with brain_consolidate_commit. brain_checkpoint saves mid-chat and can mark old memories as replaced. brain_status, brain_timeline, brain_recall_deep and brain_memory_cue_audit only read; brain_memory_cues_commit adds cues and brain_memory_archive retires one memory with a receipt.
-- To-dos: a small list shared by every app the user connects. When the user asks to be reminded to do something ("remind me to buy fish oil"), add it with brain_todo_add; brain_wake shows what is still open, brain_todo_list shows the whole list, and brain_todo_complete marks one done when the user says it is. To-dos are not memories: don't also save them with brain_write.`;
+- To-dos: a small list shared by every app the user connects. When the user asks to be reminded to do something ("remind me to buy fish oil"), add it with brain_todo_add; brain_wake shows what is still open, brain_todo_list shows the whole list, and brain_todo_complete marks one done when the user says it is. To-dos are not memories: don't also save them with brain_write.
+- Projects: a whiteboard for work that spans chats and apps (goal, steps, next step, blockers, decisions). brain_wake lists the active ones; before carrying on with one, read its board with brain_project_read. Record each step forward with brain_project_update (one change per call), and when the work is finished close it with brain_project_close and an outcome: that saves one summary memory and clears the board. Projects are not memories: don't also save their progress with brain_write.`;
 
-interface Ctx { brain: Brain; rooms: Rooms; todos: TodoList; defaultActor: string; canWrite?: boolean }
+interface Ctx { brain: Brain; rooms: Rooms; todos: TodoList; projects: Projects; defaultActor: string; canWrite?: boolean }
 
 const actorField = z.string().max(64).optional()
   .describe("Name of the AI app calling, such as Claude or ChatGPT. Defaults to the connection's name.");
@@ -105,7 +108,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   server.registerTool("brain_wake", {
     title: "Wake the brain",
-    description: "Call once at the start of each conversation. Returns the current time, time since the last session, standing rules, due reminders, open to-dos, any open meeting room, and a session_id to pass to brain_sweep.",
+    description: "Call once at the start of each conversation. Returns the current time, time since the last session, standing rules, due reminders, open to-dos, active projects with their next step, any open meeting room, and a session_id to pass to brain_sweep.",
     inputSchema: { actor: actorField },
   }, guard(async ({ actor }) => {
     const a = who(actor);
@@ -371,6 +374,70 @@ export function createMcpServer(ctx: Ctx): McpServer {
   }, guard(async ({ id, actor }) => {
     await awake();
     return TodoList.formatReceipt(await ctx.todos.complete(who(actor), id));
+  }));
+
+  // ----------------------------------------------------------- projects
+  const L = PROJECT_LIMITS;
+  if (canWrite) server.registerTool("brain_project_open", {
+    title: "Open a project",
+    description: `Open a project whiteboard for work that will span chats or apps: a title and a goal. Every app connected to this brain sees the board and can carry on. At most ${L.steps} steps per board. While the owner has review on, it waits for their approval before it is on the board.`,
+    inputSchema: {
+      title: z.string().min(1).max(L.title).describe("A short name for the project."),
+      goal: z.string().min(1).max(L.goal).describe("What finished looks like."),
+      actor: actorField,
+    },
+  }, guard(async ({ title, goal, actor }) => {
+    await awake();
+    return Projects.formatOpened(await ctx.projects.open(who(actor), { title, goal }, { fromApp: true }));
+  }));
+
+  server.registerTool("brain_project_list", {
+    title: "List projects",
+    description: "Read-only. Active projects first, each with one line on where it stands (next step, current step, blockers), then the most recently closed with the id of their outcome memory. Long lists are cut and say how many more there are.",
+    inputSchema: { actor: actorField },
+  }, guard(async () => {
+    await awake();
+    return Projects.formatListing(await ctx.projects.list({ activeLimit: 50, closedLimit: 10 }));
+  }));
+
+  server.registerTool("brain_project_read", {
+    title: "Read a project board",
+    description: `Read-only. One project's board first (goal, steps with done marks, next step, blockers, decisions), then its last ${L.logShown} log entries with who changed what and when. Read it before carrying on with a project another app worked on.`,
+    inputSchema: { id: z.string().describe("The project's id from brain_wake or brain_project_list."), actor: actorField },
+  }, guard(async ({ id }) => {
+    await awake();
+    return Projects.formatBoard(await ctx.projects.read(id));
+  }));
+
+  if (canWrite) server.registerTool("brain_project_update", {
+    title: "Update a project board",
+    description: "Make one change to an active board, logged with your name and the time. change is one of: note (text; log only), add_step (text), step_done (step: its number), next_step (text), add_blocker (text), clear_blocker (blocker: its number), decision (text). Steps are an ordered list and keep their numbers. While the owner has review on, the change waits for their approval and the board stays as it is.",
+    inputSchema: {
+      id: z.string().describe("The project's id."),
+      change: z.enum(UPDATE_KINDS),
+      text: z.string().max(L.note).optional().describe("The note, step, next step, blocker or decision."),
+      step: z.number().int().min(1).max(L.steps).optional().describe("For step_done: the step's number."),
+      blocker: z.number().int().min(1).optional().describe("For clear_blocker: the blocker's number."),
+      actor: actorField,
+    },
+  }, guard(async ({ id, change, text, step, blocker, actor }) => {
+    await awake();
+    const n = change === "step_done" ? step : change === "clear_blocker" ? blocker : undefined;
+    return Projects.formatUpdate(await ctx.projects.update(who(actor), id, { kind: change, text, n }, { fromApp: true }));
+  }));
+
+  if (canWrite) server.registerTool("brain_project_close", {
+    title: "Close a project",
+    description: "Close a finished project with its outcome. Saves ONE summary memory (the outcome plus the board's goal, steps and decisions) with the cues you give, then clears the board and its log. The project stays listed as closed with the id of that memory. Closing again changes nothing. While the owner has review on, apps can't close projects: tell the user, who closes it in the web app.",
+    inputSchema: {
+      id: z.string().describe("The project's id."),
+      outcome: z.string().min(1).max(L.outcome).describe("What was done and how it ended; its first line becomes the memory's summary."),
+      cues: z.array(z.string().min(1).max(200)).min(1).max(12).describe("1 to 12 cues for recalling this project later; 2 to 6 distinctive phrases work best."),
+      actor: actorField,
+    },
+  }, guard(async ({ id, outcome, cues, actor }) => {
+    await awake();
+    return Projects.formatClose(await ctx.projects.close(who(actor), id, { outcome, cues }, { fromApp: true }));
   }));
 
   return server;

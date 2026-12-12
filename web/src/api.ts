@@ -74,12 +74,29 @@ export interface Me {
   settings: { paused: boolean; onboarded: boolean; review_writes: boolean }; memory_count: number; memory_limit: number | null;
   staged_count: number;
   todo_open_count: number; todo_staged_count: number;
+  project_active_count: number; project_staged_count: number;
 }
 export interface Todo {
   id: string; text: string; due_on: string | null; status: "open" | "done" | "staged";
   added_by: string; completed_by: string | null; created_at: string; completed_at: string | null;
 }
 export interface TodoListing { open: Todo[]; open_total: number; open_more: boolean; done: Todo[]; done_more: boolean; staged: number }
+export interface Step { n: number; text: string; done: boolean; done_by: string | null; done_at: string | null }
+export interface Blocker { n: number; text: string; by: string; at: string }
+export interface Decision { text: string; by: string; at: string }
+export interface Project {
+  id: string; title: string; goal: string | null; status: "active" | "closing" | "closed" | "staged";
+  steps: Step[]; next_step: string | null; blockers: Blocker[]; decisions: Decision[];
+  opened_by: string; closed_by: string | null; outcome_memory_id: string | null;
+  created_at: string; updated_at: string; closed_at: string | null;
+}
+export type ProjectChangeKind = "note" | "add_step" | "step_done" | "next_step" | "add_blocker" | "clear_blocker" | "decision";
+export interface LogEntry {
+  id: string; project_id: string; actor: string; kind: "opened" | ProjectChangeKind; text: string | null; n: number | null;
+  status: "applied" | "staged"; created_at: string; applied_at: string | null;
+}
+export interface ProjectListing { active: Project[]; active_total: number; active_more: boolean; closed: Project[]; closed_more: boolean; staged: number }
+export interface ProjectBoard { project: Project; log: LogEntry[]; log_earlier: number; pending: number }
 export interface Room { id: string; topic: string; state: "open" | "closing" | "closed"; opened_by: string; opened_at: string; closed_at: string | null; closed_by: string | null; summary_memory_id: string | null }
 export interface Turn { seq: number; actor: string; post_type: "TURN" | "NOTE" | "CHAIR"; content: string; prompt: string | null; ready: boolean | null; handoff: string | null; created_at: string }
 export type { Session };

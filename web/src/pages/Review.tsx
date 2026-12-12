@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, type Me, type Memory, type Todo } from "../api";
+import { api, type LogEntry, type Me, type Memory, type Project, type Todo } from "../api";
 import { CueEditor, Empty, ErrorNote } from "../ui";
 import { useT } from "../i18n";
 
@@ -11,6 +11,8 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const { t } = useT();
   const [items, setItems] = useState<Memory[]>([]);
   const [todos, setTodos] = useState<Todo[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [changes, setChanges] = useState<(LogEntry & { project_title: string })[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -20,11 +22,12 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
 
   const load = useCallback(async () => {
     try {
-      const [r, td] = await Promise.all([
+      const [r, td, pj] = await Promise.all([
         api<{ memories: Memory[] }>("/memories?status=staged&limit=200"),
         api<{ todos: Todo[] }>("/todos/staged"),
+        api<{ projects: Project[]; changes: (LogEntry & { project_title: string })[] }>("/projects/staged"),
       ]);
-      setItems(r.memories); setTodos(td.todos); setError(null);
+      setItems(r.memories); setTodos(td.todos); setProjects(pj.projects); setChanges(pj.changes); setError(null);
     } catch (e: any) { setError(e.message); }
     finally { setLoading(false); }
   }, []);
@@ -52,6 +55,27 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
     try {
       await api(`/todos/${todo.id}/${what}`, { method: "POST" });
       setNotice(what === "approve" ? t.review.todoApproved(todo.text) : t.review.todoRejected(todo.text));
+      setError(null); await load(); onChange();
+    } catch (e: any) { setError(e.message); }
+    finally { setBusy(null); }
+  }
+  async function actProject(p: Project, what: "approve" | "reject") {
+    if (what === "reject" && !confirm(t.review.projectRejectConfirm)) return;
+    setBusy(p.id);
+    try {
+      await api(`/projects/${p.id}/${what}`, { method: "POST" });
+      setNotice(what === "approve" ? t.review.projectApproved(p.title) : t.review.projectRejected(p.title));
+      setError(null); await load(); onChange();
+    } catch (e: any) { setError(e.message); }
+    finally { setBusy(null); }
+  }
+  async function actChange(c: LogEntry, what: "approve" | "reject") {
+    if (what === "reject" && !confirm(t.review.changeRejectConfirm)) return;
+    setBusy(c.id);
+    const what2 = t.projects.entry(c.kind, c.text, c.n);
+    try {
+      await api(`/projects/changes/${c.id}/${what}`, { method: "POST" });
+      setNotice(what === "approve" ? t.review.changeApproved(what2) : t.review.changeRejected(what2));
       setError(null); await load(); onChange();
     } catch (e: any) { setError(e.message); }
     finally { setBusy(null); }
@@ -87,7 +111,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
       <ErrorNote error={error} />
       {notice && <p className="ok" role="status">{notice}</p>}
 
-      {!loading && items.length === 0 && todos.length === 0 && <Empty title={t.review.emptyTitle}>{on ? t.review.emptyOn : t.review.emptyOff}</Empty>}
+      {!loading && items.length === 0 && todos.length === 0 && projects.length === 0 && changes.length === 0 && <Empty title={t.review.emptyTitle}>{on ? t.review.emptyOn : t.review.emptyOff}</Empty>}
       {items.length > 0 && (
         <div className="list" data-testid="review-list">
           <p className="muted small">{t.review.count(items.length)}</p>
@@ -134,6 +158,41 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
               <div className="actions">
                 <button className="btn primary small" disabled={busy === todo.id} onClick={() => actTodo(todo, "approve")}>{t.review.approve}</button>
                 <button className="btn danger small" disabled={busy === todo.id} onClick={() => actTodo(todo, "reject")}>{t.review.reject}</button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {projects.length > 0 && (
+        <div className="list" data-testid="review-projects">
+          <h2>{t.review.projectsTitle}</h2>
+          <p className="muted small">{t.review.projectCount(projects.length)}</p>
+          {projects.map(p => (
+            <article key={p.id} className="row static review-item" data-testid="review-project">
+              <span className="row-title">{p.title}</span>
+              <span className="row-meta">{t.review.by(p.opened_by, t.ago(p.created_at))}</span>
+              {p.goal && <p className="review-body">{p.goal}</p>}
+              <div className="actions">
+                <button className="btn primary small" disabled={busy === p.id} onClick={() => actProject(p, "approve")}>{t.review.approve}</button>
+                <button className="btn danger small" disabled={busy === p.id} onClick={() => actProject(p, "reject")}>{t.review.reject}</button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {changes.length > 0 && (
+        <div className="list" data-testid="review-changes">
+          <h2>{t.review.changesTitle}</h2>
+          <p className="muted small">{t.review.changeCount(changes.length)}</p>
+          {changes.map(c => (
+            <article key={c.id} className="row static review-item" data-testid="review-change">
+              <span className="row-title">{t.projects.entry(c.kind, c.text, c.n)}</span>
+              <span className="row-meta">{t.review.changeOn(c.project_title)} · {t.review.by(c.actor, t.ago(c.created_at))}</span>
+              <div className="actions">
+                <button className="btn primary small" disabled={busy === c.id} onClick={() => actChange(c, "approve")}>{t.review.approve}</button>
+                <button className="btn danger small" disabled={busy === c.id} onClick={() => actChange(c, "reject")}>{t.review.reject}</button>
               </div>
             </article>
           ))}
