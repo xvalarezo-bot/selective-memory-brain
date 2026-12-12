@@ -1,4 +1,5 @@
 import { createClient, type Session } from "@supabase/supabase-js";
+import { startAuth, type LinkProblem } from "./auth-url";
 
 declare global {
   interface Window { __BRAIN_CONFIG__?: { supabaseUrl: string; supabaseAnonKey: string; publicUrl: string } }
@@ -7,9 +8,10 @@ declare global {
 const cfg = window.__BRAIN_CONFIG__;
 export const configured = !!cfg?.supabaseUrl && !!cfg?.supabaseAnonKey;
 export const publicUrl = cfg?.publicUrl ?? window.location.origin;
-export const supabase = createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", {
-  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
-});
+const auth = startAuth(options => createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: options }));
+export const supabase = auth.client;
+/** What went wrong with the sign-in link this page was opened from, if anything. */
+export const linkProblem: Promise<LinkProblem | null> = auth.linkProblem;
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }

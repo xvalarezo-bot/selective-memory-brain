@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type Session } from "../api";
-import { ErrorNote, LangToggle, Brand } from "../ui";
+import { api, supabase, type Session } from "../api";
+import { ErrorNote, LangToggle, Brand, SignedInAs } from "../ui";
 import { useT } from "../i18n";
 import { AuthPage } from "./Auth";
 
@@ -41,6 +41,8 @@ export function ConsentPage({ session }: { session: Session | null }) {
     <main className="center-page">
       <div className="card narrow stack" data-testid="consent">
         <div className="card-top"><Brand /><LangToggle /></div>
+        {/* Approving connects an app to this account: say which one it is. */}
+        <SignedInAs email={session.user.email} onSignOut={() => { void supabase.auth.signOut({ scope: "local" }); }} />
         {error && <><h1>{t.consent.bad}</h1><ErrorNote error={error} /></>}
         {!error && !client && <p className="muted">{t.consent.checking}</p>}
         {!error && client && <>

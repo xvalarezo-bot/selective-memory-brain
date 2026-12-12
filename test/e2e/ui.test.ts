@@ -108,6 +108,9 @@ test("a new person signs up and is walked through onboarding", async () => {
   await submit("Create account");
   await see("A memory that wakes up when it's relevant");
   assert.equal(window.location.pathname, "/welcome");
+  // Onboarding says which account the first memory and app tokens go to.
+  assert.equal(document.querySelector('[data-testid="signed-in-email"]')?.textContent, email);
+  assert.ok(button("Sign out"));
   await click("Next");
   await type("Memory", "My favourite beach snack is salt water taffy");
   await addCue("salt water taffy");
@@ -281,6 +284,9 @@ test("an app asking to connect gets a clear consent screen", async () => {
   await see("Connect the app at claude.ai?");
   await see(`It calls itself "Claude", and its address is on Claude's own domain.`);
   assert.equal(document.querySelector('[data-testid="consent-name-warning"]'), null, "the real Claude gets no warning");
+  // And which account the app would get.
+  assert.equal(document.querySelector('[data-testid="signed-in-email"]')?.textContent, email);
+  await see("Not you?");
   await click("Allow read only");
   // The browser would now go back to claude.ai; check a code was issued for a read-only grant.
   const admin = (await import("@supabase/supabase-js")).createClient(h.cfg.supabaseUrl, h.cfg.supabaseServiceKey, { auth: { persistSession: false, autoRefreshToken: false } });
