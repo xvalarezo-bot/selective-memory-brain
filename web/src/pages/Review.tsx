@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, type LogEntry, type Me, type Memory, type Project, type StagedLink, type Todo } from "../api";
+import { api, type LogEntry, type Me, type Memory, type Project, type ReviewDuplicate, type StagedLink, type Todo } from "../api";
 import { CueEditor, Empty, ErrorNote, Loading } from "../ui";
 import { useT } from "../i18n";
 import { DreamsSection } from "./Dreams";
@@ -15,6 +15,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [changes, setChanges] = useState<(LogEntry & { project_title: string })[]>([]);
   const [links, setLinks] = useState<StagedLink[]>([]);
+  const [dups, setDups] = useState<Map<string, ReviewDuplicate["memory"]>>(new Map());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -24,12 +25,14 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
 
   const load = useCallback(async () => {
     try {
-      const [r, td, pj, ln] = await Promise.all([
+      const [r, td, pj, ln, dp] = await Promise.all([
         api<{ memories: Memory[] }>("/memories?status=staged&limit=200"),
         api<{ todos: Todo[] }>("/todos/staged"),
         api<{ projects: Project[]; changes: (LogEntry & { project_title: string })[] }>("/projects/staged"),
         api<{ links: StagedLink[] }>("/links/staged"),
+        api<{ duplicates: ReviewDuplicate[] }>("/memories/review-duplicates"),
       ]);
+      setDups(new Map(dp.duplicates.map(d => [d.staged_id, d.memory])));
       setItems(r.memories); setTodos(td.todos); setProjects(pj.projects); setChanges(pj.changes); setLinks(ln.links); setError(null);
     } catch (e: any) { setError(e.message); }
     finally { setLoading(false); }
@@ -42,12 +45,13 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
     try { await api("/settings", { method: "PATCH", body: { review_writes: !on } }); onChange(); }
     catch (e: any) { setError(e.message); }
   }
-  async function act(m: Memory, what: "approve" | "reject") {
+  async function act(m: Memory, what: "approve" | "reject" | "replace") {
     if (what === "reject" && !confirm(t.review.rejectConfirm)) return;
     setBusy(m.id);
     try {
-      await api(`/memories/${m.id}/${what}`, { method: "POST" });
-      setNotice(what === "approve" ? t.review.approved(m.summary) : t.review.rejected(m.summary));
+      if (what === "replace") await api(`/memories/${m.id}/approve`, { body: { replace: true } });
+      else await api(`/memories/${m.id}/${what}`, { method: "POST" });
+      setNotice(what === "approve" ? t.review.approved(m.summary) : what === "replace" ? t.review.replaced(m.summary) : t.review.rejected(m.summary));
       setError(null); await load(); onChange();
     } catch (e: any) { setError(e.message); }
     finally { setBusy(null); }
@@ -151,8 +155,18 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
               {m.staged_supersedes.length > 0 && (
                 <span className="pill warn">{m.staged_reason === "MERGED" ? t.review.merges(m.staged_supersedes.length) : t.review.replaces(m.staged_supersedes.length)}</span>
               )}
+              {dups.get(m.id) && (() => { const d = dups.get(m.id)!; return (
+                <div className="review-dup" data-testid="review-duplicate">
+                  <p className="hint">{t.review.duplicateNote}</p>
+                  <span className="row-title">{d.summary}</span>
+                  <span className="row-meta">{t.types[d.type]} · {t.review.duplicateBy(d.actor, t.ago(d.created_at), Math.round(d.salience * 100))}</span>
+                  {d.body && <p className="review-body">{d.body}</p>}
+                </div>
+              ); })()}
               <div className="actions">
-                <button className="btn primary small" disabled={busy === m.id} onClick={() => act(m, "approve")}>{t.review.approve}</button>
+                {dups.get(m.id)
+                  ? <button className="btn primary small" disabled={busy === m.id} onClick={() => act(m, "replace")} data-testid="review-replace">{t.review.replace}</button>
+                  : <button className="btn primary small" disabled={busy === m.id} onClick={() => act(m, "approve")}>{t.review.approve}</button>}
                 <button className="btn small" disabled={busy === m.id} onClick={() => setEdit({
                   id: m.id, summary: m.summary, body: m.body ?? "",
                   cues: m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text),

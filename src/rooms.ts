@@ -176,6 +176,12 @@ export class Rooms {
     const room = await this.get(roomId);
     if (!room) throw new BrainError("room not found", 404);
     if (room.state === "closed") throw new BrainError("this room is already closed");
+    // Under review an app can't close the room: the summary would only be
+    // staged while the turns are deleted at once, so an owner who rejects the
+    // summary would lose the whole meeting. The chair closes it in the web app.
+    if (!opts.chair && (await this.brain.settings()).review_writes)
+      throw new BrainError("the owner has review on, so apps can't close the meeting room: the summary would be a memory they haven't approved, and the turns would be gone. " +
+        "Tell the user the room is ready to close; they close it in the web app with the summary.", 409);
     const turns = await this.turns(roomId);
     if (!opts.chair) {
       const lastSeq = turns.at(-1)?.seq ?? 0;

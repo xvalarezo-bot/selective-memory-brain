@@ -38,6 +38,12 @@ export type MemoryType = "episodic" | "semantic" | "procedural";
 export interface Cue { id: string; kind: "semantic" | "temporal"; cue_text: string; auto: boolean; fires_after: string | null; fired_at: string | null }
 export type ArchiveReason = "FORGOTTEN" | "RETIRED" | "SUPERSEDED" | "MERGED" | "REFUTED";
 export type ClaimKind = "FACT" | "INFERENCE" | "DECISION" | "SPECULATION" | "TODO" | "ERROR";
+/** An app's memory, never approved by the owner, with the same summary as one waiting in Review. */
+export interface ReviewDuplicate {
+  staged_id: string;
+  memory: { id: string; actor: string; type: MemoryType; summary: string; body: string | null; salience: number; created_at: string };
+}
+
 export interface Memory {
   id: string; actor: string; type: MemoryType; summary: string; body: string | null; salience: number; strength: number;
   fire_count: number; status: "active" | "archived" | "staged"; created_at: string; updated_at: string; last_fired_at: string | null; cues: Cue[];

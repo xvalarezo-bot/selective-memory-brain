@@ -374,7 +374,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_room_close", {
     title: "Close the meeting room",
-    description: "Close the room with a summary that is saved as a memory; the turns are then deleted. Allowed when the chair approved closing in the web app, or when every participant's latest TURN says \"Ready: yes\". You must have read every turn first.",
+    description: "Close the room with a summary that is saved as a memory; the turns are then deleted. Allowed when the chair approved closing in the web app, or when every participant's latest TURN says \"Ready: yes\". You must have read every turn first." + REVIEW_REFUSES("close the meeting room"),
     inputSchema: {
       room_id: z.string(),
       summary: z.string().min(1).max(400).describe("One line: what was decided."),
@@ -385,8 +385,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
   }, guard(async ({ room_id, summary, body, cues, actor }) => {
     await awake();
     const r = await ctx.rooms.close(who(actor), room_id, { summary, body, cues });
-    return r.staged ? `room closed. Summary staged as memory [${r.memory_id}]: it waits for the owner's review before it can wake.`
-      : `room closed. Summary saved as memory [${r.memory_id}].`;
+    return `room closed. Summary saved as memory [${r.memory_id}].`;
   }));
 
   // ------------------------------------------------------------- to-dos

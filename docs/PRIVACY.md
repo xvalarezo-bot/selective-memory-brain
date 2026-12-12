@@ -43,7 +43,10 @@ terms.
 - **Connections**: see every connected app and personal token, when it was last used, and
   disconnect it. Disconnecting ends its access and refresh tokens at once.
 - **Review** is on for a new account: what an app saves waits for you until you approve, edit or
-  reject it. You can turn it off on the Review screen.
+  reject it. You can turn it off on the Review screen. Apps can't close a meeting room while review
+  is on; you close it on the Meeting room screen. When you save, or approve, a memory with the same
+  summary as one an app saved and you never approved, the app's memory is never approved along with
+  it: Review shows both, and you choose whether yours replaces it.
 - **Standing rules** come back at every wake only once you approve them. A rule an app saves stays
   an ordinary memory, recalled by its cues, until you approve it.
 - **Archive, restore, delete** any memory.
@@ -72,7 +75,9 @@ terms.
   unchecked, and lets you choose read only. An app that calls itself Claude, ChatGPT, Gemini, Grok
   or Muse from an address that isn't that provider's own domain gets a warning on the consent page,
   a "name not verified" label on the Connect page, and is recorded as "(unverified)" in rooms and
-  memories. Names are compared after folding lookalike letters from other alphabets.
+  memories. Names are compared after folding lookalike letters from other alphabets, and
+  camelCase names such as "ClaudeAI" are split into words first. Gemini is verified only on
+  gemini.google.com, not the rest of google.com, where anyone can publish pages.
 
 To report a security problem, open a private security advisory on the GitHub repository rather
 than a public issue.
