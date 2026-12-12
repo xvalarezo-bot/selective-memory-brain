@@ -4,6 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { Brain, BrainError, type SavedMemory } from "./brain.js";
 import { Rooms } from "./rooms.js";
+import { TODO_TEXT_MAX, TodoList } from "./todos.js";
 import { cleanActor } from "./text.js";
 import {
   CLAIM_KINDS, PlanError, TOOL_ARCHIVE_REASONS, formatConsolidation, formatCueAudit, formatDeep, formatSleep,
@@ -19,11 +20,13 @@ export const TOOL_NAMES = [
   "brain_checkpoint", "brain_recall_deep", "brain_timeline", "brain_status",
   "brain_sleep", "brain_consolidate_commit",
   "brain_memory_cue_audit", "brain_memory_cues_commit", "brain_memory_archive",
+  "brain_todo_add", "brain_todo_list", "brain_todo_complete",
 ] as const;
 /** Tools a read-only connection still gets. */
 export const READ_ONLY_TOOL_NAMES = [
   "brain_wake", "brain_sweep", "brain_recall", "brain_room_read",
   "brain_recall_deep", "brain_timeline", "brain_status", "brain_memory_cue_audit",
+  "brain_todo_list",
 ] as const;
 
 export const INSTRUCTIONS = `This server is the user's private, long-term memory. Memories stay asleep until a cue in the conversation wakes them.
@@ -32,9 +35,10 @@ export const INSTRUCTIONS = `This server is the user's private, long-term memory
 - When the user shares something durable (a preference, a decision, a fact about their work or life they want kept), save it with brain_write, giving 2 to 6 distinctive cues: the words a future conversation would use when this memory matters.
 - Use brain_recall to search on purpose or to read a memory's full text by id. Use brain_forget when the user asks to forget something.
 - Meeting room: brain_room_open, brain_room_read, brain_room_post and brain_room_close let several AI apps talk a question through, with the user as chair.
-- Upkeep: memories that keep waking get stronger, and ones unused for weeks slowly fade when the brain sleeps (they stay active and can still wake; nothing is archived by decay). At the end of a long chat call brain_sleep and send back what it asks for with brain_consolidate_commit. brain_checkpoint saves mid-chat and can mark old memories as replaced. brain_status, brain_timeline, brain_recall_deep and brain_memory_cue_audit only read; brain_memory_cues_commit adds cues and brain_memory_archive retires one memory with a receipt.`;
+- Upkeep: memories that keep waking get stronger, and ones unused for weeks slowly fade when the brain sleeps (they stay active and can still wake; nothing is archived by decay). At the end of a long chat call brain_sleep and send back what it asks for with brain_consolidate_commit. brain_checkpoint saves mid-chat and can mark old memories as replaced. brain_status, brain_timeline, brain_recall_deep and brain_memory_cue_audit only read; brain_memory_cues_commit adds cues and brain_memory_archive retires one memory with a receipt.
+- To-dos: a small list shared by every app the user connects. When the user asks to be reminded to do something ("remind me to buy fish oil"), add it with brain_todo_add; brain_wake shows what is still open, brain_todo_list shows the whole list, and brain_todo_complete marks one done when the user says it is. To-dos are not memories: don't also save them with brain_write.`;
 
-interface Ctx { brain: Brain; rooms: Rooms; defaultActor: string; canWrite?: boolean }
+interface Ctx { brain: Brain; rooms: Rooms; todos: TodoList; defaultActor: string; canWrite?: boolean }
 
 const actorField = z.string().max(64).optional()
   .describe("Name of the AI app calling, such as Claude or ChatGPT. Defaults to the connection's name.");
@@ -101,7 +105,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   server.registerTool("brain_wake", {
     title: "Wake the brain",
-    description: "Call once at the start of each conversation. Returns the current time, time since the last session, standing rules, due reminders, any open meeting room, and a session_id to pass to brain_sweep.",
+    description: "Call once at the start of each conversation. Returns the current time, time since the last session, standing rules, due reminders, open to-dos, any open meeting room, and a session_id to pass to brain_sweep.",
     inputSchema: { actor: actorField },
   }, guard(async ({ actor }) => {
     const a = who(actor);
@@ -335,6 +339,38 @@ export function createMcpServer(ctx: Ctx): McpServer {
     const r = await ctx.rooms.close(who(actor), room_id, { summary, body, cues });
     return r.staged ? `room closed. Summary staged as memory [${r.memory_id}]: it waits for the owner's review before it can wake.`
       : `room closed. Summary saved as memory [${r.memory_id}].`;
+  }));
+
+  // ------------------------------------------------------------- to-dos
+  if (canWrite) server.registerTool("brain_todo_add", {
+    title: "Add a to-do",
+    description: "Add one to-do to the user's shared list, such as \"buy fish oil\", with an optional due day. Every app connected to this brain sees it until it is completed. While the owner has review on, it waits for their approval before it is open.",
+    inputSchema: {
+      text: z.string().min(1).max(TODO_TEXT_MAX).describe("What needs doing, in a few words."),
+      due: z.string().max(10).optional().describe("Optional due day, YYYY-MM-DD."),
+      actor: actorField,
+    },
+  }, guard(async ({ text, due, actor }) => {
+    await awake();
+    return TodoList.formatAdded(await ctx.todos.add(who(actor), { text, due }, { fromApp: true }));
+  }));
+
+  server.registerTool("brain_todo_list", {
+    title: "List to-dos",
+    description: "Read-only. The open to-dos first (soonest due, then oldest), then the most recently completed. Long lists are cut and say how many more there are.",
+    inputSchema: { actor: actorField },
+  }, guard(async () => {
+    await awake();
+    return TodoList.formatListing(await ctx.todos.list({ openLimit: 50, doneLimit: 10 }));
+  }));
+
+  if (canWrite) server.registerTool("brain_todo_complete", {
+    title: "Complete a to-do",
+    description: "Mark one open to-do done, by its id, when the user says it is done. Completing it again changes nothing. Returns a receipt. Completing a to-do saves no memory.",
+    inputSchema: { id: z.string().describe("The to-do's id from brain_wake or brain_todo_list."), actor: actorField },
+  }, guard(async ({ id, actor }) => {
+    await awake();
+    return TodoList.formatReceipt(await ctx.todos.complete(who(actor), id));
   }));
 
   return server;

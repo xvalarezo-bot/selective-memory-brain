@@ -10,6 +10,7 @@ import type { AppConfig } from "./config.js";
 import { createEmbedder, type Embedder } from "./embeddings.js";
 import { Brain, BrainError } from "./brain.js";
 import { Rooms } from "./rooms.js";
+import { TodoList } from "./todos.js";
 import { createMcpServer, SERVER_VERSION } from "./mcp.js";
 import { actorFromLabel, bearerFrom, hashToken, newToken, resolveBrainToken, resolveSupabaseUser } from "./auth.js";
 import { decide, getClient, checkAuthorize, oauthRouter } from "./oauth.js";
@@ -26,6 +27,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   const opts = { semanticThreshold: cfg.semanticThreshold, sweepLimit: cfg.sweepLimit, maxMemories: cfg.maxMemories };
   const brainFor = (ownerId: string) => new Brain(db, ownerId, embedder, opts);
   const roomsFor = (ownerId: string, brain = brainFor(ownerId)) => new Rooms(db, ownerId, brain);
+  const todosFor = (ownerId: string, brain = brainFor(ownerId)) => new TodoList(db, ownerId, brain, { maxOpen: cfg.maxOpenTodos });
 
   const supabaseOrigin = new URL(cfg.supabaseUrl).origin;
   const https = cfg.publicUrl.startsWith("https://");
@@ -98,7 +100,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     if (!header && !caller.expiresAt) return unauthorized(res);
     const brain = brainFor(caller.ownerId);
     const server = createMcpServer({
-      brain, rooms: roomsFor(caller.ownerId, brain), defaultActor: actorFromLabel(caller.label), canWrite: caller.canWrite,
+      brain, rooms: roomsFor(caller.ownerId, brain), todos: todosFor(caller.ownerId, brain), defaultActor: actorFromLabel(caller.label), canWrite: caller.canWrite,
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => { void transport.close(); void server.close(); });
@@ -129,12 +131,14 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
 
   api.get("/me", h(async (req, res) => {
     const brain = brainFor(req.ownerId!);
+    const todos = todosFor(req.ownerId!, brain);
     const { count } = await db.from("memories").select("id", { count: "exact", head: true })
       .eq("owner_id", req.ownerId!).eq("status", "active");
     res.json({
       id: req.ownerId, email: req.userEmail, mcp_url: `${cfg.publicUrl}/mcp`, embeddings: embedder.name,
       settings: await brain.settings(), memory_count: count ?? 0, memory_limit: cfg.maxMemories || null,
       staged_count: await brain.stagedCount(),
+      todo_open_count: await todos.openCount(), todo_staged_count: await todos.stagedCount(),
     });
   }));
   api.patch("/settings", h(async (req, res) => {
@@ -211,6 +215,26 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     if (Number.isNaN(around.getTime())) return void res.status(400).json({ error: "around must be a date" });
     const days = Math.min(90, Math.max(1, Math.round(Number(req.query.days) || 7)));
     res.json({ around: around.toISOString(), days, ...(await brainFor(req.ownerId!).timeline(around, days, 200)) });
+  }));
+
+  // To-dos: the owner sees their list even while memory is paused, but adding
+  // and completing wait until they resume it, as they do for apps. What the
+  // owner adds or completes here never needs review.
+  api.get("/todos", h(async (req, res) => {
+    res.json(await todosFor(req.ownerId!).list({ openLimit: 200, doneLimit: Math.min(50, Number(req.query.done) || 20) }));
+  }));
+  api.post("/todos", h(async (req, res) => {
+    res.status(201).json(await todosFor(req.ownerId!).add("web", { text: req.body?.text, due: req.body?.due ?? null }));
+  }));
+  api.get("/todos/staged", h(async (req, res) => { res.json({ todos: await todosFor(req.ownerId!).staged() }); }));
+  api.post("/todos/:id/complete", h(async (req, res) => {
+    res.json(await todosFor(req.ownerId!).complete("web", String(req.params.id)));
+  }));
+  api.post("/todos/:id/approve", h(async (req, res) => {
+    res.json(await todosFor(req.ownerId!).approve(String(req.params.id)));
+  }));
+  api.post("/todos/:id/reject", h(async (req, res) => {
+    res.status((await todosFor(req.ownerId!).reject(String(req.params.id))) ? 204 : 404).end();
   }));
 
   api.post("/sweep", h(async (req, res) => {

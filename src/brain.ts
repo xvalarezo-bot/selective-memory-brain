@@ -97,8 +97,14 @@ export interface WakeResult {
   memory_count: number | null;
   standing_rules: { id: string; summary: string }[];
   reminders: Reminder[];
+  /** Open to-dos, soonest due then oldest, and how many more are open. Empty while paused. */
+  todos: { items: WakeTodo[]; more: number };
   paused: boolean;
 }
+
+export interface WakeTodo { id: string; text: string; due_on: string | null }
+/** How many open to-dos brain_wake shows. */
+export const WAKE_TODO_LIMIT = 10;
 
 export class BrainError extends Error {
   constructor(message: string, readonly status = 400) { super(message); this.name = "BrainError"; }
@@ -191,7 +197,7 @@ export class Brain {
     // last session, no rules or reminders, and no session is recorded.
     if ((await this.settings()).paused)
       return { session_id: null, now: now.toISOString(), last_session: null, memory_count: null,
-        standing_rules: [], reminders: [], paused: true };
+        standing_rules: [], reminders: [], todos: { items: [], more: 0 }, paused: true };
     const { data: prev, error: prevErr } = await this.db.from("brain_sessions")
       .select("started_at, actor").eq("owner_id", this.ownerId)
       .order("started_at", { ascending: false }).limit(1);
@@ -218,6 +224,12 @@ export class Brain {
         { onConflict: "session_id,memory_id", ignoreDuplicates: true });
       fail("note session recalls", recErr);
     }
+    // To-dos are not memories: they are listed, never woken by cues.
+    const { data: todos, error: todoErr, count: openTodos } = await this.db.from("todos")
+      .select("id, text, due_on", { count: "exact" }).eq("owner_id", this.ownerId).eq("status", "open")
+      .order("due_on", { ascending: true, nullsFirst: false }).order("created_at", { ascending: true }).order("id")
+      .limit(WAKE_TODO_LIMIT);
+    fail("read open to-dos", todoErr);
     const last = prev?.[0];
     return {
       session_id: session!.id as string,
@@ -230,6 +242,7 @@ export class Brain {
       memory_count: count ?? 0,
       standing_rules: (rules ?? []) as { id: string; summary: string }[],
       reminders,
+      todos: { items: (todos ?? []) as WakeTodo[], more: Math.max(0, (openTodos ?? 0) - (todos ?? []).length) },
       paused: false,
     };
   }
@@ -250,6 +263,11 @@ export class Brain {
     if (w.reminders.length) {
       lines.push("reminders due:");
       for (const r of w.reminders) lines.push(`- [${r.id}] ${r.summary}`);
+    }
+    if (w.todos.items.length) {
+      lines.push("open to-dos:");
+      for (const t of w.todos.items) lines.push(`- [${t.id}] ${t.text}${t.due_on ? ` (due ${t.due_on})` : ""}`);
+      if (w.todos.more) lines.push(`(${w.todos.more} more open; brain_todo_list shows them)`);
     }
     if (roomLine) lines.push(roomLine);
     lines.push("Pass session_id to brain_sweep with each user message.");
@@ -745,7 +763,12 @@ export class Brain {
       .select(`${MEMORY_COLUMNS}, memory_cues(kind, cue_text, auto, fires_after, fires_until, fired_at)`)
       .eq("owner_id", this.ownerId).order("created_at", { ascending: true }).order("id", { ascending: true })
       .range(from, to), "export memories");
-    return { exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories };
+    // To-dos are not memories, but they are the owner's data too.
+    const todos = await pageAll<Record<string, unknown>>((from, to) => this.db.from("todos")
+      .select("id, text, due_on, status, added_by, completed_by, created_at, completed_at")
+      .eq("owner_id", this.ownerId).order("created_at", { ascending: true }).order("id", { ascending: true })
+      .range(from, to), "export to-dos");
+    return { exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories, todos };
   }
 
   // ------------------------------------------------------------- upkeep
