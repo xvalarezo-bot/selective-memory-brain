@@ -7,6 +7,8 @@ import { Rooms } from "./rooms.js";
 import { TODO_TEXT_MAX, TodoList } from "./todos.js";
 import { PROJECT_LIMITS, Projects, UPDATE_KINDS } from "./projects.js";
 import { LINK_NOTE_MAX, LINK_TYPES, Links } from "./links.js";
+import { Dreams } from "./dreams.js";
+import type { DreamConfig } from "./config.js";
 import { LINKED_PER_MEMORY, LINKED_TOTAL, formatNeighbors } from "./neighbors.js";
 import { cleanActor } from "./text.js";
 import {
@@ -26,6 +28,7 @@ export const TOOL_NAMES = [
   "brain_todo_add", "brain_todo_list", "brain_todo_complete",
   "brain_project_open", "brain_project_list", "brain_project_read", "brain_project_update", "brain_project_close",
   "brain_link_add", "brain_link_list", "brain_link_remove",
+  "brain_dream",
 ] as const;
 /** Tools a read-only connection still gets. */
 export const READ_ONLY_TOOL_NAMES = [
@@ -43,9 +46,13 @@ export const INSTRUCTIONS = `This server is the user's private, long-term memory
 - Upkeep: memories that keep waking get stronger, and ones unused for weeks slowly fade when the brain sleeps (they stay active and can still wake; nothing is archived by decay). At the end of a long chat call brain_sleep and send back what it asks for with brain_consolidate_commit. brain_checkpoint saves mid-chat and can mark old memories as replaced. brain_status, brain_timeline, brain_recall_deep and brain_memory_cue_audit only read; brain_memory_cues_commit adds cues and brain_memory_archive retires one memory with a receipt.
 - To-dos: a small list shared by every app the user connects. When the user asks to be reminded to do something ("remind me to buy fish oil"), add it with brain_todo_add; brain_wake shows what is still open, brain_todo_list shows the whole list, and brain_todo_complete marks one done when the user says it is. To-dos are not memories: don't also save them with brain_write.
 - Projects: a whiteboard for work that spans chats and apps (goal, steps, next step, blockers, decisions). brain_wake lists the active ones; before carrying on with one, read its board with brain_project_read. Record each step forward with brain_project_update (one change per call), and when the work is finished close it with brain_project_close and an outcome: that saves one summary memory and clears the board. Projects are not memories: don't also save their progress with brain_write.
-- Links: when two memories belong together for a reason (one caused the other, supports it, contradicts it, is part of it, or replaced it), link them with brain_link_add; brain_link_list shows a memory's links and brain_link_remove takes one away. Sweep and recall return only what cues wake unless you pass include_linked, which also brings each woken memory's directly linked memories, marked as linked.`;
+- Links: when two memories belong together for a reason (one caused the other, supports it, contradicts it, is part of it, or replaced it), link them with brain_link_add; brain_link_list shows a memory's links and brain_link_remove takes one away. Sweep and recall return only what cues wake unless you pass include_linked, which also brings each woken memory's directly linked memories, marked as linked.
+- Dreams: brain_dream runs one short pass that notices memories close in meaning that share no cue and have no link, and stages each pair as a guess for the owner to approve or reject in the web app. It never links, merges or changes anything itself, and it runs only when called.`;
 
-interface Ctx { brain: Brain; rooms: Rooms; todos: TodoList; projects: Projects; links: Links; defaultActor: string; canWrite?: boolean }
+interface Ctx {
+  brain: Brain; rooms: Rooms; todos: TodoList; projects: Projects; links: Links; dreams: Dreams; dreamConfig: DreamConfig;
+  defaultActor: string; canWrite?: boolean;
+}
 
 const actorField = z.string().max(64).optional()
   .describe("Name of the AI app calling, such as Claude or ChatGPT. Defaults to the connection's name.");
@@ -487,6 +494,16 @@ export function createMcpServer(ctx: Ctx): McpServer {
   }, guard(async ({ id }) => {
     await awake();
     return Links.formatRemoved(await ctx.links.remove(id), id);
+  }));
+
+  // ------------------------------------------------------------- dreams
+  if (canWrite) server.registerTool("brain_dream", {
+    title: "Dream: propose memories that may belong together",
+    description: `Run one short dream pass. It compares up to ${ctx.dreamConfig.maxScan} active memories by meaning and stages, as guesses, at most ${ctx.dreamConfig.maxNew} pairs that are close in meaning but share no cue and have no link (a very close pair is asked about as a possible duplicate). Every dream waits in the owner's Review inbox: only the owner approves or rejects it, in the web app, and only an approval makes a link. A dream is never a fact: nothing is linked, merged, recalled or strengthened by this tool. Reports how many dreams it staged and how many were already waiting, or that there are not enough memories yet. Run it only when the user asks.`,
+    inputSchema: { actor: actorField },
+  }, guard(async ({ actor }) => {
+    await awake();
+    return Dreams.formatPass(await ctx.dreams.pass(who(actor)), ctx.dreamConfig);
   }));
 
   return server;

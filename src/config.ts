@@ -15,8 +15,19 @@ export interface AppConfig {
   maxOpenTodos: number;         // open (and waiting) to-dos per account; 0 = unlimited
   maxActiveProjects: number;    // active (and waiting) projects per account; 0 = unlimited
   maxLinks: number;             // memory links per account (and waiting); 0 = unlimited
+  dreams: DreamConfig;
   webDir: string | null;        // built frontend to serve, if present
   trustProxy: number;           // proxy hops in front of the server (0 = reached directly)
+}
+
+/** How a dream pass judges and bounds itself. See src/dreams.ts. */
+export interface DreamConfig {
+  threshold: number;            // similarity at or above which two memories are proposed as related
+  duplicateThreshold: number;   // similarity at or above which the proposal asks whether they are the same
+  maxScan: number;              // active memories one pass looks at (most recently recalled or made)
+  maxNew: number;               // proposals one pass may stage
+  maxPending: number;           // a pass stages nothing once this many wait for review
+  minMemories: number;          // below this many memories a pass stages nothing
 }
 
 function required(name: string): string {
@@ -39,6 +50,17 @@ function num(name: string, fallback: number, min: number, max: number): number {
  *  openai has not been calibrated; run the script with it before relying on 0.5. */
 export function defaultThreshold(provider: "local" | "openai" | "hash"): number {
   return provider === "hash" ? 0.45 : provider === "local" ? 0.4 : 0.5;
+}
+
+/** Default dream thresholds per embedder. local (all-MiniLM-L6-v2) was set from
+ *  the dream pairs in `npm run calibrate:recall` (scripts/dream-cases.ts); see
+ *  the numbers there and in docs/ARCHITECTURE.md. Precision comes before recall:
+ *  a dream the owner keeps rejecting is noise. hash only matches shared words
+ *  and is for tests. openai has not been calibrated. */
+export function defaultDreamThresholds(provider: "local" | "openai" | "hash"): { related: number; duplicate: number } {
+  if (provider === "hash") return { related: 0.6, duplicate: 0.9 };
+  if (provider === "local") return { related: 0.6, duplicate: 0.85 };
+  return { related: 0.65, duplicate: 0.9 };
 }
 
 export function loadConfig(): AppConfig {
@@ -71,6 +93,14 @@ export function loadConfig(): AppConfig {
     maxOpenTodos: num("MAX_OPEN_TODOS_PER_ACCOUNT", 500, 0, 1_000_000),
     maxActiveProjects: num("MAX_ACTIVE_PROJECTS_PER_ACCOUNT", 20, 0, 10_000),
     maxLinks: num("MAX_LINKS_PER_ACCOUNT", 5000, 0, 1_000_000),
+    dreams: {
+      threshold: num("DREAM_THRESHOLD", defaultDreamThresholds(provider).related, 0, 1),
+      duplicateThreshold: num("DREAM_DUPLICATE_THRESHOLD", defaultDreamThresholds(provider).duplicate, 0, 1),
+      maxScan: num("DREAM_MAX_SCAN", 500, 2, 2000),
+      maxNew: num("DREAM_MAX_NEW", 10, 1, 50),
+      maxPending: num("DREAM_MAX_PENDING", 50, 1, 500),
+      minMemories: num("DREAM_MIN_MEMORIES", 5, 2, 1000),
+    },
     webDir: process.env.WEB_DIR ?? null,
     trustProxy: num("TRUST_PROXY", 0, 0, 10),
   };

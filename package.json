@@ -21,6 +21,7 @@
     "db:reset": "supabase db reset",
     "db:push": "supabase db push",
     "calibrate:recall": "tsx scripts/calibrate-recall.ts",
+    "calibrate:dreams": "tsx scripts/calibrate-dreams.ts",
     "check:deploy": "tsx scripts/check-deploy.ts"
   },
   "dependencies": {

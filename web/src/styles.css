@@ -277,3 +277,13 @@ label.inline input, label.inline select { width: auto; }
 }
 .review-item.contra .link-kind { color: #dc2626; }
 @media (prefers-color-scheme: dark) { .review-item.contra .link-kind { color: #f87171; } }
+
+/* Dreams in Review: a guess, both memories, and what approving does. */
+.dream-head { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.dream-side { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem; min-width: 0; }
+.dream-side .linklike { text-align: left; overflow-wrap: anywhere; }
+.pill.guess { background: var(--warn-soft); color: var(--warn); text-transform: lowercase; }
+@media (max-width: 600px) {
+  [data-testid="review-dreams"] .card-top { flex-wrap: wrap; gap: .5rem; }
+  .review-item.dream .actions { flex-wrap: wrap; }
+}

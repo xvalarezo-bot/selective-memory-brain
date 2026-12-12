@@ -44,8 +44,10 @@ terms.
   disconnect it. Disconnecting ends its access and refresh tokens at once.
 - **Archive, restore, delete** any memory.
 - **Export** everything as JSON, and **import** it into another server. Export includes to-dos,
-  project boards and links between memories; import brings back memories and the links between
-  the memories it brings back.
+  project boards, links between memories and dreams; import brings back memories, the links between
+  the memories it brings back, and the dreams you rejected between them.
+- **Dreams** are guesses about which memories belong together. They stay in your review inbox
+  until you approve or reject them, and no app can approve one.
 - **Delete account**: removes your account and, through database cascades, every memory, cue,
   session, room, token and setting.
 

@@ -13,6 +13,7 @@ import { Rooms } from "./rooms.js";
 import { TodoList } from "./todos.js";
 import { Projects } from "./projects.js";
 import { Links } from "./links.js";
+import { Dreams } from "./dreams.js";
 import { createMcpServer, SERVER_VERSION } from "./mcp.js";
 import { actorFromLabel, bearerFrom, hashToken, newToken, resolveBrainToken, resolveSupabaseUser } from "./auth.js";
 import { decide, getClient, checkAuthorize, oauthRouter } from "./oauth.js";
@@ -32,6 +33,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   const todosFor = (ownerId: string, brain = brainFor(ownerId)) => new TodoList(db, ownerId, brain, { maxOpen: cfg.maxOpenTodos });
   const projectsFor = (ownerId: string, brain = brainFor(ownerId)) => new Projects(db, ownerId, brain, { maxActive: cfg.maxActiveProjects });
   const linksFor = (ownerId: string, brain = brainFor(ownerId)) => new Links(db, ownerId, brain, { maxPerAccount: cfg.maxLinks });
+  const dreamsFor = (ownerId: string, brain = brainFor(ownerId)) => new Dreams(db, ownerId, brain, cfg.dreams, cfg.maxLinks);
 
   const supabaseOrigin = new URL(cfg.supabaseUrl).origin;
   const https = cfg.publicUrl.startsWith("https://");
@@ -105,7 +107,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     const brain = brainFor(caller.ownerId);
     const server = createMcpServer({
       brain, rooms: roomsFor(caller.ownerId, brain), todos: todosFor(caller.ownerId, brain),
-      projects: projectsFor(caller.ownerId, brain), links: linksFor(caller.ownerId, brain), defaultActor: actorFromLabel(caller.label), canWrite: caller.canWrite,
+      projects: projectsFor(caller.ownerId, brain), links: linksFor(caller.ownerId, brain), dreams: dreamsFor(caller.ownerId, brain), dreamConfig: cfg.dreams, defaultActor: actorFromLabel(caller.label), canWrite: caller.canWrite,
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => { void transport.close(); void server.close(); });
@@ -148,6 +150,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
       todo_open_count: await todos.openCount(), todo_staged_count: await todos.stagedCount(),
       project_active_count: await projects.activeCount(), project_staged_count: await projects.stagedCount(),
       link_staged_count: await links.stagedCount(),
+      dream_pending_count: await brain.dreamsPending(),
     });
   }));
   api.patch("/settings", h(async (req, res) => {
@@ -302,6 +305,19 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   }));
   api.delete("/links/:id", h(async (req, res) => {
     res.status((await linksFor(req.ownerId!).remove(String(req.params.id))).removed ? 204 : 404).end();
+  }));
+  // Dreams: guesses about memories that may belong together. The owner runs a
+  // pass, sees what waits and approves or rejects each; only an approval
+  // makes a link. Approving and running a pass are refused while paused.
+  api.post("/dreams/run", h(async (req, res) => {
+    res.json({ ...(await dreamsFor(req.ownerId!).pass("web")), min_memories: cfg.dreams.minMemories });
+  }));
+  api.get("/dreams", h(async (req, res) => { res.json({ dreams: await dreamsFor(req.ownerId!).pending() }); }));
+  api.post("/dreams/:id/approve", h(async (req, res) => {
+    res.json(await dreamsFor(req.ownerId!).approve(String(req.params.id), "web"));
+  }));
+  api.post("/dreams/:id/reject", h(async (req, res) => {
+    res.status((await dreamsFor(req.ownerId!).reject(String(req.params.id))) ? 204 : 404).end();
   }));
 
   api.post("/sweep", h(async (req, res) => {

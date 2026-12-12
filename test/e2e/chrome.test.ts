@@ -352,3 +352,36 @@ test("a link made on a memory's detail shows on the graph, red and dashed for co
   await button("List").click();
   assert.deepEqual(problems, []);
 });
+
+test("a dream pass from Review fits a phone, and approving it links the two memories", { skip }, async () => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`${h.base}/memories`);
+  await see("3 active memories");
+  for (const [summary, cue] of [
+    ["Synthetic: canoe paddles hang on garage wall hooks", "zelvorin"],
+    ["Synthetic: canoe paddles hang on garage wall hooks now", "quathrel"],
+    ["Synthetic: violin strings were replaced in March", "morbrix"],
+  ] as const) {
+    await button("New memory").click();
+    await field("Summary").fill(summary);
+    await page.getByLabel("New cue").fill(cue);
+    await page.getByLabel("New cue").press("Enter");
+    await page.locator('button[type="submit"]', { hasText: "Save" }).click();
+    await page.getByRole("form", { name: "Memory editor" }).waitFor({ state: "hidden" });
+  }
+  await see("6 active memories");
+
+  await page.setViewportSize({ width: 375, height: 740 });
+  await page.goto(`${h.base}/review`);
+  await button("Dream now").click();
+  await page.locator('[data-testid="dream-notice"]', { hasText: /Dreamt \d+ new suggestions?\./ }).waitFor({ timeout: 10_000 });
+  const card = page.locator('[data-testid="review-dream"]', { hasText: "canoe paddles hang on garage wall hooks now" });
+  await card.waitFor();
+  await page.waitForTimeout(300);
+  const r = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
+  assert.ok(r.scroll <= r.client + 1, `Review with a dream is ${r.scroll}px wide on a ${r.client}px screen`);
+  await card.getByRole("button", { name: "Approve", exact: true }).click();
+  await see("Linked as related. You'll see the link on both memories.");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  assert.deepEqual(problems, []);
+});

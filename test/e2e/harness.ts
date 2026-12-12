@@ -26,7 +26,9 @@ export async function startServer(over: Partial<AppConfig> = {}): Promise<Harnes
     port, publicUrl: `http://127.0.0.1:${port}`,
     supabaseUrl: env("SUPABASE_URL"), supabaseAnonKey: env("SUPABASE_ANON_KEY"), supabaseServiceKey: env("SUPABASE_SERVICE_ROLE_KEY"),
     embedProvider: "hash", semanticThreshold: 0.45, sweepLimit: 5,
-    accessTokenTtlSeconds: 3600, refreshTokenTtlSeconds: 86400, maxMemories: 0, maxOpenTodos: 500, maxActiveProjects: 20, maxLinks: 5000, webDir: process.env.WEB_DIR ?? null, trustProxy: 0,
+    accessTokenTtlSeconds: 3600, refreshTokenTtlSeconds: 86400, maxMemories: 0, maxOpenTodos: 500, maxActiveProjects: 20, maxLinks: 5000,
+    dreams: { threshold: 0.6, duplicateThreshold: 0.9, maxScan: 500, maxNew: 10, maxPending: 50, minMemories: 5 },
+    webDir: process.env.WEB_DIR ?? null, trustProxy: 0,
     ...over,
   };
   const server: Server = createApp({ cfg }).listen(port, "127.0.0.1");

@@ -193,7 +193,52 @@ wakes; links never do.
   merge, and links past the caps, and reports how many it restored and skipped. Restored links are
   the owner's, added by `import`.
 
-Left out on purpose: backups, migrations and other operator tools, the self-model and dreaming.
+## Dreams
+
+A dream is a guess that two memories belong together. The brain never acts on a guess: every
+dream is a proposal the owner approves or rejects in the web app.
+
+- **What a pass looks at.** `brain_dream` (or **Dream now** in Review) runs one pass in the
+  database (`brain_dream_pass`), under a lock per account so two passes at once apply once. It
+  takes the most recently used active memories, up to `DREAM_MAX_SCAN` (default 500), and compares
+  the embeddings of their summary cues, the same vectors recall already keeps. No model is called
+  and nothing new is paid for. With fewer than `DREAM_MIN_MEMORIES` (default 5) it stages nothing
+  and says so.
+- **What it proposes.** A pair whose similarity is at least `DREAM_THRESHOLD` becomes a `related`
+  proposal with the score and the reason "close in meaning, no link yet". A pair at or above
+  `DREAM_DUPLICATE_THRESHOLD` becomes a `duplicate` proposal, worded as a question. A pass never
+  proposes a pair that is already linked (any type, either way, waiting or not), that shares a
+  cue, or that has any proposal row already (pending, approved or rejected), so a rejected pair is
+  never proposed again. It stages the closest pairs first, at most `DREAM_MAX_NEW` (default 10) per
+  pass and never more than `DREAM_MAX_PENDING` (default 50) waiting at once. It invents no
+  memories, summaries, cues, facts or contradictions.
+- **Thresholds.** Defaults per embedder: local MiniLM 0.6 related and 0.85 duplicate, OpenAI 0.65
+  and 0.9, the test hash embedder 0.6 and 0.9. `npm run calibrate:recall -- --check` (the MiniLM
+  job in CI) also scores the synthetic pairs in `scripts/dream-cases.ts` and fails if precision at
+  the threshold drops below 0.9, recall below 0.4, or a duplicate question would be asked about an
+  unrelated pair. Precision is favoured: a missed guess costs nothing, a wrong one costs the
+  owner's time.
+- **Own table.** `dream_proposals` holds the pair (smaller id first), kind, score, reason, status
+  (`pending`, `approved`, `rejected`), who ran the pass, when, and the link an approval made. A
+  foreign key on (owner, memory) keeps both memories in one account, and deleting either memory
+  deletes the proposal. Archiving keeps it, marked as archived in the inbox. RLS lets an owner read
+  their own proposals and change none directly.
+- **Approving.** Only the owner, only in the web app: there is no tool to approve or reject.
+  Approving calls the same `memory_link_add` the link tools use, so the caps, the lock and the
+  checks are the same, and makes one `related` link with a note saying a dream suggested it.
+  Approving a possible duplicate also only makes a `related` link; it never merges or archives.
+  Approving twice makes one link. Rejecting marks the pair so it is never proposed again.
+- **Invisible until approved.** Sweep, recall, search, the graph and strength never read
+  proposals, and a pass changes no memory. `brain_status` and `brain_wake` show how many wait.
+- **Same rules as the rest.** Read-only connections can't run a pass. While paused, `brain_dream`
+  is refused, apps see no count, and the owner still sees the inbox but can't approve until they
+  resume. Each proposal records which connection ran the pass, bound the same way as for memories.
+- **Export and import.** Export includes `dream_proposals` with every status. Import restores
+  only the rejections between memories it brings back, so a rejected pair stays rejected; pending
+  ones are found again by the next pass, and approved ones come back as the links they made.
+
+Left out on purpose: backups, migrations and other operator tools, the self-model, and dreams that
+act on their own.
 
 ## Code layout
 
@@ -202,7 +247,7 @@ src/
   index.ts        entry point (reads .env)
   config.ts       environment settings
   app.ts          Express app: /mcp, /api (web app), /oauth, static web app
-  mcp.ts          the twenty-nine MCP tools
+  mcp.ts          the thirty MCP tools
   brain.ts        memories, cues, wake, sweep, recall, write, forget, export/import,
                   decay, sleep, consolidation, status, timeline, staged review
   maintenance.ts  upkeep rules and the text the upkeep tools return
@@ -211,6 +256,7 @@ src/
   links.ts        links between memories: add, list, remove, review
   neighbors.ts    linked neighbors for include_linked, and how a link reads
   rooms.ts        meeting rooms
+  dreams.ts       dream passes and the owner's approve and reject
   auth.ts         personal tokens, Supabase session check
   oauth.ts        OAuth 2.1 server: discovery, registration, authorize, token, revoke
   embeddings.ts   local / openai / hash embedders
@@ -219,6 +265,7 @@ src/
 web/src/          React web app (Vite)
 supabase/         local config and the database migration
 test/unit/        fast tests, no services
+scripts/          setup, deploy check, recall and dream calibration (dream-cases.ts)
 test/e2e/         real server + real local Supabase, including the web pages
 ```
 
