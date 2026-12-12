@@ -140,3 +140,5 @@ checks): no console or security-policy errors, reloads, sign-in and phone-width 
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+The design skill in `.claude/skills/impeccable/` is [Impeccable](https://github.com/pbakaus/impeccable) by Paul Bakaus, under the Apache License 2.0; see its [UPSTREAM.md](.claude/skills/impeccable/UPSTREAM.md).
