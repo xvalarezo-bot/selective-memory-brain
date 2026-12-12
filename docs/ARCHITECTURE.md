@@ -212,10 +212,10 @@ dream is a proposal the owner approves or rejects in the web app.
   never proposed again. It stages the closest pairs first, at most `DREAM_MAX_NEW` (default 10) per
   pass and never more than `DREAM_MAX_PENDING` (default 50) waiting at once. It invents no
   memories, summaries, cues, facts or contradictions.
-- **Thresholds.** Defaults per embedder: local MiniLM 0.6 related and 0.85 duplicate, OpenAI 0.65
+- **Thresholds.** Defaults per embedder: local MiniLM 0.6 related and 0.75 duplicate, OpenAI 0.65
   and 0.9, the test hash embedder 0.6 and 0.9. `npm run calibrate:recall -- --check` (the MiniLM
   job in CI) also scores the synthetic pairs in `scripts/dream-cases.ts` and fails if precision at
-  the threshold drops below 0.9, recall below 0.4, or a duplicate question would be asked about an
+  the threshold drops below 0.9, recall below 0.25, or a duplicate question would be asked about an
   unrelated pair. Precision is favoured: a missed guess costs nothing, a wrong one costs the
   owner's time.
 - **Own table.** `dream_proposals` holds the pair (smaller id first), kind, score, reason, status

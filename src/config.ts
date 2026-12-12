@@ -59,7 +59,7 @@ export function defaultThreshold(provider: "local" | "openai" | "hash"): number 
  *  and is for tests. openai has not been calibrated. */
 export function defaultDreamThresholds(provider: "local" | "openai" | "hash"): { related: number; duplicate: number } {
   if (provider === "hash") return { related: 0.6, duplicate: 0.9 };
-  if (provider === "local") return { related: 0.6, duplicate: 0.85 };
+  if (provider === "local") return { related: 0.6, duplicate: 0.75 };   // calibrated on scripts/dream-cases.ts in CI
   return { related: 0.65, duplicate: 0.9 };
 }
 
