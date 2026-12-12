@@ -46,12 +46,26 @@ async function freePort(): Promise<number> {
 
 export interface User { id: string; email: string; jwt: string }
 
-export async function signUp(): Promise<User> {
+/**
+ * A fresh account. New accounts start with review on; most tests want what
+ * apps save to land straight in memory, so this turns review off unless the
+ * test asks for the account exactly as sign-up leaves it.
+ */
+export async function signUp(opts: { review?: "default" } = {}): Promise<User> {
   const sb = createClient(env("SUPABASE_URL"), env("SUPABASE_ANON_KEY"), { auth: { persistSession: false } });
   const email = `e2e-${randomUUID()}@example.com`;
   const { data, error } = await sb.auth.signUp({ email, password: `pw-${randomUUID()}` });
   if (error || !data.session) throw new Error(`sign up failed: ${error?.message ?? "no session (are email confirmations off?)"}`);
+  if (opts.review !== "default") {
+    const { error: e } = await admin().from("brain_settings").upsert({ owner_id: data.user!.id, review_writes: false }, { onConflict: "owner_id" });
+    if (e) throw new Error(`review off: ${e.message}`);
+  }
   return { id: data.user!.id, email, jwt: data.session.access_token };
+}
+
+/** Service-role client for test setup only. */
+export function admin() {
+  return createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
 }
 
 export async function web<T = any>(h: Harness, user: User | null, path: string, init: { method?: string; body?: unknown } = {}) {

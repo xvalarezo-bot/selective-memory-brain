@@ -3,6 +3,7 @@
 // links module (which imports the brain).
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { safeLine } from "./text.js";
 
 export const LINK_TYPES = ["related", "supports", "contradicts", "caused", "part_of", "replaced_by"] as const;
 export type LinkType = (typeof LINK_TYPES)[number];
@@ -123,7 +124,7 @@ export function formatNeighbors(list: LinkedNeighbor[]): string[] {
   if (!list.length) return [];
   const lines = ["linked neighbors (one hop: brought by a link to a memory above, not woken by a cue):"];
   for (const n of list) {
-    lines.push(`- [${n.id}] ${n.summary} (${n.type}; link: ${describeLink(n.link_type, n.direction, `[${n.via}]`)}${n.note ? `; note: ${n.note}` : ""})`);
+    lines.push(`- [${n.id}] ${safeLine(n.summary)} (${n.type}; link: ${describeLink(n.link_type, n.direction, `[${n.via}]`)}${n.note ? `; note: ${safeLine(n.note)}` : ""})`);
   }
   return lines;
 }

@@ -29,7 +29,7 @@ test("wake, write, sweep by cue, dedupe, recall, forget", async () => {
     { summary: "Always answer in short paragraphs", type: "procedural", cues: ["writing style"], salience: 0.9 },
   ] });
   assert.equal(w.isError, false, w.text);
-  const [taffyId] = idsIn(w.text);
+  const [taffyId, ruleId] = idsIn(w.text);
 
   const hit = await c.call("brain_sweep", { message: "Any ideas for beach snacks this weekend?", session_id: session });
   assert.match(hit.text, /salt water taffy/);
@@ -46,8 +46,11 @@ test("wake, write, sweep by cue, dedupe, recall, forget", async () => {
   assert.match(fuzzy.text, /salt water taffy/, "punctuation and case don't matter");
 
   const wake2 = await c.call("brain_wake", { actor: "Claude" });
-  assert.match(wake2.text, /standing rules:\n- \[[0-9a-f-]+\] Always answer in short paragraphs/);
+  assert.doesNotMatch(wake2.text, /Always answer in short paragraphs/, "an app's rule is not a standing rule until the owner approves it");
   assert.match(wake2.text, /last session: .* ago/);
+  assert.equal((await web(h, alice, `/memories/${ruleId}/standing-rule`, { body: { approved: true } })).body.owner_approved, true);
+  const wake3 = await c.call("brain_wake", { actor: "Claude" });
+  assert.match(wake3.text, /standing rules \(approved by the owner\):\n<<<memory data[^\n]*\n- \[[0-9a-f-]+\] Always answer in short paragraphs/);
 
   const full = await c.call("brain_recall", { id: taffyId });
   assert.match(full.text, /Favourite beach snack/);
@@ -226,7 +229,7 @@ test("a read-only app doesn't use up reminders, strengthen memories or mark itse
 
   const r = await mcp(h, (await personalToken(h, u, "read", "Reader")).token);
   const wake = await r.call("brain_wake");
-  assert.match(wake.text, /reminders due:\n- \[.*\] Renew the passport/);
+  assert.match(wake.text, /reminders due:\n<<<memory data[^\n]*\n- \[.*\] Renew the passport/);
   const sid = /session_id: (\S+)/.exec(wake.text)![1];
   assert.doesNotMatch((await r.call("brain_sweep", { message: "hello", session_id: sid })).text, /Renew/, "not repeated in the same chat");
   assert.match((await r.call("brain_sweep", { message: "my passport", session_id: sid })).text, /\(nothing woke\)|Renew/);
@@ -263,7 +266,7 @@ test("a reminder surfaces once after its time", async () => {
   const w = await c.call("brain_write", { memories: [{ summary: "Call the dentist to move the cleaning", cues: ["dentist"], remind_at: new Date(Date.now() - 60_000).toISOString() }] });
   assert.equal(w.isError, false, w.text);
   const first = await c.call("brain_wake");
-  assert.match(first.text, /reminders due:\n- \[.*\] Call the dentist/);
+  assert.match(first.text, /reminders due:\n<<<memory data[^\n]*\n- \[.*\] Call the dentist/);
   assert.doesNotMatch((await c.call("brain_wake")).text, /reminders due/);
   await c.close();
 });
@@ -328,8 +331,8 @@ test("the plan limit hook caps memories per account", async () => {
   try {
     const u = await signUp();
     const c = await mcp(capped, (await personalToken(capped, u)).token);
-    await c.call("brain_write", { memories: [{ summary: "one", cues: ["a1"] }, { summary: "two", cues: ["a2"] }] });
-    const third = await c.call("brain_write", { memories: [{ summary: "three", cues: ["a3"] }] });
+    await c.call("brain_write", { memories: [{ summary: "note one", cues: ["a1"] }, { summary: "note two", cues: ["a2"] }] });
+    const third = await c.call("brain_write", { memories: [{ summary: "note three", cues: ["a3"] }] });
     assert.equal(third.isError, true);
     assert.match(third.text, /at most 2 active memories/);
     await c.close();

@@ -8,7 +8,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { Brain, BrainError, isUuid, pageAll } from "./brain.js";
-import { parseTurn } from "./text.js";
+import { oneLine, parseTurn, safeLine } from "./text.js";
 
 export const ROOM_MAX_TURN_CHARS = 50_000;
 export const ROOM_MAX_TOTAL_CHARS = 1_500_000;
@@ -104,12 +104,12 @@ export class Rooms {
     const seen = await this.lastSeen(room.id, actor);
     const fresh = (await this.turns(room.id, seen)).length;
     const closing = room.state === "closing" ? " The chair approved closing: write the summary and call brain_room_close." : "";
-    return `meeting room open: "${room.topic}" (room_id ${room.id}), ${fresh} new turn${fresh === 1 ? "" : "s"} for you.` +
+    return `meeting room open: "${safeLine(room.topic)}" (room_id ${room.id}), ${fresh} new turn${fresh === 1 ? "" : "s"} for you.` +
       ` Join with brain_room_read, then brain_room_post.${closing}`;
   }
 
   async open(actor: string, topic: string): Promise<{ room: Room; joined: boolean }> {
-    const t = topic.trim();
+    const t = oneLine(topic);
     if (!t || t.length > 200) throw new BrainError("topic must be 1 to 200 characters");
     const existing = await this.live();
     if (existing) {
@@ -189,7 +189,7 @@ export class Rooms {
     }
     if (!summary.summary?.trim()) throw new BrainError("summary is required");
     const transcriptNote = turns.length
-      ? `\n\nParticipants: ${[...new Set(turns.map(t => t.actor))].join(", ")}. ${turns.length} posts.` : "";
+      ? `\n\nParticipants: ${[...new Set(turns.map(t => safeLine(t.actor)))].join(", ")}. ${turns.length} posts.` : "";
     const [saved] = await this.brain.write(actor, [{
       summary: `Meeting "${room.topic}": ${summary.summary.trim()}`.slice(0, 500),
       body: ((summary.body ?? "").trim() + transcriptNote).trim() || null,
@@ -243,13 +243,13 @@ export class Rooms {
   static formatTurns(turns: Turn[]): string {
     if (!turns.length) return "(no turns yet)";
     return turns.map(t => {
-      const head = `#${t.seq} ${t.actor} [${t.post_type}]${t.post_type === "TURN" ? ` ready=${t.ready ? "yes" : "no"} handoff=${t.handoff}` : ""} ${t.created_at}`;
+      const head = `#${t.seq} ${safeLine(t.actor)} [${t.post_type}]${t.post_type === "TURN" ? ` ready=${t.ready ? "yes" : "no"} handoff=${safeLine(t.handoff)}` : ""} ${t.created_at}`;
       return `${head}\n${t.content}`;
     }).join("\n\n---\n\n");
   }
 
   static formatRoom(room: Room): string {
-    return `room ${room.id}: "${room.topic}" | state: ${room.state} | opened by ${room.opened_by} at ${room.opened_at}`;
+    return `room ${room.id}: "${safeLine(room.topic)}" | state: ${room.state} | opened by ${safeLine(room.opened_by)} at ${room.opened_at}`;
   }
 }
 

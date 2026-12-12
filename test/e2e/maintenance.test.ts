@@ -242,7 +242,7 @@ test("checkpoints replace what they correct, deep recall shows the history, time
   await web(h, u, `/memories/${newId}`, { method: "PATCH", body: { body: "Edited by the owner." } });
   await setRow(newId, { origin_body: "Written by the app." });
   const deep = await c.call("brain_recall_deep", { id: newId });
-  assert.match(deep.text, /first version \(kept as written\) ---\nWritten by the app\./);
+  assert.match(deep.text, /first version \(kept as written\):\n\| Written by the app\./);
   assert.equal((await web(h, u, `/memories/${newId}/deep`)).body.replaces[0].id, oldId);
 
   await setRow(newId, { created_at: "2026-03-10T12:00:00Z" });

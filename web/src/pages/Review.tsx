@@ -145,6 +145,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
               <span className="row-title">{m.summary}</span>
               <span className="row-meta">{t.types[m.type]} · {t.review.by(m.actor, t.ago(m.created_at))}</span>
               {m.body && <p className="review-body">{m.body}</p>}
+              {m.type === "procedural" && <span className="hint" data-testid="review-rule-note">{t.review.ruleNote}</span>}
               <span className="chips">{m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => <span className="chip" key={c.id}>{c.cue_text}</span>)}</span>
               {m.staged_supersedes.length > 0 && (
                 <span className="pill warn">{m.staged_reason === "MERGED" ? t.review.merges(m.staged_supersedes.length) : t.review.replaces(m.staged_supersedes.length)}</span>

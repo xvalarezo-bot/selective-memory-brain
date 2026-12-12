@@ -117,7 +117,13 @@ A cue is what should bring a memory back: a phrase you'd naturally say when it m
   wakes the peanut allergy.
 
 Memories of the kind **Standing rule** (type `procedural`) with importance 70% or higher come back at
-every wake as well as by cue (up to 8), so keep them few.
+every wake as well as by cue (up to 8), so keep them few. Only rules you approved come back at wake:
+a rule you write in the web app is approved as you save it, and a rule an app saves stays an ordinary
+memory, recalled by its cues, until you approve it in Review or with **Approve as a standing rule**
+on the memory.
+
+A cue made only of common words, like `the`, `you` or `de la`, is refused with an error that names it,
+because it would wake its memory on almost every message. The summary counts as a cue too.
 
 ## Meeting rooms
 

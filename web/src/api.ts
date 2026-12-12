@@ -41,6 +41,7 @@ export interface Memory {
   fire_count: number; status: "active" | "archived" | "staged"; created_at: string; updated_at: string; last_fired_at: string | null; cues: Cue[];
   valence: number; claim_kind: ClaimKind | null; evidence_count: number; archive_reason: ArchiveReason | null;
   archived_at: string | null; superseded_by: string | null; staged_supersedes: string[]; staged_reason: "SUPERSEDED" | "MERGED" | null;
+  owner_approved: boolean;
 }
 export interface DeepMemory {
   id: string; summary: string; status: string; body: string | null; origin_body: string | null;

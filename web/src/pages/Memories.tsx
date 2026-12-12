@@ -13,7 +13,7 @@ const savedView = (): View => {
 
 type Draft = {
   id?: string; summary: string; body: string; type: MemoryType; salience: number; cues: string[];
-  status?: Memory["status"]; deep?: DeepMemory;
+  status?: Memory["status"]; deep?: DeepMemory; owner_approved?: boolean;
 };
 const blank: Draft = { summary: "", body: "", type: "semantic", salience: 0.5, cues: [] };
 
@@ -73,6 +73,7 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
     if (turn !== editorTurn.current) return;
     setDraftState({
       id: m.id, summary: m.summary, body: m.body ?? "", type: m.type, salience: m.salience, status: m.status, deep,
+      owner_approved: m.owner_approved,
       cues: m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text),
     });
   }
@@ -153,6 +154,7 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
                   {t.types[m.type]} · {t.memories.meta(m.actor, m.fire_count, t.ago(m.last_fired_at ?? m.created_at))}
                 </span>
                 <span className="chips">
+                  {m.type === "procedural" && m.status === "active" && !m.owner_approved && <span className="pill warn" data-testid="rule-unapproved">{t.memories.ruleUnapproved}</span>}
                   {m.status === "archived" && <span className="pill warn" data-testid="archive-reason">{t.memories.reasons[m.archive_reason ?? "FORGOTTEN"]}</span>}
                   {m.cues.filter(c => c.kind === "semantic" && !c.auto).slice(0, 6).map(c => <span className="chip" key={c.id}>{c.cue_text}</span>)}
                 </span>
@@ -171,13 +173,13 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
 
       {draft && <Editor key={draft.id ?? "new"} draft={draft} onClose={() => setDraft(null)} onSave={save}
         onArchive={id => setMemoryStatus(id, "archived")} onRestore={id => setMemoryStatus(id, "active")} onDelete={remove}
-        onOpen={id => void open(id)} />}
+        onOpen={id => void open(id)} onRuleChange={() => { reload(); onChange(); }} />}
     </section>
   );
 }
 
-function Editor({ draft, onClose, onSave, onArchive, onRestore, onDelete, onOpen }: {
-  draft: Draft; onClose: () => void; onSave: (d: Draft) => Promise<void>;
+function Editor({ draft, onClose, onSave, onArchive, onRestore, onDelete, onOpen, onRuleChange }: {
+  draft: Draft; onClose: () => void; onSave: (d: Draft) => Promise<void>; onRuleChange: () => void;
   onArchive: (id: string) => void; onRestore: (id: string) => void; onDelete: (id: string) => void; onOpen: (id: string) => void;
 }) {
   const { t } = useT();
@@ -189,6 +191,13 @@ function Editor({ draft, onClose, onSave, onArchive, onRestore, onDelete, onOpen
     if (!d.cues.length) { setError(t.editor.needCue); return; }
     setBusy(true);
     try { await onSave(d); } catch (err: any) { setError(err.message); } finally { setBusy(false); }
+  }
+  async function toggleRule(approved: boolean) {
+    setBusy(true);
+    try {
+      const m = await api<Memory>(`/memories/${d.id}/standing-rule`, { body: { approved } });
+      setD({ ...d, owner_approved: m.owner_approved }); setError(null); onRuleChange();
+    } catch (err: any) { setError(err.message); } finally { setBusy(false); }
   }
   return (
     <div className="overlay" onClick={onClose}>
@@ -217,6 +226,16 @@ function Editor({ draft, onClose, onSave, onArchive, onRestore, onDelete, onOpen
               ? t.editor.ruleShown
               : t.editor.ruleHidden}
           </span>
+        )}
+        {d.id && draft.type === "procedural" && d.status === "active" && (
+          <div className="rule-approval" data-testid="rule-approval">
+            <span className={d.owner_approved ? "pill" : "pill warn"} data-testid="rule-state">
+              {d.owner_approved ? t.editor.ruleApproved : t.editor.ruleUnapproved}
+            </span>
+            <button className="btn" type="button" disabled={busy} data-testid="rule-toggle" onClick={() => toggleRule(!d.owner_approved)}>
+              {d.owner_approved ? t.editor.unapproveRule : t.editor.approveRule}
+            </button>
+          </div>
         )}
         {d.deep && <About m={d.deep} />}
         {d.id && <LinksSection key={d.id} id={d.id} staged={d.status === "staged"} onOpen={onOpen} />}

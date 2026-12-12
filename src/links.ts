@@ -7,6 +7,7 @@
 // app asks for them with include_linked. Like the brain, every query here runs
 // with the service role and filters by this.ownerId itself.
 
+import { safeLine } from "./text.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { BrainError, isUuid, type Brain } from "./brain.js";
 import {
@@ -251,20 +252,20 @@ export class Links {
     const l = r.link;
     const other = l.from_id === from ? l.to_id : l.from_id;
     const sentence = describeLink(l.type, directionFrom(l, from), `[${other}]`, `[${from}]`);
-    const note = l.note ? ` (note: ${l.note})` : "";
+    const note = l.note ? ` (note: ${safeLine(l.note)})` : "";
     if (l.status === "staged")
       return `${r.existed ? "already waiting for review" : "staged for review"}: link [${l.id}] ${sentence}${note}\nThe owner reviews what apps add: this link waits in the web app and is not on the graph or in recall until they approve it.`;
     return `${r.existed ? "already linked, nothing changed" : "linked"}: link [${l.id}] ${sentence}${note}`;
   }
 
   static formatListing(l: LinkListing): string {
-    const lines = [`links of [${l.memory.id}] ${l.memory.summary}:`];
+    const lines = [`links of [${l.memory.id}] ${safeLine(l.memory.summary)}:`];
     if (!l.links.length) lines.push("(no links)");
     for (const v of l.links) {
-      const other = `[${v.other.id}] "${v.other.summary}"`;
+      const other = `[${v.other.id}] "${safeLine(v.other.summary)}"`;
       const marks = [v.other.status === "archived" ? "the linked memory is archived" : null, v.status === "staged" ? "waiting for review" : null].filter(Boolean);
       lines.push(`- link [${v.id}] ${v.type}: ${describeLink(v.type, v.direction, other)}` +
-        `${marks.length ? ` (${marks.join("; ")})` : ""}${v.note ? `; note: ${v.note}` : ""}; added by ${v.created_by}`);
+        `${marks.length ? ` (${marks.join("; ")})` : ""}${v.note ? `; note: ${safeLine(v.note)}` : ""}; added by ${safeLine(v.created_by)}`);
     }
     if (l.more) lines.push("(more links in the web app)");
     if (l.staged) lines.push(`${l.staged} link${l.staged === 1 ? "" : "s"} added by apps wait${l.staged === 1 ? "s" : ""} for the owner's review in the web app`);

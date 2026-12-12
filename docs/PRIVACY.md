@@ -42,6 +42,10 @@ terms.
   rooms, and it records no session. You can still see and edit everything in the web app.
 - **Connections**: see every connected app and personal token, when it was last used, and
   disconnect it. Disconnecting ends its access and refresh tokens at once.
+- **Review** is on for a new account: what an app saves waits for you until you approve, edit or
+  reject it. You can turn it off on the Review screen.
+- **Standing rules** come back at every wake only once you approve them. A rule an app saves stays
+  an ordinary memory, recalled by its cues, until you approve it.
 - **Archive, restore, delete** any memory.
 - **Export** everything as JSON, and **import** it into another server. Export includes to-dos,
   project boards, links between memories and dreams; import brings back memories, the links between
