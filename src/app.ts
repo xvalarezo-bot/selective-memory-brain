@@ -15,7 +15,8 @@ import { Projects } from "./projects.js";
 import { Links } from "./links.js";
 import { Dreams } from "./dreams.js";
 import { createMcpServer, SERVER_VERSION } from "./mcp.js";
-import { actorFromLabel, bearerFrom, hashToken, newToken, resolveBrainToken, resolveSupabaseUser } from "./auth.js";
+import { URL_TOKEN_MAX_DAYS, actorFromLabel, bearerFrom, hashToken, newToken, resolveBrainToken, resolveSupabaseUser } from "./auth.js";
+import { checkClientName } from "./names.js";
 import { decide, getClient, checkAuthorize, oauthRouter } from "./oauth.js";
 
 export interface AppDeps { cfg: AppConfig; db?: SupabaseClient; embedder?: Embedder }
@@ -90,10 +91,10 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   app.use(oauthRouter(db, cfg));
 
   // ---------------------------------------------------------------- MCP
-  const unauthorized = (res: Response) => {
+  const unauthorized = (res: Response, message = "Unauthorized: connect with OAuth or a brain token") => {
     res.status(401)
       .set("WWW-Authenticate", `Bearer resource_metadata="${cfg.publicUrl}/.well-known/oauth-protected-resource"`)
-      .json({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized: connect with OAuth or a brain token" }, id: null });
+      .json({ jsonrpc: "2.0", error: { code: -32001, message }, id: null });
   };
 
   app.post("/mcp", express.json({ limit: "4mb" }), async (req, res) => {
@@ -102,12 +103,17 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
       : typeof req.query.key === "string" ? req.query.key : null;
     const caller = await resolveBrainToken(db, header ?? fromUrl).catch(() => null);
     if (!caller) return unauthorized(res);
-    // A token in a URL ends up in logs, so only tokens that expire may be used that way.
-    if (!header && !caller.expiresAt) return unauthorized(res);
+    // A token in a URL ends up in logs, so only tokens that last 30 days or
+    // less may be used that way. Longer ones must go in the header.
+    if (!header && !caller.urlAllowed) return unauthorized(res,
+      `Unauthorized: this token lasts more than ${URL_TOKEN_MAX_DAYS} days, so send it in the Authorization header, not in the address`);
+    // An app's own name is only trusted when its addresses back it up.
+    const client = caller.clientId ? await getClient(db, caller.clientId).catch(() => null) : null;
+    const unverifiedName = client ? (() => { const c = checkClientName(client.client_name, client.redirect_uris); return !!c.reserved && !c.verified; })() : false;
     const brain = brainFor(caller.ownerId);
     const server = createMcpServer({
       brain, rooms: roomsFor(caller.ownerId, brain), todos: todosFor(caller.ownerId, brain),
-      projects: projectsFor(caller.ownerId, brain), links: linksFor(caller.ownerId, brain), dreams: dreamsFor(caller.ownerId, brain), dreamConfig: cfg.dreams, defaultActor: actorFromLabel(caller.label), canWrite: caller.canWrite,
+      projects: projectsFor(caller.ownerId, brain), links: linksFor(caller.ownerId, brain), dreams: dreamsFor(caller.ownerId, brain), dreamConfig: cfg.dreams, defaultActor: actorFromLabel(caller.label), unverifiedName, canWrite: caller.canWrite,
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => { void transport.close(); void server.close(); });
@@ -381,6 +387,16 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
       if (t.created_at < g.created_at) g.created_at = t.created_at;
       grants.set(t.grant_id, g);
     }
+    // Mark apps that took a well-known AI name their addresses don't back up.
+    const ids = [...new Set([...grants.values()].map(g => g.client_id).filter(Boolean))];
+    if (ids.length) {
+      const { data: clients } = await db.from("oauth_clients").select("client_id, client_name, redirect_uris").in("client_id", ids);
+      const unverified = new Set((clients ?? []).filter(c => {
+        const n = checkClientName(c.client_name, c.redirect_uris ?? []);
+        return !!n.reserved && !n.verified;
+      }).map(c => c.client_id));
+      for (const g of grants.values()) g.name_unverified = unverified.has(g.client_id);
+    }
     res.json({ personal, apps: [...grants.values()] });
   }));
   api.post("/tokens", h(async (req, res) => {
@@ -414,7 +430,11 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     const checked = await checkAuthorize(db, cfg, req.query as Record<string, unknown>);
     if ("error" in checked) return void res.status(400).json({ error: checked.error });
     const client = await getClient(db, checked.params.client_id);
-    res.json({ client_name: client!.client_name, redirect_host: new URL(checked.params.redirect_uri).host });
+    const name = checkClientName(client!.client_name, client!.redirect_uris);
+    res.json({
+      client_name: client!.client_name, redirect_host: new URL(checked.params.redirect_uri).host,
+      reserved_name: name.reserved, provider_domains: name.domains, name_verified: name.verified,
+    });
   }));
   api.post("/oauth/decision", h(async (req, res) => {
     const r = await decide(db, cfg, req.ownerId!, req.body ?? {}, req.body?.approve === true);

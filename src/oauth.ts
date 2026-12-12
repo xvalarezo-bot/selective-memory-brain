@@ -167,6 +167,20 @@ async function issueTokens(db: SupabaseClient, cfg: AppConfig, ownerId: string, 
   return { access_token: access, token_type: "Bearer", expires_in: cfg.accessTokenTtlSeconds, refresh_token: refresh, scope: "brain" };
 }
 
+/** Ends every token of one connection (one grant). */
+async function revokeGrant(db: SupabaseClient, grantId: string) {
+  await db.from("access_tokens").update({ revoked_at: new Date().toISOString() }).eq("grant_id", grantId).is("revoked_at", null);
+}
+
+/** The grant id for tokens made from one authorization code. It is derived
+ *  from the code's hash, so a reused code can find and end those tokens
+ *  without a new column. */
+export function grantForCode(codeHash: string): string {
+  const h = createHash("sha256").update(`grant:${codeHash}`).digest("hex");
+  const variant = ((parseInt(h[16], 16) & 3) | 8).toString(16);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
 export function oauthRouter(db: SupabaseClient, cfg: AppConfig): Router {
   const r = express.Router();
   const form = [express.urlencoded({ extended: false, limit: "16kb" }), express.json({ limit: "16kb" })];
@@ -218,20 +232,34 @@ export function oauthRouter(db: SupabaseClient, cfg: AppConfig): Router {
       if (typeof b.code !== "string" || !validVerifier(b.code_verifier))
         return tokenError(res, "invalid_request", "code and a valid code_verifier are required");
       const { data: row } = await db.from("oauth_codes").select("*").eq("code_hash", hashToken(b.code)).maybeSingle();
-      if (!row || row.used_at || new Date(row.expires_at).getTime() < Date.now())
-        return tokenError(res, "invalid_grant", "the code is unknown, used or expired");
+      if (!row) return tokenError(res, "invalid_grant", "the code is unknown, used or expired");
       if (typeof b.client_id === "string" && b.client_id !== row.client_id)
         return tokenError(res, "invalid_grant", "client_id does not match");
       if (b.redirect_uri !== undefined && b.redirect_uri !== row.redirect_uri)
         return tokenError(res, "invalid_grant", "redirect_uri does not match");
       if (!safeEqual(pkceChallenge(b.code_verifier as string), row.code_challenge))
         return tokenError(res, "invalid_grant", "PKCE verification failed");
-      const { data: claimed } = await db.from("oauth_codes").update({ used_at: new Date().toISOString() })
-        .eq("code_hash", row.code_hash).is("used_at", null).select("code_hash");
-      if (!claimed?.length) return tokenError(res, "invalid_grant", "the code was already used");
+      const grantId = grantForCode(row.code_hash);
+      if (row.used_at) {
+        // The right code and verifier came back a second time: someone may have
+        // copied them. End the connection made with it (RFC 6749, 4.1.2).
+        await revokeGrant(db, grantId);
+        return tokenError(res, "invalid_grant", "the code was already used; the connection made with it was ended for safety");
+      }
+      if (new Date(row.expires_at).getTime() < Date.now())
+        return tokenError(res, "invalid_grant", "the code is unknown, used or expired");
       const client = await getClient(db, row.client_id);
       if (!client) return tokenError(res, "invalid_client", "client no longer exists", 401);
-      return void res.set("Cache-Control", "no-store").json(await issueTokens(db, cfg, row.owner_id, client, randomUUID(), row.scope === "read" ? "read" : "write"));
+      // Tokens are written before the code is claimed, so if two exchanges
+      // race, the loser's revocation below also catches the winner's tokens.
+      const tokens = await issueTokens(db, cfg, row.owner_id, client, grantId, row.scope === "read" ? "read" : "write");
+      const { data: claimed } = await db.from("oauth_codes").update({ used_at: new Date().toISOString() })
+        .eq("code_hash", row.code_hash).is("used_at", null).select("code_hash");
+      if (!claimed?.length) {
+        await revokeGrant(db, grantId);
+        return tokenError(res, "invalid_grant", "the code was already used; the connection made with it was ended for safety");
+      }
+      return void res.set("Cache-Control", "no-store").json(tokens);
     }
     if (b.grant_type === "refresh_token") {
       if (typeof b.refresh_token !== "string") return tokenError(res, "invalid_request", "refresh_token is required");
@@ -239,19 +267,27 @@ export function oauthRouter(db: SupabaseClient, cfg: AppConfig): Router {
         .eq("token_hash", hashToken(b.refresh_token)).maybeSingle();
       if (row?.kind === "refresh" && row.revoked_at) {
         // A spent refresh token came back: someone may have copied it. End the whole grant.
-        await db.from("access_tokens").update({ revoked_at: new Date().toISOString() }).eq("grant_id", row.grant_id).is("revoked_at", null);
+        await revokeGrant(db, row.grant_id);
         return tokenError(res, "invalid_grant", "refresh token was already used; the connection was ended for safety");
       }
       if (!row || row.kind !== "refresh" || (row.expires_at && new Date(row.expires_at).getTime() < Date.now()))
         return tokenError(res, "invalid_grant", "refresh token is unknown, revoked or expired");
       if (typeof b.client_id === "string" && b.client_id !== row.client_id)
         return tokenError(res, "invalid_grant", "client_id does not match");
-      const { data: spent } = await db.from("access_tokens").update({ revoked_at: new Date().toISOString() })
-        .eq("id", row.id).is("revoked_at", null).select("id");
-      if (!spent?.length) return tokenError(res, "invalid_grant", "refresh token was already used");
       const client = await getClient(db, row.client_id);
       if (!client) return tokenError(res, "invalid_client", "client no longer exists", 401);
-      return void res.set("Cache-Control", "no-store").json(await issueTokens(db, cfg, row.owner_id, client, row.grant_id, row.scope === "read" ? "read" : "write"));
+      // New tokens are written before the old refresh token is spent. When two
+      // refreshes of one token race, exactly one spends it; the other ends the
+      // whole grant, and because the winner's tokens already exist by then,
+      // they end too. That is reuse detection: one refresh token, used twice.
+      const tokens = await issueTokens(db, cfg, row.owner_id, client, row.grant_id, row.scope === "read" ? "read" : "write");
+      const { data: spent } = await db.from("access_tokens").update({ revoked_at: new Date().toISOString() })
+        .eq("id", row.id).is("revoked_at", null).select("id");
+      if (!spent?.length) {
+        await revokeGrant(db, row.grant_id);
+        return tokenError(res, "invalid_grant", "refresh token was already used; the connection was ended for safety");
+      }
+      return void res.set("Cache-Control", "no-store").json(tokens);
     }
     tokenError(res, "unsupported_grant_type", "use authorization_code or refresh_token");
   });
@@ -261,8 +297,7 @@ export function oauthRouter(db: SupabaseClient, cfg: AppConfig): Router {
     const t = (req.body ?? {}).token;
     if (typeof t === "string" && t.length <= 200) {
       const { data } = await db.from("access_tokens").select("grant_id, kind").eq("token_hash", hashToken(t)).maybeSingle();
-      if (data && data.kind !== "personal")
-        await db.from("access_tokens").update({ revoked_at: new Date().toISOString() }).eq("grant_id", data.grant_id).is("revoked_at", null);
+      if (data && data.kind !== "personal") await revokeGrant(db, data.grant_id);
     }
     res.status(200).end();
   });

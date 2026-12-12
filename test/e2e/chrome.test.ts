@@ -185,8 +185,8 @@ test("an app asking to connect gets the consent screen", { skip }, async () => {
   const q = new URLSearchParams({ client_id: reg.client_id, redirect_uri: "https://claude.ai/api/mcp/auth_callback",
     code_challenge: pkceChallenge(randomBytes(32).toString("base64url")), code_challenge_method: "S256", state: "abc" });
   await page.goto(`${h.base}/connect?${q}`);
-  await see("Connect Claude?");
-  await see("claude.ai");
+  await see("Connect the app at claude.ai?");
+  await see("It calls itself");
   assert.ok(await button("Allow read only").isVisible());
   assert.deepEqual(problems, []);
 });
@@ -243,12 +243,15 @@ test("the Memories graph draws real memories, previews on hover, lights a recall
   await stage.locator("canvas").waitFor();
   await see("3 memories · 1 cue link");
   assert.equal(await page.locator(".mgraph-dot").count(), 3);
-  const drawn = await page.evaluate(() => {
+  // The canvas draws on the next animation frame, so give it a moment before counting.
+  const painted = () => page.evaluate(() => {
     const c = document.querySelector(".mgraph-stage canvas") as HTMLCanvasElement;
     const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
     let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
     return n;
   });
+  let drawn = await painted();
+  for (let i = 0; i < 50 && drawn <= 100; i++) { await page.waitForTimeout(100); drawn = await painted(); }
   assert.ok(drawn > 100, `the graph is drawn (${drawn} pixels)`);
 
   // Pointing at a memory previews it, inside the picture.

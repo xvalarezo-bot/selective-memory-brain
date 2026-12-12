@@ -114,6 +114,7 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 500; }
 .row-form { display: flex; gap: .5rem; }
 .row-form select { width: auto; }
 .notice { border: 1px solid var(--accent); background: var(--accent-soft); border-radius: var(--radius); padding: .9rem; display: flex; flex-direction: column; gap: .5rem; }
+.notice.warn { border-color: var(--warn); background: var(--warn-soft); }
 .danger-zone { border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
 
 .split { display: grid; grid-template-columns: minmax(220px, 300px) 1fr; gap: 1rem; align-items: start; }

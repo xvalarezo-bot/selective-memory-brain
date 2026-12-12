@@ -285,6 +285,7 @@ src/
   dreams.ts       dream passes and the owner's approve and reject
   auth.ts         personal tokens, Supabase session check
   oauth.ts        OAuth 2.1 server: discovery, registration, authorize, token, revoke
+  names.ts        app names: lookalike folding, well-known AI names checked against redirect hosts
   embeddings.ts   local / openai / hash embedders
   text.ts         normalization and cue helpers
   warmup.ts       downloads the local model ahead of time

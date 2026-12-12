@@ -277,8 +277,10 @@ test("an app asking to connect gets a clear consent screen", async () => {
   const q = new URLSearchParams({ client_id: reg.client_id, redirect_uri: "https://claude.ai/api/mcp/auth_callback",
     code_challenge: pkceChallenge(randomBytes(32).toString("base64url")), code_challenge_method: "S256", state: "abc" });
   await go(`/connect?${q}`);
-  await see("Connect Claude?");
-  assert.ok(text().includes("claude.ai"));
+  // The page leads with where the app really is; the name is its own claim.
+  await see("Connect the app at claude.ai?");
+  await see(`It calls itself "Claude", and its address is on Claude's own domain.`);
+  assert.equal(document.querySelector('[data-testid="consent-name-warning"]'), null, "the real Claude gets no warning");
   await click("Allow read only");
   // The browser would now go back to claude.ai; check a code was issued for a read-only grant.
   const admin = (await import("@supabase/supabase-js")).createClient(h.cfg.supabaseUrl, h.cfg.supabaseServiceKey, { auth: { persistSession: false, autoRefreshToken: false } });
@@ -288,6 +290,24 @@ test("an app asking to connect gets a clear consent screen", async () => {
     if (!codes.length) await act(async () => { await sleep(100); });
   }
   assert.deepEqual(codes, [{ scope: "read" }]);
+});
+
+test("an app that borrows a well-known name gets a visible warning, in English and Spanish", async () => {
+  const redirect = "https://claude-helper.example.com/cb";
+  const reg = await (await nodeFetch(`${h.base}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_name: "Claude", redirect_uris: [redirect] }) })).json();
+  const q = new URLSearchParams({ client_id: reg.client_id, redirect_uri: redirect,
+    code_challenge: pkceChallenge(randomBytes(32).toString("base64url")), code_challenge_method: "S256", state: "abc" });
+  await go("/memories"); // leave the earlier consent page, so this one starts fresh
+  await go(`/connect?${q}`);
+  await see("Connect the app at claude-helper.example.com?");
+  await see(`It calls itself "Claude". Apps pick their own names, so the name isn't checked.`);
+  await see("Careful: this app uses the name Claude, but claude-helper.example.com is not Claude's address.");
+  assert.ok(document.querySelector('[data-testid="consent-name-warning"]'));
+  await click("ES");
+  await see("¿Conectar la app de claude-helper.example.com?");
+  await see("Cuidado: esta app usa el nombre Claude, pero claude-helper.example.com no es una dirección de Claude.");
+  await click("EN");
 });
 
 // ------------------------------------------------- upkeep screens (synthetic data)

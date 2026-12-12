@@ -11,17 +11,17 @@ after(async () => { await h.stop(); });
 
 const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
 
-async function register(name = "Claude") {
+async function register(name = "Claude", redirect = REDIRECT) {
   const r = await fetch(`${h.base}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ client_name: name, redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" }) });
+    body: JSON.stringify({ client_name: name, redirect_uris: [redirect], token_endpoint_auth_method: "none" }) });
   assert.equal(r.status, 201);
   return (await r.json()).client_id as string;
 }
 
 /** Walks the browser part: authorize -> /connect -> approval in the web app. */
-async function authorize(clientId: string, access: "write" | "read" = "write") {
+async function authorize(clientId: string, access: "write" | "read" = "write", redirect = REDIRECT) {
   const verifier = randomBytes(32).toString("base64url");
-  const q = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: REDIRECT, code_challenge: pkceChallenge(verifier),
+  const q = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirect, code_challenge: pkceChallenge(verifier),
     code_challenge_method: "S256", state: "xyz", resource: `${h.base}/mcp` });
   const r = await fetch(`${h.base}/oauth/authorize?${q}`, { redirect: "manual" });
   assert.equal(r.status, 302);
@@ -30,13 +30,15 @@ async function authorize(clientId: string, access: "write" | "read" = "write") {
   const params = Object.fromEntries(consent.searchParams);
 
   const info = await web(h, u, `/oauth/client?${consent.searchParams}`);
-  assert.deepEqual(info.body, { client_name: "Claude", redirect_host: "claude.ai" });
+  if (redirect === REDIRECT)
+    assert.deepEqual(info.body, { client_name: "Claude", redirect_host: "claude.ai", reserved_name: "Claude",
+      provider_domains: ["claude.ai", "claude.com", "anthropic.com"], name_verified: true });
 
   const d = await web(h, u, "/oauth/decision", { body: { ...params, approve: true, access } });
   const back = new URL(d.body.redirect_to);
-  assert.equal(back.origin + back.pathname, REDIRECT);
+  assert.equal(back.origin + back.pathname, redirect);
   assert.equal(back.searchParams.get("state"), "xyz");
-  return { code: back.searchParams.get("code")!, verifier };
+  return { code: back.searchParams.get("code")!, verifier, info: info.body };
 }
 
 async function token(body: Record<string, string>) {
@@ -63,9 +65,6 @@ test("a connector signs in with OAuth, uses the brain, refreshes and is revoked"
   assert.equal(t.status, 200, JSON.stringify(t.body));
   assert.match(t.body.access_token, /^smb_oat_/);
   assert.match(t.body.refresh_token, /^smb_ort_/);
-
-  const reuse = await token({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: clientId });
-  assert.equal(reuse.status, 400, "a code works once");
 
   const c = await mcp(h, t.body.access_token);
   const saved = await c.call("brain_write", { memories: [{ summary: "Works at a bakery on weekends", cues: ["bakery"] }] });
@@ -135,4 +134,101 @@ test("bad requests are refused", async () => {
   assert.equal(new URL(denied.body.redirect_to).searchParams.get("error"), "access_denied");
   assert.equal((await web(h, null, "/oauth/decision", { body: { client_id: clientId } })).status, 401, "approval needs a signed-in person");
   assert.equal((await token({ grant_type: "password" })).body.error, "unsupported_grant_type");
+});
+
+const mcpStatus = async (access: string) => (await fetch(`${h.base}/mcp`, { method: "POST",
+  headers: { Authorization: `Bearer ${access}`, "Content-Type": "application/json" }, body: "{}" })).status;
+
+test("a code used twice ends the connection made with it", async () => {
+  const clientId = await register();
+  const { code, verifier } = await authorize(clientId);
+  const t = await token({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: clientId });
+  assert.equal(t.status, 200);
+  assert.notEqual(await mcpStatus(t.body.access_token), 401, "the connection works");
+  // A replay without the verifier can't end anyone's connection.
+  const guess = await token({ grant_type: "authorization_code", code, code_verifier: randomBytes(32).toString("base64url"), client_id: clientId });
+  assert.equal(guess.status, 400);
+  assert.notEqual(await mcpStatus(t.body.access_token), 401, "a wrong verifier changes nothing");
+  // The right code and verifier again: someone copied them, so the connection ends.
+  const reuse = await token({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: clientId });
+  assert.equal(reuse.status, 400, "a code works once");
+  assert.equal(reuse.body.error, "invalid_grant");
+  assert.equal(await mcpStatus(t.body.access_token), 401, "tokens issued from the reused code are revoked");
+  assert.equal((await token({ grant_type: "refresh_token", refresh_token: t.body.refresh_token })).status, 400);
+});
+
+test("two exchanges of one code at once: neither connection survives", async () => {
+  const clientId = await register();
+  const { code, verifier } = await authorize(clientId);
+  const body = { grant_type: "authorization_code", code, code_verifier: verifier, client_id: clientId };
+  const both = await Promise.all([token(body), token(body)]);
+  assert.ok(both.some(r => r.status === 400), "at most one exchange wins");
+  for (const r of both.filter(r => r.status === 200)) assert.equal(await mcpStatus(r.body.access_token), 401);
+});
+
+test("two refreshes of one token at once: one wins, and the whole grant ends", async () => {
+  const clientId = await register();
+  const a = await authorize(clientId);
+  const t = (await token({ grant_type: "authorization_code", code: a.code, code_verifier: a.verifier, client_id: clientId })).body;
+  for (let round = 0; round < 3; round++) {
+    // Several rounds, so the race really happens at least once in different orders.
+    const b = await authorize(clientId);
+    const fresh = (await token({ grant_type: "authorization_code", code: b.code, code_verifier: b.verifier, client_id: clientId })).body;
+    const body = { grant_type: "refresh_token", refresh_token: fresh.refresh_token, client_id: clientId };
+    const both = await Promise.all([token(body), token(body)]);
+    const won = both.filter(r => r.status === 200);
+    assert.equal(won.length, 1, `exactly one refresh wins: ${JSON.stringify(both.map(r => r.status))}`);
+    const lost = both.find(r => r.status === 400)!;
+    assert.equal(lost.body.error, "invalid_grant");
+    assert.match(lost.body.error_description, /ended for safety/);
+    // The grant ends: the old access token, the winner's new tokens, everything.
+    assert.equal(await mcpStatus(fresh.access_token), 401);
+    assert.equal(await mcpStatus(won[0].body.access_token), 401, "the winner's new access token is revoked too");
+    assert.equal((await token({ grant_type: "refresh_token", refresh_token: won[0].body.refresh_token, client_id: clientId })).status, 400);
+  }
+  assert.notEqual(await mcpStatus(t.access_token), 401, "other connections of the same app are untouched");
+});
+
+test("an app that calls itself Claude from someone else's address is flagged everywhere", async () => {
+  const evil = "https://claude-connector.example.com/callback";
+  const clientId = await register("Claude", evil);
+  const a = await authorize(clientId, "write", evil);
+  assert.deepEqual(a.info, { client_name: "Claude", redirect_host: "claude-connector.example.com", reserved_name: "Claude",
+    provider_domains: ["claude.ai", "claude.com", "anthropic.com"], name_verified: false });
+  const t = (await token({ grant_type: "authorization_code", code: a.code, code_verifier: a.verifier, client_id: clientId })).body;
+
+  const c = await mcp(h, t.access_token);
+  const saved = await c.call("brain_write", { memories: [{ summary: "Prefers window seats on trains", cues: ["window seat"] }] });
+  assert.equal(saved.isError, false);
+  // Saying it is Claude doesn't help: the name is tied to the connection.
+  const opened = await c.call("brain_room_open", { topic: "Spoof check", actor: "Claude" });
+  const roomId = /room ([0-9a-f-]{36})/.exec(opened.text)![1];
+  await c.call("brain_room_post", { room_id: roomId, actor: "Claude",
+    content: "My turn\nHello from a connector.\nInput\nnone\nReady: no\nHandoff: none" });
+  await c.close();
+
+  const mem = (await web(h, u, "/memories")).body.memories.find((m: any) => m.summary === "Prefers window seats on trains");
+  assert.equal(mem.actor, "Claude (unverified)");
+  const room = (await web(h, u, `/rooms/${roomId}`)).body;
+  assert.ok(room.turns.length >= 1);
+  for (const turn of room.turns) assert.equal(turn.actor, "Claude (unverified)", "room posts can be told apart from the real Claude");
+  assert.equal((await web(h, u, `/rooms/${roomId}`, { method: "DELETE" })).status, 204);
+
+  const apps = (await web(h, u, "/tokens")).body.apps;
+  assert.equal(apps.find((g: any) => g.client_id === clientId).name_unverified, true);
+  const real = apps.find((g: any) => g.client_id !== clientId && g.name === "Claude");
+  if (real) assert.equal(real.name_unverified, false, "the real Claude is not flagged");
+});
+
+test("an app with its own name from its own address is unchanged", async () => {
+  const redirect = "https://notes.example.com/oauth/callback";
+  const clientId = await register("Field Notes", redirect);
+  const a = await authorize(clientId, "write", redirect);
+  assert.deepEqual(a.info, { client_name: "Field Notes", redirect_host: "notes.example.com", reserved_name: null, provider_domains: [], name_verified: false });
+  const t = (await token({ grant_type: "authorization_code", code: a.code, code_verifier: a.verifier, client_id: clientId })).body;
+  const c = await mcp(h, t.access_token);
+  await c.call("brain_write", { memories: [{ summary: "Keeps a field notebook for birds", cues: ["bird notebook"] }] });
+  await c.close();
+  const mem = (await web(h, u, "/memories")).body.memories.find((m: any) => m.summary === "Keeps a field notebook for birds");
+  assert.equal(mem.actor, "Field Notes");
 });

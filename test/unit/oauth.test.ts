@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { authorizationServerMetadata, pkceChallenge, protectedResourceMetadata, validRedirectUri } from "../../src/oauth.js";
-import { bearerFrom, hashToken, newToken, safeEqual, actorFromLabel } from "../../src/auth.js";
+import { authorizationServerMetadata, grantForCode, pkceChallenge, protectedResourceMetadata, validRedirectUri } from "../../src/oauth.js";
+import { bearerFrom, hashToken, newToken, safeEqual, actorFromLabel, urlTokenAllowed } from "../../src/auth.js";
 import { testConfig } from "./helpers.js";
 
 test("redirect URIs must be https or loopback http, with no fragment", () => {
@@ -59,4 +59,22 @@ test("the resource must be this server's MCP endpoint, not just the same host", 
   assert.equal(resourceOk(cfg, "http://localhost:3999/mcp?x=1"), false);
   assert.equal(resourceOk(cfg, "http://evil.example/mcp"), false);
   assert.equal(resourceOk(cfg, 42), false);
+});
+
+test("only tokens that last 30 days or less may go in a URL", () => {
+  const made = "2026-01-01T00:00:00Z";
+  const after = (days: number) => new Date(Date.parse(made) + days * 86_400_000).toISOString();
+  assert.ok(urlTokenAllowed(made, after(30)));
+  assert.ok(urlTokenAllowed(made, after(1)));
+  assert.ok(!urlTokenAllowed(made, after(90)));
+  assert.ok(!urlTokenAllowed(made, after(365)));
+  assert.ok(!urlTokenAllowed(made, null), "a token that never expires");
+  assert.ok(!urlTokenAllowed(null, after(30)));
+});
+
+test("a code's grant id is a stable UUID derived from the code", () => {
+  const g = grantForCode(hashToken("code-a"));
+  assert.match(g, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(grantForCode(hashToken("code-a")), g);
+  assert.notEqual(grantForCode(hashToken("code-b")), g);
 });
