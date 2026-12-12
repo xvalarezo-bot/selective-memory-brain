@@ -100,10 +100,17 @@ export class TodoList {
         throw new BrainError(`this brain holds at most ${this.opts.maxOpen} open to-dos; complete some first`, 403);
     }
     const status = opts.fromApp && settings.review_writes ? "staged" : "open";
-    const { data, error } = await this.db.from("todos")
-      .insert({ owner_id: this.ownerId, text, due_on, status, added_by: actor.slice(0, 64) || "unknown" })
-      .select(TODO_COLUMNS).single();
+    // Counted and inserted under a per-account lock, so parallel adds can't
+    // all pass the count and overshoot the cap.
+    const { data: id, error } = await this.db.rpc("todo_add_capped", {
+      p_owner: this.ownerId, p_max: this.opts.maxOpen ?? 0, p_text: text, p_due_on: due_on,
+      p_status: status, p_added_by: actor.slice(0, 64) || "unknown",
+    });
     fail("add to-do", error);
+    if (!id) throw new BrainError(`this brain holds at most ${this.opts.maxOpen} open to-dos; complete some first`, 403);
+    const { data, error: readErr } = await this.db.from("todos").select(TODO_COLUMNS)
+      .eq("owner_id", this.ownerId).eq("id", id as string).single();
+    fail("read to-do", readErr);
     return data as Todo;
   }
 
