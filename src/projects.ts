@@ -273,10 +273,17 @@ export class Projects {
         throw new BrainError(`this brain holds at most ${this.opts.maxActive} active projects; close one first`, 403);
     }
     const status = opts.fromApp && settings.review_writes ? "staged" : "active";
-    const { data, error } = await this.db.from("projects")
-      .insert({ owner_id: this.ownerId, title, goal, status, opened_by: actor.slice(0, 64) || "unknown" })
-      .select(PROJECT_COLUMNS).single();
+    // Counted and inserted under a per-account lock, so parallel opens can't
+    // all pass the count and overshoot the cap.
+    const { data: id, error } = await this.db.rpc("project_open_capped", {
+      p_owner: this.ownerId, p_max: this.opts.maxActive ?? 0, p_title: title, p_goal: goal,
+      p_status: status, p_opened_by: actor.slice(0, 64) || "unknown",
+    });
     fail("open project", error);
+    if (!id) throw new BrainError(`this brain holds at most ${this.opts.maxActive} active projects; close one first`, 403);
+    const { data, error: readErr } = await this.db.from("projects").select(PROJECT_COLUMNS)
+      .eq("owner_id", this.ownerId).eq("id", id as string).single();
+    fail("read project", readErr);
     try { await this.log(data!.id, actor, "opened", title, null, false); }
     catch (err) {
       // A board with no "opened" entry would break its log: take it back.

@@ -266,6 +266,21 @@ dream is a proposal the owner approves or rejects in the web app.
 Left out on purpose: backups, migrations and other operator tools, the self-model, and dreams that
 act on their own.
 
+## Account limits and boundaries in the database
+
+- **Caps hold under load.** Memories, to-dos, projects and links are each capped per account
+  (see [DEPLOY.md](DEPLOY.md#limits-for-a-shared-server)). The new row is counted and inserted in one
+  database function that first takes a lock for that account and that kind of row
+  (`memory_insert_capped`, `todo_add_capped`, `project_open_capped`, `memory_link_add`), so many
+  requests at once can't all pass the count and go past the cap. A batch of memories that reaches
+  the cap partway keeps the ones saved before it and refuses the rest.
+- **Child rows stay in their parent's account.** Every row that points at another row (a memory's
+  cues, a session's recalls, a room's turns and presence, a project's log, a memory that replaced
+  another, a room's and a project's summary memory, a dream's link and its two memories, a link's
+  two memories) does so through a foreign key on (owner, id). The database refuses a row that would
+  point into another account, whatever the server code does. Clearing a nullable link when its
+  parent is deleted clears only that column, never the owner.
+
 ## Code layout
 
 ```

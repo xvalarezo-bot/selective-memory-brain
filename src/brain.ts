@@ -391,14 +391,18 @@ export class Brain {
         }).eq("owner_id", this.ownerId).eq("id", id);
         fail("merge memory", upErr);
       } else {
-        const { data, error: insErr } = await this.db.from("memories").insert({
-          owner_id: this.ownerId, actor, owner_approved: approved, type, summary, summary_norm: summaryNorm, body, origin_body: body,
-          salience, strength: 0.4 + 0.4 * salience, valence: valence ?? 0, claim_kind: claimKind,
-          ...(staging ? { status: "staged", staged_supersedes: supersedes,
-            staged_reason: supersedes.length ? opts.stagedReason ?? "SUPERSEDED" : null } : {}),
-        }).select("id").single();
+        // Counted and inserted under a per-account lock, so parallel writes
+        // can't all pass the count and overshoot the cap.
+        const { data, error: insErr } = await this.db.rpc("memory_insert_capped", {
+          p_owner: this.ownerId, p_max: this.opts.maxMemories ?? 0, p_actor: actor, p_owner_approved: approved,
+          p_type: type, p_summary: summary, p_summary_norm: summaryNorm, p_body: body,
+          p_salience: salience, p_strength: 0.4 + 0.4 * salience, p_valence: valence ?? 0, p_claim_kind: claimKind,
+          p_status: staging ? "staged" : "active", p_staged_supersedes: staging ? supersedes : [],
+          p_staged_reason: staging && supersedes.length ? opts.stagedReason ?? "SUPERSEDED" : null,
+        });
         fail("save memory", insErr);
-        id = data!.id;
+        if (!data) throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories; archive some first`, 403);
+        id = data as string;
       }
 
       // Only add cues this memory does not have yet.
