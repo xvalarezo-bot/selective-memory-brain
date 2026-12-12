@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type BrainStatus, type CueAudit, type Me } from "../api";
-import { CueEditor, ErrorNote } from "../ui";
+import { CueEditor, ErrorNote, Link } from "../ui";
 import { useT } from "../i18n";
 
 const BUCKETS = ["0", "1", "2", "3", "4", "5+"] as const;
@@ -59,6 +59,7 @@ export function StatusPage({ me, onChange }: { me: Me; onChange: () => void }) {
           <p className="big" data-testid="status-active">{t.status.active(s.memories.active)}</p>
           <p className="muted small">{t.status.archived(s.memories.archived)}{s.memories.staged > 0 && <> · {t.status.staged(s.memories.staged)}</>}</p>
           <p className="muted small">{s.reminders_waiting > 0 ? t.status.reminders(s.reminders_waiting) : null}</p>
+          {(s.dreams_pending ?? 0) > 0 && <p className="muted small" data-testid="status-dreams"><Link to="/review">{t.dreams.statusLine(s.dreams_pending!)}</Link></p>}
           <p className="muted small">{s.last_session ? t.status.lastSession(t.ago(s.last_session.at), s.last_session.actor) : t.status.noSession}</p>
         </div>
 

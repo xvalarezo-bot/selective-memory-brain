@@ -73,6 +73,8 @@ export interface StatusReport {
   /** Whether what AI apps write waits for the owner's approval. */
   review_writes: boolean;
   reminders_waiting: number;
+  /** Dream proposals waiting for the owner's review in the web app. */
+  dreams_pending: number;
   last_session: { at: string; actor: string } | null;
   paused: boolean;
 }
@@ -221,6 +223,7 @@ export function formatStatus(s: StatusReport): string {
     `sleep: ${s.sleep.last_cycle ? `last cycle ${s.sleep.last_cycle.started_at} by ${s.sleep.last_cycle.actor}: ${s.sleep.last_cycle.decayed} weakened, consolidation ${s.sleep.last_cycle.consolidation}` : "no sleep cycle yet"}; ${s.sleep.pending_consolidation} cycle(s) waiting for consolidation`,
     `cues: ${s.cues.without_cues} active memor${s.cues.without_cues === 1 ? "y has" : "ies have"} no hand-picked cue, ${s.cues.weak_cues} only one; hand-picked cues per memory: 0:${h["0"]} 1:${h["1"]} 2:${h["2"]} 3:${h["3"]} 4:${h["4"]} 5+:${h["5+"]}`,
     `reminders waiting: ${s.reminders_waiting}`,
+    `dreams waiting for the owner's review: ${s.dreams_pending} (guesses about memories that may belong together; only the owner approves them, in the web app)`,
     `last session: ${s.last_session ? `${s.last_session.at} (${s.last_session.actor})` : "none"}`,
   ].join("\n");
 }

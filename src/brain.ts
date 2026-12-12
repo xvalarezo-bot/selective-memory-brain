@@ -106,6 +106,8 @@ export interface WakeResult {
   todos: { items: WakeTodo[]; more: number };
   /** Active projects, most recently changed first, and how many more are active. Empty while paused. */
   projects: { items: WakeProject[]; more: number };
+  /** Dream proposals waiting for the owner's review. 0 while paused. */
+  dreams_pending: number;
   paused: boolean;
 }
 
@@ -208,7 +210,7 @@ export class Brain {
     // last session, no rules or reminders, and no session is recorded.
     if ((await this.settings()).paused)
       return { session_id: null, now: now.toISOString(), last_session: null, memory_count: null,
-        standing_rules: [], reminders: [], todos: { items: [], more: 0 }, projects: { items: [], more: 0 }, paused: true };
+        standing_rules: [], reminders: [], todos: { items: [], more: 0 }, projects: { items: [], more: 0 }, dreams_pending: 0, paused: true };
     const { data: prev, error: prevErr } = await this.db.from("brain_sessions")
       .select("started_at, actor").eq("owner_id", this.ownerId)
       .order("started_at", { ascending: false }).limit(1);
@@ -260,6 +262,7 @@ export class Brain {
       reminders,
       todos: { items: (todos ?? []) as WakeTodo[], more: Math.max(0, (openTodos ?? 0) - (todos ?? []).length) },
       projects: { items: (projects ?? []) as WakeProject[], more: Math.max(0, (activeProjects ?? 0) - (projects ?? []).length) },
+      dreams_pending: await this.dreamsPending(),
       paused: false,
     };
   }
@@ -291,6 +294,8 @@ export class Brain {
       for (const p of w.projects.items) lines.push(`- [${p.id}] ${p.title} | next: ${p.next_step ?? "(not set)"}`);
       if (w.projects.more) lines.push(`(${w.projects.more} more active; brain_project_list shows them)`);
     }
+    if (w.dreams_pending)
+      lines.push(`dreams waiting for the owner's review: ${w.dreams_pending} (guesses only the owner can approve, in the web app)`);
     if (roomLine) lines.push(roomLine);
     lines.push("Pass session_id to brain_sweep with each user message.");
     return lines.join("\n");
@@ -742,6 +747,15 @@ export class Brain {
     return (data ?? []).length > 0;
   }
 
+  /** Dream proposals waiting for the owner (see dreams.ts). Only a count:
+   *  what a dream proposes is shown to the owner alone. */
+  async dreamsPending(): Promise<number> {
+    const { count, error } = await this.db.from("dream_proposals").select("id", { count: "exact", head: true })
+      .eq("owner_id", this.ownerId).eq("status", "pending");
+    fail("count dreams", error);
+    return count ?? 0;
+  }
+
   async stagedCount(): Promise<number> {
     const { count, error } = await this.db.from("memories").select("id", { count: "exact", head: true })
       .eq("owner_id", this.ownerId).eq("status", "staged");
@@ -771,7 +785,7 @@ export class Brain {
   }
 
   /** Bring back memories from a file made by exportAll (or a hand-written list). */
-  async importMemories(data: unknown, opts: { maxLinks?: number } = {}): Promise<{ imported: number; merged: number; skipped: number; links: number; links_skipped: number }> {
+  async importMemories(data: unknown, opts: { maxLinks?: number } = {}): Promise<{ imported: number; merged: number; skipped: number; links: number; links_skipped: number; dream_rejections: number }> {
     const list: any[] = Array.isArray(data) ? data : Array.isArray((data as any)?.memories) ? (data as any).memories : [];
     if (!list.length) throw new BrainError("the file holds no memories");
     if (list.length > 5000) throw new BrainError("import at most 5000 memories at a time");
@@ -807,7 +821,8 @@ export class Brain {
       });
     }
     const { links, links_skipped } = await this.importLinks(data, newId, opts.maxLinks ?? 0);
-    return { imported, merged, skipped, links, links_skipped };
+    const dream_rejections = await this.importDreamRejections(data, newId);
+    return { imported, merged, skipped, links, links_skipped, dream_rejections };
   }
 
   /** Restore the file's links whose two memories were just imported, under
@@ -834,6 +849,38 @@ export class Brain {
     return { links, links_skipped };
   }
 
+  /** Restore the file's rejected dreams between two imported memories, so a
+   *  later dream pass does not propose a pair the owner already turned down.
+   *  Waiting and approved proposals are not restored: a new pass finds the
+   *  waiting ones again, and an approved one came back as its link. */
+  private async importDreamRejections(data: unknown, newId: Map<string, string>): Promise<number> {
+    const raw: any[] = Array.isArray((data as any)?.dream_proposals) ? (data as any).dream_proposals : [];
+    const rows: Record<string, unknown>[] = [];
+    const seen = new Set<string>();
+    for (const d of raw.slice(0, 20000)) {
+      if (d?.status !== "rejected") continue;
+      const x = newId.get(String(d?.a_id)), y = newId.get(String(d?.b_id));
+      if (!x || !y || x === y) continue;
+      const [a, b] = x < y ? [x, y] : [y, x];
+      if (seen.has(a + b)) continue;
+      seen.add(a + b);
+      const score = Number(d?.score);
+      rows.push({
+        owner_id: this.ownerId, a_id: a, b_id: b, kind: d?.kind === "duplicate" ? "duplicate" : "related",
+        score: Number.isFinite(score) ? Math.max(-1, Math.min(1, score)) : 0, reason: "rejected before an import",
+        status: "rejected", created_by: "import", decided_at: new Date().toISOString(),
+      });
+    }
+    let n = 0;
+    for (let i = 0; i < rows.length; i += 500) {
+      const { data: ins, error } = await this.db.from("dream_proposals")
+        .upsert(rows.slice(i, i + 500), { onConflict: "owner_id,a_id,b_id", ignoreDuplicates: true }).select("id");
+      fail("restore rejected dreams", error);
+      n += ins?.length ?? 0;
+    }
+    return n;
+  }
+
   async exportAll() {
     const memories = await pageAll<Record<string, unknown>>((from, to) => this.db.from("memories")
       .select(`${MEMORY_COLUMNS}, memory_cues(kind, cue_text, auto, fires_after, fires_until, fired_at)`)
@@ -858,7 +905,13 @@ export class Brain {
       .select("id, from_id, to_id, type, note, status, created_by, created_at, approved_at")
       .eq("owner_id", this.ownerId).order("created_at", { ascending: true }).order("id", { ascending: true })
       .range(from, to), "export memory links");
-    return { exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories, todos, projects, project_log, memory_links };
+    // Dream proposals: those waiting, approved and rejected. Import restores
+    // only the rejections, so a pair the owner turned down stays turned down.
+    const dream_proposals = await pageAll<Record<string, unknown>>((from, to) => this.db.from("dream_proposals")
+      .select("id, a_id, b_id, kind, score, reason, status, created_by, created_at, decided_at, link_id")
+      .eq("owner_id", this.ownerId).order("created_at", { ascending: true }).order("id", { ascending: true })
+      .range(from, to), "export dream proposals");
+    return { exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories, todos, projects, project_log, memory_links, dream_proposals };
   }
 
   // ------------------------------------------------------------- upkeep
@@ -1005,7 +1058,7 @@ export class Brain {
       strength: { strong: 0, steady: 0, fading: 0 }, decay: gradeDecay(null, now),
       sleep: { last_cycle_at: null, pending_consolidation: 0, last_cycle: null },
       cues: { without_cues: 0, weak_cues: 0, histogram: cueHistogram([]) }, review_writes: settings.review_writes,
-      reminders_waiting: 0, last_session: null, paused: true } as StatusReport;
+      reminders_waiting: 0, dreams_pending: 0, last_session: null, paused: true } as StatusReport;
     if (settings.paused) return empty;
     const strengths = await pageAll<{ strength: number }>((from, to) => this.db.from("memories").select("strength")
       .eq("owner_id", this.ownerId).eq("status", "active").order("id").range(from, to), "read strengths");
@@ -1031,6 +1084,7 @@ export class Brain {
     fail("read last session", sErr);
     const audit = await this.cueAudit(0);
     const staged = await this.stagedCount();
+    const dreams = await this.dreamsPending();
     const last = cycles?.[0] as any;
     return {
       now: now.toISOString(),
@@ -1052,6 +1106,7 @@ export class Brain {
       cues: { without_cues: audit.without_cues_total, weak_cues: audit.weak_cues_total, histogram: audit.histogram },
       review_writes: settings.review_writes,
       reminders_waiting: reminders ?? 0,
+      dreams_pending: dreams,
       last_session: sessions?.[0] ? { at: sessions[0].started_at as string, actor: sessions[0].actor as string } : null,
       paused: false,
     };

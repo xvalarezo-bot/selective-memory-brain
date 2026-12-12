@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, type LogEntry, type Me, type Memory, type Project, type StagedLink, type Todo } from "../api";
 import { CueEditor, Empty, ErrorNote } from "../ui";
 import { useT } from "../i18n";
+import { DreamsSection } from "./Dreams";
 
 type Edit = { id: string; summary: string; body: string; cues: string[] };
 
@@ -122,6 +123,8 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
 
       <ErrorNote error={error} />
       {notice && <p className="ok" role="status">{notice}</p>}
+
+      <DreamsSection paused={me.settings.paused} onChange={onChange} />
 
       {!loading && items.length === 0 && todos.length === 0 && projects.length === 0 && changes.length === 0 && links.length === 0 && <Empty title={t.review.emptyTitle}>{on ? t.review.emptyOn : t.review.emptyOff}</Empty>}
       {items.length > 0 && (

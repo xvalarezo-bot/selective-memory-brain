@@ -641,3 +641,55 @@ test("links: link two memories from the detail, open the other, see the link on 
   // Let the page's last requests land before the browser is torn down.
   await act(async () => { await sleep(500); });
 });
+
+test("dreams: run a pass from Review, open a dreamt memory, approve one and reject one, in English and Spanish", async () => {
+  window.confirm = () => true;
+  const wrote = await tool(token, "brain_write", { actor: "Claude", memories: [
+    { summary: "Synthetic: canoe paddles hang on garage wall hooks", cues: ["zelvorin"] },
+    { summary: "Synthetic: canoe paddles hang on garage wall hooks now", cues: ["quathrel"] },
+    { summary: "Synthetic: sourdough starter fed with rye flour nightly", cues: ["morbrix"] },
+    { summary: "Synthetic: sourdough starter fed with rye flour nightly too", cues: ["plindorf"] },
+  ] });
+  assert.equal([...wrote.matchAll(/\[([0-9a-f-]{36})\]/g)].length, 4, wrote);
+  const dreamCard = (s: string) => within("review-dream", s);
+
+  await go("/review");
+  await see("Dreams");
+  await click("Dream now");
+  await until("notice", () => /Dreamt \d+ new suggestions?\. They wait below\./.test(document.querySelector('[data-testid="dream-notice"]')?.textContent ?? ""));
+  const canoe = await until("canoe dream", () => dreamCard("canoe paddles hang on garage wall hooks now"));
+  assert.match(canoe!.textContent!, /guess/);
+  assert.match(canoe!.textContent!, /\d+% similar/);
+  assert.match(canoe!.textContent!, /Approve to link them as related\./);
+  assert.match(canoe!.textContent!, /dreamt by web/);
+  await until("review badge", () => Number(document.querySelector('[data-testid="review-badge"]')?.textContent ?? 0) >= 2);
+
+  // A dreamt memory opens in Memories.
+  const open = await until("open button", () => canoe!.querySelector('[aria-label="Open memory: Synthetic: canoe paddles hang on garage wall hooks now"]') as HTMLButtonElement | null);
+  await act(async () => { open.click(); });
+  await until("memory opened", () => { try { return (field("Summary") as HTMLInputElement).value === "Synthetic: canoe paddles hang on garage wall hooks now"; } catch { return false; } });
+  await click("Cancel");
+
+  await go("/review");
+  const canoe2 = await until("canoe dream again", () => dreamCard("canoe paddles hang on garage wall hooks now"));
+  await clickIn(canoe2!, "Approve");
+  await see("Linked as related. You'll see the link on both memories.");
+  const [first] = [...wrote.matchAll(/\[([0-9a-f-]{36})\]/g)].map(m => m[1]);
+  assert.match(await tool(token, "brain_link_list", { id: first }), /related: this is related to \[.*\] "Synthetic: canoe paddles hang on garage wall hooks now"; note: suggested by a dream/);
+
+  // The same section in Spanish, then a rejection.
+  await click("ES");
+  await see("Sueños");
+  await see("Soñar ahora");
+  const bread = await until("bread dream", () => dreamCard("sourdough starter fed with rye flour nightly too"));
+  assert.match(bread!.textContent!, /suposición/);
+  assert.match(bread!.textContent!, /Aprueba para enlazarlos como relacionados\./);
+  await clickIn(bread!, "Rechazar");
+  await see("Sueño rechazado. Este par no se volverá a sugerir.");
+  await until("bread gone", () => !dreamCard("sourdough starter fed with rye flour nightly too"));
+  await click("EN");
+  await see("Dream now");
+  await see("Turn review on");
+  // Let the page's last requests land before the browser is torn down.
+  await act(async () => { await sleep(1500); });
+});

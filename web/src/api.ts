@@ -60,7 +60,7 @@ export interface BrainStatus {
   decay: { level: Level; last_decay_at: string | null; hours_since: number | null };
   sleep: { last_cycle_at: string | null; pending_consolidation: number; last_cycle: SleepCycle | null };
   cues: { without_cues: number; weak_cues: number; histogram: Record<string, number> };
-  reminders_waiting: number; last_session: { at: string; actor: string } | null;
+  reminders_waiting: number; dreams_pending?: number; last_session: { at: string; actor: string } | null;
 }
 export interface CueAudit {
   active: number; histogram: Record<string, number>;
@@ -76,6 +76,7 @@ export interface Me {
   todo_open_count: number; todo_staged_count: number;
   project_active_count: number; project_staged_count: number;
   link_staged_count: number;
+  dream_pending_count?: number;
 }
 export interface Todo {
   id: string; text: string; due_on: string | null; status: "open" | "done" | "staged";
@@ -115,3 +116,14 @@ export interface LinkView {
 export interface LinkListing { memory: { id: string; summary: string; status: string }; links: LinkView[]; more: boolean; staged: number }
 export interface StagedLink extends MemoryLink { from_summary: string; to_summary: string }
 export type { Session };
+
+/** A dream: a guess that two memories belong together, waiting for the owner. */
+export interface Dream {
+  id: string; a_id: string; b_id: string; kind: "related" | "duplicate"; score: number; reason: string;
+  status: "pending" | "approved" | "rejected"; created_by: string; created_at: string;
+  a: { id: string; summary: string; status: string }; b: { id: string; summary: string; status: string };
+}
+export interface DreamPass {
+  outcome: "staged" | "nothing_new" | "inbox_full" | "too_few";
+  scanned: number; created: number; already_pending: number; pending: number; min_memories: number;
+}

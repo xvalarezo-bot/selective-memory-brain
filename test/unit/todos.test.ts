@@ -47,7 +47,7 @@ test("a second complete is reported as already done", () => {
 test("wake lists open to-dos and how many more there are, and nothing while paused", () => {
   const base: WakeResult = { session_id: "s", now: "2026-12-12T00:00:00Z", last_session: null, memory_count: 0,
     standing_rules: [], reminders: [], todos: { items: [{ id: todo().id, text: "Synthetic: call the plumber", due_on: "2026-12-13" }], more: 4 },
-    projects: { items: [], more: 0 }, paused: false };
+    projects: { items: [], more: 0 }, dreams_pending: 0, paused: false };
   const text = Brain.formatWake(base, null);
   assert.match(text, /open to-dos:\n- \[.*\] Synthetic: call the plumber \(due 2026-12-13\)\n\(4 more open/);
   assert.doesNotMatch(Brain.formatWake({ ...base, paused: true }, null), /to-do|plumber/);

@@ -67,7 +67,7 @@ function Shell() {
   if (path === "/welcome") return <OnboardingPage me={me} onDone={async () => { await refreshMe(); navigate("/memories"); }} />;
   if (path === "/" || !NAV.some(n => path.startsWith(n.to))) { navigate("/memories"); return null; }
 
-  const waiting = me.staged_count + me.todo_staged_count + me.project_staged_count + (me.link_staged_count ?? 0);
+  const waiting = me.staged_count + me.todo_staged_count + me.project_staged_count + (me.link_staged_count ?? 0) + (me.dream_pending_count ?? 0);
   return (
     <div className="shell">
       <aside className="sidebar">

@@ -51,6 +51,14 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
   const [reloads, setReloads] = useState(0);
   const reload = () => setReloads(n => n + 1);
   useEffect(() => { void load(); }, [load, reloads]);
+  // Review links here with ?open=<id> (a dream's memories): open that memory.
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("open");
+    if (!id || !/^[0-9a-f-]{36}$/i.test(id)) return;
+    window.history.replaceState({}, "", window.location.pathname);
+    open(id).catch((e: any) => setError(e.message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   async function search(e: FormEvent) {
     e.preventDefault();

@@ -6,12 +6,16 @@
 //   EMBED_PROVIDER=openai npm run calibrate:recall
 //   npm run calibrate:recall -- --check      # exit 1 if the default threshold scores poorly
 //
+// It then checks the dream thresholds on the pairs in dream-cases.ts with the
+// same embedder (see calibrate-dreams.ts), so the recall check in CI covers both.
+//
 // A message "fires" a memory when its similarity to any cue (or the summary)
 // reaches the threshold, the same rule the database uses.
 
 import { createEmbedder } from "../src/embeddings.js";
 import { defaultThreshold } from "../src/config.js";
 import { RECALL_CASES } from "./recall-cases.js";
+import { DREAM_BARS, calibrateDreams } from "./calibrate-dreams.js";
 
 const provider = (process.env.EMBED_PROVIDER ?? "local") as "local" | "openai" | "hash";
 const current = Number(process.env.SEMANTIC_THRESHOLD ?? defaultThreshold(provider));
@@ -66,6 +70,9 @@ async function main() {
       if (should !== did) console.log(`${did ? "WRONG" : "MISS "} ${s.toFixed(3)}  "${m.text}"  ->  ${memories[k].summary}`);
     }));
   }
+  const dreams = await calibrateDreams(embedder, provider);
+  console.log(dreams.lines.join("\n"));
+
   if (process.env.GITHUB_STEP_SUMMARY) {
     const { appendFileSync } = await import("node:fs");
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
@@ -74,10 +81,15 @@ async function main() {
       `Best threshold **${top.t}**: precision ${top.precision.toFixed(2)}, recall ${top.recall.toFixed(2)}, F1 ${top.f1.toFixed(3)}.`, "",
       "| threshold | precision | recall | F1 | wrong fires | missed |", "|---|---|---|---|---|---|",
       ...rows.map(r => `| ${r.t.toFixed(3)} | ${r.precision.toFixed(2)} | ${r.recall.toFixed(2)} | ${r.f1.toFixed(3)} | ${r.fp} | ${r.fn} |`), "",
+      ...dreams.summary,
     ].join("\n"));
   }
   if (check && (now.precision < 0.8 || now.recall < 0.6)) {
     console.error(`\nthe current threshold scores below the bar (precision >= 0.8, recall >= 0.6)`);
+    process.exit(1);
+  }
+  if (check && !dreams.ok) {
+    console.error(`\nthe dream thresholds score below the bar (precision >= ${DREAM_BARS.precision}, recall >= ${DREAM_BARS.recall}, no unrelated pair asked as a duplicate)`);
     process.exit(1);
   }
 }
