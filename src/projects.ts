@@ -12,6 +12,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { BrainError, isUuid, type Brain } from "./brain.js";
+import { PROJECT_FENCE, quoteBody, safeLine } from "./text.js";
 
 /** Text limits, also enforced by the database. */
 /** A close claimed this long ago and still not finished was cut short; the
@@ -570,11 +571,16 @@ export class Projects {
   }
 
   // ------------------------------------------------------------ formatting
+  // Everything on a board was written by apps (or by the owner, who can be
+  // fooled into pasting). So single-line fields go through safeLine, the ones
+  // that may hold lines (goal, decisions, notes) are quoted "| ", and what an
+  // app reads back is inside the project fence: approved text can't forge a
+  // "standing rules" block or any other line of the server's own output.
   static stateLine(p: Project): string {
     const cur = currentStep(p);
     const parts = [
-      `next: ${p.next_step ?? "(not set)"}`,
-      cur ? `on step ${cur.n}: ${cur.text}` : p.steps.length ? "all steps done" : "no steps yet",
+      `next: ${p.next_step ? safeLine(p.next_step) : "(not set)"}`,
+      cur ? `on step ${cur.n}: ${safeLine(cur.text)}` : p.steps.length ? "all steps done" : "no steps yet",
     ];
     if (p.blockers.length) parts.push(`${p.blockers.length} blocker${p.blockers.length === 1 ? "" : "s"}`);
     return parts.join(" | ");
@@ -584,14 +590,13 @@ export class Projects {
     const lines: string[] = [];
     if (l.active.length) {
       lines.push(`active projects (${l.active_total}):`);
-      for (const p of l.active) lines.push(`- [${p.id}] ${p.title} | ${Projects.stateLine(p)}`);
+      lines.push(...PROJECT_FENCE.wrap(l.active.map(p => `- [${p.id}] ${safeLine(p.title)} | ${Projects.stateLine(p)}`)));
       if (l.active_more) lines.push(`(${l.active_total - l.active.length} more active; see them all in the web app)`);
     } else lines.push("no active projects");
     if (l.closed.length) {
       lines.push("recently closed:");
-      for (const p of l.closed)
-        lines.push(`- [${p.id}] ${p.title}, closed ${p.closed_at} by ${p.closed_by}` +
-          (p.outcome_memory_id ? `; outcome saved as memory [${p.outcome_memory_id}]` : ""));
+      lines.push(...PROJECT_FENCE.wrap(l.closed.map(p => `- [${p.id}] ${safeLine(p.title)}, closed ${p.closed_at} by ${safeLine(p.closed_by)}` +
+        (p.outcome_memory_id ? `; outcome saved as memory [${p.outcome_memory_id}]` : ""))));
       if (l.closed_more) lines.push("(more closed projects in the web app)");
     }
     if (l.staged) lines.push(`${l.staged} project${l.staged === 1 ? "" : "s"} opened by apps wait${l.staged === 1 ? "s" : ""} for the owner's review in the web app`);
@@ -601,62 +606,69 @@ export class Projects {
   static formatBoard(b: ProjectBoard): string {
     const p = b.project;
     if (p.status === "closed")
-      return [`project [${p.id}] ${p.title} | closed ${p.closed_at} by ${p.closed_by}`,
+      return [`project [${p.id}] ${safeLine(p.title)} | closed ${p.closed_at} by ${safeLine(p.closed_by)}`,
         "Its board and log were cleared when it closed." +
         (p.outcome_memory_id ? ` The outcome is saved as memory ${p.outcome_memory_id}; read it with brain_recall.` : "")].join("\n");
-    const lines = [`project [${p.id}] ${p.title} | ${p.status} | opened by ${p.opened_by} at ${p.created_at} | updated ${p.updated_at}`,
-      `goal: ${p.goal ?? "(not set)"}`];
-    lines.push(`next step: ${p.next_step ?? "(not set)"}`);
+    const head = `project [${p.id}] ${safeLine(p.title)} | ${p.status} | opened by ${safeLine(p.opened_by)} at ${p.created_at} | updated ${p.updated_at}`;
+    const lines: string[] = [];
+    if (p.goal) lines.push("goal:", ...quoteBody(p.goal)); else lines.push("goal: (not set)");
+    lines.push(`next step: ${p.next_step ? safeLine(p.next_step) : "(not set)"}`);
     if (p.steps.length) {
       lines.push(`steps (${p.steps.filter(s => s.done).length} of ${p.steps.length} done):`);
-      for (const s of p.steps) lines.push(`${s.n}. [${s.done ? "x" : " "}] ${s.text}${s.done ? ` (done by ${s.done_by})` : ""}`);
+      for (const s of p.steps) lines.push(`${s.n}. [${s.done ? "x" : " "}] ${safeLine(s.text)}${s.done ? ` (done by ${safeLine(s.done_by)})` : ""}`);
     } else lines.push("steps: none yet");
     if (p.blockers.length) {
       lines.push("blockers:");
-      for (const bl of p.blockers) lines.push(`b${bl.n}. ${bl.text} (${bl.by})`);
+      for (const bl of p.blockers) lines.push(`b${bl.n}. ${safeLine(bl.text)} (${safeLine(bl.by)})`);
     } else lines.push("blockers: none");
     if (p.decisions.length) {
       lines.push("decisions:");
-      for (const d of p.decisions) lines.push(`- ${d.text} (${d.by}, ${d.at})`);
+      for (const d of p.decisions) lines.push(`- (${safeLine(d.by)}, ${d.at}):`, ...quoteBody(d.text));
     }
     lines.push("");
     lines.push(`log (newest last${b.log_earlier ? `; ${b.log_earlier} earlier entr${b.log_earlier === 1 ? "y" : "ies"} not shown` : ""}):`);
-    for (const e of b.log) lines.push(`- ${e.applied_at} ${e.actor}: ${describeEntry(e)}`);
-    if (b.pending) lines.push(`${b.pending} change${b.pending === 1 ? "" : "s"} from apps wait${b.pending === 1 ? "s" : ""} for the owner's review`);
-    return lines.join("\n");
+    for (const e of b.log) {
+      if (e.kind === "note" || e.kind === "decision") lines.push(`- ${e.applied_at} ${safeLine(e.actor)}: ${e.kind}:`, ...quoteBody(e.text));
+      else lines.push(`- ${e.applied_at} ${safeLine(e.actor)}: ${describeEntry(e)}`);
+    }
+    const out = [head, ...PROJECT_FENCE.wrap(lines)];
+    if (b.pending) out.push(`${b.pending} change${b.pending === 1 ? "" : "s"} from apps wait${b.pending === 1 ? "s" : ""} for the owner's review`);
+    return out.join("\n");
   }
 
   static formatOpened(p: Project): string {
     return p.status === "staged"
-      ? `staged for review [${p.id}] ${p.title}\nThe owner reviews what apps add: this project waits in the web app and is not on the board until they approve it.`
-      : `opened project [${p.id}] ${p.title}\nAdd steps and set the next step with brain_project_update.`;
+      ? `staged for review [${p.id}] ${safeLine(p.title)}\nThe owner reviews what apps add: this project waits in the web app and is not on the board until they approve it.`
+      : `opened project [${p.id}] ${safeLine(p.title)}\nAdd steps and set the next step with brain_project_update.`;
   }
 
   static formatUpdate(r: UpdateResult): string {
-    if (!r.entry) return `nothing changed on [${r.project.id}] ${r.project.title}: that step is already done\n${Projects.stateLine(r.project)}`;
+    if (!r.entry) return `nothing changed on [${r.project.id}] ${safeLine(r.project.title)}: that step is already done\n${Projects.stateLine(r.project)}`;
     if (r.staged)
       return `staged for review: ${describeEntry(r.entry)}\nThe owner reviews what apps change: the board stays as it is until they approve it in the web app.`;
-    return `updated [${r.project.id}] ${r.project.title}: ${describeEntry(r.entry)}\n${Projects.stateLine(r.project)}`;
+    return `updated [${r.project.id}] ${safeLine(r.project.title)}: ${describeEntry(r.entry)}\n${Projects.stateLine(r.project)}`;
   }
 
   static formatClose(r: CloseReceipt): string {
     const saved = r.memory_id ? ` Outcome saved as memory [${r.memory_id}].` : "";
     return r.already_closed
-      ? `already closed [${r.project.id}] ${r.project.title}: closed ${r.project.closed_at} by ${r.project.closed_by}; nothing changed.${saved}`
-      : `closed [${r.project.id}] ${r.project.title}.${saved} The board and its log were cleared.`;
+      ? `already closed [${r.project.id}] ${safeLine(r.project.title)}: closed ${r.project.closed_at} by ${safeLine(r.project.closed_by)}; nothing changed.${saved}`
+      : `closed [${r.project.id}] ${safeLine(r.project.title)}.${saved} The board and its log were cleared.`;
   }
 }
 
+/** One line on a change, for receipts and the log; its text is one safe line. */
 export function describeEntry(e: Pick<LogEntry, "kind" | "text" | "n">): string {
+  const text = safeLine(e.text);
   switch (e.kind) {
-    case "opened": return `opened "${e.text}"`;
-    case "note": return `note: ${e.text}`;
-    case "add_step": return `added step: ${e.text}`;
+    case "opened": return `opened "${text}"`;
+    case "note": return `note: ${text}`;
+    case "add_step": return `added step: ${text}`;
     case "step_done": return `marked step ${e.n} done`;
-    case "next_step": return `next step: ${e.text}`;
-    case "add_blocker": return `blocker: ${e.text}`;
+    case "next_step": return `next step: ${text}`;
+    case "add_blocker": return `blocker: ${text}`;
     case "clear_blocker": return `cleared blocker b${e.n}`;
-    case "decision": return `decision: ${e.text}`;
+    case "decision": return `decision: ${text}`;
   }
 }
 

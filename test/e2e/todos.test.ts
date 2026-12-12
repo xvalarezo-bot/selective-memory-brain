@@ -58,8 +58,8 @@ test("one app adds a to-do, another sees it at wake and in the list, and complet
   assert.equal(r.completed_by, "ChatGPT");
 
   const after = await claude.call("brain_todo_list");
-  assert.match(after.text, /open to-dos \(1\):\n- \[.*\] Synthetic: call the plumber/);
-  assert.match(after.text, /recently completed:\n- \[.*\] Synthetic: buy fish oil .*by ChatGPT/);
+  assert.match(after.text, /open to-dos \(1\):\n<<<to-do data[^\n]*>>>\n- \[.*\] Synthetic: call the plumber/);
+  assert.match(after.text, /recently completed:\n<<<to-do data[^\n]*>>>\n- \[.*\] Synthetic: buy fish oil .*by ChatGPT/);
   assert.doesNotMatch((await claude.call("brain_wake")).text, /fish oil/, "a done to-do leaves wake");
 
   // An app that names itself as another app is recorded as such, as everywhere else.

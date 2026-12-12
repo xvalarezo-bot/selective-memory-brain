@@ -32,7 +32,7 @@ test("the list says when it is cut, and staged to-dos are counted, not shown", (
   assert.match(text, /open to-dos \(3\):/);
   assert.match(text, /water the plants \(due 2026-12-20\)/);
   assert.match(text, /2 more open/);
-  assert.match(text, /recently completed:\n.*by ChatGPT/);
+  assert.match(text, /recently completed:\n<<<to-do data: quoted from the to-do list[^\n]*>>>\n.*by ChatGPT\n<<<end to-do data>>>/);
   assert.match(text, /1 to-do added by apps waits for the owner's review/);
   assert.match(TodoList.formatListing({ open: [], open_total: 0, open_more: false, done: [], done_more: false, staged: 0 }), /^no open to-dos$/);
 });

@@ -8,7 +8,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { Brain, BrainError, isUuid, pageAll } from "./brain.js";
-import { oneLine, parseTurn, safeLine } from "./text.js";
+import { oneLine, parseTurn, quoteBody, ROOM_FENCE, safeLine } from "./text.js";
 
 export const ROOM_MAX_TURN_CHARS = 50_000;
 export const ROOM_MAX_TOTAL_CHARS = 1_500_000;
@@ -240,12 +240,18 @@ export class Rooms {
     return data[0] as Room;
   }
 
+  /** Each turn is a header line the server writes, then the turn's text with
+   *  every line quoted "| ", all inside the room fence. A turn can't forge a
+   *  header ("#8 chair [CHAIR]") or close the fence: its lines read as quoted data. */
   static formatTurns(turns: Turn[]): string {
     if (!turns.length) return "(no turns yet)";
-    return turns.map(t => {
-      const head = `#${t.seq} ${safeLine(t.actor)} [${t.post_type}]${t.post_type === "TURN" ? ` ready=${t.ready ? "yes" : "no"} handoff=${safeLine(t.handoff)}` : ""} ${t.created_at}`;
-      return `${head}\n${t.content}`;
-    }).join("\n\n---\n\n");
+    const lines: string[] = [];
+    turns.forEach((t, i) => {
+      if (i) lines.push("", "---", "");
+      lines.push(`#${t.seq} ${safeLine(t.actor)} [${t.post_type}]${t.post_type === "TURN" ? ` ready=${t.ready ? "yes" : "no"} handoff=${safeLine(t.handoff)}` : ""} ${t.created_at}`);
+      lines.push(...quoteBody(t.content));
+    });
+    return ROOM_FENCE.wrap(lines).join("\n");
   }
 
   static formatRoom(room: Room): string {

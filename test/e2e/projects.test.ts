@@ -66,12 +66,12 @@ test("one app opens and works a project, another reads the board at wake and car
   const snapshotEnd = board.indexOf("log (newest last");
   assert.ok(snapshotEnd > 0, board);
   const snapshot = board.slice(0, snapshotEnd);
-  assert.match(snapshot, /goal: Synthetic: a dry shed for the tools/);
+  assert.match(snapshot, /goal:\n\| Synthetic: a dry shed for the tools/);
   assert.match(snapshot, /next step: Synthetic: buy the timber/);
   assert.match(snapshot, /steps \(1 of 3 done\):\n1\. \[x\] Synthetic: pour the base \(done by Claude\)\n2\. \[ \] Synthetic: raise the walls\n3\. \[ \] Synthetic: fit the roof/);
   assert.match(snapshot, /b1\. Synthetic: waiting for dry weather \(Claude\)/);
-  assert.match(snapshot, /- Synthetic: use a felt roof \(Claude/);
-  assert.match(board.slice(snapshotEnd), /Claude: opened "Synthetic: garden shed"[\s\S]*Claude: note: Synthetic: the base has set/, "the log follows the snapshot");
+  assert.match(snapshot, /- \(Claude, [^\n]*\):\n\| Synthetic: use a felt roof/);
+  assert.match(board.slice(snapshotEnd), /Claude: opened "Synthetic: garden shed"[\s\S]*Claude: note:\n\| Synthetic: the base has set/, "the log follows the snapshot");
 
   await chatgpt.call("brain_project_update", { id, change: "clear_blocker", blocker: 1 });
   await chatgpt.call("brain_project_update", { id, change: "step_done", step: 2 });
@@ -111,7 +111,7 @@ test("one app opens and works a project, another reads the board at wake and car
   // The closed project stays listed with its outcome memory, and its board does not come back.
   const list = (await claude.call("brain_project_list")).text;
   assert.match(list, /no active projects/);
-  assert.match(list, new RegExp(`recently closed:\\n- \\[${id}\\] Synthetic: garden shed, closed .* by ChatGPT; outcome saved as memory \\[${done.outcome_memory_id}\\]`));
+  assert.match(list, new RegExp(`recently closed:\\n<<<project data[^\\n]*>>>\\n- \\[${id}\\] Synthetic: garden shed, closed .* by ChatGPT; outcome saved as memory \\[${done.outcome_memory_id}\\]`));
   const reread = (await claude.call("brain_project_read", { id })).text;
   assert.match(reread, /Its board and log were cleared when it closed/);
   assert.doesNotMatch(reread, /timber|felt roof|dry weather/);
@@ -194,7 +194,7 @@ test("several projects stay active at once, each with its own board", async () =
   await c.call("brain_project_close", { id: b, outcome: "Synthetic: attic sorted", cues: ["attic sort"] });
   const after = (await c.call("brain_project_list")).text;
   assert.match(after, /active projects \(2\):/);
-  assert.match(after, /recently closed:\n.*sort the attic/);
+  assert.match(after, /recently closed:\n<<<project data[^\n]*>>>\n.*sort the attic/);
   assert.equal((await projectRow(a)).next_step, "Synthetic: book the ferry", "closing one leaves the others alone");
   const w = await web(h, u, "/projects");
   assert.equal(w.body.active.length, 2);
