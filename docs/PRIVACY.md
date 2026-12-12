@@ -59,13 +59,20 @@ terms.
 
 - OAuth 2.1 with PKCE (S256 only), exact redirect matching, single-use codes that expire in
   minutes, hour-long access tokens, refresh token rotation. Reusing an old refresh token ends the
-  whole connection, which stops a stolen token from being used quietly.
+  whole connection, which stops a stolen token from being used quietly. Two refreshes of one token
+  at the same moment count as reuse too, so an app that double-refreshes ends its own connection.
+  A code that comes back a second time ends the connection made with it.
 - Tokens are random 256-bit values, stored only as hashes. Personal tokens expire after 90 days
-  unless you choose otherwise, and a token that never expires is refused in a URL.
+  unless you choose otherwise. Only a token that lasts 30 days or less may be sent in a URL,
+  because URLs end up in server logs; longer ones are refused there and only work in the header.
 - Read-only connections can't change memories, use up reminders or leave a trace in a room.
 - Rate limits use the visitor's address as your host's proxy reports it (`TRUST_PROXY`), so they
   can't be dodged by sending a made-up forwarding header.
-- The consent page shows the app's name and where it will send you, and lets you choose read only.
+- The consent page leads with where the app will send you, shows the app's self-chosen name as
+  unchecked, and lets you choose read only. An app that calls itself Claude, ChatGPT, Gemini, Grok
+  or Muse from an address that isn't that provider's own domain gets a warning on the consent page,
+  a "name not verified" label on the Connect page, and is recorded as "(unverified)" in rooms and
+  memories. Names are compared after folding lookalike letters from other alphabets.
 
 To report a security problem, open a private security advisory on the GitHub repository rather
 than a public issue.

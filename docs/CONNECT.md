@@ -17,10 +17,16 @@ Desktop, Cursor) can also use `http://localhost:3000/mcp`.
 - **OAuth (recommended).** The app registers itself, sends you to your brain's consent page, and you
   choose **Allow read and write**, **Allow read only** or **Deny**. Access tokens last an hour and
   refresh on their own. You can see and disconnect every connected app on the Connect page.
+  If an app refreshes the same token twice at once, the server ends that connection and the app
+  has to sign in again: one refresh token used twice is how a stolen copy shows up.
+  The consent page leads with the address the app will send you back to. An app picks its own
+  name, so if it uses a well-known AI name (Claude, ChatGPT, Gemini, Grok, Muse) from an address
+  that isn't that provider's, the page warns you, and its posts are marked "(unverified)".
 - **Personal token.** For apps without OAuth. Create one on the Connect page (read or write, and how
   long it lasts: 30 days, 90 days, a year or never), copy it once, and send it as
   `Authorization: Bearer smb_pat_…`. Apps that can't set headers can add `?token=smb_pat_…` to the
-  URL, but only with a token that expires, because URLs end up in logs.
+  URL, but only with a token that lasts 30 days or less, because URLs end up in server logs.
+  Tokens that last 90 days, a year or forever only work in the header.
 
 Read-only connections only get `brain_wake`, `brain_sweep`, `brain_recall`, `brain_recall_deep`,
 `brain_timeline`, `brain_status`, `brain_memory_cue_audit`, `brain_todo_list`, `brain_project_list`,

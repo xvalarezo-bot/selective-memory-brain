@@ -142,24 +142,30 @@ test("tokens: bad ones are refused, read-only ones can't write, revoked ones sto
   assert.equal((await web(h, alice, "/search?q=x")).body.hits.filter((x: any) => x.summary === "x").length, 0);
   await c.close();
 
-  // ?token= works for apps that can't set headers, but only with a token that expires.
-  const q = await fetch(`${h.base}/mcp?token=${ro.token}`, { method: "POST",
+  // ?token= works for apps that can't set headers, but only with a token that
+  // lasts 30 days or less: full URLs end up in server logs.
+  const inUrl = (tok: string, param = "token") => fetch(`${h.base}/mcp?${param}=${tok}`, { method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
-  assert.equal(q.status, 200);
+  const month = await personalToken(h, alice, "read", "Month", 30);
+  assert.equal((await inUrl(month.token)).status, 200, "a 30-day token works in the URL");
+  assert.equal((await inUrl(month.token, "key")).status, 200, "also as ?key=");
+  for (const days of [90, 365, 0]) {
+    const long = days === 90 ? ro : await personalToken(h, alice, "read", `Long ${days}`, days);
+    const refused = await inUrl(long.token);
+    assert.equal(refused.status, 401, `a ${days || "never"}-day token is refused in the URL`);
+    assert.match((await refused.json()).error.message, /Authorization header, not in the address/);
+    assert.equal((await inUrl(long.token, "key")).status, 401);
+    const viaHeader = await mcp(h, long.token);
+    assert.ok((await viaHeader.client.listTools()).tools.length > 0, "the header always works");
+    await viaHeader.close();
+  }
   const forever = await personalToken(h, alice, "read", "Forever", 0);
   assert.equal(forever.expires_at, null);
-  const qForever = await fetch(`${h.base}/mcp?token=${forever.token}`, { method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
-  assert.equal(qForever.status, 401, "a token that never expires only works in the header");
-  const hForever = await mcp(h, forever.token);
-  assert.ok((await hForever.client.listTools()).tools.length > 0);
-  await hForever.close();
   assert.equal((await web(h, alice, "/tokens", { body: { name: "bad", expires_in_days: 7 } })).status, 400);
 
   assert.equal((await web(h, alice, `/tokens/${ro.id}`, { method: "DELETE" })).status, 204);
-  const after = await fetch(`${h.base}/mcp?token=${ro.token}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  const after = await fetch(`${h.base}/mcp`, { method: "POST", headers: { Authorization: `Bearer ${ro.token}`, "Content-Type": "application/json" }, body: "{}" });
   assert.equal(after.status, 401);
   const list = await web(h, alice, "/tokens");
   assert.ok(!list.body.personal.some((t: any) => t.id === ro.id));
@@ -322,7 +328,7 @@ test("deleting the account removes everything it owned", async () => {
   const admin = createClient(h.cfg.supabaseUrl, h.cfg.supabaseServiceKey, { auth: { persistSession: false } });
   const { count } = await admin.from("memories").select("id", { count: "exact", head: true }).eq("owner_id", u.id);
   assert.equal(count, 0);
-  const r = await fetch(`${h.base}/mcp?token=${token}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  const r = await fetch(`${h.base}/mcp`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: "{}" });
   assert.equal(r.status, 401);
 });
 

@@ -11,6 +11,7 @@ import { Dreams } from "./dreams.js";
 import type { DreamConfig } from "./config.js";
 import { LINKED_PER_MEMORY, LINKED_TOTAL, formatNeighbors } from "./neighbors.js";
 import { cleanActor, fence, safeLine } from "./text.js";
+import { nameSkeleton } from "./names.js";
 import {
   CLAIM_KINDS, PlanError, TOOL_ARCHIVE_REASONS, formatConsolidation, formatCueAudit, formatDeep, formatSleep,
   formatStatus, formatTimeline, parseConsolidationPlan,
@@ -53,6 +54,8 @@ export const INSTRUCTIONS = `This server is the user's private, long-term memory
 interface Ctx {
   brain: Brain; rooms: Rooms; todos: TodoList; projects: Projects; links: Links; dreams: Dreams; dreamConfig: DreamConfig;
   defaultActor: string; canWrite?: boolean;
+  /** The connection took a well-known AI name its addresses don't back up. */
+  unverifiedName?: boolean;
 }
 
 const actorField = z.string().max(64).optional()
@@ -101,20 +104,25 @@ const RESERVED_ACTORS = new Set(["chair", "owner", "user", "you", "system", "adm
 /** The name a call is recorded under. An app may name itself, but the name is
  *  tied to its connection: a connection named ChatGPT that says it is Claude
  *  is recorded as "Claude (via ChatGPT)", so one app can't pose as another in
- *  a meeting room, and no app can pose as the chair. */
-export function boundActor(actor: string | undefined, connection: string): string {
+ *  a meeting room, and no app can pose as the chair. Names are compared after
+ *  folding lookalike letters, so "Claude" spelled with a Cyrillic C still
+ *  counts as Claude, and "owner" with a Cyrillic o still counts as owner.
+ *  A connection that took a well-known AI name it can't prove (see names.ts) is marked "(unverified)". */
+export function boundActor(actor: string | undefined, connection: string, unverified = false): string {
   const conn = cleanActor(connection, "assistant");
   const said = cleanActor(actor, conn);
-  const reserved = (v: string) => RESERVED_ACTORS.has(v.toLowerCase().replace(/[^a-z]/g, ""));
-  const base = reserved(conn) ? `${conn} app` : conn;
-  if (said.toLowerCase() === conn.toLowerCase() || reserved(said)) return base.slice(0, 64);
+  const reserved = (v: string) => RESERVED_ACTORS.has(nameSkeleton(v).replace(/ /g, ""));
+  const named = reserved(conn) ? `${conn} app` : conn;
+  const base = unverified ? `${named.slice(0, 64 - 13)} (unverified)` : named;
+  const same = nameSkeleton(said).replace(/ /g, "") === nameSkeleton(conn).replace(/ /g, "");
+  if (same || reserved(said)) return base.slice(0, 64);
   const suffix = ` (via ${base})`;
   return said.slice(0, Math.max(1, 64 - suffix.length)) + suffix;
 }
 
 export function createMcpServer(ctx: Ctx): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: INSTRUCTIONS });
-  const who = (actor?: string) => boundActor(actor, ctx.defaultActor);
+  const who = (actor?: string) => boundActor(actor, ctx.defaultActor, ctx.unverifiedName === true);
   const canWrite = ctx.canWrite !== false;
   const readOnly = !canWrite;
   // While the owner has paused memory, apps get nothing back and change nothing.

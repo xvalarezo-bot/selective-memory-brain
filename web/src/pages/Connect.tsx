@@ -3,7 +3,7 @@ import { api, type Me } from "../api";
 import { useT } from "../i18n";
 import { CodeLine, CopyButton, ErrorNote } from "../ui";
 
-interface Token { id: string; name: string; scope: "read" | "write"; created_at: string; last_used_at: string | null; expires_at?: string | null; client_id?: string }
+interface Token { id: string; name: string; scope: "read" | "write"; created_at: string; last_used_at: string | null; expires_at?: string | null; client_id?: string; name_unverified?: boolean }
 
 export function ConnectPage({ me }: { me: Me }) {
   const { t } = useT();
@@ -38,6 +38,13 @@ export function ConnectSteps({ me }: { me: Me }) {
   );
 }
 
+interface NewToken { token: string; name: string; created_at: string; expires_at: string | null }
+
+/** Same rule as the server: only tokens that last 30 days or less may go in
+ *  an address, because addresses end up in logs. */
+const urlAllowed = (tok: NewToken) =>
+  !!tok.expires_at && new Date(tok.expires_at).getTime() - new Date(tok.created_at).getTime() <= 30 * 86_400_000 + 3_600_000;
+
 function Connections({ me }: { me: Me }) {
   const { t, lang } = useT();
   const [personal, setPersonal] = useState<Token[]>([]);
@@ -45,7 +52,7 @@ function Connections({ me }: { me: Me }) {
   const [name, setName] = useState("");
   const [scope, setScope] = useState<"write" | "read">("write");
   const [days, setDays] = useState(90);
-  const [created, setCreated] = useState<{ token: string; name: string; expires_at: string | null } | null>(null);
+  const [created, setCreated] = useState<NewToken | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -57,7 +64,7 @@ function Connections({ me }: { me: Me }) {
   async function create(e: FormEvent) {
     e.preventDefault();
     try {
-      const r = await api<{ token: string; name: string; expires_at: string | null }>("/tokens", { body: { name, scope, expires_in_days: days } });
+      const r = await api<NewToken>("/tokens", { body: { name, scope, expires_in_days: days } });
       setCreated(r); setName(""); setError(null); await load();
     } catch (err: any) { setError(err.message); }
   }
@@ -73,6 +80,7 @@ function Connections({ me }: { me: Me }) {
       {apps.map(a => (
         <div className="token" key={a.id}>
           <div><strong>{a.name}</strong> <span className="pill">{a.scope === "read" ? t.connect.readOnly : t.connect.readWrite}</span>
+            {a.name_unverified && <> <span className="pill warn" data-testid="app-unverified" title={t.connect.unverifiedHow}>{t.connect.unverified}</span></>}
             <div className="muted small">{t.connect.appMeta(t.ago(a.created_at), t.ago(a.last_used_at))}</div></div>
           <button className="btn small danger" onClick={() => revoke(a.id, a.name)}>{t.connect.disconnect}</button>
         </div>
@@ -92,7 +100,7 @@ function Connections({ me }: { me: Me }) {
           <p><strong>{created.name}</strong> {t.connect.ready}</p>
           <CodeLine text={created.token} />
           <p className="muted small">{t.connect.bearer}
-            {created.expires_at ? <> {t.connect.inAddress} <code>{me.mcp_url}?token=…</code></> : ` ${t.connect.headerOnly}`}</p>
+            {urlAllowed(created) ? <> {t.connect.inAddress} <code>{me.mcp_url}?token=…</code></> : ` ${t.connect.headerOnly}`}</p>
           <button className="btn small ghost" onClick={() => setCreated(null)}>{t.connect.done}</button>
         </div>
       )}

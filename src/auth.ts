@@ -16,6 +16,21 @@ export interface Caller {
   label: string;      // token or connector name, used as the default actor
   expiresAt: string | null;
   canWrite: boolean;  // false for read-only connections
+  clientId: string | null; // the OAuth client, for app connections
+  /** May this token be sent in a URL (?token=)? Only when it lasts 30 days or
+   *  less from when it was made, because full URLs end up in request logs. */
+  urlAllowed: boolean;
+}
+
+/** The longest a token may live and still be accepted in a URL. */
+export const URL_TOKEN_MAX_DAYS = 30;
+// Slack for the gap between the server's clock and the database's.
+const URL_TOKEN_SLACK_MS = 60 * 60 * 1000;
+
+export function urlTokenAllowed(createdAt: string | null | undefined, expiresAt: string | null | undefined): boolean {
+  if (!expiresAt || !createdAt) return false;
+  const life = new Date(expiresAt).getTime() - new Date(createdAt).getTime();
+  return Number.isFinite(life) && life <= URL_TOKEN_MAX_DAYS * 86_400_000 + URL_TOKEN_SLACK_MS;
 }
 
 export function newToken(kind: TokenKind): string {
@@ -42,7 +57,7 @@ export async function resolveBrainToken(db: SupabaseClient, token: string | null
   if (!token || token.length > 200) return null;
   if (!token.startsWith(PREFIX.personal) && !token.startsWith(PREFIX.oauth)) return null;
   const { data, error } = await db.from("access_tokens")
-    .select("id, owner_id, kind, name, scope, expires_at, revoked_at, last_used_at")
+    .select("id, owner_id, kind, name, scope, client_id, created_at, expires_at, revoked_at, last_used_at")
     .eq("token_hash", hashToken(token)).maybeSingle();
   if (error || !data) return null;
   if (data.kind === "refresh" || data.revoked_at) return null;
@@ -51,7 +66,10 @@ export async function resolveBrainToken(db: SupabaseClient, token: string | null
   if (!data.last_used_at || Date.now() - new Date(data.last_used_at).getTime() > 60_000) {
     await db.from("access_tokens").update({ last_used_at: new Date().toISOString() }).eq("id", data.id);
   }
-  return { ownerId: data.owner_id, tokenId: data.id, label: data.name, canWrite: data.scope !== "read", expiresAt: data.expires_at ?? null };
+  return {
+    ownerId: data.owner_id, tokenId: data.id, label: data.name, canWrite: data.scope !== "read", expiresAt: data.expires_at ?? null,
+    clientId: data.client_id ?? null, urlAllowed: urlTokenAllowed(data.created_at, data.expires_at),
+  };
 }
 
 /** Resolve a Supabase session token from the web app to its user. */

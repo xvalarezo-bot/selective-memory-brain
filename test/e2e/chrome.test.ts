@@ -185,8 +185,8 @@ test("an app asking to connect gets the consent screen", { skip }, async () => {
   const q = new URLSearchParams({ client_id: reg.client_id, redirect_uri: "https://claude.ai/api/mcp/auth_callback",
     code_challenge: pkceChallenge(randomBytes(32).toString("base64url")), code_challenge_method: "S256", state: "abc" });
   await page.goto(`${h.base}/connect?${q}`);
-  await see("Connect Claude?");
-  await see("claude.ai");
+  await see("Connect the app at claude.ai?");
+  await see("It calls itself");
   assert.ok(await button("Allow read only").isVisible());
   assert.deepEqual(problems, []);
 });

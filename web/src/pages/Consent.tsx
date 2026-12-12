@@ -4,6 +4,11 @@ import { ErrorNote, LangToggle } from "../ui";
 import { useT } from "../i18n";
 import { AuthPage } from "./Auth";
 
+interface ClientInfo {
+  client_name: string; redirect_host: string;
+  reserved_name: string | null; provider_domains: string[]; name_verified: boolean;
+}
+
 const PARAMS = ["client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope", "response_type"];
 
 export function ConsentPage({ session }: { session: Session | null }) {
@@ -12,13 +17,13 @@ export function ConsentPage({ session }: { session: Session | null }) {
     const q = new URLSearchParams(window.location.search);
     return Object.fromEntries(PARAMS.filter(k => q.has(k)).map(k => [k, q.get(k)!]));
   }, []);
-  const [client, setClient] = useState<{ client_name: string; redirect_host: string } | null>(null);
+  const [client, setClient] = useState<ClientInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (!session) return;
-    api<{ client_name: string; redirect_host: string }>(`/oauth/client?${new URLSearchParams(params)}`)
+    api<ClientInfo>(`/oauth/client?${new URLSearchParams(params)}`)
       .then(setClient).catch(e => setError(e.message));
   }, [session, params]);
 
@@ -39,8 +44,14 @@ export function ConsentPage({ session }: { session: Session | null }) {
         {error && <><h1>{t.consent.bad}</h1><ErrorNote error={error} /></>}
         {!error && !client && <p className="muted">{t.consent.checking}</p>}
         {!error && client && <>
-          <h1>{t.consent.title(client.client_name)}</h1>
-          <p><strong>{client.client_name}</strong> {t.consent.wants} <code>{client.redirect_host}</code>.</p>
+          {/* Lead with where the app really is; its name is its own choice. */}
+          <h1>{t.consent.title(client.redirect_host)}</h1>
+          <p data-testid="consent-name">{client.name_verified ? t.consent.callsItselfVerified(client.client_name) : t.consent.callsItself(client.client_name)}</p>
+          {client.reserved_name && !client.name_verified && (
+            <p className="notice warn" role="alert" data-testid="consent-name-warning">
+              {t.consent.nameWarning(client.reserved_name, client.redirect_host, client.provider_domains.length > 0)}</p>
+          )}
+          <p>{t.consent.wants} <code>{client.redirect_host}</code>.</p>
           <ul className="steps">
             <li><strong>{t.consent.rw}</strong> {t.consent.rwHow}</li>
             <li><strong>{t.consent.ro}</strong> {t.consent.roHow}</li>

@@ -53,6 +53,21 @@ test("an app's name is tied to its connection and can't be the chair", async () 
   assert.ok(boundActor("x".repeat(100), "ChatGPT").length <= 64);
 });
 
+test("lookalike letters can't dodge the actor rules, and unverified names are marked", async () => {
+  const { boundActor } = await import("../../src/mcp.js");
+  // "Claude" with a Cyrillic C is the same name as the connection's.
+  assert.equal(boundActor("\u0421laude", "Claude"), "Claude");
+  // "owner" with a Cyrillic o is still a name no app may take.
+  assert.equal(boundActor("\u043ewner", "ChatGPT"), "ChatGPT");
+  assert.equal(boundActor(undefined, "\u043ewner"), "\u043ewner app");
+  // A connection whose well-known name isn't backed by its address is marked.
+  assert.equal(boundActor(undefined, "Claude", true), "Claude (unverified)");
+  assert.equal(boundActor("Claude", "Claude", true), "Claude (unverified)");
+  assert.equal(boundActor("Gemini", "Claude", true), "Gemini (via Claude (unverified))");
+  assert.ok(boundActor(undefined, "y".repeat(100), true).endsWith("(unverified)"));
+  assert.ok(boundActor(undefined, "y".repeat(100), true).length <= 64);
+});
+
 test("pageAll reads every page past the 1000-row limit", async () => {
   const { pageAll, PAGE_SIZE } = await import("../../src/brain.js");
   const rows = Array.from({ length: PAGE_SIZE * 2 + 7 }, (_, i) => i);
