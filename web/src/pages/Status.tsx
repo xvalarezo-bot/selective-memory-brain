@@ -26,7 +26,7 @@ export function StatusPage({ me, onChange }: { me: Me; onChange: () => void }) {
     setSleeping(true);
     try {
       const r = await api<{ decay: { decayed: number; archived: number } }>("/sleep", { method: "POST" });
-      setNotice(t.status.sleepDone(r.decay.decayed, r.decay.archived)); setError(null);
+      setNotice(t.status.sleepDone(r.decay.decayed)); setError(null);
       await load(); onChange();
     } catch (e: any) { setError(e.message); }
     finally { setSleeping(false); }
@@ -81,7 +81,7 @@ export function StatusPage({ me, onChange }: { me: Me; onChange: () => void }) {
           </div>
           {cycle ? <>
             <p data-testid="last-sleep">{t.status.lastSleep(t.ago(cycle.started_at), cycle.actor)}</p>
-            <p className="small">{t.status.weakened(cycle.decayed)} · {t.status.archivedBySleep(cycle.archived)}
+            <p className="small">{t.status.weakened(cycle.decayed)}
               {cycle.consolidation === "done" && <> · {t.status.merged(cycle.merged)} · {t.status.refuted(cycle.refuted)}</>}</p>
             <p className="muted small">{t.status.consolidation[cycle.consolidation]}</p>
           </> : <p className="muted">{t.status.sleepNone}</p>}

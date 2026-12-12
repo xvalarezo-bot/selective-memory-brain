@@ -106,9 +106,22 @@ export class BrainError extends Error {
 
 const MEMORY_COLUMNS = "id, actor, type, summary, body, salience, strength, fire_count, status, created_at, updated_at, last_fired_at, " +
   "valence, claim_kind, evidence_count, archive_reason, archived_at, superseded_by" + ", staged_supersedes, staged_reason";
-/** Decay runs on its own at wake when it has not run for this long. */
-const AUTO_DECAY_HOURS = 24;
 const MAX_CUES = 12;
+
+/** How far a consolidation plan got: each merge by its index in the plan, and
+ *  the indexes of contradictions already applied. */
+interface CycleProgress {
+  merges: Record<number, { id: string; summary: string; staged: boolean; done: boolean }>;
+  refuted: number[];
+}
+
+/** JSON with object keys sorted, so a plan reads the same after a trip
+ *  through jsonb (which reorders keys). */
+function canonicalJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (v && typeof v === "object") return `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canonicalJson((v as any)[k])}`).join(",")}}`;
+  return JSON.stringify(v ?? null);
+}
 const CUE_COLUMNS = "id, kind, cue_text, auto, fires_after, fires_until, fired_at";
 
 /** PostgREST returns at most max_rows (1000 by default) rows per request, and
@@ -179,9 +192,6 @@ export class Brain {
     if ((await this.settings()).paused)
       return { session_id: null, now: now.toISOString(), last_session: null, memory_count: null,
         standing_rules: [], reminders: [], paused: true };
-    // Decay needs no scheduler: a writing app's wake runs it once a day at most.
-    // A read-only app leaves memories as they are.
-    if (!opts.readOnly) await this.decay(now, AUTO_DECAY_HOURS).catch(err => console.error("auto decay failed", err));
     const { data: prev, error: prevErr } = await this.db.from("brain_sessions")
       .select("started_at, actor").eq("owner_id", this.ownerId)
       .order("started_at", { ascending: false }).limit(1);
@@ -749,27 +759,27 @@ export class Brain {
     return (data ?? []).map(r => r.id as string);
   }
 
-  /** Weaken memories unused for a week, by the time since decay last ran. The
-   *  database locks this account's maintenance row, so concurrent calls never
-   *  decay the same stretch of time twice. */
-  async decay(now = new Date(), minHours = 0): Promise<DecayResult> {
-    const { data, error } = await this.db.rpc("brain_decay", { p_owner: this.ownerId, p_now: now.toISOString(), p_min_hours: minHours });
+  /** Weaken memories unused for a week, by the time since decay last ran. It
+   *  runs only at sleep, never archives, and never takes a memory below its
+   *  floor. The database locks this account's maintenance row, so concurrent
+   *  calls never decay the same stretch of time twice. */
+  private async decay(now: Date): Promise<DecayResult> {
+    const { data, error } = await this.db.rpc("brain_decay", { p_owner: this.ownerId, p_now: now.toISOString() });
     fail("decay", error);
     const r: any = (data ?? [])[0] ?? {};
-    return { ran: !!r.ran, weeks_elapsed: Number(r.weeks_elapsed ?? 0), decayed: Number(r.decayed ?? 0),
-      archived: Number(r.archived ?? 0), last_decay_at: r.last_decay_at ?? null };
+    return { weeks_elapsed: Number(r.weeks_elapsed ?? 0), decayed: Number(r.decayed ?? 0), last_decay_at: r.last_decay_at ?? null };
   }
 
   /** Decay now, open a sleep cycle, and hand the AI the recent memories to
    *  consolidate. The AI sends its merges back with consolidate(). */
   async sleep(actor: string, now = new Date(), opts: { consolidate?: boolean } = {}): Promise<SleepResult> {
     await this.assertNotPaused();
-    const decay = await this.decay(now, 0);
+    const decay = await this.decay(now);
     // From the web app there is no AI to consolidate, so that cycle only decays.
     const consolidate = opts.consolidate ?? true;
     const { data: cycle, error } = await this.db.from("sleep_cycles").insert({
       owner_id: this.ownerId, actor, started_at: now.toISOString(), weeks_elapsed: decay.weeks_elapsed,
-      decayed: decay.decayed, archived: decay.archived, ...(consolidate ? {} : { consolidation: "skipped" }),
+      decayed: decay.decayed, ...(consolidate ? {} : { consolidation: "skipped" }),
     }).select("id").single();
     fail("start sleep cycle", error);
     const { data: recent, error: rErr } = await this.db.from("memories")
@@ -780,11 +790,37 @@ export class Brain {
     return { cycle_id: cycle!.id as string, decay, candidates: consolidate ? (recent ?? []) as SleepResult["candidates"] : [] };
   }
 
-  /** Apply the AI's consolidation for one sleep cycle. The whole plan is
-   *  checked before anything changes, and a cycle is consolidated once. */
+  /** Apply the AI's consolidation for one sleep cycle, once. The cycle is
+   *  claimed as 'processing' with the plan saved, and each step is recorded as
+   *  it is applied, so after a failure the same plan can be sent again and it
+   *  finishes the steps that are left without repeating any. Only then is the
+   *  cycle marked done, with its counts. */
   async consolidate(actor: string, plan: ConsolidationPlan): Promise<ConsolidationResult> {
     await this.assertNotPaused();
-    const ids = [...plan.merges.flatMap(m => m.ids), ...plan.contradictions.flatMap(c => [c.keep_id, c.drop_id])];
+    const staging = (await this.settings()).review_writes;
+    // With review on, nothing an AI decides may archive a memory without the
+    // owner: merges wait as staged memories, and contradictions are refused.
+    if (staging && plan.contradictions.length)
+      throw new BrainError("review is on, so a contradiction can't archive a memory without the owner's approval. " +
+        "Send the plan again without contradictions (merges wait for the owner's review); the owner can archive the wrong memory in the web app.");
+    const body = { merges: plan.merges, contradictions: plan.contradictions };
+    const { data: cycle, error: cErr } = await this.db.from("sleep_cycles").select("id, consolidation, plan, progress")
+      .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).maybeSingle();
+    fail("read sleep cycle", cErr);
+    if (!cycle) throw new BrainError("no sleep cycle with that id in this brain; run brain_sleep first");
+    if (cycle.consolidation === "done") throw new BrainError("that sleep cycle was already consolidated; run brain_sleep for a new one");
+    if (cycle.consolidation === "skipped") throw new BrainError("that sleep cycle was run from the web app without merging; run brain_sleep for a new one");
+    const resuming = cycle.consolidation === "processing";
+    if (resuming && canonicalJson(cycle.plan) !== canonicalJson(body))
+      throw new BrainError("that sleep cycle is part-way through a different plan; send that same plan again to finish it");
+    const stored = (resuming ? cycle.progress : {}) as Partial<CycleProgress>;
+    const progress: CycleProgress = { merges: stored.merges ?? {}, refuted: stored.refuted ?? [] };
+
+    // Check every step that hasn't started before anything changes. A step
+    // that already started may have archived some of its own sources.
+    const fresh = plan.merges.filter((_, i) => !progress.merges[i]);
+    const ids = [...fresh.flatMap(m => m.ids),
+      ...plan.contradictions.filter((_, j) => !progress.refuted.includes(j)).flatMap(c => [c.keep_id, c.drop_id])];
     const rows = new Map<string, any>();
     if (ids.length) {
       const { data, error } = await this.db.from("memories")
@@ -794,42 +830,59 @@ export class Brain {
       for (const r of data ?? []) rows.set(r.id, r);
       const missing = ids.find(id => !rows.has(id));
       if (missing) throw new BrainError(`${missing} is not an active memory in this brain`);
-      for (const m of plan.merges) {
+      for (const m of fresh) {
         const locked = m.ids.find(id => ["DECISION", "ERROR"].includes(rows.get(id).claim_kind));
         if (locked) throw new BrainError(`memory ${locked} is a ${rows.get(locked).claim_kind}: keep it out of merges`);
       }
     }
-    // Claim the cycle first, so the same plan can't be applied twice.
-    const { data: claimed, error: claimErr } = await this.db.from("sleep_cycles")
-      .update({ consolidation: "done", consolidated_at: new Date().toISOString(),
-        merged: plan.merges.length, refuted: plan.contradictions.length })
-      .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "pending").select("id");
-    fail("close sleep cycle", claimErr);
-    if (!claimed?.length) {
-      const { data: c } = await this.db.from("sleep_cycles").select("id").eq("owner_id", this.ownerId).eq("id", plan.cycle_id).maybeSingle();
-      throw new BrainError(c ? "that sleep cycle was already consolidated; run brain_sleep for a new one"
-        : "no sleep cycle with that id in this brain; run brain_sleep first");
+    if (!resuming) {
+      const { data: claimed, error: claimErr } = await this.db.from("sleep_cycles")
+        .update({ consolidation: "processing", plan: body, progress })
+        .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "pending").select("id");
+      fail("claim sleep cycle", claimErr);
+      if (!claimed?.length) throw new BrainError("another app started consolidating that sleep cycle just now; send the same plan again to finish it");
     }
+    const save = async () => {
+      const { error } = await this.db.from("sleep_cycles").update({ progress })
+        .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "processing");
+      fail("record consolidation progress", error);
+    };
 
     const result: ConsolidationResult = { merged: [], refuted: [] };
-    const staging = (await this.settings()).review_writes;
-    for (const m of plan.merges) {
-      const sources = m.ids.map(id => rows.get(id));
-      // With review on, the merged memory waits for the owner and its sources
-      // stay active until it is approved.
-      const [saved] = await this.write(actor, [{
-        summary: m.summary, body: m.body, type: "semantic", cues: m.cues,
-        salience: Math.max(...sources.map(r => Number(r.salience))),
-        valence: mergedValence(sources.map(r => Number(r.valence))),
-        supersedes: staging ? m.ids : undefined,
-      }], { fromApp: true, stagedReason: "MERGED" });
-      if (!saved.staged) await this.foldSources(saved.id, m.ids);
-      result.merged.push({ id: saved.id, summary: saved.summary, sources: m.ids, staged: saved.staged });
+    for (const [i, m] of plan.merges.entries()) {
+      let step = progress.merges[i];
+      if (!step) {
+        const sources = m.ids.map(id => rows.get(id));
+        // With review on, the merged memory waits for the owner and its sources
+        // stay active until it is approved.
+        const [saved] = await this.write(actor, [{
+          summary: m.summary, body: m.body, type: "semantic", cues: m.cues,
+          salience: Math.max(...sources.map(r => Number(r.salience))),
+          valence: mergedValence(sources.map(r => Number(r.valence))),
+          supersedes: staging ? m.ids : undefined,
+        }], { fromApp: true, stagedReason: "MERGED" });
+        step = progress.merges[i] = { id: saved.id, summary: saved.summary, staged: saved.staged, done: false };
+        await save();
+      }
+      if (!step.done) {
+        if (!step.staged) await this.foldSources(step.id, m.ids);
+        step.done = true;
+        await save();
+      }
+      result.merged.push({ id: step.id, summary: step.summary, sources: m.ids, staged: step.staged });
     }
-    for (const c of plan.contradictions) {
-      await this.supersede([c.drop_id], c.keep_id, "REFUTED");
+    for (const [j, c] of plan.contradictions.entries()) {
+      if (!progress.refuted.includes(j)) {
+        await this.supersede([c.drop_id], c.keep_id, "REFUTED");
+        progress.refuted.push(j);
+        await save();
+      }
       result.refuted.push(c);
     }
+    const { error: doneErr } = await this.db.from("sleep_cycles")
+      .update({ consolidation: "done", consolidated_at: new Date().toISOString(), merged: result.merged.length, refuted: result.refuted.length })
+      .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "processing");
+    fail("close sleep cycle", doneErr);
     return result;
   }
 
@@ -851,11 +904,11 @@ export class Brain {
       .eq("owner_id", this.ownerId).maybeSingle();
     fail("read maintenance", mErr);
     const { data: cycles, error: cErr } = await this.db.from("sleep_cycles")
-      .select("id, actor, started_at, weeks_elapsed, decayed, archived, consolidation, consolidated_at, merged, refuted")
+      .select("id, actor, started_at, weeks_elapsed, decayed, consolidation, consolidated_at, merged, refuted")
       .eq("owner_id", this.ownerId).order("started_at", { ascending: false }).limit(1);
     fail("read sleep cycles", cErr);
     const { count: pending, error: pErr } = await this.db.from("sleep_cycles").select("id", { count: "exact", head: true })
-      .eq("owner_id", this.ownerId).eq("consolidation", "pending");
+      .eq("owner_id", this.ownerId).in("consolidation", ["pending", "processing"]);
     fail("count pending cycles", pErr);
     const { count: reminders, error: rErr } = await this.db.from("memory_cues").select("id", { count: "exact", head: true })
       .eq("owner_id", this.ownerId).eq("kind", "temporal").is("fired_at", null);
@@ -879,7 +932,7 @@ export class Brain {
         last_cycle_at: (last?.started_at as string | undefined) ?? null, pending_consolidation: pending ?? 0,
         last_cycle: last ? {
           id: last.id, actor: last.actor, started_at: last.started_at, weeks_elapsed: Number(last.weeks_elapsed),
-          decayed: last.decayed, archived: last.archived, consolidation: last.consolidation,
+          decayed: last.decayed, consolidation: last.consolidation,
           consolidated_at: last.consolidated_at, merged: last.merged, refuted: last.refuted,
         } : null,
       },

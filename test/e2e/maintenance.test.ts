@@ -5,6 +5,9 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { idsIn, mcp, personalToken, signUp, startServer, web, type Harness, type User } from "./harness.js";
+import { Brain } from "../../src/brain.js";
+import { createEmbedder, type Embedder } from "../../src/embeddings.js";
+import { parseConsolidationPlan } from "../../src/maintenance.js";
 
 let h: Harness;
 let admin: ReturnType<typeof createClient>;
@@ -38,51 +41,53 @@ async function writer(u: User) {
   return mcp(h, (await personalToken(h, u, "write", "Claude")).token);
 }
 
-test("decay weakens unused memories by the real time passed, keeps painful lessons and archives the faded", async () => {
+test("decay runs only at sleep, weakens by the real time passed, keeps painful lessons, and never archives", async () => {
   const u = await signUp();
   const c = await writer(u);
-  assert.equal(await lastDecay(u), null);
   await c.call("brain_wake");
+  assert.equal(await lastDecay(u), null, "waking the brain never runs decay");
+  const first = await c.call("brain_sleep");
+  assert.match(first.text, /started the clock/);
   const seeded = await lastDecay(u);
-  assert.ok(seeded, "the first wake from an app that can write starts the decay clock");
+  assert.ok(seeded, "the first sleep starts the decay clock");
 
   const w = await c.call("brain_write", { memories: [
     { summary: "Synthetic: likes green tea in the morning", cues: ["green tea"], salience: 0.5 },
     { summary: "Synthetic: the stove burns when left on", cues: ["stove"], valence: -0.8, claim_kind: "ERROR" },
     { summary: "Synthetic: a faint memory of a rainy bus ride", cues: ["bus ride"] },
     { summary: "Synthetic: recently used memory about bicycles", cues: ["bicycle"], salience: 0.5 },
+    { summary: "Synthetic: an already very weak memory about kites", cues: ["kites"] },
   ] });
-  const [tea, stove, faint, bike] = idsIn(w.text);
+  const [tea, stove, faint, bike, kite] = idsIn(w.text);
   const old = ago(30 * DAY);
   await setRow(tea, { created_at: old, strength: 0.6 });
   await setRow(stove, { created_at: old, strength: 0.41 });
   await setRow(faint, { created_at: old, strength: 0.101 });
   await setRow(bike, { created_at: old, strength: 0.6, last_fired_at: ago(DAY) });
+  await setRow(kite, { created_at: old, strength: 0.05 });
 
-  // A second wake the same day doesn't decay again.
-  await c.call("brain_wake");
-  assert.equal(await lastDecay(u), seeded);
-
+  // Waking again, from any app, still changes nothing.
   await setLastDecay(u, ago(21 * DAY));
+  await c.call("brain_wake");
+  assert.equal((await row(tea)).strength, 0.6);
+
   const slept = await c.call("brain_sleep");
   assert.equal(slept.isError, false, slept.text);
   assert.match(slept.text, /sleep cycle [0-9a-f-]{36}/);
-  assert.match(slept.text, /weakened/);
+  assert.match(slept.text, /Nothing was archived/);
 
   assert.ok(Math.abs((await row(tea)).strength - 0.6 * 0.98 ** 3) < 0.003, "three weeks unused: 0.98 a week");
-  assert.equal((await row(stove)).strength, 0.4, "a painful lesson stops at the floor");
+  assert.equal((await row(stove)).strength, 0.4, "a painful lesson stops at its floor");
   const f = await row(faint);
-  assert.equal(f.status, "archived");
-  assert.equal(f.archive_reason, "DECAYED");
+  assert.equal(f.status, "active", "decay never archives");
+  assert.equal(f.archive_reason, null);
+  assert.ok(Math.abs(f.strength - 0.1) < 1e-6, "an ordinary memory stops at 0.1");
+  assert.equal((await row(kite)).strength, 0.05, "decay never raises a memory to its floor");
   assert.equal((await row(bike)).strength, 0.6, "a memory used this week doesn't fade");
+  assert.match((await c.call("brain_sweep", { message: "remember that rainy bus ride" })).text, /rainy bus ride/, "a faded memory can still wake");
+  assert.equal((await web(h, u, "/status")).body.memories.archived, 0);
 
-  // The archived one is restorable by the owner and comes back clean.
-  const restored = await web(h, u, `/memories/${faint}`, { method: "PATCH", body: { status: "active" } });
-  assert.equal(restored.body.status, "active");
-  assert.equal(restored.body.archive_reason, null);
-
-  // A read-only app never runs decay.
-  await setLastDecay(u, ago(3 * DAY));
+  // A read-only app never runs decay either.
   const before = await lastDecay(u);
   const r = await mcp(h, (await personalToken(h, u, "read", "Reader")).token);
   await r.call("brain_wake");
@@ -90,6 +95,63 @@ test("decay weakens unused memories by the real time passed, keeps painful lesso
   const names = (await r.client.listTools()).tools.map(t => t.name);
   assert.ok(names.includes("brain_status") && !names.includes("brain_sleep"));
   await r.close();
+  await c.close();
+});
+
+test("a consolidation that fails part-way finishes when the same plan is sent again, with nothing applied twice", async () => {
+  const u = await signUp();
+  const c = await writer(u);
+  const w = await c.call("brain_write", { memories: [
+    { summary: "Synthetic: waters the ferns on Monday", cues: ["ferns"], type: "episodic" },
+    { summary: "Synthetic: ferns get water on Mondays", cues: ["fern watering"], type: "episodic" },
+    { summary: "Synthetic: the bakery opens at 8", cues: ["bakery"], type: "episodic" },
+    { summary: "Synthetic: bakery opening time is 8", cues: ["bakery hours"], type: "episodic" },
+    { summary: "Synthetic: train leaves at 9", cues: ["train"] },
+    { summary: "Synthetic: train leaves at 10", cues: ["train time"] },
+  ] });
+  const [f1, f2, b1, b2, t9, t10] = idsIn(w.text);
+  const cycle = /sleep cycle ([0-9a-f-]{36})/.exec((await c.call("brain_sleep")).text)![1];
+  const plan = { cycle_id: cycle,
+    merges: [
+      { ids: [f1, f2], summary: "Synthetic: the ferns are watered on Mondays", cues: ["ferns", "Monday chores"] },
+      { ids: [b1, b2], summary: "Synthetic: the bakery opens at 8 FAIL-EMBED", cues: ["bakery", "opening time"] },
+    ],
+    contradictions: [{ keep_id: t10, drop_id: t9 }] };
+
+  // A brain whose embedder breaks on the second merge, as a network error would.
+  const hash = createEmbedder("hash");
+  const flaky: Embedder = { name: "flaky", embedMany: async texts => {
+    if (texts.some(t => t.includes("FAIL-EMBED"))) throw new Error("embedding service unavailable");
+    return hash.embedMany(texts);
+  } };
+  const opts = { semanticThreshold: h.cfg.semanticThreshold, sweepLimit: h.cfg.sweepLimit };
+  const broken = new Brain(admin as any, u.id, flaky, opts);
+  await assert.rejects(broken.consolidate("Claude", parseConsolidationPlan(plan)), /embedding service unavailable/);
+
+  const { data: mid } = await admin.from("sleep_cycles").select("consolidation, merged, refuted").eq("id", cycle).single();
+  assert.deepEqual(mid, { consolidation: "processing", merged: 0, refuted: 0 }, "counts are recorded only once it's done");
+  for (const id of [f1, f2]) assert.equal((await row(id)).archive_reason, "MERGED", "the first merge was applied");
+  for (const id of [b1, b2, t9]) assert.equal((await row(id)).status, "active", "nothing after the failure was applied");
+  const st = await c.call("brain_status");
+  assert.match(st.text, /1 cycle\(s\) waiting for consolidation/);
+
+  // A different plan for the half-done cycle is refused; the same plan finishes it.
+  const other = await c.call("brain_consolidate_commit", { ...plan, contradictions: [] });
+  assert.equal(other.isError, true);
+  assert.match(other.text, /send that same plan again/);
+  const fixed = await c.call("brain_consolidate_commit", plan);
+  assert.equal(fixed.isError, false, fixed.text);
+
+  const { data: done } = await admin.from("sleep_cycles").select("consolidation, merged, refuted").eq("id", cycle).single();
+  assert.deepEqual(done, { consolidation: "done", merged: 2, refuted: 1 });
+  const { data: fernRows } = await admin.from("memories").select("id, evidence_count, status").eq("owner_id", u.id)
+    .eq("summary", "Synthetic: the ferns are watered on Mondays");
+  assert.equal((fernRows as any[]).length, 1, "the first merge was not made twice");
+  assert.equal((fernRows as any[])[0].evidence_count, 3, "its evidence was not counted twice");
+  for (const id of [b1, b2]) assert.equal((await row(id)).archive_reason, "MERGED");
+  assert.equal((await row(t9)).archive_reason, "REFUTED");
+  const again = await c.call("brain_consolidate_commit", plan);
+  assert.match(again.text, /already consolidated/);
   await c.close();
 });
 
@@ -279,6 +341,13 @@ test("with review on, what an app writes waits for the owner: approve, edit, rej
   const cons = await c.call("brain_consolidate_commit", { cycle_id: cycle,
     merges: [{ ids: staged, summary: "Synthetic: the dog is walked at 7", cues: ["dog walk", "morning"] }] });
   assert.match(cons.text, /waits for the owner's review/);
+  // With review on, an AI can't archive a memory through a contradiction.
+  const cyc2 = /sleep cycle ([0-9a-f-]{36})/.exec((await c.call("brain_sleep")).text)![1];
+  const refused = await c.call("brain_consolidate_commit", { cycle_id: cyc2, contradictions: [{ keep_id: staged[0], drop_id: staged[1] }] });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /review is on/);
+  for (const id of staged) assert.equal((await row(id)).status, "active");
+  assert.equal(((await admin.from("sleep_cycles").select("consolidation").eq("id", cyc2).single()).data as any).consolidation, "pending");
   const mergedId = idsIn(cons.text).find(id => !staged.includes(id))!;
   for (const id of staged) assert.equal((await row(id)).status, "active");
   await web(h, u, `/memories/${mergedId}/approve`, { method: "POST" });

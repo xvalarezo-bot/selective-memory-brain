@@ -26,7 +26,12 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
   const [memories, setMemories] = useState<Memory[]>([]);
   const [total, setTotal] = useState(0);
   const [hits, setHits] = useState<Hit[] | null>(null);
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [draft, setDraftState] = useState<Draft | null>(null);
+  // Opening a memory takes two requests. Anything that sets the editor since
+  // (New memory, Close, Save, Restore…) wins over an open still on its way, so a
+  // slow answer can't swap another memory into the editor.
+  const editorTurn = useRef(0);
+  const setDraft = (d: Draft | null) => { editorTurn.current++; setDraftState(d); };
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -55,8 +60,10 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
   }
 
   async function open(id: string) {
+    const turn = ++editorTurn.current;
     const [m, deep] = await Promise.all([api<Memory>(`/memories/${id}`), api<DeepMemory>(`/memories/${id}/deep`).catch(() => undefined)]);
-    setDraft({
+    if (turn !== editorTurn.current) return;
+    setDraftState({
       id: m.id, summary: m.summary, body: m.body ?? "", type: m.type, salience: m.salience, status: m.status, deep,
       cues: m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text),
     });

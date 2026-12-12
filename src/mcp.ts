@@ -32,7 +32,7 @@ export const INSTRUCTIONS = `This server is the user's private, long-term memory
 - When the user shares something durable (a preference, a decision, a fact about their work or life they want kept), save it with brain_write, giving 2 to 6 distinctive cues: the words a future conversation would use when this memory matters.
 - Use brain_recall to search on purpose or to read a memory's full text by id. Use brain_forget when the user asks to forget something.
 - Meeting room: brain_room_open, brain_room_read, brain_room_post and brain_room_close let several AI apps talk a question through, with the user as chair.
-- Upkeep: memories that keep waking get stronger, and ones unused for weeks slowly fade and are archived (the owner can restore them). At the end of a long chat call brain_sleep and send back what it asks for with brain_consolidate_commit. brain_checkpoint saves mid-chat and can mark old memories as replaced. brain_status, brain_timeline, brain_recall_deep and brain_memory_cue_audit only read; brain_memory_cues_commit adds cues and brain_memory_archive retires one memory with a receipt.`;
+- Upkeep: memories that keep waking get stronger, and ones unused for weeks slowly fade when the brain sleeps (they stay active and can still wake; nothing is archived by decay). At the end of a long chat call brain_sleep and send back what it asks for with brain_consolidate_commit. brain_checkpoint saves mid-chat and can mark old memories as replaced. brain_status, brain_timeline, brain_recall_deep and brain_memory_cue_audit only read; brain_memory_cues_commit adds cues and brain_memory_archive retires one memory with a receipt.`;
 
 interface Ctx { brain: Brain; rooms: Rooms; defaultActor: string; canWrite?: boolean }
 
@@ -196,7 +196,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_sleep", {
     title: "Sleep: decay and consolidate",
-    description: "Run upkeep, usually at the end of a long chat. Decay weakens memories unused for a week, by the real time since decay last ran; very weak ones are archived (restorable), and painful lessons never fade below a floor. Returns a sleep cycle id and the recent memories to review: send merges and contradictions back with brain_consolidate_commit.",
+    description: "Run upkeep, usually at the end of a long chat. Decay weakens memories unused for a week, by the real time since the last sleep. It never archives anything: strength stops at a floor (higher for painful lessons) and faded memories can still wake. Decay runs only here and from the owner's Run sleep, never on its own. Returns a sleep cycle id and the recent memories to review: send merges and contradictions back with brain_consolidate_commit.",
     inputSchema: { actor: actorField },
   }, guard(async ({ actor }) => {
     await awake();
@@ -205,7 +205,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_consolidate_commit", {
     title: "Send consolidation for a sleep cycle",
-    description: "Finish a sleep cycle. merges fold 2 to 12 memories that say the same thing into one new semantic memory with 2 to 6 cues (the old ones are archived as merged). contradictions archive drop_id in favour of keep_id. The whole plan is checked before anything changes, and each cycle is consolidated once. Send empty lists when nothing needs doing.",
+    description: "Finish a sleep cycle. merges fold 2 to 12 memories that say the same thing into one new semantic memory with 2 to 6 cues (the old ones are archived as merged). contradictions archive drop_id in favour of keep_id. The plan is checked before anything changes and each cycle is consolidated once; if a call fails part-way, send the same plan again and it finishes the steps that are left without repeating any. While the owner has review on, merged memories wait for their approval and contradictions are refused. Send empty lists when nothing needs doing.",
     inputSchema: {
       cycle_id: z.string().describe("The id brain_sleep returned."),
       merges: z.array(z.object({

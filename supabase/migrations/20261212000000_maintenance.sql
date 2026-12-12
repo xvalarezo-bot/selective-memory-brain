@@ -1,9 +1,11 @@
 -- Sleep, decay, strengthening and archive history.
 --
 -- Memories that are used get stronger; memories that go unused for weeks
--- slowly weaken and, once very weak, are archived (never deleted: the owner can
--- restore them in the web app). Painful lessons (valence <= -0.5) never fall
--- below a floor, so a burned-hand lesson is not forgotten. Every change here
+-- slowly weaken, but decay never archives or deletes anything: a faded memory
+-- stays active and recallable. Decay runs only when the brain is put to sleep
+-- (brain_sleep, or Run sleep in the web app), never on its own. Painful lessons
+-- (valence <= -0.5) never fall below a higher floor, so a burned-hand lesson
+-- is not forgotten. Every change here
 -- happens per account and through the server, like everything else.
 
 -- -------------------------------------------------------------- memories
@@ -12,7 +14,7 @@ alter table public.memories
   add column claim_kind     text check (claim_kind in ('FACT', 'INFERENCE', 'DECISION', 'SPECULATION', 'TODO', 'ERROR')),
   add column origin_body    text check (origin_body is null or char_length(origin_body) <= 20000),
   add column evidence_count integer not null default 1 check (evidence_count >= 1),
-  add column archive_reason text check (archive_reason in ('FORGOTTEN', 'RETIRED', 'SUPERSEDED', 'MERGED', 'REFUTED', 'DECAYED')),
+  add column archive_reason text check (archive_reason in ('FORGOTTEN', 'RETIRED', 'SUPERSEDED', 'MERGED', 'REFUTED')),
   add column archived_at    timestamptz,
   add column superseded_by  uuid references public.memories(id) on delete set null;
 
@@ -43,7 +45,10 @@ create table public.brain_maintenance (
 );
 
 -- One row per brain_sleep: what decay did, and whether the AI has since sent
--- its consolidation (merges and contradictions) for that cycle.
+-- its consolidation (merges and contradictions) for that cycle. While a plan is
+-- being applied the cycle is 'processing': the plan and how far it got are
+-- kept, so resending the same plan after a failure finishes it without
+-- applying any step twice. Counts are recorded only once it is done.
 create table public.sleep_cycles (
   id              uuid primary key default gen_random_uuid(),
   owner_id        uuid not null references auth.users(id) on delete cascade,
@@ -51,8 +56,9 @@ create table public.sleep_cycles (
   started_at      timestamptz not null default now(),
   weeks_elapsed   real not null default 0,
   decayed         integer not null default 0,
-  archived        integer not null default 0,
-  consolidation   text not null default 'pending' check (consolidation in ('pending', 'done', 'skipped')),
+  consolidation   text not null default 'pending' check (consolidation in ('pending', 'processing', 'done', 'skipped')),
+  plan            jsonb,
+  progress        jsonb not null default '{}',
   consolidated_at timestamptz,
   merged          integer not null default 0,
   refuted         integer not null default 0
@@ -70,12 +76,12 @@ revoke insert, update, delete, truncate, references, trigger
 -- ------------------------------------------------------------------ decay
 -- Weakens memories that have not fired for a week, by the real time since the
 -- last decay (capped at 12 weeks, so a long pause never wipes a brain). A
--- memory recalled often decays more slowly. The first run only starts the
--- clock. Concurrent calls are safe: the maintenance row is locked, so the same
--- stretch of time is never decayed twice. p_min_hours skips the run when decay
--- ran more recently than that.
-create or replace function public.brain_decay(p_owner uuid, p_now timestamptz, p_min_hours double precision default 0)
-returns table (ran boolean, weeks_elapsed double precision, decayed integer, archived integer, last_decay_at timestamptz)
+-- memory recalled often decays more slowly. Strength never drops below 0.1
+-- (0.4 for a painful lesson), and nothing is archived. The first run only
+-- starts the clock. Concurrent calls are safe: the maintenance row is locked,
+-- so the same stretch of time is never decayed twice.
+create or replace function public.brain_decay(p_owner uuid, p_now timestamptz)
+returns table (weeks_elapsed double precision, decayed integer, last_decay_at timestamptz)
 language plpgsql
 set search_path = public
 as $$
@@ -83,14 +89,9 @@ declare
   v_last     timestamptz;
   v_weeks    double precision := 0;
   v_decayed  integer := 0;
-  v_archived integer := 0;
 begin
   insert into brain_maintenance (owner_id) values (p_owner) on conflict (owner_id) do nothing;
   select m.last_decay_at into v_last from brain_maintenance m where m.owner_id = p_owner for update;
-  if v_last is not null and p_now < v_last + make_interval(secs => p_min_hours * 3600) then
-    return query select false, 0::double precision, 0, 0, v_last;
-    return;
-  end if;
   if v_last is not null and p_now > v_last then
     v_weeks := least(12, extract(epoch from (p_now - v_last)) / 604800.0);
   end if;
@@ -100,31 +101,24 @@ begin
     truncate pg_temp.decay_calc;
     insert into pg_temp.decay_calc (id, next)
     select m.id,
-           case when m.valence <= -0.5
-                then greatest(m.strength * power(0.98 + 0.02 * 0.9 * least(m.fire_count, 50) / 50.0, v_weeks), 0.4)
-                else m.strength * power(0.98 + 0.02 * 0.9 * least(m.fire_count, 50) / 50.0, v_weeks) end
+           greatest(m.strength * power(0.98 + 0.02 * 0.9 * least(m.fire_count, 50) / 50.0, v_weeks),
+                    case when m.valence <= -0.5 then 0.4 else 0.1 end)
       from memories m
      where m.owner_id = p_owner and m.status = 'active'
        and coalesce(m.last_fired_at, m.created_at) <= p_now - interval '7 days';
 
     update memories m
-       set status = 'archived', archive_reason = 'DECAYED', archived_at = p_now, strength = greatest(0, c.next)
-      from pg_temp.decay_calc c
-     where m.id = c.id and m.owner_id = p_owner and c.next < 0.1;
-    get diagnostics v_archived = row_count;
-
-    update memories m
        set strength = least(1, c.next)
       from pg_temp.decay_calc c
-     where m.id = c.id and m.owner_id = p_owner and c.next >= 0.1 and c.next < m.strength;
+     where m.id = c.id and m.owner_id = p_owner and c.next < m.strength;
     get diagnostics v_decayed = row_count;
   end if;
 
   update brain_maintenance m set last_decay_at = p_now, updated_at = now() where m.owner_id = p_owner;
-  return query select true, v_weeks, v_decayed, v_archived, p_now;
+  return query select v_weeks, v_decayed, p_now;
 end $$;
-revoke execute on function public.brain_decay(uuid, timestamptz, double precision) from public, anon, authenticated;
-grant execute on function public.brain_decay(uuid, timestamptz, double precision) to service_role;
+revoke execute on function public.brain_decay(uuid, timestamptz) from public, anon, authenticated;
+grant execute on function public.brain_decay(uuid, timestamptz) to service_role;
 
 -- --------------------------------------------------------- strengthening
 -- Recall strengthens a memory with diminishing returns: each recall closes 15%

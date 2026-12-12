@@ -346,7 +346,7 @@ test("brain status: run sleep, read the last sleep and add cues where they're mi
   await see("Hand-picked cues per memory");
   assert.ok(document.querySelector('[data-testid="decay-level"]'));
   await click("Run sleep");
-  await see(/Done: \d+ weakened, \d+ archived\./);
+  await see(/Done: \d+ weakened, none archived\./);
   await until("last sleep", () => document.querySelector('[data-testid="last-sleep"]')?.textContent?.includes("by web"));
   await see("Run from here, without merging");
 

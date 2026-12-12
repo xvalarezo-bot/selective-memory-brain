@@ -34,7 +34,7 @@ export async function api<T = any>(path: string, init: { method?: string; body?:
 
 export type MemoryType = "episodic" | "semantic" | "procedural";
 export interface Cue { id: string; kind: "semantic" | "temporal"; cue_text: string; auto: boolean; fires_after: string | null; fired_at: string | null }
-export type ArchiveReason = "FORGOTTEN" | "RETIRED" | "SUPERSEDED" | "MERGED" | "REFUTED" | "DECAYED";
+export type ArchiveReason = "FORGOTTEN" | "RETIRED" | "SUPERSEDED" | "MERGED" | "REFUTED";
 export type ClaimKind = "FACT" | "INFERENCE" | "DECISION" | "SPECULATION" | "TODO" | "ERROR";
 export interface Memory {
   id: string; actor: string; type: MemoryType; summary: string; body: string | null; salience: number; strength: number;
@@ -50,8 +50,8 @@ export interface DeepMemory {
 }
 export type Level = "OK" | "WARN" | "FAIL";
 export interface SleepCycle {
-  id: string; actor: string; started_at: string; weeks_elapsed: number; decayed: number; archived: number;
-  consolidation: "pending" | "done" | "skipped"; consolidated_at: string | null; merged: number; refuted: number;
+  id: string; actor: string; started_at: string; weeks_elapsed: number; decayed: number;
+  consolidation: "pending" | "processing" | "done" | "skipped"; consolidated_at: string | null; merged: number; refuted: number;
 }
 export interface BrainStatus {
   now: string; paused: boolean; review_writes: boolean;

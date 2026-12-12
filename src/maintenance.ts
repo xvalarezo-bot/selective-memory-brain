@@ -9,24 +9,22 @@ export const CLAIM_KINDS = ["FACT", "INFERENCE", "DECISION", "SPECULATION", "TOD
 export type ClaimKind = (typeof CLAIM_KINDS)[number];
 
 /** Why a memory is archived. FORGOTTEN: by hand (brain_forget or the web app).
- *  DECAYED: it faded from disuse. The others come from brain_memory_archive,
- *  supersedes on a write, and consolidation. */
-export const ARCHIVE_REASONS = ["FORGOTTEN", "RETIRED", "SUPERSEDED", "MERGED", "REFUTED", "DECAYED"] as const;
+ *  The others come from brain_memory_archive, supersedes on a write, and
+ *  consolidation. Decay never archives: a faded memory stays active. */
+export const ARCHIVE_REASONS = ["FORGOTTEN", "RETIRED", "SUPERSEDED", "MERGED", "REFUTED"] as const;
 export type ArchiveReason = (typeof ARCHIVE_REASONS)[number];
 /** Reasons an AI app may give brain_memory_archive. */
 export const TOOL_ARCHIVE_REASONS = ["SUPERSEDED", "MERGED", "REFUTED", "RETIRED"] as const;
 
-/** Grading for how long ago decay last ran. Decay runs at most once a day on
- *  its own (at a writing app's wake), so a week without it means the brain
- *  has not been used, and two weeks is worth a look. */
+/** Grading for how long ago decay last ran. Decay runs only when the brain
+ *  sleeps (brain_sleep, or Run sleep in the web app), so a week without sleep
+ *  is worth a reminder and two weeks is overdue. */
 export const DECAY_WARN_HOURS = 7 * 24;
 export const DECAY_FAIL_HOURS = 14 * 24;
 
 export interface DecayResult {
-  ran: boolean;
   weeks_elapsed: number;
   decayed: number;
-  archived: number;
   last_decay_at: string | null;
 }
 
@@ -61,8 +59,8 @@ export interface CueAudit {
 }
 
 export interface SleepCycle {
-  id: string; actor: string; started_at: string; weeks_elapsed: number; decayed: number; archived: number;
-  consolidation: "pending" | "done" | "skipped"; consolidated_at: string | null; merged: number; refuted: number;
+  id: string; actor: string; started_at: string; weeks_elapsed: number; decayed: number;
+  consolidation: "pending" | "processing" | "done" | "skipped"; consolidated_at: string | null; merged: number; refuted: number;
 }
 
 export interface StatusReport {
@@ -161,12 +159,12 @@ export function cueHistogram(counts: number[]): Record<string, number> {
 
 export function gradeDecay(lastDecayAt: string | null, now: Date): StatusReport["decay"] {
   if (!lastDecayAt) return { level: "WARN", last_decay_at: null, hours_since: null,
-    note: "decay has not run yet; it starts at the next wake from an app that can write, or at brain_sleep" };
+    note: "decay has not run yet; the first brain_sleep (or Run sleep in the web app) starts its clock" };
   const hours = Math.round((now.getTime() - new Date(lastDecayAt).getTime()) / 36e5 * 10) / 10;
   const level: Level = hours > DECAY_FAIL_HOURS ? "FAIL" : hours > DECAY_WARN_HOURS ? "WARN" : "OK";
   const note = level === "OK" ? "decay is current"
-    : level === "WARN" ? "no app has woken the brain for over a week, so decay has waited too"
-    : "decay has not run for over two weeks; a wake from an app that can write, or brain_sleep, runs it";
+    : level === "WARN" ? "the brain has not slept for over a week; brain_sleep (or Run sleep in the web app) runs decay"
+    : "the brain has not slept for over two weeks; brain_sleep (or Run sleep in the web app) runs decay";
   return { level, last_decay_at: lastDecayAt, hours_since: hours, note };
 }
 
@@ -182,7 +180,7 @@ export function normalizePrefix(prefix: string): string {
 export function formatSleep(s: SleepResult): string {
   const d = s.decay;
   const decayLine = d.weeks_elapsed > 0
-    ? `decay: ${d.decayed} memor${d.decayed === 1 ? "y" : "ies"} weakened and ${d.archived} faded out (archived, restorable) over ${d.weeks_elapsed.toFixed(1)} week(s) since the last decay.`
+    ? `decay: ${d.decayed} memor${d.decayed === 1 ? "y" : "ies"} weakened over ${d.weeks_elapsed.toFixed(1)} week(s) since the last decay. Nothing was archived: a faded memory stays active and can still wake.`
     : "decay: started the clock (no time has passed since the last decay), nothing weakened.";
   const list = s.candidates.map(c => ({ id: c.id, type: c.type, kind: c.claim_kind, summary: c.summary, evidence: c.evidence_count, at: c.created_at.slice(0, 10) }));
   return [
@@ -220,7 +218,7 @@ export function formatStatus(s: StatusReport): string {
       (s.review_writes || s.memories.staged ? `, ${s.memories.staged} waiting for the owner's review` : ""),
     `strength: ${s.strength.strong} strong (0.7 or more), ${s.strength.steady} steady, ${s.strength.fading} fading (under 0.3)`,
     `decay: ${s.decay.level}, ${s.decay.last_decay_at ? `last ran ${s.decay.last_decay_at} (${s.decay.hours_since} h ago)` : "never ran"}. ${s.decay.note}`,
-    `sleep: ${s.sleep.last_cycle ? `last cycle ${s.sleep.last_cycle.started_at} by ${s.sleep.last_cycle.actor}: ${s.sleep.last_cycle.decayed} weakened, ${s.sleep.last_cycle.archived} archived, consolidation ${s.sleep.last_cycle.consolidation}` : "no sleep cycle yet"}; ${s.sleep.pending_consolidation} cycle(s) waiting for consolidation`,
+    `sleep: ${s.sleep.last_cycle ? `last cycle ${s.sleep.last_cycle.started_at} by ${s.sleep.last_cycle.actor}: ${s.sleep.last_cycle.decayed} weakened, consolidation ${s.sleep.last_cycle.consolidation}` : "no sleep cycle yet"}; ${s.sleep.pending_consolidation} cycle(s) waiting for consolidation`,
     `cues: ${s.cues.without_cues} active memor${s.cues.without_cues === 1 ? "y has" : "ies have"} no hand-picked cue, ${s.cues.weak_cues} only one; hand-picked cues per memory: 0:${h["0"]} 1:${h["1"]} 2:${h["2"]} 3:${h["3"]} 4:${h["4"]} 5+:${h["5+"]}`,
     `reminders waiting: ${s.reminders_waiting}`,
     `last session: ${s.last_session ? `${s.last_session.at} (${s.last_session.actor})` : "none"}`,
