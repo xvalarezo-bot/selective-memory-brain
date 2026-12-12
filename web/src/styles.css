@@ -77,7 +77,7 @@ pre.block { background: var(--ground); border: 1px solid var(--line); border-rad
 :where(input, select, textarea):focus-visible { outline-offset: 1px; border-color: var(--focus); }
 
 input, textarea, select {
-  font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line-strong);
+  font: inherit; font-weight: 400; color: inherit; background: var(--panel); border: 1px solid var(--line-strong);
   border-radius: var(--r-control); padding: .6rem .75rem; width: 100%; min-height: var(--tap);
 }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
@@ -151,7 +151,7 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 .search { display: flex; gap: .5rem; flex: 1; min-width: min(260px, 100%); }
 .search input { min-width: 0; }
 .seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--r-control); overflow: hidden; background: var(--panel); }
-.seg button { background: transparent; border: 0; min-height: calc(var(--tap) - 2px); padding: .4rem .85rem; cursor: pointer; font: inherit; font-weight: 500; color: var(--muted); }
+.seg button { background: transparent; border: 0; min-height: var(--tap); padding: .4rem .85rem; cursor: pointer; font: inherit; font-weight: 500; color: var(--muted); }
 .seg button + button { border-left: 1px solid var(--line); }
 .seg button:hover { color: var(--ink); }
 .seg button.active { background: var(--action); color: var(--action-ink); font-weight: 700; }
@@ -321,10 +321,11 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 .project-list, .project-log { list-style: none; padding-left: 0; }
 .project-steps { padding-left: 1.4rem; }
 .project-steps li::marker { color: var(--muted); font-weight: 600; }
-.project-steps label { display: flex; flex-direction: row; gap: .6rem; align-items: center; font-weight: 500; min-height: var(--tap); overflow-wrap: anywhere; cursor: pointer; }
-.project-steps input { width: 1.15rem; flex: none; margin: 0; }
-.project-steps li.done span { text-decoration: line-through; color: var(--muted); }
-.project-steps li > .muted { display: block; margin: -.4rem 0 .2rem 1.75rem; text-decoration: none; }
+/* Baseline alignment keeps the step number level with its text; the box centres on the row. */
+.project-steps label { display: flex; flex-direction: row; gap: .6rem; align-items: baseline; padding-block: .65rem; font-weight: 500; min-height: var(--tap); overflow-wrap: anywhere; cursor: pointer; }
+.project-steps input { width: 1.15rem; flex: none; margin: 0; align-self: center; }
+.project-steps li.done label span { text-decoration: line-through; color: var(--muted); }
+.project-steps li > .muted { display: block; margin: -.5rem 0 .2rem 1.75rem; }
 .project-list li { display: flex; gap: .5rem; align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
 .project-log li { overflow-wrap: anywhere; font-size: .9375rem; }
 .project-log { max-height: 24rem; overflow-y: auto; }
@@ -397,9 +398,10 @@ label.inline input, label.inline select { width: auto; }
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 8; flex-direction: row; gap: .25rem; overflow-x: auto; overscroll-behavior-x: contain;
     padding: .45rem .6rem calc(.45rem + env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--line);
     box-shadow: 0 -8px 24px -18px rgba(14, 25, 44, .4); scrollbar-width: none;
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 2.25rem), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 2.25rem), transparent);
   }
   .sidebar nav::-webkit-scrollbar { display: none; }
+  /* A soft edge on the right says the row scrolls; it fades into the bar, not into the page behind. */
+  .sidebar nav::after { content: ""; position: sticky; right: -.6rem; flex: none; width: 2.25rem; margin-left: -2.25rem; pointer-events: none; background: linear-gradient(to right, transparent, var(--panel) 80%); }
   .sidebar nav a { flex: none; min-height: var(--tap); white-space: nowrap; padding: .4rem .8rem; }
   .sidebar nav a:last-child { margin-right: 2rem; }
   .badge { margin-left: .2rem; }

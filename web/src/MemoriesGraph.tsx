@@ -195,11 +195,19 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
       if (wake.nodes.size) {
         ctx.font = '12px "Atkinson Hyperlegible Next", ui-sans-serif, system-ui, sans-serif';
         ctx.textAlign = "center";
+        // Each name goes above its dot, or below it when that spot is taken or off the edge.
+        const taken: number[][] = [];
+        const clash = (a: number[]) => a[1] < 4 || a[1] + a[3] > h - 4 ||
+          taken.some(b => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]);
         for (const i of wake.nodes) {
           if (i === f) continue;
           const text = short(memories[i].summary);
           const tw = ctx.measureText(text).width;
-          const x = Math.max(tw / 2 + 6, Math.min(w - tw / 2 - 6, px[i])), y = py[i] - 14;
+          const x = Math.max(tw / 2 + 6, Math.min(w - tw / 2 - 6, px[i]));
+          const spots = [py[i] - 14, py[i] + 26].map(y => [x - tw / 2 - 5, y - 13, tw + 10, 18]);
+          const spot = spots.find(a => !clash(a)) ?? spots[0];
+          taken.push(spot);
+          const y = spot[1] + 13;
           ctx.fillStyle = `rgba(14, 25, 44, ${0.88 * ramp})`;
           ctx.fillRect(x - tw / 2 - 5, y - 13, tw + 10, 18);
           ctx.fillStyle = `rgba(255, 236, 196, ${ramp})`;

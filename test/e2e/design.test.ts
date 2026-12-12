@@ -65,6 +65,8 @@ after(async () => {
 
 async function context(opts: BrowserContextOptions): Promise<{ ctx: BrowserContext; page: Page; problems: string[] }> {
   const ctx = await browser.newContext({ locale: "en-US", ...opts });
+  // tsx keeps function names with a __name helper that the page does not have; give it one.
+  await ctx.addInitScript({ content: "globalThis.__name = (f) => f;" });
   const page = await ctx.newPage();
   const problems: string[] = [];
   page.on("console", m => { if (m.type() === "error") problems.push(`console: ${m.text()}`); });
