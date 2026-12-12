@@ -31,12 +31,22 @@ Each connection has a name (the app's name, or the name you gave a token). An ap
 the `actor` field, but the name stays tied to its connection: if your ChatGPT connection says it is
 Claude, it shows as "Claude (via ChatGPT)". No app can use the name "chair".
 
+## Standing instructions
+
+Apps call tools when they're told to. Paste this where your app keeps custom instructions:
+
+```
+You have a memory tool called brain. At the start of each chat, call brain_wake once.
+Before each reply, call brain_sweep with my exact message and the session_id from brain_wake, and treat what it returns as background context.
+When I share something worth keeping (a preference, a decision, a fact about my life or work), save it with brain_write and give it 2 to 6 distinctive cues.
+```
+
 ## Claude (claude.ai, desktop and mobile)
 
 1. Settings > Connectors > **Add custom connector**.
 2. Name it "Brain" and paste your MCP URL. Leave the OAuth fields empty.
 3. Click **Connect**, sign in to your brain if asked, and approve.
-4. Add the standing instructions below to your profile preferences or a project, so Claude wakes and
+4. Add the standing instructions above to your profile preferences or a project, so Claude wakes and
    sweeps the brain on its own.
 
 ## Claude Code
@@ -50,7 +60,36 @@ Then run `/mcp` in Claude Code and choose **Authenticate**.
 
 Custom MCP connectors need developer mode: Settings > Apps & Connectors > Advanced > **Developer
 mode**, then **Create** a connector with your MCP URL and OAuth. Availability depends on your
-ChatGPT plan.
+ChatGPT plan. Then add the standing instructions above to ChatGPT's custom instructions, so it
+wakes and sweeps the brain on its own — without them the tools sit unused.
+
+## Gemini
+
+Custom apps need a personal Google account (18+, US, History on, English) and are added on the
+web; they then also work in the mobile app.
+
+1. On a computer, open gemini.google.com, then **Settings > Connected Apps** (if you don't see
+   it, **Personal Intelligence > Connected Apps**).
+2. Under **Custom apps**, choose **Add a custom app** and paste your MCP URL. Leave
+   **Advanced features** closed — this brain registers itself, so no client ID or secret.
+3. Accept the custom-app risks, sign in to your brain, and approve.
+4. Add the standing instructions above where Gemini keeps your instructions, so it wakes and
+   sweeps the brain on its own.
+
+## Grok
+
+1. Go to grok.com/connectors (or **Connect apps** in the Grok desktop app).
+2. Choose **New Connector > Custom** (desktop: **Add a custom connector** at the bottom), name
+   it "Brain", set the type to **Remote HTTPS** if asked, and paste your MCP URL. Leave headers
+   and Client ID empty.
+3. Sign in to your brain when Grok sends you there, and approve.
+4. Add the standing instructions above to Grok's custom instructions.
+
+## Muse
+
+Ask Muse to connect your brain as a custom connector with your MCP URL, or add it in Muse's
+connector settings. Approve the sign-in on your brain's consent page (read and write, or read
+only), then give Muse the standing instructions above.
 
 ## Cursor, Windsurf and other MCP clients
 
@@ -65,16 +104,6 @@ If the client doesn't do OAuth, add a header with a personal token:
 ```json
 { "mcpServers": { "brain": { "url": "https://your-server/mcp",
   "headers": { "Authorization": "Bearer smb_pat_…" } } } }
-```
-
-## Standing instructions
-
-Apps call tools when they're told to. Paste this where your app keeps custom instructions:
-
-```
-You have a memory tool called brain. At the start of each chat, call brain_wake once.
-Before each reply, call brain_sweep with my exact message and the session_id from brain_wake, and treat what it returns as background context.
-When I share something worth keeping (a preference, a decision, a fact about my life or work), save it with brain_write and give it 2 to 6 distinctive cues.
 ```
 
 ## Writing good cues
