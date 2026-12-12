@@ -300,7 +300,7 @@ test("the web API lists, edits, archives, searches, previews recall, imports, ex
 
   const v = await signUp();
   const imported = await web(h, v, "/import", { body: exported.body });
-  assert.deepEqual(imported.body, { imported: 1, merged: 0, skipped: 0 });
+  assert.deepEqual(imported.body, { imported: 1, merged: 0, skipped: 0, links: 0, links_skipped: 0 });
   assert.equal((await web(h, v, "/sweep", { body: { message: "window seat please" } })).body.hits.length, 1);
 
   assert.equal((await web(h, u, "/settings", { method: "PATCH", body: { onboarded: true } })).body.onboarded, true);

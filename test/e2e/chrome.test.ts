@@ -315,3 +315,40 @@ test("the signed-in app switches to Spanish and stays Spanish after a reload", {
   await see("Pause memory");
   assert.deepEqual(problems, []);
 });
+
+test("a link made on a memory's detail shows on the graph, red and dashed for contradicts, and the detail fits a phone", { skip }, async () => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`${h.base}/memories`);
+  await see("3 active memories");
+  await page.locator('[data-testid="memory-list"] .row', { hasText: "Lake days need SPF 50" }).click();
+  await button("Add a link").click();
+  await field("Other memory").fill("keys");
+  await button("Find").click();
+  await page.locator('[data-testid="link-add"] .row', { hasText: "Lake house keys are with Ana" }).click();
+  await see("Linking to: Lake house keys are with Ana");
+  await page.getByLabel("Kind of link").selectOption("contradicts");
+  await button("Add link").click();
+  await see("Link added.");
+  await page.locator('[data-testid="memory-link"]', { hasText: "Contradicts" }).waitFor();
+
+  await page.setViewportSize({ width: 375, height: 740 });
+  await page.waitForTimeout(300);
+  const r = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
+  assert.ok(r.scroll <= r.client + 1, `the memory detail is ${r.scroll}px wide on a ${r.client}px screen`);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await button("Cancel").click();
+
+  await button("Graph").click();
+  await page.locator(".mgraph-stage canvas").waitFor();
+  await see(/· 1 link$/);
+  await page.waitForTimeout(2500);   // the links arrive, and the layout settles again
+  const red = await page.evaluate(() => {
+    const c = document.querySelector(".mgraph-stage canvas") as HTMLCanvasElement;
+    const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+    let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 80 && d[i] > 200 && d[i + 1] < 160 && d[i + 2] < 160) n++;
+    return n;
+  });
+  assert.ok(red > 20, `the contradicts link is drawn in red (${red} pixels)`);
+  await button("List").click();
+  assert.deepEqual(problems, []);
+});

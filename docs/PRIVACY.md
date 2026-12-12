@@ -43,8 +43,9 @@ terms.
 - **Connections**: see every connected app and personal token, when it was last used, and
   disconnect it. Disconnecting ends its access and refresh tokens at once.
 - **Archive, restore, delete** any memory.
-- **Export** everything as JSON, and **import** it into another server. Export includes to-dos and
-  project boards; import brings back memories only.
+- **Export** everything as JSON, and **import** it into another server. Export includes to-dos,
+  project boards and links between memories; import brings back memories and the links between
+  the memories it brings back.
 - **Delete account**: removes your account and, through database cascades, every memory, cue,
   session, room, token and setting.
 

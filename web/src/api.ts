@@ -75,6 +75,7 @@ export interface Me {
   staged_count: number;
   todo_open_count: number; todo_staged_count: number;
   project_active_count: number; project_staged_count: number;
+  link_staged_count: number;
 }
 export interface Todo {
   id: string; text: string; due_on: string | null; status: "open" | "done" | "staged";
@@ -99,4 +100,18 @@ export interface ProjectListing { active: Project[]; active_total: number; activ
 export interface ProjectBoard { project: Project; log: LogEntry[]; log_earlier: number; pending: number }
 export interface Room { id: string; topic: string; state: "open" | "closing" | "closed"; opened_by: string; opened_at: string; closed_at: string | null; closed_by: string | null; summary_memory_id: string | null }
 export interface Turn { seq: number; actor: string; post_type: "TURN" | "NOTE" | "CHAIR"; content: string; prompt: string | null; ready: boolean | null; handoff: string | null; created_at: string }
+export type LinkType = "related" | "supports" | "contradicts" | "caused" | "part_of" | "replaced_by";
+export const LINK_TYPES: LinkType[] = ["related", "supports", "contradicts", "caused", "part_of", "replaced_by"];
+/** A link between two memories, as stored: symmetric types read the same both ways. */
+export interface MemoryLink {
+  id: string; from_id: string; to_id: string; type: LinkType; note: string | null; status: "active" | "staged";
+  created_by: string; created_at: string; approved_at: string | null;
+}
+/** One link of a memory, seen from that memory: out = this memory is the from end. */
+export interface LinkView {
+  id: string; type: LinkType; direction: "out" | "in" | "both"; note: string | null; status: "active" | "staged";
+  created_by: string; created_at: string; other: { id: string; summary: string; status: "active" | "archived" | "staged" };
+}
+export interface LinkListing { memory: { id: string; summary: string; status: string }; links: LinkView[]; more: boolean; staged: number }
+export interface StagedLink extends MemoryLink { from_summary: string; to_summary: string }
 export type { Session };

@@ -153,3 +153,35 @@ export function strengthAlpha(strength: number): number {
   const s = Number.isFinite(strength) ? Math.min(1, Math.max(0, strength)) : 0.5;
   return Math.round((0.3 + 0.65 * s) * 1000) / 1000;
 }
+
+/** A link someone made between two memories (not a shared cue), by dot index.
+ *  For caused, part_of and replaced_by the line points from `a` to `b`. */
+export interface RealLink { id: string; a: number; b: number; type: string; directed: boolean }
+export interface LinkRowlike { id: string; from_id: string; to_id: string; type: string }
+const DIRECTED = new Set(["caused", "part_of", "replaced_by"]);
+
+/** The links whose two memories are both on the graph, each once. */
+export function realLinks(ids: string[], rows: LinkRowlike[]): RealLink[] {
+  const index = new Map(ids.map((id, i) => [id, i]));
+  const seen = new Set<string>();
+  const out: RealLink[] = [];
+  for (const r of rows) {
+    const a = index.get(r.from_id), b = index.get(r.to_id);
+    if (a === undefined || b === undefined || a === b || seen.has(r.id)) continue;
+    seen.add(r.id);
+    out.push({ id: r.id, a, b, type: r.type, directed: DIRECTED.has(r.type) });
+  }
+  return out;
+}
+
+/** Everything that pulls two dots together in the layout: shared cues and real
+ *  links alike, so two linked memories sit near each other with no cue in common. */
+export function layoutEdges(cue: Link[], real: RealLink[]): Link[] {
+  const seen = new Set(cue.map(l => `${l.a}-${l.b}`));
+  const out = [...cue];
+  for (const r of real) {
+    const a = Math.min(r.a, r.b), b = Math.max(r.a, r.b), k = `${a}-${b}`;
+    if (!seen.has(k)) { seen.add(k); out.push({ a, b, cues: [] }); }
+  }
+  return out;
+}

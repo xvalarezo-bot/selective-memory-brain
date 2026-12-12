@@ -5,7 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer, READ_ONLY_TOOL_NAMES, TOOL_NAMES } from "../../src/mcp.js";
 
 async function toolsFor(canWrite: boolean) {
-  const server = createMcpServer({ brain: {} as any, rooms: {} as any, todos: {} as any, projects: {} as any, defaultActor: "test", canWrite });
+  const server = createMcpServer({ brain: {} as any, rooms: {} as any, todos: {} as any, projects: {} as any, links: {} as any, defaultActor: "test", canWrite });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(a);
   const client = new Client({ name: "unit", version: "1" });
@@ -15,10 +15,10 @@ async function toolsFor(canWrite: boolean) {
   return tools.map(t => t.name).sort();
 }
 
-test("exactly the twenty-six brain tools are offered, and no operator tools", async () => {
+test("exactly the twenty-nine brain tools are offered, and no operator tools", async () => {
   const names = await toolsFor(true);
   assert.deepEqual(names, [...TOOL_NAMES].sort());
-  assert.equal(names.length, 26);
+  assert.equal(names.length, 29);
   // Backups, migrations, session scopes and the regular brain's self-model and
   // dream steps stay out of the public brain.
   assert.ok(names.every(n => n.startsWith("brain_") && !/omega|backup|migration|scope|dream|self|skill|index_verify|staged_list/i.test(n)));
@@ -27,9 +27,9 @@ test("exactly the twenty-six brain tools are offered, and no operator tools", as
 test("read-only connections can look at upkeep but never run it", async () => {
   const ro = await toolsFor(false);
   for (const n of ["brain_status", "brain_timeline", "brain_recall_deep", "brain_memory_cue_audit", "brain_todo_list",
-    "brain_project_list", "brain_project_read"]) assert.ok(ro.includes(n), n);
+    "brain_project_list", "brain_project_read", "brain_link_list"]) assert.ok(ro.includes(n), n);
   for (const n of ["brain_sleep", "brain_consolidate_commit", "brain_checkpoint", "brain_memory_cues_commit", "brain_memory_archive",
-    "brain_todo_add", "brain_todo_complete", "brain_project_open", "brain_project_update", "brain_project_close"])
+    "brain_todo_add", "brain_todo_complete", "brain_project_open", "brain_project_update", "brain_project_close", "brain_link_add", "brain_link_remove"])
     assert.ok(!ro.includes(n), n);
 });
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, type LogEntry, type Me, type Memory, type Project, type Todo } from "../api";
+import { api, type LogEntry, type Me, type Memory, type Project, type StagedLink, type Todo } from "../api";
 import { CueEditor, Empty, ErrorNote } from "../ui";
 import { useT } from "../i18n";
 
@@ -13,6 +13,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [todos, setTodos] = useState<Todo[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [changes, setChanges] = useState<(LogEntry & { project_title: string })[]>([]);
+  const [links, setLinks] = useState<StagedLink[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -22,12 +23,13 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
 
   const load = useCallback(async () => {
     try {
-      const [r, td, pj] = await Promise.all([
+      const [r, td, pj, ln] = await Promise.all([
         api<{ memories: Memory[] }>("/memories?status=staged&limit=200"),
         api<{ todos: Todo[] }>("/todos/staged"),
         api<{ projects: Project[]; changes: (LogEntry & { project_title: string })[] }>("/projects/staged"),
+        api<{ links: StagedLink[] }>("/links/staged"),
       ]);
-      setItems(r.memories); setTodos(td.todos); setProjects(pj.projects); setChanges(pj.changes); setError(null);
+      setItems(r.memories); setTodos(td.todos); setProjects(pj.projects); setChanges(pj.changes); setLinks(ln.links); setError(null);
     } catch (e: any) { setError(e.message); }
     finally { setLoading(false); }
   }, []);
@@ -80,6 +82,16 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
     } catch (e: any) { setError(e.message); }
     finally { setBusy(null); }
   }
+  async function actLink(l: StagedLink, what: "approve" | "reject") {
+    if (what === "reject" && !confirm(t.review.linkRejectConfirm)) return;
+    setBusy(l.id);
+    try {
+      await api(`/links/${l.id}/${what}`, { method: "POST" });
+      setNotice(what === "approve" ? t.review.linkApproved : t.review.linkRejected);
+      setError(null); await load(); onChange();
+    } catch (e: any) { setError(e.message); await load(); onChange(); }
+    finally { setBusy(null); }
+  }
   async function saveEdit(e: FormEvent) {
     e.preventDefault();
     if (!edit) return;
@@ -111,7 +123,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
       <ErrorNote error={error} />
       {notice && <p className="ok" role="status">{notice}</p>}
 
-      {!loading && items.length === 0 && todos.length === 0 && projects.length === 0 && changes.length === 0 && <Empty title={t.review.emptyTitle}>{on ? t.review.emptyOn : t.review.emptyOff}</Empty>}
+      {!loading && items.length === 0 && todos.length === 0 && projects.length === 0 && changes.length === 0 && links.length === 0 && <Empty title={t.review.emptyTitle}>{on ? t.review.emptyOn : t.review.emptyOff}</Empty>}
       {items.length > 0 && (
         <div className="list" data-testid="review-list">
           <p className="muted small">{t.review.count(items.length)}</p>
@@ -193,6 +205,25 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
               <div className="actions">
                 <button className="btn primary small" disabled={busy === c.id} onClick={() => actChange(c, "approve")}>{t.review.approve}</button>
                 <button className="btn danger small" disabled={busy === c.id} onClick={() => actChange(c, "reject")}>{t.review.reject}</button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {links.length > 0 && (
+        <div className="list" data-testid="review-links">
+          <h2>{t.review.linksTitle}</h2>
+          <p className="muted small">{t.review.linkCount(links.length)}</p>
+          {links.map(l => (
+            <article key={l.id} className={`row static review-item${l.type === "contradicts" ? " contra" : ""}`} data-testid="review-link">
+              <span className="row-title">{l.from_summary}</span>
+              <span className="link-kind">{t.links.out[l.type]}</span>
+              <span className="row-title">{l.to_summary}</span>
+              <span className="row-meta">{l.note ? `${l.note} · ` : ""}{t.review.by(l.created_by, t.ago(l.created_at))}</span>
+              <div className="actions">
+                <button className="btn primary small" disabled={busy === l.id} onClick={() => actLink(l, "approve")}>{t.review.approve}</button>
+                <button className="btn danger small" disabled={busy === l.id} onClick={() => actLink(l, "reject")}>{t.review.reject}</button>
               </div>
             </article>
           ))}

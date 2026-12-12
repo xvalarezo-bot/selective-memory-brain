@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cueLinks, degrees, fit, settle, startLayout, stepLayout, woken } from "../../web/src/graphLayout.js";
+import { cueLinks, degrees, fit, layoutEdges, realLinks, settle, startLayout, stepLayout, woken } from "../../web/src/graphLayout.js";
 
 const mem = (id: string, ...cues: string[]) => ({ id, cues });
 
@@ -64,4 +64,26 @@ test("one memory or none still fits without errors", () => {
     const { px, py } = fit(L, 300, 200, 10);
     for (let i = 0; i < n; i++) { assert.ok(Number.isFinite(px[i]) && Number.isFinite(py[i])); }
   }
+});
+
+test("real links join memories on the graph with no shared cue, and pull them together in the layout", () => {
+  const ids = ["a", "b", "c", "d"];
+  const rows = [
+    { id: "l1", from_id: "a", to_id: "c", type: "caused" },
+    { id: "l2", from_id: "b", to_id: "d", type: "contradicts" },
+    { id: "l3", from_id: "a", to_id: "zz", type: "related" },   // the other memory is not on the graph
+    { id: "l1", from_id: "a", to_id: "c", type: "caused" },     // listed twice
+  ];
+  const real = realLinks(ids, rows);
+  assert.deepEqual(real, [
+    { id: "l1", a: 0, b: 2, type: "caused", directed: true },
+    { id: "l2", a: 1, b: 3, type: "contradicts", directed: false },
+  ]);
+  const cue = cueLinks([mem("a", "x"), mem("b", "x"), mem("c"), mem("d")]);
+  const edges = layoutEdges(cue, [...real, { id: "l4", a: 1, b: 0, type: "supports", directed: false }]);
+  assert.deepEqual(edges.map(l => `${l.a}-${l.b}`), ["0-1", "0-2", "1-3"], "a pair already joined by a cue is pulled once");
+  const { px, py } = fit(settle(startLayout(4), edges), 600, 400, 20);
+  const unlinked = fit(settle(startLayout(4), cue), 600, 400, 20);
+  const d = (p: { px: Float64Array; py: Float64Array }, i: number, j: number) => Math.hypot(p.px[i] - p.px[j], p.py[i] - p.py[j]);
+  assert.ok(d({ px, py }, 0, 2) < d(unlinked, 0, 2), "linked memories sit closer than when they were not linked");
 });
