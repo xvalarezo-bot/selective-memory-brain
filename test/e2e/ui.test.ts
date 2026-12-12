@@ -451,3 +451,99 @@ test("to-dos: add with a due day, see an app's to-do, mark done, review what app
   await click("EN");
   await see("Nothing to do");
 });
+
+test("projects: open a board, work it, see another app carry on, review what apps send, close it into one memory, in English and Spanish", async () => {
+  window.confirm = () => true;
+  const check = async (label: string) => {
+    const box = await until(`checkbox ${label}`, () => document.querySelector(`[aria-label="${label}"]`) as HTMLInputElement | null);
+    await act(async () => { box.click(); });
+  };
+  await go("/projects");
+  await see("A whiteboard for work that spans chats and apps.");
+  await see("No active projects");
+  await type("Title", "Synthetic: build the bird box");
+  await type("Goal", "Synthetic: a bird box on the oak");
+  await submit("Open project");
+  await until("board", () => document.querySelector('[data-testid="project-board"]'));
+  await see("Synthetic: a bird box on the oak");
+  await see("opened by web");
+
+  await type("New step", "Synthetic: cut the panels");
+  await submit("Add step");
+  await until("step 1", () => document.querySelector('[data-testid="project-steps"]')?.textContent?.includes("cut the panels"));
+  await type("New step", "Synthetic: nail the panels");
+  await submit("Add step");
+  await until("step 2", () => document.querySelector('[data-testid="project-steps"]')?.textContent?.includes("nail the panels"));
+  await type("New next step", "Synthetic: buy the nails");
+  await submit("Set");
+  await until("next step", () => document.querySelector('[data-testid="project-next"]')?.textContent === "Synthetic: buy the nails");
+  await check("Mark step done: Synthetic: cut the panels");
+  await until("step done", () => document.querySelector('[data-testid="project-steps"] li.done')?.textContent?.includes("cut the panels"));
+  await type("New blocker", "Synthetic: no saw at home");
+  await submit("Add blocker");
+  await until("blocker", () => document.querySelector('[data-testid="project-blockers"]')?.textContent?.includes("no saw at home"));
+  await check("Clear blocker: Synthetic: no saw at home");
+  await see("Nothing is blocking this project.");
+  await type("New decision", "Synthetic: use cedar");
+  await submit("Record");
+  await until("decision", () => document.querySelector('[data-testid="project-decisions"]')?.textContent?.includes("use cedar"));
+  await type("Note for the log", "Synthetic: the oak is by the gate");
+  await submit("Add note");
+  await until("note in log", () => document.querySelector('[data-testid="project-log"]')?.textContent?.includes("note: Synthetic: the oak is by the gate"));
+  await until("projects badge", () => document.querySelector('[data-testid="projects-badge"]')?.textContent === "1");
+
+  // Another app reads the same board and carries on.
+  const id = window.location.pathname.split("/")[2];
+  assert.match(await tool(token, "brain_project_read", { id, actor: "ChatGPT" }), /next step: Synthetic: buy the nails/);
+  assert.match(await tool(token, "brain_project_update", { id, actor: "ChatGPT", change: "step_done", step: 2 }), /^updated /);
+  await go("/projects");
+  await until("list row", () => within("project-active", "Next: Synthetic: buy the nails"));
+  await see("2 of 2 steps done");
+  await go(`/projects/${id}`);
+  await until("app's change in log", () => document.querySelector('[data-testid="project-log"]')?.textContent?.includes("ChatGPT"));
+
+  // With review on, what an app opens or changes waits in Review.
+  await go("/review");
+  await click("Turn review on");
+  await see("Turn review off");
+  assert.match(await tool(token, "brain_project_open", { actor: "Claude", title: "Synthetic: plant the herbs", goal: "Synthetic: a herb box" }), /staged for review/);
+  assert.match(await tool(token, "brain_project_update", { id, actor: "Claude", change: "note", text: "Synthetic: hang it facing east" }), /staged for review/);
+  assert.match(await tool(token, "brain_project_close", { id, actor: "Claude", outcome: "Synthetic: x", cues: ["x"] }), /apps can't close projects/);
+  await go("/projects");
+  await go("/review");
+  await see("Projects from your apps");
+  await see("Board changes from your apps");
+  await until("review badge", () => document.querySelector('[data-testid="review-badge"]')?.textContent === "2");
+  await clickIn((await until("staged project", () => within("review-project", "plant the herbs")))!, "Approve");
+  await see("Added to your projects: Synthetic: plant the herbs");
+  const change = await until("staged change", () => within("review-change", "hang it facing east"));
+  assert.match(change.textContent!, /on Synthetic: build the bird box/);
+  await clickIn(change, "Approve");
+  await see("Applied: note: Synthetic: hang it facing east");
+  await until("no review badge", () => !document.querySelector('[data-testid="review-badge"]'));
+  await click("Turn review off");
+  await see("Turn review on");
+  await until("projects badge 2", () => document.querySelector('[data-testid="projects-badge"]')?.textContent === "2");
+
+  // The owner closes the board: one summary memory, the board cleared.
+  await go(`/projects/${id}`);
+  await until("approved note", () => document.querySelector('[data-testid="project-log"]')?.textContent?.includes("hang it facing east"));
+  await type("Outcome", "Synthetic: the bird box is up on the oak");
+  await addCue("bird box build");
+  await submit("Close project");
+  await until("closed board", () => document.querySelector('[data-testid="project-closed-board"]'));
+  await see("Outcome saved as a memory");
+  assert.ok(!document.querySelector('[data-testid="project-steps"]'), "the board is cleared");
+  assert.match(await tool(token, "brain_sweep", { message: "how did the bird box build go?" }), /the bird box is up on the oak/);
+  await until("projects badge 1", () => document.querySelector('[data-testid="projects-badge"]')?.textContent === "1");
+
+  await go("/projects");
+  await see("Recently closed");
+  await click("ES");
+  await see("Un pizarrón para el trabajo que pasa por varios chats y apps.");
+  await see("Cerrados hace poco");
+  await see("Resultado guardado como recuerdo");
+  await see("Sin siguiente paso");
+  await click("EN");
+  await see("No next step set");
+});

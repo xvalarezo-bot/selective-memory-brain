@@ -217,6 +217,17 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 500; }
 .todo-form input:not([type=date]) { flex: 1 1 14rem; min-width: 0; }
 .todo-form input[type=date] { width: auto; }
 .todo-done .row-title { text-decoration: line-through; color: var(--muted); }
+.project-board { display: grid; gap: 1rem; margin-bottom: 1rem; }
+.project-board .card { margin-bottom: 0; min-width: 0; }
+.project-steps, .project-list, .project-log { margin: 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: .35rem; }
+.project-list, .project-log { list-style: none; padding-left: 0; }
+.project-steps label { display: inline-flex; gap: .45rem; align-items: flex-start; overflow-wrap: anywhere; }
+.project-steps input { width: auto; margin-top: .25rem; }
+.project-steps li.done span { text-decoration: line-through; color: var(--muted); }
+.project-list li { display: flex; gap: .5rem; align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
+.project-log li { overflow-wrap: anywhere; font-size: .9rem; }
+.project-log { max-height: 24rem; overflow-y: auto; }
+.project-item .row-title, .project-closed .row-title { overflow-wrap: anywhere; }
 .row-with-action { display: flex; gap: .5rem; align-items: center; }
 .row-with-action > .row { flex: 1; min-width: 0; }
 .status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; margin-bottom: 1rem; }

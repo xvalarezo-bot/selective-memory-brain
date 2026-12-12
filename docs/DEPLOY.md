@@ -109,3 +109,5 @@ still running keeps working while the new one deploys.
 this project; the cap is there so a free tier can be offered later.
 `MAX_OPEN_TODOS_PER_ACCOUNT` caps open to-dos (and those waiting for review) per account. It
 defaults to 500; 0 means no cap.
+`MAX_ACTIVE_PROJECTS_PER_ACCOUNT` caps active project boards (and those waiting for review) per
+account. It defaults to 20; 0 means no cap.

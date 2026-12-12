@@ -22,8 +22,8 @@ cued, and easy to take with you or delete.
 - **The server** uses the Supabase secret key and always filters by the account the request
   belongs to. That key stays on the server and is never sent to the browser.
 - **Connected AI apps** see what the tools return for your account: woken memories, recall results,
-  room turns, and your to-do list. A read-only connection can't save or archive anything, or add
-  or complete a to-do.
+  room turns, your to-do list and your project boards. A read-only connection can't save or
+  archive anything, add or complete a to-do, or open, change or close a project.
 - **Whoever runs the server and the Supabase project** can see the database, as with any hosted
   service. If that's you, nobody else can. If you use someone else's server, they can.
 
@@ -43,7 +43,8 @@ terms.
 - **Connections**: see every connected app and personal token, when it was last used, and
   disconnect it. Disconnecting ends its access and refresh tokens at once.
 - **Archive, restore, delete** any memory.
-- **Export** everything as JSON, and **import** it into another server.
+- **Export** everything as JSON, and **import** it into another server. Export includes to-dos and
+  project boards; import brings back memories only.
 - **Delete account**: removes your account and, through database cascades, every memory, cue,
   session, room, token and setting.
 

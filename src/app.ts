@@ -11,6 +11,7 @@ import { createEmbedder, type Embedder } from "./embeddings.js";
 import { Brain, BrainError } from "./brain.js";
 import { Rooms } from "./rooms.js";
 import { TodoList } from "./todos.js";
+import { Projects } from "./projects.js";
 import { createMcpServer, SERVER_VERSION } from "./mcp.js";
 import { actorFromLabel, bearerFrom, hashToken, newToken, resolveBrainToken, resolveSupabaseUser } from "./auth.js";
 import { decide, getClient, checkAuthorize, oauthRouter } from "./oauth.js";
@@ -28,6 +29,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   const brainFor = (ownerId: string) => new Brain(db, ownerId, embedder, opts);
   const roomsFor = (ownerId: string, brain = brainFor(ownerId)) => new Rooms(db, ownerId, brain);
   const todosFor = (ownerId: string, brain = brainFor(ownerId)) => new TodoList(db, ownerId, brain, { maxOpen: cfg.maxOpenTodos });
+  const projectsFor = (ownerId: string, brain = brainFor(ownerId)) => new Projects(db, ownerId, brain, { maxActive: cfg.maxActiveProjects });
 
   const supabaseOrigin = new URL(cfg.supabaseUrl).origin;
   const https = cfg.publicUrl.startsWith("https://");
@@ -100,7 +102,8 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     if (!header && !caller.expiresAt) return unauthorized(res);
     const brain = brainFor(caller.ownerId);
     const server = createMcpServer({
-      brain, rooms: roomsFor(caller.ownerId, brain), todos: todosFor(caller.ownerId, brain), defaultActor: actorFromLabel(caller.label), canWrite: caller.canWrite,
+      brain, rooms: roomsFor(caller.ownerId, brain), todos: todosFor(caller.ownerId, brain),
+      projects: projectsFor(caller.ownerId, brain), defaultActor: actorFromLabel(caller.label), canWrite: caller.canWrite,
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => { void transport.close(); void server.close(); });
@@ -132,6 +135,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   api.get("/me", h(async (req, res) => {
     const brain = brainFor(req.ownerId!);
     const todos = todosFor(req.ownerId!, brain);
+    const projects = projectsFor(req.ownerId!, brain);
     const { count } = await db.from("memories").select("id", { count: "exact", head: true })
       .eq("owner_id", req.ownerId!).eq("status", "active");
     res.json({
@@ -139,6 +143,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
       settings: await brain.settings(), memory_count: count ?? 0, memory_limit: cfg.maxMemories || null,
       staged_count: await brain.stagedCount(),
       todo_open_count: await todos.openCount(), todo_staged_count: await todos.stagedCount(),
+      project_active_count: await projects.activeCount(), project_staged_count: await projects.stagedCount(),
     });
   }));
   api.patch("/settings", h(async (req, res) => {
@@ -235,6 +240,39 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   }));
   api.post("/todos/:id/reject", h(async (req, res) => {
     res.status((await todosFor(req.ownerId!).reject(String(req.params.id))) ? 204 : 404).end();
+  }));
+
+  // Projects: the owner sees every board even while memory is paused, but
+  // opening, changing and closing wait until they resume it, as they do for
+  // apps. What the owner does here never needs review.
+  api.get("/projects", h(async (req, res) => {
+    res.json(await projectsFor(req.ownerId!).list({ activeLimit: 200, closedLimit: Math.min(50, Number(req.query.closed) || 20) }));
+  }));
+  api.post("/projects", h(async (req, res) => {
+    res.status(201).json(await projectsFor(req.ownerId!).open("web", { title: req.body?.title, goal: req.body?.goal }));
+  }));
+  api.get("/projects/staged", h(async (req, res) => { res.json(await projectsFor(req.ownerId!).staged()); }));
+  api.post("/projects/changes/:id/approve", h(async (req, res) => {
+    res.json(await projectsFor(req.ownerId!).approveChange(String(req.params.id)));
+  }));
+  api.post("/projects/changes/:id/reject", h(async (req, res) => {
+    res.status((await projectsFor(req.ownerId!).rejectChange(String(req.params.id))) ? 204 : 404).end();
+  }));
+  api.get("/projects/:id", h(async (req, res) => {
+    res.json(await projectsFor(req.ownerId!).read(String(req.params.id), { logLimit: 200, includeStaged: true }));
+  }));
+  api.post("/projects/:id/update", h(async (req, res) => {
+    const b = req.body ?? {};
+    res.json(await projectsFor(req.ownerId!).update("web", String(req.params.id), { kind: b.kind, text: b.text, n: b.n }));
+  }));
+  api.post("/projects/:id/close", h(async (req, res) => {
+    res.json(await projectsFor(req.ownerId!).close("web", String(req.params.id), { outcome: req.body?.outcome, cues: req.body?.cues }));
+  }));
+  api.post("/projects/:id/approve", h(async (req, res) => {
+    res.json(await projectsFor(req.ownerId!).approveProject(String(req.params.id)));
+  }));
+  api.post("/projects/:id/reject", h(async (req, res) => {
+    res.status((await projectsFor(req.ownerId!).rejectProject(String(req.params.id))) ? 204 : 404).end();
   }));
 
   api.post("/sweep", h(async (req, res) => {

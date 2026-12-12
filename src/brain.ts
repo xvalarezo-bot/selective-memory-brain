@@ -99,12 +99,18 @@ export interface WakeResult {
   reminders: Reminder[];
   /** Open to-dos, soonest due then oldest, and how many more are open. Empty while paused. */
   todos: { items: WakeTodo[]; more: number };
+  /** Active projects, most recently changed first, and how many more are active. Empty while paused. */
+  projects: { items: WakeProject[]; more: number };
   paused: boolean;
 }
 
 export interface WakeTodo { id: string; text: string; due_on: string | null }
 /** How many open to-dos brain_wake shows. */
 export const WAKE_TODO_LIMIT = 10;
+
+export interface WakeProject { id: string; title: string; next_step: string | null }
+/** How many active projects brain_wake shows. */
+export const WAKE_PROJECT_LIMIT = 10;
 
 export class BrainError extends Error {
   constructor(message: string, readonly status = 400) { super(message); this.name = "BrainError"; }
@@ -197,7 +203,7 @@ export class Brain {
     // last session, no rules or reminders, and no session is recorded.
     if ((await this.settings()).paused)
       return { session_id: null, now: now.toISOString(), last_session: null, memory_count: null,
-        standing_rules: [], reminders: [], todos: { items: [], more: 0 }, paused: true };
+        standing_rules: [], reminders: [], todos: { items: [], more: 0 }, projects: { items: [], more: 0 }, paused: true };
     const { data: prev, error: prevErr } = await this.db.from("brain_sessions")
       .select("started_at, actor").eq("owner_id", this.ownerId)
       .order("started_at", { ascending: false }).limit(1);
@@ -230,6 +236,11 @@ export class Brain {
       .order("due_on", { ascending: true, nullsFirst: false }).order("created_at", { ascending: true }).order("id")
       .limit(WAKE_TODO_LIMIT);
     fail("read open to-dos", todoErr);
+    // Projects are not memories either: wake lists what is in flight.
+    const { data: projects, error: projErr, count: activeProjects } = await this.db.from("projects")
+      .select("id, title, next_step", { count: "exact" }).eq("owner_id", this.ownerId).eq("status", "active")
+      .order("updated_at", { ascending: false }).order("id").limit(WAKE_PROJECT_LIMIT);
+    fail("read active projects", projErr);
     const last = prev?.[0];
     return {
       session_id: session!.id as string,
@@ -243,6 +254,7 @@ export class Brain {
       standing_rules: (rules ?? []) as { id: string; summary: string }[],
       reminders,
       todos: { items: (todos ?? []) as WakeTodo[], more: Math.max(0, (openTodos ?? 0) - (todos ?? []).length) },
+      projects: { items: (projects ?? []) as WakeProject[], more: Math.max(0, (activeProjects ?? 0) - (projects ?? []).length) },
       paused: false,
     };
   }
@@ -268,6 +280,11 @@ export class Brain {
       lines.push("open to-dos:");
       for (const t of w.todos.items) lines.push(`- [${t.id}] ${t.text}${t.due_on ? ` (due ${t.due_on})` : ""}`);
       if (w.todos.more) lines.push(`(${w.todos.more} more open; brain_todo_list shows them)`);
+    }
+    if (w.projects.items.length) {
+      lines.push("active projects (read one with brain_project_read before carrying on):");
+      for (const p of w.projects.items) lines.push(`- [${p.id}] ${p.title} | next: ${p.next_step ?? "(not set)"}`);
+      if (w.projects.more) lines.push(`(${w.projects.more} more active; brain_project_list shows them)`);
     }
     if (roomLine) lines.push(roomLine);
     lines.push("Pass session_id to brain_sweep with each user message.");
@@ -768,7 +785,16 @@ export class Brain {
       .select("id, text, due_on, status, added_by, completed_by, created_at, completed_at")
       .eq("owner_id", this.ownerId).order("created_at", { ascending: true }).order("id", { ascending: true })
       .range(from, to), "export to-dos");
-    return { exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories, todos };
+    // Project boards and their logs too. Import does not restore them.
+    const projects = await pageAll<Record<string, unknown>>((from, to) => this.db.from("projects")
+      .select("id, title, goal, status, steps, next_step, blockers, decisions, opened_by, closed_by, outcome_memory_id, created_at, updated_at, closed_at")
+      .eq("owner_id", this.ownerId).order("created_at", { ascending: true }).order("id", { ascending: true })
+      .range(from, to), "export projects");
+    const project_log = await pageAll<Record<string, unknown>>((from, to) => this.db.from("project_log")
+      .select("id, project_id, actor, kind, text, n, status, created_at, applied_at")
+      .eq("owner_id", this.ownerId).order("created_at", { ascending: true }).order("id", { ascending: true })
+      .range(from, to), "export project log");
+    return { exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories, todos, projects, project_log };
   }
 
   // ------------------------------------------------------------- upkeep

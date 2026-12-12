@@ -194,7 +194,7 @@ test("an app asking to connect gets the consent screen", { skip }, async () => {
 test("the main pages fit a phone screen without sideways scrolling", { skip }, async () => {
   await page.setViewportSize({ width: 375, height: 740 });
   const tooWide: string[] = [];
-  for (const path of ["/memories", "/todos", "/review", "/status", "/recall", "/rooms", "/connect-apps", "/privacy"]) {
+  for (const path of ["/memories", "/todos", "/projects", "/review", "/status", "/recall", "/rooms", "/connect-apps", "/privacy"]) {
     await page.goto(`${h.base}${path}`);
     await page.waitForLoadState("networkidle");
     const r = await page.evaluate(() => {
