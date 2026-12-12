@@ -29,7 +29,9 @@ without pasting anything between them.
 
 Nothing woke? Check that both apps are connected to the **same** brain account, the standing
 instructions are in both, and the first app actually saved it (it should confirm the save; you
-can also see the memory in the web app). Still stuck: ask the second app to search your brain
+can also see the memory in the web app). If **review** is on, the memory is waiting in the web
+app's Review screen — approve it first, since only approved memories wake. And check the brain
+isn't **paused**: a paused brain returns nothing on purpose. Still stuck: ask the second app to search your brain
 for "purple umbrella" — if search finds it but the cue didn't wake it, add a cue in the web app.
 
 ## How it works
