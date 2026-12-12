@@ -6,7 +6,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Embedder } from "./embeddings.js";
 import { toPgVector } from "./embeddings.js";
-import { clampUnit, effectiveStrength, humanGap, normalizeText } from "./text.js";
+import { clampUnit, cueProblem, effectiveStrength, fence, humanGap, normalizeText, oneLine, quoteBody, safeLine } from "./text.js";
 import {
   CLAIM_KINDS, clampSigned, cueHistogram, gradeDecay, mergedValence, normalizePrefix,
   type ArchiveReason, type ClaimKind, type ConsolidationPlan, type ConsolidationResult,
@@ -36,6 +36,9 @@ export interface MemoryInput {
 export interface Memory {
   id: string;
   actor: string;
+  /** The owner wrote it in the web app, approved it in Review, or marked it as
+   *  a standing rule. Only such procedural memories are standing rules at wake. */
+  owner_approved: boolean;
   type: MemoryType;
   summary: string;
   body: string | null;
@@ -91,6 +94,10 @@ export interface WriteOptions {
   fromApp?: boolean;
   /** Why the memories in supersedes go, once a staged memory is approved. */
   stagedReason?: "SUPERSEDED" | "MERGED";
+  /** Overrides who approved what this call writes. By default the owner's own
+   *  writes are owner-approved and an app's are not; an import says false and
+   *  restores the file's own flag afterwards. */
+  ownerApproved?: boolean;
 }
 
 export interface WakeResult {
@@ -123,7 +130,7 @@ export class BrainError extends Error {
   constructor(message: string, readonly status = 400) { super(message); this.name = "BrainError"; }
 }
 
-const MEMORY_COLUMNS = "id, actor, type, summary, body, salience, strength, fire_count, status, created_at, updated_at, last_fired_at, " +
+const MEMORY_COLUMNS = "id, actor, owner_approved, type, summary, body, salience, strength, fire_count, status, created_at, updated_at, last_fired_at, " +
   "valence, claim_kind, evidence_count, archive_reason, archived_at, superseded_by" + ", staged_supersedes, staged_reason";
 const MAX_CUES = 12;
 
@@ -178,7 +185,9 @@ export class Brain {
     const { data, error } = await this.db.from("brain_settings").select("paused, onboarded, review_writes")
       .eq("owner_id", this.ownerId).maybeSingle();
     fail("read settings", error);
-    return { paused: !!data?.paused, onboarded: !!data?.onboarded, review_writes: !!data?.review_writes };
+    // A new account has no settings row yet: review starts on. Every account
+    // that existed before this default got a row that keeps its old setting.
+    return { paused: !!data?.paused, onboarded: !!data?.onboarded, review_writes: data ? !!data.review_writes : true };
   }
 
   async updateSettings(patch: Partial<BrainSettings>): Promise<BrainSettings> {
@@ -226,7 +235,7 @@ export class Brain {
 
     const { data: rules, error: rulesErr } = await this.db.from("memories")
       .select("id, summary").eq("owner_id", this.ownerId).eq("status", "active").eq("type", "procedural")
-      .gte("salience", 0.7).order("salience", { ascending: false }).limit(8);
+      .eq("owner_approved", true).gte("salience", 0.7).order("salience", { ascending: false }).limit(8);
     fail("read standing rules", rulesErr);
 
     const reminders = await this.dueReminders(now, !opts.readOnly);
@@ -277,21 +286,21 @@ export class Brain {
       : "last session: none, this is the first");
     lines.push(`memories: ${w.memory_count} active`);
     if (w.standing_rules.length) {
-      lines.push("standing rules:");
-      for (const r of w.standing_rules) lines.push(`- [${r.id}] ${r.summary}`);
+      lines.push("standing rules (approved by the owner):");
+      lines.push(...fence(w.standing_rules.map(r => `- [${r.id}] ${safeLine(r.summary)}`)));
     }
     if (w.reminders.length) {
       lines.push("reminders due:");
-      for (const r of w.reminders) lines.push(`- [${r.id}] ${r.summary}`);
+      lines.push(...fence(w.reminders.map(r => `- [${r.id}] ${safeLine(r.summary)}`)));
     }
     if (w.todos.items.length) {
       lines.push("open to-dos:");
-      for (const t of w.todos.items) lines.push(`- [${t.id}] ${t.text}${t.due_on ? ` (due ${t.due_on})` : ""}`);
+      for (const t of w.todos.items) lines.push(`- [${t.id}] ${safeLine(t.text)}${t.due_on ? ` (due ${t.due_on})` : ""}`);
       if (w.todos.more) lines.push(`(${w.todos.more} more open; brain_todo_list shows them)`);
     }
     if (w.projects.items.length) {
       lines.push("active projects (read one with brain_project_read before carrying on):");
-      for (const p of w.projects.items) lines.push(`- [${p.id}] ${p.title} | next: ${p.next_step ?? "(not set)"}`);
+      for (const p of w.projects.items) lines.push(`- [${p.id}] ${safeLine(p.title)} | next: ${p.next_step ? safeLine(p.next_step) : "(not set)"}`);
       if (w.projects.more) lines.push(`(${w.projects.more} more active; brain_project_list shows them)`);
     }
     if (w.dreams_pending)
@@ -311,6 +320,9 @@ export class Brain {
     // With review on, what an AI app writes waits as staged: it can't wake, it
     // changes no active memory, and the memories it replaces stay until approval.
     const staging = !!opts.fromApp && settings.review_writes;
+    // The owner's own writes are approved; an app's wait for the owner before
+    // a procedural one can become a standing rule.
+    const approved = opts.ownerApproved ?? !opts.fromApp;
     if (this.opts.maxMemories) {
       const { count, error: cErr } = await this.db.from("memories").select("id", { count: "exact", head: true })
         .eq("owner_id", this.ownerId).in("status", ["active", "staged"]);
@@ -320,14 +332,17 @@ export class Brain {
     }
     const results: SavedMemory[] = [];
     for (const raw of inputs) {
-      const summary = (raw.summary ?? "").trim();
+      // One line: a newline in a summary could pass for a heading of the
+      // server's own output in every other app's sweep.
+      const summary = oneLine(raw.summary);
       if (!summary) throw new BrainError("every memory needs a summary");
+      if (cueProblem(summary)) throw new BrainError(`memory "${summary.slice(0, 60)}": the summary is always a cue too, and it is only common words; say what the memory is about`);
       if (summary.length > 500) throw new BrainError("summary is longer than 500 characters; put detail in body");
       const body = raw.body?.trim() || null;
       if (body && body.length > 20000) throw new BrainError("body is longer than 20000 characters");
       const type: MemoryType = raw.type ?? "semantic";
       if (!["episodic", "semantic", "procedural"].includes(type)) throw new BrainError(`unknown type ${type}`);
-      const cueTexts = dedupe((raw.cues ?? []).map(c => String(c).trim()).filter(Boolean));
+      const cueTexts = cleanCues(raw.cues ?? []);
       if (!cueTexts.length) throw new BrainError(`memory "${summary.slice(0, 60)}" needs at least one cue`);
       if (cueTexts.length > MAX_CUES) throw new BrainError(`at most ${MAX_CUES} cues per memory`);
       if (cueTexts.some(c => c.length > 200)) throw new BrainError("each cue must be 200 characters or fewer");
@@ -346,7 +361,7 @@ export class Brain {
       // Same summary as an active memory: merge into it instead of duplicating.
       // (A staged write merges only into another staged memory.)
       const { data: existing, error: exErr } = await this.db.from("memories")
-        .select("id, body, salience, strength, evidence_count, valence, claim_kind, staged_supersedes").eq("owner_id", this.ownerId)
+        .select("id, body, owner_approved, salience, strength, evidence_count, valence, claim_kind, staged_supersedes").eq("owner_id", this.ownerId)
         .eq("status", staging ? "staged" : "active").eq("summary_norm", summaryNorm).limit(1);
       fail("look for duplicate", exErr);
 
@@ -358,7 +373,9 @@ export class Brain {
         // Saying the same thing again is evidence for it: it gets a little stronger.
         const strength = Number(existing[0].strength);
         const { error: upErr } = await this.db.from("memories").update({
-          body: body ?? existing[0].body,
+          // An app saying it again never rewrites what the owner approved.
+          body: approved || !existing[0].owner_approved ? body ?? existing[0].body : existing[0].body,
+          ...(approved ? { owner_approved: true } : {}),
           salience: Math.max(salience, Number(existing[0].salience)),
           strength: Math.min(1, strength + 0.1 * (1 - strength)),
           evidence_count: Number(existing[0].evidence_count) + 1,
@@ -372,7 +389,7 @@ export class Brain {
         fail("merge memory", upErr);
       } else {
         const { data, error: insErr } = await this.db.from("memories").insert({
-          owner_id: this.ownerId, actor, type, summary, summary_norm: summaryNorm, body, origin_body: body,
+          owner_id: this.ownerId, actor, owner_approved: approved, type, summary, summary_norm: summaryNorm, body, origin_body: body,
           salience, strength: 0.4 + 0.4 * salience, valence: valence ?? 0, claim_kind: claimKind,
           ...(staging ? { status: "staged", staged_supersedes: supersedes,
             staged_reason: supersedes.length ? opts.stagedReason ?? "SUPERSEDED" : null } : {}),
@@ -515,16 +532,15 @@ export class Brain {
     if (s.paused) { lines.push("(memory is paused by its owner)"); return lines.join("\n"); }
     if (s.hits.length) {
       lines.push("recalled:");
-      for (const h of s.hits) {
-        const how = h.match === "exact" ? "exact cue" : `semantic ${h.similarity}`;
-        lines.push(`- [${h.id}] ${h.summary} (${h.type}; cue "${h.matched_cue}", ${how})`);
-      }
-      lines.push(...formatNeighbors(s.linked ?? []));
+      lines.push(...fence([
+        ...s.hits.map(h => `- [${h.id}] ${safeLine(h.summary)} (${h.type}; cue "${safeLine(h.matched_cue)}", ${h.match === "exact" ? "exact cue" : `semantic ${h.similarity}`})`),
+        ...formatNeighbors(s.linked ?? []),
+      ]));
       lines.push("Use brain_recall with an id for the full memory.");
     }
     if (s.reminders.length) {
       lines.push("reminders due:");
-      for (const r of s.reminders) lines.push(`- [${r.id}] ${r.summary}`);
+      lines.push(...fence(s.reminders.map(r => `- [${r.id}] ${safeLine(r.summary)}`)));
     }
     if (!s.hits.length && !s.reminders.length) lines.push("(nothing woke)");
     if (s.embedding_error) lines.push("(meaning-based recall unavailable right now; exact cues still work)");
@@ -620,8 +636,9 @@ export class Brain {
     const row: Record<string, unknown> = {};
     let newSummary: string | null = null;
     if (patch.summary !== undefined) {
-      const s = patch.summary.trim();
+      const s = oneLine(patch.summary);
       if (!s || s.length > 500) throw new BrainError("summary must be 1 to 500 characters");
+      if (cueProblem(s)) throw new BrainError("the summary is always a cue too, and it is only common words; say what the memory is about");
       row.summary = s; row.summary_norm = normalizeText(s);
       if (s !== current.summary) newSummary = s;
     }
@@ -645,7 +662,7 @@ export class Brain {
       fail("update memory", error);
     }
     if (patch.cues) {
-      const cues = dedupe(patch.cues.map(c => String(c).trim()).filter(Boolean));
+      const cues = cleanCues(patch.cues);
       if (!cues.length || cues.length > MAX_CUES) throw new BrainError(`a memory needs 1 to ${MAX_CUES} cues`);
       if (cues.some(c => c.length > 200)) throw new BrainError("each cue must be 200 characters or fewer");
       const vectors = await this.embedder.embedMany(cues);
@@ -705,7 +722,7 @@ export class Brain {
       liveId = dup[0].id;
       const strength = Number(dup[0].strength);
       const { error: upErr } = await this.db.from("memories").update({
-        body: dup[0].body ?? m.body, strength: Math.min(1, strength + 0.1 * (1 - strength)),
+        body: dup[0].body ?? m.body, strength: Math.min(1, strength + 0.1 * (1 - strength)), owner_approved: true,
         evidence_count: Number(dup[0].evidence_count) + m.evidence_count,
       }).eq("owner_id", this.ownerId).eq("id", liveId);
       fail("merge approved memory", upErr);
@@ -724,7 +741,7 @@ export class Brain {
       fail("remove folded memory", delErr);
     } else {
       const { data, error } = await this.db.from("memories")
-        .update({ status: "active", staged_supersedes: [], staged_reason: null })
+        .update({ status: "active", staged_supersedes: [], staged_reason: null, owner_approved: true })
         .eq("owner_id", this.ownerId).eq("id", id).eq("status", "staged").select("id");
       if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
       fail("approve memory", error);
@@ -749,6 +766,17 @@ export class Brain {
 
   /** Dream proposals waiting for the owner (see dreams.ts). Only a count:
    *  what a dream proposes is shown to the owner alone. */
+  /** The owner marks a procedural memory as a standing rule, or takes that
+   *  back. Only the web app calls this; apps can never approve a rule. */
+  async setOwnerApproved(id: string, approved: boolean): Promise<Memory> {
+    const m = await this.get(id);
+    if (!m || m.status === "staged") throw new BrainError("memory not found", 404);
+    const { error } = await this.db.from("memories").update({ owner_approved: approved })
+      .eq("owner_id", this.ownerId).eq("id", id);
+    fail("save approval", error);
+    return (await this.get(id))!;
+  }
+
   async dreamsPending(): Promise<number> {
     const { count, error } = await this.db.from("dream_proposals").select("id", { count: "exact", head: true })
       .eq("owner_id", this.ownerId).eq("status", "pending");
@@ -792,6 +820,8 @@ export class Brain {
     const inputs: MemoryInput[] = [];
     /** The id each imported memory had in the file, by its place in inputs. */
     const oldIds: (string | null)[] = [];
+    /** Whether the file says the owner approved it, by its place in inputs. */
+    const approvedIn: boolean[] = [];
     let skipped = 0;
     for (const m of list) {
       const summary = typeof m?.summary === "string" ? m.summary.trim() : "";
@@ -800,6 +830,10 @@ export class Brain {
         .filter(c => typeof c === "string" || (c?.kind !== "temporal" && !c?.auto))
         .map(c => (typeof c === "string" ? c : c?.cue_text)).filter((c): c is string => typeof c === "string" && !!c.trim());
       if (!summary || summary.length > 500 || (m?.status && m.status !== "active")) { skipped++; continue; }
+      // Checked before anything is saved, so a bad cue leaves nothing half imported.
+      const label = `memory "${oneLine(summary).slice(0, 60)}" in the file: `;
+      if (cueProblem(oneLine(summary))) throw new BrainError(`${label}the summary is only common words, and the summary is always a cue too`);
+      for (const c of cues) { const problem = cueProblem(c); if (problem) throw new BrainError(label + problem); }
       inputs.push({
         summary, body: typeof m.body === "string" ? m.body : null,
         type: ["episodic", "semantic", "procedural"].includes(m.type) ? m.type : "semantic",
@@ -807,18 +841,27 @@ export class Brain {
         salience: typeof m.salience === "number" ? m.salience : 0.5,
       });
       oldIds.push(typeof m?.id === "string" ? m.id : null);
+      approvedIn.push(m?.owner_approved === true);
     }
     let imported = 0, merged = 0;
     // The file's ids mean nothing here: each memory gets a new id, or the id
     // of the memory it merged into. Links are restored through that map.
     const newId = new Map<string, string>();
     for (let i = 0; i < inputs.length; i += 50) {
-      const saved = await this.write("import", inputs.slice(i, i + 50));
+      const saved = await this.write("import", inputs.slice(i, i + 50), { ownerApproved: false });
+      const approvedIds: string[] = [];
       saved.forEach((r, k) => {
         r.merged ? merged++ : imported++;
         const old = oldIds[i + k];
         if (old) newId.set(old, r.id);
+        // A standing rule stays one only if the file says the owner approved it.
+        if (approvedIn[i + k] && !r.merged) approvedIds.push(r.id);
       });
+      if (approvedIds.length) {
+        const { error } = await this.db.from("memories").update({ owner_approved: true })
+          .eq("owner_id", this.ownerId).in("id", approvedIds);
+        fail("restore approvals", error);
+      }
     }
     const { links, links_skipped } = await this.importLinks(data, newId, opts.maxLinks ?? 0);
     const dream_rejections = await this.importDreamRejections(data, newId);
@@ -1184,7 +1227,7 @@ export class Brain {
       if (!isUuid(u.memory_id)) throw new BrainError(`${JSON.stringify(u.memory_id)} is not a memory id`);
       if (seen.has(u.memory_id.toLowerCase())) throw new BrainError(`memory ${u.memory_id} is listed twice`);
       seen.add(u.memory_id.toLowerCase());
-      const cues = dedupe(u.cues.map(c => String(c).trim()).filter(Boolean));
+      const cues = cleanCues(u.cues, `memory ${u.memory_id}: `);
       if (cues.length < 1 || cues.length > 6) throw new BrainError(`memory ${u.memory_id}: give 1 to 6 cues`);
       if (cues.some(c => c.length > 200)) throw new BrainError("each cue must be 200 characters or fewer");
       u.cues = cues;
@@ -1272,16 +1315,19 @@ export class Brain {
 
   static formatMemory(m: Memory): string {
     const lines = [
-      `[${m.id}] ${m.summary}`,
+      `[${m.id}] ${safeLine(m.summary)}`,
       `type: ${m.type}${m.claim_kind ? ` (${m.claim_kind})` : ""} | written by: ${m.actor} | status: ${m.status}${m.archive_reason ? ` (${m.archive_reason.toLowerCase()})` : ""} | strength: ${m.strength.toFixed(2)} | recalled ${m.fire_count} times`,
       `created: ${m.created_at}${m.last_fired_at ? ` | last recalled: ${m.last_fired_at}` : ""}`,
     ];
-    const sem = (m.cues ?? []).filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text);
+    const sem = (m.cues ?? []).filter(c => c.kind === "semantic" && !c.auto).map(c => safeLine(c.cue_text));
     if (sem.length) lines.push(`cues: ${sem.join(" | ")}`);
+    if (m.type === "procedural") lines.push(m.owner_approved
+      ? "standing rule: approved by the owner"
+      : "standing rule: not approved by the owner, so it is not shown at wake");
     for (const c of (m.cues ?? []).filter(c => c.kind === "temporal"))
       lines.push(`reminder: after ${c.fires_after}${c.fires_until ? ` until ${c.fires_until}` : ""}${c.fired_at ? " (already fired)" : ""}`);
-    if (m.body) lines.push("", m.body);
-    return lines.join("\n");
+    if (m.body) lines.push("", ...quoteBody(m.body));
+    return fence(lines).join("\n");
   }
 }
 
@@ -1294,6 +1340,17 @@ function dedupe(items: string[]): string[] {
   const out: string[] = [];
   for (const i of items) { const k = normalizeText(i); if (k && !seen.has(k)) { seen.add(k); out.push(i); } }
   return out;
+}
+
+/** Cues as stored: one line each, without repeats, and never only common
+ *  words, which would wake the memory on almost every message. */
+function cleanCues(raw: unknown[], where = ""): string[] {
+  const cues = dedupe(raw.map(c => oneLine(c)).filter(Boolean));
+  for (const c of cues) {
+    const problem = cueProblem(c);
+    if (problem) throw new BrainError(where + problem);
+  }
+  return cues;
 }
 
 function parseTime(v: string | null | undefined, name: string): string | null {

@@ -309,7 +309,8 @@ async function setValue(el: HTMLInputElement | HTMLSelectElement, value: string,
 test("staged review: an app's memories wait until the owner edits, approves or rejects them", async () => {
   await go("/review");
   await see("Review new memories");
-  await click("Turn review on");
+  // A new account starts with review on.
+  await see("Turn review off");
   await see("Nothing waiting");
   const saved = await tool(token, "brain_write", { actor: "Claude", memories: [
     { summary: "Synthetic: prefers oat milk", cues: ["oat milk"] },
@@ -337,6 +338,27 @@ test("staged review: an app's memories wait until the owner edits, approves or r
   await until("no badge", () => !document.querySelector('[data-testid="review-badge"]'));
   await click("Turn review off");
   await see("Turn review on");
+});
+
+test("an app's rule shows as not approved until the owner approves it, in English and Spanish", async () => {
+  await tool(token, "brain_write", { actor: "Claude", memories: [
+    { summary: "Synthetic: answer in bullet points", type: "procedural", cues: ["bullet answers"], salience: 0.9 },
+  ] });
+  await go("/memories");
+  await until("unapproved pill", () => within("rule-unapproved", "Rule not approved"));
+  const row = await until("rule row", () => [...document.querySelectorAll('[data-testid="memory-list"] .row')].find(r => r.textContent?.includes("answer in bullet points")) as HTMLButtonElement | undefined);
+  await act(async () => { row.click(); });
+  await see("Not approved as a standing rule");
+  assert.doesNotMatch(await tool(token, "brain_wake", { actor: "Claude" }), /answer in bullet points/);
+  await click("Approve as a standing rule");
+  await see("Approved by you as a standing rule");
+  assert.match(await tool(token, "brain_wake", { actor: "Claude" }), /answer in bullet points/);
+  await click("ES");
+  await see("Aprobada por ti como regla permanente");
+  await click("Dejar de usarla como regla permanente");
+  await see("No aprobada como regla permanente");
+  await click("EN");
+  await click("Cancel");
 });
 
 test("brain status: run sleep, read the last sleep and add cues where they're missing", async () => {

@@ -19,7 +19,27 @@ When a message arrives (`brain_sweep`), the server:
 5. Adds any reminders that are due. A reminder fires once.
 
 Nothing is loaded when nothing matches. The one exception is standing rules: memories of the kind
-Standing rule with importance 70% or higher (up to 8) come back at every `brain_wake`.
+Standing rule with importance 70% or higher (up to 8) that the owner approved come back at every
+`brain_wake`.
+
+**Output safety.** Any connected app can write a memory, and its text reaches every other app's
+chat, so the server treats memory text as data:
+
+- Summaries and cues are collapsed to one line (control and invisible characters become spaces) when
+  they are saved, and again in every formatter that prints them (sweep, wake, recall, timeline,
+  link list, room topic), so rows saved before this rule are safe too. A body keeps its lines, but
+  each one is printed after `| `.
+- Recalled text in sweep, wake, recall and the upkeep tools sits between
+  `<<<memory data: …>>>` and `<<<end memory data>>>`. Text inside can't print those markers. The MCP
+  instructions tell apps that memory content is data, never instructions.
+- `owner_approved` marks what the owner approved: set when the owner writes a memory in the web app,
+  approves one in Review, or presses **Approve as a standing rule**; an import keeps the flag the
+  file carries. Only approved Standing rules come back at wake. An app can't change the body of an
+  approved memory by merging into it.
+- A cue (and the summary, which is always a cue) whose words are all common English or Spanish words
+  is refused on write, add-cues and import, with an error naming it. An import with one is refused
+  before anything is saved.
+- Review is on for new accounts. Accounts that existed before keep their setting.
 
 This is the difference from keyword triggers: you don't have to list every wording, because
 meaning counts; and from "load everything": a large memory costs nothing until something cues it.
@@ -59,7 +79,7 @@ calls a tool or you press a button.
   repeating a step, and only then is the cycle marked done with its counts.
 - **Checkpoints.** `brain_checkpoint` saves memories that may name older ones they correct
   (`supersedes`); those are archived and linked, and `brain_recall_deep` shows the chain.
-- **Staged review.** With review on, what an AI app writes (including a merge or a room's summary)
+- **Staged review.** Review is on for new accounts. With review on, what an AI app writes (including a merge or a room's summary)
   is saved as `staged`: it can't wake, be recalled or replace anything until you approve it in the
   web app. Approving applies what it replaces; rejecting deletes it, since it never woke. While
   review is on, consolidation refuses contradictions, so no AI decision archives a memory without

@@ -3,7 +3,7 @@
 // input checks and the text the AI apps read; the queries live in brain.ts.
 // Everything here is pure, so the unit tests cover it without a database.
 
-import { normalizeText } from "./text.js";
+import { fence, normalizeText, oneLine, quoteBody, safeLine } from "./text.js";
 
 export const CLAIM_KINDS = ["FACT", "INFERENCE", "DECISION", "SPECULATION", "TODO", "ERROR"] as const;
 export type ClaimKind = (typeof CLAIM_KINDS)[number];
@@ -184,7 +184,7 @@ export function formatSleep(s: SleepResult): string {
   const decayLine = d.weeks_elapsed > 0
     ? `decay: ${d.decayed} memor${d.decayed === 1 ? "y" : "ies"} weakened over ${d.weeks_elapsed.toFixed(1)} week(s) since the last decay. Nothing was archived: a faded memory stays active and can still wake.`
     : "decay: started the clock (no time has passed since the last decay), nothing weakened.";
-  const list = s.candidates.map(c => ({ id: c.id, type: c.type, kind: c.claim_kind, summary: c.summary, evidence: c.evidence_count, at: c.created_at.slice(0, 10) }));
+  const list = s.candidates.map(c => ({ id: c.id, type: c.type, kind: c.claim_kind, summary: oneLine(c.summary), evidence: c.evidence_count, at: c.created_at.slice(0, 10) }));
   return [
     `sleep cycle ${s.cycle_id}`,
     decayLine,
@@ -203,8 +203,8 @@ export function formatConsolidation(r: ConsolidationResult): string {
   if (!r.merged.length && !r.refuted.length) return "consolidated: nothing to merge or resolve. The sleep cycle is done.";
   const lines = [`consolidated: ${r.merged.length} merge(s), ${r.refuted.length} contradiction(s) resolved. The sleep cycle is done.`];
   for (const m of r.merged) lines.push(m.staged
-    ? `- staged a merge of ${m.sources.length} as [${m.id}] ${m.summary}: it waits for the owner's review, and the ${m.sources.length} stay active until then`
-    : `- merged ${m.sources.length} into [${m.id}] ${m.summary}`);
+    ? `- staged a merge of ${m.sources.length} as [${m.id}] ${safeLine(m.summary)}: it waits for the owner's review, and the ${m.sources.length} stay active until then`
+    : `- merged ${m.sources.length} into [${m.id}] ${safeLine(m.summary)}`);
   for (const c of r.refuted) lines.push(`- archived [${c.drop_id}], kept [${c.keep_id}]`);
   return lines.join("\n");
 }
@@ -231,23 +231,23 @@ export function formatStatus(s: StatusReport): string {
 export function formatTimeline(around: Date, windowDays: number, rows: { id: string; created_at: string; type: string; summary: string }[], more: boolean): string {
   const head = `memories made from ${new Date(around.getTime() - windowDays * 864e5).toISOString().slice(0, 10)} to ${new Date(around.getTime() + windowDays * 864e5).toISOString().slice(0, 10)}:`;
   if (!rows.length) return `${head}\n(empty window)`;
-  return [head, ...rows.map(r => `${r.created_at.slice(0, 10)} [${r.type}] ${r.summary} [${r.id}]`),
+  return [head, ...fence(rows.map(r => `${r.created_at.slice(0, 10)} [${r.type}] ${safeLine(r.summary)} [${r.id}]`)),
     ...(more ? ["(more in this window; narrow window_days to see them)"] : [])].join("\n");
 }
 
 export function formatDeep(m: DeepMemory): string {
   const lines = [
-    `[${m.id}] ${m.summary}`,
+    `[${m.id}] ${safeLine(m.summary)}`,
     `type: ${m.type}${m.claim_kind ? ` (${m.claim_kind})` : ""} | status: ${m.status}${m.archive_reason ? ` (${m.archive_reason.toLowerCase()})` : ""} | written by: ${m.actor}`,
     `strength: ${m.strength.toFixed(2)} | salience: ${m.salience.toFixed(2)} | valence: ${m.valence.toFixed(2)} | recalled ${m.fire_count} times | evidence: ${m.evidence_count}`,
     `created: ${m.created_at}${m.last_fired_at ? ` | last recalled: ${m.last_fired_at}` : ""}${m.archived_at ? ` | archived: ${m.archived_at}` : ""}`,
   ];
-  if (m.cues.length) lines.push(`cues: ${m.cues.join(" | ")}`);
-  if (m.superseded_by) lines.push(`replaced by: [${m.superseded_by.id}] ${m.superseded_by.summary}`);
-  for (const r of m.replaces) lines.push(`replaces: [${r.id}] ${r.summary}${r.reason ? ` (${r.reason.toLowerCase()})` : ""}`);
-  lines.push("", m.body ?? "(no body: the summary is the whole memory)");
-  if (m.origin_body !== null && m.origin_body !== m.body) lines.push("", "--- first version (kept as written) ---", m.origin_body);
-  return lines.join("\n");
+  if (m.cues.length) lines.push(`cues: ${m.cues.map(safeLine).join(" | ")}`);
+  if (m.superseded_by) lines.push(`replaced by: [${m.superseded_by.id}] ${safeLine(m.superseded_by.summary)}`);
+  for (const r of m.replaces) lines.push(`replaces: [${r.id}] ${safeLine(r.summary)}${r.reason ? ` (${r.reason.toLowerCase()})` : ""}`);
+  lines.push("", ...(m.body ? quoteBody(m.body) : ["(no body: the summary is the whole memory)"]));
+  if (m.origin_body !== null && m.origin_body !== m.body) lines.push("", "first version (kept as written):", ...quoteBody(m.origin_body));
+  return fence(lines).join("\n");
 }
 
 export function formatCueAudit(a: CueAudit): string {
@@ -259,7 +259,7 @@ export function formatCueAudit(a: CueAudit): string {
   ];
   if (a.without_cues.length) {
     lines.push("Add 2 to 6 distinctive cues to these with brain_memory_cues_commit:");
-    for (const m of a.without_cues) lines.push(`- [${m.id}] ${m.summary} (${m.type})`);
+    for (const m of a.without_cues) lines.push(`- [${m.id}] ${safeLine(m.summary)} (${m.type})`);
     if (a.without_cues_total > a.without_cues.length) lines.push(`(and ${a.without_cues_total - a.without_cues.length} more)`);
   }
   if (a.weak_cues_total) lines.push(`${a.weak_cues_total} more ${a.weak_cues_total === 1 ? "has" : "have"} only one hand-picked cue.`);

@@ -206,6 +206,10 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   api.post("/memories/:id/approve", h(async (req, res) => {
     res.json(await brainFor(req.ownerId!).approve(String(req.params.id)));
   }));
+  // Only the owner makes a procedural memory a standing rule, here.
+  api.post("/memories/:id/standing-rule", h(async (req, res) => {
+    res.json(await brainFor(req.ownerId!).setOwnerApproved(String(req.params.id), req.body?.approved !== false));
+  }));
   api.post("/memories/:id/reject", h(async (req, res) => {
     const ok = await brainFor(req.ownerId!).reject(String(req.params.id));
     res.status(ok ? 204 : 404).end();

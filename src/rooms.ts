@@ -8,7 +8,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { Brain, BrainError, isUuid, pageAll } from "./brain.js";
-import { parseTurn } from "./text.js";
+import { oneLine, parseTurn, safeLine } from "./text.js";
 
 export const ROOM_MAX_TURN_CHARS = 50_000;
 export const ROOM_MAX_TOTAL_CHARS = 1_500_000;
@@ -104,12 +104,12 @@ export class Rooms {
     const seen = await this.lastSeen(room.id, actor);
     const fresh = (await this.turns(room.id, seen)).length;
     const closing = room.state === "closing" ? " The chair approved closing: write the summary and call brain_room_close." : "";
-    return `meeting room open: "${room.topic}" (room_id ${room.id}), ${fresh} new turn${fresh === 1 ? "" : "s"} for you.` +
+    return `meeting room open: "${safeLine(room.topic)}" (room_id ${room.id}), ${fresh} new turn${fresh === 1 ? "" : "s"} for you.` +
       ` Join with brain_room_read, then brain_room_post.${closing}`;
   }
 
   async open(actor: string, topic: string): Promise<{ room: Room; joined: boolean }> {
-    const t = topic.trim();
+    const t = oneLine(topic);
     if (!t || t.length > 200) throw new BrainError("topic must be 1 to 200 characters");
     const existing = await this.live();
     if (existing) {
@@ -249,7 +249,7 @@ export class Rooms {
   }
 
   static formatRoom(room: Room): string {
-    return `room ${room.id}: "${room.topic}" | state: ${room.state} | opened by ${room.opened_by} at ${room.opened_at}`;
+    return `room ${room.id}: "${safeLine(room.topic)}" | state: ${room.state} | opened by ${room.opened_by} at ${room.opened_at}`;
   }
 }
 

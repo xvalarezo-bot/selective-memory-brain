@@ -61,7 +61,7 @@ test("upkeep text: staged merges, paused status, empty timeline, first version",
 
   const around = new Date("2026-03-12T00:00:00Z");
   assert.match(formatTimeline(around, 3, [], false), /from 2026-03-09 to 2026-03-15:\n\(empty window\)/);
-  assert.match(formatTimeline(around, 3, [{ id: id(1), created_at: "2026-03-10T09:00:00Z", type: "semantic", summary: "Tea" }], true), /2026-03-10 \[semantic\] Tea .*\n\(more in this window/);
+  assert.match(formatTimeline(around, 3, [{ id: id(1), created_at: "2026-03-10T09:00:00Z", type: "semantic", summary: "Tea" }], true), /2026-03-10 \[semantic\] Tea .*\n<<<end memory data>>>\n\(more in this window/);
 
   const deep = formatDeep({ id: id(1), summary: "Tea", body: "Edited", origin_body: "Original", type: "semantic", claim_kind: "FACT", status: "archived",
     archive_reason: "SUPERSEDED", actor: "Claude", strength: 0.5, salience: 0.5, valence: 0, fire_count: 2, evidence_count: 1,
@@ -69,7 +69,7 @@ test("upkeep text: staged merges, paused status, empty timeline, first version",
     superseded_by: { id: id(2), summary: "Green tea" }, replaces: [] } as any);
   assert.match(deep, /status: archived \(superseded\)/);
   assert.match(deep, /replaced by: \[.*\] Green tea/);
-  assert.match(deep, /first version \(kept as written\) ---\nOriginal$/);
+  assert.match(deep, /first version \(kept as written\):\n\| Original\n<<<end memory data>>>$/);
 });
 
 test("graph nodes fade with weak memories and brighten with strong ones", () => {
