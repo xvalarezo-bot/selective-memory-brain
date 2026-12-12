@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, configured, supabase, type Me, type Session } from "./api";
-import { LangToggle, Link, navigate, usePath } from "./ui";
+import { Brand, LangToggle, Link, navigate, usePath } from "./ui";
 import { LangProvider, useT } from "./i18n";
 import { AuthPage } from "./pages/Auth";
 import { MemoriesPage } from "./pages/Memories";
@@ -36,6 +36,9 @@ function Shell() {
   const path = usePath();
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [me, setMe] = useState<Me | null>(null);
+  const nav = useRef<HTMLElement>(null);
+  // On a phone the screens are a row along the bottom: keep the current one in view.
+  useEffect(() => { nav.current?.querySelector<HTMLElement>("a.active")?.scrollIntoView?.({ inline: "center", block: "nearest" }); }, [path, me]);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
@@ -71,8 +74,8 @@ function Shell() {
   return (
     <div className="shell">
       <aside className="sidebar">
-        <div className="brand"><span className="logo" aria-hidden>◉</span> Selective Memory</div>
-        <nav>
+        <Brand />
+        <nav ref={nav} aria-label={t.shell.screens}>
           {NAV.map(n => <Link key={n.to} to={n.to} className={path.startsWith(n.to) ? "active" : ""}>
             {t.shell.nav[n.key]}
             {n.key === "review" && waiting > 0 && <span className="badge" aria-label={t.shell.waiting(waiting)} data-testid="review-badge">{waiting}</span>}
@@ -81,9 +84,11 @@ function Shell() {
           </Link>)}
         </nav>
         <div className="sidebar-foot">
-          {me.settings.paused && <p className="pill warn">{t.shell.paused}</p>}
-          <p className="muted small">{t.shell.count(me.memory_count, me.memory_limit)}</p>
-          <p className="muted small" title={me.email ?? ""}>{me.email}</p>
+          <div className="sidebar-meta">
+            {me.settings.paused && <p className="pill warn">{t.shell.paused}</p>}
+            <p className="muted small">{t.shell.count(me.memory_count, me.memory_limit)}</p>
+            <p className="muted small" title={me.email ?? ""}>{me.email}</p>
+          </div>
           <div className="sidebar-actions">
             <button className="btn ghost small" onClick={() => supabase.auth.signOut()}>{t.shell.signOut}</button>
             <LangToggle />

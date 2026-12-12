@@ -48,6 +48,28 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
   return <div className="empty"><h3>{title}</h3>{children}</div>;
 }
 
+/** A quiet line while a page's data is on its way. */
+export function Loading() {
+  const { t } = useT();
+  return <p className="loading" role="status"><span className="loading-dots" aria-hidden="true"><i /><i /><i /></span>{t.shell.loading}</p>;
+}
+
+/** The brand mark: three memories on a thread, one awake. */
+export function Logo() {
+  return (
+    <svg className="logo" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false">
+      <path d="M4 17 L11 6 L20 13 L4 17" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" opacity=".55" />
+      <circle cx="4" cy="17" r="2.4" fill="currentColor" />
+      <circle cx="11" cy="6" r="2.4" fill="currentColor" />
+      <circle className="logo-wake" cx="20" cy="13" r="3.2" />
+    </svg>
+  );
+}
+
+export function Brand({ big }: { big?: boolean }) {
+  return <div className={big ? "brand big" : "brand"}><Logo /> Selective Memory</div>;
+}
+
 export function CueEditor({ cues, onChange }: { cues: string[]; onChange: (c: string[]) => void }) {
   const { t } = useT();
   const [draft, setDraft] = useState("");
@@ -61,7 +83,9 @@ export function CueEditor({ cues, onChange }: { cues: string[]; onChange: (c: st
       <div className="chips">
         {cues.map(c => (
           <span className="chip" key={c}>{c}
-            <button type="button" aria-label={t.ui.removeCue(c)} onClick={() => onChange(cues.filter(x => x !== c))}>×</button>
+            <button type="button" aria-label={t.ui.removeCue(c)} onClick={() => onChange(cues.filter(x => x !== c))}>
+              <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true" focusable="false"><path d="M2 2 L10 10 M10 2 L2 10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
+            </button>
           </span>
         ))}
       </div>

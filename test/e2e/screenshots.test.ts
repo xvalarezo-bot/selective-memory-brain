@@ -164,7 +164,7 @@ for (const [kind, device] of [["desktop", DESKTOP], ["phone", PHONE]] as const) 
     await shoot(`landing-${kind}`, out, async p => {
       await p.goto(`${h.base}/`);
       await p.locator(".memory-graph canvas").waitFor();
-      await p.waitForTimeout(3600);   // partway into the first scene, the memory awake
+      await p.waitForTimeout(5800);   // both messages showing and the memory awake
     });
     await out.close();
 

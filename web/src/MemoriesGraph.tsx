@@ -18,8 +18,9 @@ import { ErrorNote } from "./ui";
 // a screen reader. Nothing is loaded from elsewhere: the page's
 // Content-Security-Policy allows only this server's own scripts.
 
-const COLOR: Record<Memory["type"], string> = { semantic: "147, 197, 253", episodic: "251, 191, 119", procedural: "196, 181, 253" };
-const LIT = "94, 234, 212";
+// Sleeping memories keep a quiet colour by type; waking is the only gold on the stage (styles.css --glow).
+const COLOR: Record<Memory["type"], string> = { semantic: "147, 197, 253", episodic: "134, 214, 176", procedural: "196, 181, 253" };
+const LIT = "255, 196, 92";
 const LINK = "226, 232, 240";
 const CONTRA = "248, 113, 113";
 const PAD = 26;
@@ -135,7 +136,7 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
         // While a recall lights up, a spark runs out from the woken memory along each lit link.
         if (hot && ramp < 1) {
           const [s, e] = wake.nodes.has(l.a) ? [l.a, l.b] : [l.b, l.a];
-          ctx.fillStyle = "#e6fffa";
+          ctx.fillStyle = "#ffe3a3";
           ctx.beginPath(); ctx.arc(px[s] + (px[e] - px[s]) * ramp, py[s] + (py[e] - py[s]) * ramp, 2.4, 0, Math.PI * 2); ctx.fill();
         }
       });
@@ -185,23 +186,23 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
           ctx.fillStyle = `rgba(${COLOR[m.type]}, 0.18)`;
           ctx.beginPath(); ctx.arc(px[i], py[i], r + 3, 0, Math.PI * 2); ctx.fill();
         }
-        ctx.fillStyle = awake ? `rgba(185, 255, 242, ${0.6 + 0.4 * ramp})` : `rgba(${COLOR[m.type]}, ${dim ? 0.22 * bright : bright})`;
+        ctx.fillStyle = awake ? `rgba(255, 214, 130, ${0.6 + 0.4 * ramp})` : `rgba(${COLOR[m.type]}, ${dim ? 0.22 * bright : bright})`;
         ctx.beginPath(); ctx.arc(px[i], py[i], awake ? r + 1.5 : r, 0, Math.PI * 2); ctx.fill();
         if (i === f) { ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(px[i], py[i], r + 3.5, 0, Math.PI * 2); ctx.stroke(); }
       }
 
       // Name the woken memories right on the web.
       if (wake.nodes.size) {
-        ctx.font = "12px ui-sans-serif, system-ui, sans-serif";
+        ctx.font = '12px "Atkinson Hyperlegible Next", ui-sans-serif, system-ui, sans-serif';
         ctx.textAlign = "center";
         for (const i of wake.nodes) {
           if (i === f) continue;
           const text = short(memories[i].summary);
           const tw = ctx.measureText(text).width;
           const x = Math.max(tw / 2 + 6, Math.min(w - tw / 2 - 6, px[i])), y = py[i] - 14;
-          ctx.fillStyle = `rgba(11, 24, 40, ${0.85 * ramp})`;
+          ctx.fillStyle = `rgba(14, 25, 44, ${0.88 * ramp})`;
           ctx.fillRect(x - tw / 2 - 5, y - 13, tw + 10, 18);
-          ctx.fillStyle = `rgba(230, 255, 250, ${ramp})`;
+          ctx.fillStyle = `rgba(255, 236, 196, ${ramp})`;
           ctx.fillText(text, x, y);
         }
       }

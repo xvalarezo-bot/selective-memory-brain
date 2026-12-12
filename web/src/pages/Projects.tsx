@@ -190,7 +190,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
               <h2>{t.projects.goal}</h2>
               <p>{p.goal ?? "—"}</p>
               <h2>{t.projects.nextStep}</h2>
-              <p data-testid="project-next">{p.next_step ?? t.projects.noNext}</p>
+              <p className="project-next" data-testid="project-next">{p.next_step ?? t.projects.noNext}</p>
               <ChangeForm label={t.projects.nextLabel} button={t.projects.setNext} max={300} disabled={off || p.status !== "active"}
                 onSend={text => change("next_step", text)} />
             </div>

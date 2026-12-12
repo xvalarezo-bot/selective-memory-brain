@@ -77,7 +77,7 @@ test("the landing page's memory graph draws, and a cue wakes one memory", { skip
     let drawn = 0, lit = 0;
     for (let i = 0; i < d.length; i += 4) {
       if (d[i + 3] > 0) drawn++;
-      if (d[i + 3] > 150 && d[i + 1] > 200 && d[i] > 150) lit++;   // the woken memory's pale teal
+      if (d[i + 3] > 150 && d[i] > 230 && d[i + 1] > 170 && d[i + 2] < 170) lit++;   // the woken memory's lamplight gold
     }
     return { drawn, lit, w: c.width, h: c.height };
   });
@@ -274,7 +274,7 @@ test("the Memories graph draws real memories, previews on hover, lights a recall
   const lit = await page.evaluate(() => {
     const c = document.querySelector(".mgraph-stage canvas") as HTMLCanvasElement;
     const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
-    let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 150 && d[i + 1] > 200 && d[i] > 150 && d[i + 2] > 200) n++;
+    let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 150 && d[i] > 230 && d[i + 1] > 170 && d[i + 2] < 170) n++;   // lamplight gold
     return n;
   });
   assert.ok(lit > 0, "woken memories glow");

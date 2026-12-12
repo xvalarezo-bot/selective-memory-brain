@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type Session } from "../api";
-import { ErrorNote, LangToggle } from "../ui";
+import { ErrorNote, LangToggle, Brand } from "../ui";
 import { useT } from "../i18n";
 import { AuthPage } from "./Auth";
 
@@ -40,7 +40,7 @@ export function ConsentPage({ session }: { session: Session | null }) {
   return (
     <main className="center-page">
       <div className="card narrow stack" data-testid="consent">
-        <div className="card-top"><div className="brand"><span className="logo" aria-hidden>◉</span> Selective Memory</div><LangToggle /></div>
+        <div className="card-top"><Brand /><LangToggle /></div>
         {error && <><h1>{t.consent.bad}</h1><ErrorNote error={error} /></>}
         {!error && !client && <p className="muted">{t.consent.checking}</p>}
         {!error && client && <>

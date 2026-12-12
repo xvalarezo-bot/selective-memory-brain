@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { api, type Hit, type Me } from "../api";
-import { CueEditor, ErrorNote, LangToggle } from "../ui";
+import { CueEditor, ErrorNote, LangToggle, Brand } from "../ui";
 import { useT } from "../i18n";
 import { ConnectSteps } from "./Connect";
 
@@ -33,7 +33,7 @@ export function OnboardingPage({ me, onDone }: { me: Me; onDone: () => void }) {
   return (
     <main className="center-page">
       <div className="card wide stack">
-        <div className="card-top"><div className="brand"><span className="logo" aria-hidden>◉</span> Selective Memory</div><LangToggle /></div>
+        <div className="card-top"><Brand /><LangToggle /></div>
         <ol className="progress">{t.onboarding.steps.map((s, i) =>
           <li key={s} className={i === step ? "now" : i < step ? "done" : ""}>{s}</li>)}</ol>
 
