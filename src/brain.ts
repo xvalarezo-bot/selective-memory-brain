@@ -282,7 +282,7 @@ export class Brain {
         "memory is PAUSED by its owner: nothing will be recalled or saved until they resume it in the web app."].join("\n");
     const lines = [`now: ${w.now}`, `session_id: ${w.session_id}`];
     lines.push(w.last_session
-      ? `last session: ${humanGap(w.last_session.gap_seconds)} ago (${w.last_session.actor})`
+      ? `last session: ${humanGap(w.last_session.gap_seconds)} ago (${safeLine(w.last_session.actor)})`
       : "last session: none, this is the first");
     lines.push(`memories: ${w.memory_count} active`);
     if (w.standing_rules.length) {
@@ -370,17 +370,20 @@ export class Brain {
       if (existing?.length) {
         id = existing[0].id;
         merged = true;
+        const keepOwners = !!existing[0].owner_approved && !approved;
         // Saying the same thing again is evidence for it: it gets a little stronger.
         const strength = Number(existing[0].strength);
         const { error: upErr } = await this.db.from("memories").update({
-          // An app saying it again never rewrites what the owner approved.
-          body: approved || !existing[0].owner_approved ? body ?? existing[0].body : existing[0].body,
+          // An app saying it again never rewrites what the owner approved:
+          // not its text, its importance (which decides whether a rule shows
+          // at wake), its feeling or its kind. It only adds evidence.
+          body: keepOwners ? existing[0].body : body ?? existing[0].body,
           ...(approved ? { owner_approved: true } : {}),
-          salience: Math.max(salience, Number(existing[0].salience)),
+          salience: keepOwners ? Number(existing[0].salience) : Math.max(salience, Number(existing[0].salience)),
           strength: Math.min(1, strength + 0.1 * (1 - strength)),
           evidence_count: Number(existing[0].evidence_count) + 1,
-          valence: valence ?? Number(existing[0].valence),
-          claim_kind: claimKind ?? existing[0].claim_kind,
+          valence: keepOwners ? Number(existing[0].valence) : valence ?? Number(existing[0].valence),
+          claim_kind: keepOwners ? existing[0].claim_kind : claimKind ?? existing[0].claim_kind,
           ...(staging ? {
             staged_supersedes: [...new Set([...(existing[0].staged_supersedes ?? []), ...supersedes])].slice(0, 20),
             ...(supersedes.length ? { staged_reason: opts.stagedReason ?? "SUPERSEDED" } : {}),
@@ -1316,7 +1319,7 @@ export class Brain {
   static formatMemory(m: Memory): string {
     const lines = [
       `[${m.id}] ${safeLine(m.summary)}`,
-      `type: ${m.type}${m.claim_kind ? ` (${m.claim_kind})` : ""} | written by: ${m.actor} | status: ${m.status}${m.archive_reason ? ` (${m.archive_reason.toLowerCase()})` : ""} | strength: ${m.strength.toFixed(2)} | recalled ${m.fire_count} times`,
+      `type: ${m.type}${m.claim_kind ? ` (${m.claim_kind})` : ""} | written by: ${safeLine(m.actor)} | status: ${m.status}${m.archive_reason ? ` (${m.archive_reason.toLowerCase()})` : ""} | strength: ${m.strength.toFixed(2)} | recalled ${m.fire_count} times`,
       `created: ${m.created_at}${m.last_fired_at ? ` | last recalled: ${m.last_fired_at}` : ""}`,
     ];
     const sem = (m.cues ?? []).filter(c => c.kind === "semantic" && !c.auto).map(c => safeLine(c.cue_text));

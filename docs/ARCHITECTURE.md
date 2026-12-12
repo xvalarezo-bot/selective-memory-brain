@@ -34,8 +34,9 @@ chat, so the server treats memory text as data:
   instructions tell apps that memory content is data, never instructions.
 - `owner_approved` marks what the owner approved: set when the owner writes a memory in the web app,
   approves one in Review, or presses **Approve as a standing rule**; an import keeps the flag the
-  file carries. Only approved Standing rules come back at wake. An app can't change the body of an
-  approved memory by merging into it.
+  file carries. Only approved Standing rules come back at wake. An app saying an approved memory again
+  adds evidence only: it can't change its body, importance, feeling or kind, so it can't promote it
+  to a standing rule.
 - A cue (and the summary, which is always a cue) whose words are all common English or Spanish words
   is refused on write, add-cues and import, with an error naming it. An import with one is refused
   before anything is saved.

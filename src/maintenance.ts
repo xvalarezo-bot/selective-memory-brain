@@ -220,11 +220,11 @@ export function formatStatus(s: StatusReport): string {
       (s.review_writes || s.memories.staged ? `, ${s.memories.staged} waiting for the owner's review` : ""),
     `strength: ${s.strength.strong} strong (0.7 or more), ${s.strength.steady} steady, ${s.strength.fading} fading (under 0.3)`,
     `decay: ${s.decay.level}, ${s.decay.last_decay_at ? `last ran ${s.decay.last_decay_at} (${s.decay.hours_since} h ago)` : "never ran"}. ${s.decay.note}`,
-    `sleep: ${s.sleep.last_cycle ? `last cycle ${s.sleep.last_cycle.started_at} by ${s.sleep.last_cycle.actor}: ${s.sleep.last_cycle.decayed} weakened, consolidation ${s.sleep.last_cycle.consolidation}` : "no sleep cycle yet"}; ${s.sleep.pending_consolidation} cycle(s) waiting for consolidation`,
+    `sleep: ${s.sleep.last_cycle ? `last cycle ${s.sleep.last_cycle.started_at} by ${safeLine(s.sleep.last_cycle.actor)}: ${s.sleep.last_cycle.decayed} weakened, consolidation ${s.sleep.last_cycle.consolidation}` : "no sleep cycle yet"}; ${s.sleep.pending_consolidation} cycle(s) waiting for consolidation`,
     `cues: ${s.cues.without_cues} active memor${s.cues.without_cues === 1 ? "y has" : "ies have"} no hand-picked cue, ${s.cues.weak_cues} only one; hand-picked cues per memory: 0:${h["0"]} 1:${h["1"]} 2:${h["2"]} 3:${h["3"]} 4:${h["4"]} 5+:${h["5+"]}`,
     `reminders waiting: ${s.reminders_waiting}`,
     `dreams waiting for the owner's review: ${s.dreams_pending} (guesses about memories that may belong together; only the owner approves them, in the web app)`,
-    `last session: ${s.last_session ? `${s.last_session.at} (${s.last_session.actor})` : "none"}`,
+    `last session: ${s.last_session ? `${s.last_session.at} (${safeLine(s.last_session.actor)})` : "none"}`,
   ].join("\n");
 }
 
@@ -238,7 +238,7 @@ export function formatTimeline(around: Date, windowDays: number, rows: { id: str
 export function formatDeep(m: DeepMemory): string {
   const lines = [
     `[${m.id}] ${safeLine(m.summary)}`,
-    `type: ${m.type}${m.claim_kind ? ` (${m.claim_kind})` : ""} | status: ${m.status}${m.archive_reason ? ` (${m.archive_reason.toLowerCase()})` : ""} | written by: ${m.actor}`,
+    `type: ${m.type}${m.claim_kind ? ` (${m.claim_kind})` : ""} | status: ${m.status}${m.archive_reason ? ` (${m.archive_reason.toLowerCase()})` : ""} | written by: ${safeLine(m.actor)}`,
     `strength: ${m.strength.toFixed(2)} | salience: ${m.salience.toFixed(2)} | valence: ${m.valence.toFixed(2)} | recalled ${m.fire_count} times | evidence: ${m.evidence_count}`,
     `created: ${m.created_at}${m.last_fired_at ? ` | last recalled: ${m.last_fired_at}` : ""}${m.archived_at ? ` | archived: ${m.archived_at}` : ""}`,
   ];

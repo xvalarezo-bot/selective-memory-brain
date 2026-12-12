@@ -265,7 +265,7 @@ export class Links {
       const other = `[${v.other.id}] "${safeLine(v.other.summary)}"`;
       const marks = [v.other.status === "archived" ? "the linked memory is archived" : null, v.status === "staged" ? "waiting for review" : null].filter(Boolean);
       lines.push(`- link [${v.id}] ${v.type}: ${describeLink(v.type, v.direction, other)}` +
-        `${marks.length ? ` (${marks.join("; ")})` : ""}${v.note ? `; note: ${safeLine(v.note)}` : ""}; added by ${v.created_by}`);
+        `${marks.length ? ` (${marks.join("; ")})` : ""}${v.note ? `; note: ${safeLine(v.note)}` : ""}; added by ${safeLine(v.created_by)}`);
     }
     if (l.more) lines.push("(more links in the web app)");
     if (l.staged) lines.push(`${l.staged} link${l.staged === 1 ? "" : "s"} added by apps wait${l.staged === 1 ? "s" : ""} for the owner's review in the web app`);

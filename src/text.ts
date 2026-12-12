@@ -61,7 +61,7 @@ export function parseTurn(content: string): ParsedTurn | { error: string } {
 
 /** Actor names identify which AI app wrote something. Keep them short and tidy. */
 export function cleanActor(actor: string | undefined | null, fallback: string): string {
-  const v = (actor ?? "").trim().replace(/\s+/g, " ").slice(0, 64);
+  const v = oneLine(actor).slice(0, 64).trim();
   return v || fallback;
 }
 

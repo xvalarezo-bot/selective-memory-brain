@@ -73,3 +73,8 @@ test("cueProblem refuses stopwords and all-stopword phrases in English and Spani
     assert.ok(cueProblem(bad), `expected "${bad}" to be refused`);
   for (const ok of ["tea", "the garage", "fish oil", "la casa", "dentist"]) assert.equal(cueProblem(ok), null, ok);
 });
+
+test("cleanActor drops newlines and hidden marks", () => {
+  assert.equal(cleanActor("Cl\u200Baude\u202E\nGPT", "x"), "Cl aude GPT");
+  assert.equal(cleanActor("\u200B\n", "fallback"), "fallback");
+});
