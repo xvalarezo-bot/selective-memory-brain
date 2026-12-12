@@ -11,8 +11,29 @@ This folder is a copy of part of **Impeccable** by Paul Bakaus, a design skill f
 
 ## What is here
 
-`SKILL.md` and `reference/` are byte-for-byte the upstream files at the commit above. `LICENSE` and
-`NOTICE.md` are upstream's root files, unchanged. This `UPSTREAM.md` is the only file written here.
+`SKILL.md` and `reference/` are the upstream files at the commit above, with the local text edits
+listed below. `LICENSE` and `NOTICE.md` are upstream's root files, unchanged. This `UPSTREAM.md` is
+the only file written here from scratch.
+
+## Local edits
+
+Upstream's text tells the agent to run `scripts/impeccable` (93 places) and `npx impeccable`, and
+`reference/doctor.md` says to run `doctor --fix` "without asking permission". None of those
+scripts or hooks are shipped here, so the instructions were inert but misleading. These are text
+edits only; no launcher, engine or hook was added:
+
+- `SKILL.md`: a "Local edit" note after the front matter says every launcher and `npx impeccable`
+  command is unavailable here, must not be run, downloaded, installed or recreated, and that work
+  starts from "Launcher unavailable". Setup step 1, the `shot` line and the Utilities line are
+  marked unavailable, and "Launcher unavailable" says it always applies here.
+- `reference/doctor.md` and `reference/hooks.md`: a "Disabled in this repository" banner at the top
+  says not to run any step, and to answer in one line that the command is unavailable. The doctor
+  `auto` step no longer tells the agent to run the fixer, and both `npx impeccable` lines are marked
+  unavailable. The rest of their upstream text stays, for reference.
+- Every other file under `reference/` that names a launcher command has a one-line "Local edit"
+  note under its title (27 files).
+
+Each edited file says so at its top, as the Apache License 2.0 (section 4b) asks of changed files.
 
 ## What was left out, on purpose
 
@@ -32,7 +53,8 @@ loading did not run and reads PRODUCT.md and DESIGN.md directly. Commands that n
 ## Updating
 
 Copy `SKILL.md` and `reference/` from a newer pinned commit's `.claude/skills/impeccable/`, update
-the version and commit above, and review the diff like any other dependency.
+the version and commit above, review the diff like any other dependency, and apply the local edits
+above again.
 
 ## Removing
 

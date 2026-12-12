@@ -1,5 +1,7 @@
 # Read
 
+> **Local edit (this repository):** there is no `scripts/` folder, launcher, engine or hook here. Every `.claude/skills/impeccable/scripts/impeccable …`, `impeccable …` or `npx impeccable …` command in this file is unavailable: do not run, download or install it. Follow SKILL.md's "Launcher unavailable" rule and do the work by reading files instead. See UPSTREAM.md.
+
 `impeccable concept-seed --mode read` prints the two sections below as its MODE RULES block. On a Read surface the visitor came to understand something, so the page is first a document of its kind, framed by the world.
 
 ## Directions

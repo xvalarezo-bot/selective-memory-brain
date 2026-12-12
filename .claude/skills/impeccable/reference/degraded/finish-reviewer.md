@@ -1,3 +1,5 @@
+> **Local edit (this repository):** there is no `scripts/` folder, launcher, engine or hook here. Every `.claude/skills/impeccable/scripts/impeccable …`, `impeccable …` or `npx impeccable …` command in this file is unavailable: do not run, download or install it. Follow SKILL.md's "Launcher unavailable" rule and do the work by reading files instead. See UPSTREAM.md.
+
 <!-- Generated from skill/agents/ at build time. Do not edit; edit the agent definition. -->
 This harness has no subagent capability, so you are running this role inline. Step fully out of the work you just finished, adopt only this file's instructions for the pass, and disclose the substitution in one line of your closing message to the user, outside the output contract. Where the text below addresses a parent agent, you are both parties: produce the full output contract first, then act on it yourself.
 

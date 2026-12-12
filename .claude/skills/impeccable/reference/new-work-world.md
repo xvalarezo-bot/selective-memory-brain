@@ -1,5 +1,7 @@
 # New visual work: create or replace the visual world
 
+> **Local edit (this repository):** there is no `scripts/` folder, launcher, engine or hook here. Every `.claude/skills/impeccable/scripts/impeccable …`, `impeccable …` or `npx impeccable …` command in this file is unavailable: do not run, download or install it. Follow SKILL.md's "Launcher unavailable" rule and do the work by reading files instead. See UPSTREAM.md.
+
 The branch of [new-work.md](new-work.md) step 3 for a new or replacement world. Steps 4 to 7 of new-work.md follow it.
 
 ### Create or replace the visual world

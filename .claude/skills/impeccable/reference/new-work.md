@@ -1,5 +1,7 @@
 # New visual work
 
+> **Local edit (this repository):** there is no `scripts/` folder, launcher, engine or hook here. Every `.claude/skills/impeccable/scripts/impeccable …`, `impeccable …` or `npx impeccable …` command in this file is unavailable: do not run, download or install it. Follow SKILL.md's "Launcher unavailable" rule and do the work by reading files instead. See UPSTREAM.md.
+
 Use this flow for a new surface or replacement visual identity. PRODUCT.md owns product truth, DESIGN.md owns durable visual decisions, and a surface brief holds route strategy. Complete [init.md](init.md) first if PRODUCT.md is missing (never for missing DESIGN.md). See [region-map.md](region-map.md) for region maps.
 
 ## 1. Decide what is already true

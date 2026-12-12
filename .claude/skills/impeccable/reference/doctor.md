@@ -1,8 +1,10 @@
 # /impeccable doctor
 
+> **Disabled in this repository.** Doctor needs Impeccable's launcher and engine, which are not shipped here (see UPSTREAM.md). Do not run any step below, do not repair anything "without asking", and do not download, install or recreate the launcher. If asked for doctor, say in one line that it is unavailable in this repository, then stop. The upstream text is kept below for reference only.
+
 Report and repair drift between this project's Impeccable artifacts (PRODUCT.md, DESIGN.md, `.impeccable/design.json`, `.impeccable/config.json`, surface briefs, and the design hook) and what the installed version reads. This is maintenance, not design: redesign nothing, open only files the report names, and run no other command as a side effect.
 
-Keep three kinds of drift separate: **tool version** (`UPDATE_AVAILABLE` at boot; fixed by `npx impeccable update` or the plugin manager, not doctor), **schema drift** (old fields, missing expected fields, retired paths; mostly auto-repaired here), and **truth drift** (code outgrew the docs; hand a specific gap to `document` for DESIGN.md or `init` for PRODUCT.md).
+Keep three kinds of drift separate: **tool version** (`UPDATE_AVAILABLE` at boot; fixed upstream by `npx impeccable update` (unavailable in this repository; do not run) or the plugin manager, not doctor), **schema drift** (old fields, missing expected fields, retired paths; mostly auto-repaired here), and **truth drift** (code outgrew the docs; hand a specific gap to `document` for DESIGN.md or `init` for PRODUCT.md).
 
 ## Step 1: Run the pass
 
@@ -15,7 +17,7 @@ Pass `--target <path>` for a named monorepo workspace, file, or route so it does
 ## Step 2: Act by severity
 
 Severity prescribes the action, not urgency; report all three groups in one pass (findings are not errors):
-- **`auto`**: run `.claude/skills/impeccable/scripts/impeccable doctor --fix` once without asking permission, then report what moved in one line.
+- **`auto`**: (disabled in this repository: never run.) Upstream ran `.claude/skills/impeccable/scripts/impeccable doctor --fix` automatically, then reported what moved in one line.
 - **`mention`**: state each finding in one sentence with its offered fix (no decision needed now).
 - **`route`**: name the target command and the exact gap it closes; run it only if asked in this turn (`init` and `document` are interactive, never unattended).
 
