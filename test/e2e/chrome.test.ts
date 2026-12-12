@@ -12,7 +12,8 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { chromium, type Browser, type Page } from "playwright-core";
-import { startServer, type Harness } from "./harness.js";
+import { createClient } from "@supabase/supabase-js";
+import { admin, startServer, type Harness } from "./harness.js";
 import { pkceChallenge } from "../../src/oauth.js";
 
 const CANDIDATES = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
@@ -188,6 +189,86 @@ test("an app asking to connect gets the consent screen", { skip }, async () => {
   await see("Connect the app at claude.ai?");
   await see("It calls itself");
   assert.ok(await button("Allow read only").isVisible());
+  assert.deepEqual(problems, []);
+});
+
+// H1: a session handed over in a link's address must not sign anyone in.
+async function account(label: string) {
+  const email = `${label}-${randomUUID()}@example.com`;
+  const password = `pw-${randomUUID()}`;
+  const { data, error } = await admin().auth.admin.createUser({ email, password, email_confirm: true });
+  if (error) throw error;
+  const node = createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const s = await node.auth.signInWithPassword({ email, password });
+  if (s.error || !s.data.session) throw s.error ?? new Error("no session");
+  return { id: data.user!.id, email, password, session: s.data.session };
+}
+const tokenFragment = (s: { access_token: string; refresh_token: string }) => "#" + new URLSearchParams({
+  access_token: s.access_token, refresh_token: s.refresh_token, expires_in: "3600",
+  expires_at: String(Math.floor(Date.now() / 1000) + 3600), token_type: "bearer", type: "magiclink" });
+const storedSessions = (p: Page) => p.evaluate(() =>
+  Object.keys(localStorage).filter(k => k.endsWith("-auth-token")).map(k => localStorage.getItem(k) ?? "").join("\n"));
+
+test("a link carrying someone else's session can't replace yours, and consent shows who is signed in", { skip }, async () => {
+  const victim = await account("victim");
+  const attacker = await account("attacker");
+  const ctx = await browser.newContext();
+  const p = await ctx.newPage();
+  watch(p);
+  await p.goto(`${h.base}/`);
+  await p.getByRole("tab", { name: "Sign in" }).click();
+  await p.getByLabel("Email").first().fill(victim.email);
+  await p.getByLabel("Password").first().fill(victim.password);
+  await p.locator('button[type="submit"]', { hasText: "Sign in" }).click();
+  await p.getByTestId("signed-in-email").filter({ hasText: victim.email }).waitFor({ timeout: 10_000 });
+
+  const reg = await (await fetch(`${h.base}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_name: "Claude", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] }) })).json();
+  const q = new URLSearchParams({ client_id: reg.client_id, redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+    code_challenge: pkceChallenge(randomBytes(32).toString("base64url")), code_challenge_method: "S256", state: "abc" });
+  await p.goto(`${h.base}/connect?${q}${tokenFragment(attacker.session)}`);
+  await p.getByText("Connect the app at claude.ai?").first().waitFor({ timeout: 10_000 });
+  assert.equal(await p.getByTestId("signed-in-email").textContent(), victim.email);
+  assert.equal(new URL(p.url()).hash, "", "the tokens stay in the address");
+  const stored = await storedSessions(p);
+  assert.ok(stored.includes(victim.id), "the signed-in session is gone");
+  assert.ok(!stored.includes(attacker.id), "the link's session was saved");
+
+  // Not you? Sign out leaves the consent request in place for the right account.
+  await p.getByTestId("signed-in-as").getByRole("button", { name: "Sign out", exact: true }).click();
+  await p.getByText("Sign in to connect an app to your brain.").first().waitFor({ timeout: 10_000 });
+  assert.equal(await storedSessions(p), "");
+  assert.equal(new URL(p.url()).searchParams.get("client_id"), reg.client_id);
+  await ctx.close();
+  assert.deepEqual(problems, []);
+});
+
+test("signed out, a link carrying a session signs nobody in and says so", { skip }, async () => {
+  const attacker = await account("attacker");
+  const ctx = await browser.newContext();
+  const p = await ctx.newPage();
+  watch(p);
+  await p.goto(`${h.base}/${tokenFragment(attacker.session)}`);
+  await p.getByTestId("link-problem").filter({ hasText: "This link tried to sign you in a way this site doesn't accept" }).waitFor({ timeout: 10_000 });
+  await p.getByRole("tab", { name: "Sign in" }).waitFor();
+  await p.waitForTimeout(500);
+  assert.equal(await storedSessions(p), "");
+  assert.equal(new URL(p.url()).hash, "");
+  await ctx.close();
+  assert.deepEqual(problems, []);
+});
+
+test("a sign-in link opened in another browser says what to do, in English and Spanish", { skip }, async () => {
+  const ctx = await browser.newContext();
+  const p = await ctx.newPage();
+  watch(p);
+  await p.goto(`${h.base}/?code=${randomUUID()}`);
+  await p.getByTestId("link-problem").filter({ hasText: "Request a new link from this device" }).waitFor({ timeout: 10_000 });
+  assert.equal(new URL(p.url()).search, "");
+  await p.getByRole("button", { name: "ES", exact: true }).click();
+  await p.getByTestId("link-problem").filter({ hasText: "Pide un enlace nuevo desde este dispositivo" }).waitFor();
+  assert.equal(await storedSessions(p), "");
+  await ctx.close();
   assert.deepEqual(problems, []);
 });
 

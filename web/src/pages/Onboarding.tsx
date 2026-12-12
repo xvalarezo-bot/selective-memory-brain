@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
-import { api, type Hit, type Me } from "../api";
-import { CueEditor, ErrorNote, LangToggle, Brand } from "../ui";
+import { api, supabase, type Hit, type Me } from "../api";
+import { CueEditor, ErrorNote, LangToggle, Brand, SignedInAs } from "../ui";
 import { useT } from "../i18n";
 import { ConnectSteps } from "./Connect";
 
@@ -34,6 +34,8 @@ export function OnboardingPage({ me, onDone }: { me: Me; onDone: () => void }) {
     <main className="center-page">
       <div className="card wide stack">
         <div className="card-top"><Brand /><LangToggle /></div>
+        {/* The first memory and the app tokens below go to this account. */}
+        <SignedInAs email={me.email} onSignOut={() => { void supabase.auth.signOut({ scope: "local" }); }} />
         <ol className="progress">{t.onboarding.steps.map((s, i) =>
           <li key={s} className={i === step ? "now" : i < step ? "done" : ""}>{s}</li>)}</ol>
 

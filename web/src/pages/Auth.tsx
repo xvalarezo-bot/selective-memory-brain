@@ -1,5 +1,6 @@
-import { useState, type FormEvent } from "react";
-import { supabase } from "../api";
+import { useEffect, useState, type FormEvent } from "react";
+import { linkProblem, supabase } from "../api";
+import type { LinkProblem } from "../auth-url";
 import { Brand, ErrorNote, LangToggle } from "../ui";
 import { MemoryGraph } from "../MemoryGraph";
 import { useT } from "../i18n";
@@ -11,7 +12,9 @@ export function AuthPage({ intro }: { intro?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [problem, setProblem] = useState<LinkProblem | null>(null);
   const { t } = useT();
+  useEffect(() => { let live = true; void linkProblem.then(p => { if (live) setProblem(p); }); return () => { live = false; }; }, []);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -42,6 +45,7 @@ export function AuthPage({ intro }: { intro?: boolean }) {
 
   const form = (
     <>
+      {problem && <p className="notice warn" role="alert" data-testid="link-problem">{t.link[problem]}</p>}
       <div className="tabs" role="tablist">
         <button role="tab" aria-selected={mode === "signin"} className={mode === "signin" ? "active" : ""} onClick={() => setMode("signin")}>{t.signIn}</button>
         <button role="tab" aria-selected={mode === "signup"} className={mode === "signup" ? "active" : ""} onClick={() => setMode("signup")}>{t.createAccount}</button>

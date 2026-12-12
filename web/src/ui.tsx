@@ -110,3 +110,14 @@ export function LangToggle() {
     </div>
   );
 }
+
+/** Who is signed in, with a way out, on screens that act for that account. */
+export function SignedInAs({ email, onSignOut }: { email: string | null | undefined; onSignOut: () => void }) {
+  const { t } = useT();
+  return (
+    <div className="signed-in" data-testid="signed-in-as">
+      <p>{t.account.signedInAs} <strong data-testid="signed-in-email">{email ?? "?"}</strong></p>
+      <p className="muted small">{t.account.notYou} <button type="button" className="btn ghost small" onClick={onSignOut}>{t.account.signOut}</button></p>
+    </div>
+  );
+}
