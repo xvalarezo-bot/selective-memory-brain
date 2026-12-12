@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { api, LINK_TYPES, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type TimelineRow } from "../api";
-import { CueEditor, Empty, ErrorNote } from "../ui";
+import { CueEditor, Empty, ErrorNote, Loading } from "../ui";
 import { useT } from "../i18n";
 import { MemoriesGraph } from "../MemoriesGraph";
 
@@ -132,6 +132,7 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
         </div>
       )}
 
+      {loading && memories.length === 0 && !hits && <Loading />}
       {shown && !loading && shown.length === 0 && (
         status === "active"
           ? <Empty title={t.memories.noneTitle}>{t.memories.noneBody}</Empty>

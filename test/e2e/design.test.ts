@@ -1,0 +1,259 @@
+// The design floor, checked in real Chrome: text contrast in light and dark,
+// a visible focus ring, 44px touch targets on a phone, no sideways scrolling at
+// phone width on any screen, and no motion for people who ask for less.
+// Everything on screen is made up for the test.
+//
+// Like chrome.test.ts it needs Chrome: in CI a missing Chrome fails it, on a
+// machine without Chrome it is skipped and says so.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from "playwright-core";
+import { createClient } from "@supabase/supabase-js";
+import { admin, mcp, personalToken, startServer, web, type Harness, type User } from "./harness.js";
+
+const CANDIDATES = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
+  "/opt/google/chrome/chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].filter(Boolean) as string[];
+const chromePath = CANDIDATES.find(p => existsSync(p));
+if (!chromePath && process.env.CI) throw new Error("Chrome was not found on the CI runner; set CHROME_PATH");
+const skip = chromePath ? false : "Chrome is not installed here (set CHROME_PATH to run this test)";
+
+let h: Harness;
+let browser: Browser;
+let user: User;
+let projectId = "";
+const email = `design-${randomUUID()}@example.com`;
+const password = `pw-${randomUUID()}`;
+
+const DESKTOP: BrowserContextOptions = { viewport: { width: 1280, height: 800 } };
+const PHONE: BrowserContextOptions = { viewport: { width: 360, height: 740 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
+const SCREENS = ["/memories", "/todos", "/projects", "/review", "/status", "/recall", "/rooms", "/connect-apps", "/privacy"];
+
+before(async () => {
+  if (skip) return;
+  h = await startServer();
+  browser = await chromium.launch({ executablePath: chromePath, headless: true });
+  const { data, error } = await admin().auth.admin.createUser({ email, password, email_confirm: true });
+  if (error || !data.user) throw new Error(`create user: ${error?.message}`);
+  const sb = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_ANON_KEY!, { auth: { persistSession: false } });
+  const signed = await sb.auth.signInWithPassword({ email, password });
+  if (signed.error || !signed.data.session) throw new Error(`sign in: ${signed.error?.message}`);
+  user = { id: data.user.id, email, jwt: signed.data.session.access_token };
+  await web(h, user, "/settings", { method: "PATCH", body: { onboarded: true, review_writes: false } });
+  const c = await mcp(h, (await personalToken(h, user, "write", "ChatGPT")).token);
+  for (const [summary, cues] of [["Peanut allergy: always ask about sauces", ["peanut", "sauce"]],
+    ["Prefers aisle seats on long flights", ["aisle seat", "flight"]],
+    ["Packs light: one carry-on", ["packing", "flight"]]] as const) {
+    const r = await c.call("brain_write", { memories: [{ summary, cues: [...cues] }] });
+    if (r.isError) throw new Error(`write: ${r.text}`);
+  }
+  projectId = (await web<{ id: string }>(h, user, "/projects", { body: { title: "Tokyo in March", goal: "Two weeks booked." } })).body.id;
+  await web(h, user, `/projects/${projectId}/update`, { body: { kind: "add_step", text: "Book the flights" } });
+  await web(h, user, `/projects/${projectId}/update`, { body: { kind: "add_blocker", text: "Passport renewal" } });
+  await web(h, user, "/todos", { body: { text: "Renew the passport" } });
+  await web(h, user, "/settings", { method: "PATCH", body: { review_writes: true } });
+  await c.call("brain_write", { memories: [{ summary: "Switched to oat milk in coffee", cues: ["coffee", "oat milk"] }] });
+  await c.close();
+}, { timeout: 120_000 });
+after(async () => {
+  if (skip) return;
+  await browser?.close();
+  await h?.stop();
+});
+
+async function context(opts: BrowserContextOptions): Promise<{ ctx: BrowserContext; page: Page; problems: string[] }> {
+  const ctx = await browser.newContext({ locale: "en-US", ...opts });
+  // tsx keeps function names with a __name helper that the page does not have; give it one.
+  await ctx.addInitScript({ content: "globalThis.__name = (f) => f;" });
+  const page = await ctx.newPage();
+  const problems: string[] = [];
+  page.on("console", m => { if (m.type() === "error") problems.push(`console: ${m.text()}`); });
+  page.on("pageerror", e => problems.push(`page error: ${e.message}`));
+  return { ctx, page, problems };
+}
+
+async function signIn(page: Page) {
+  await page.goto(`${h.base}/`);
+  await page.getByLabel("Email").first().fill(email);
+  await page.getByLabel("Password").first().fill(password);
+  await page.locator('form button[type="submit"]').first().click();
+  await page.waitForURL(/\/memories$/, { timeout: 15_000 });
+}
+
+async function open(page: Page, path: string) {
+  await page.goto(`${h.base}${path}`);
+  await page.waitForLoadState("networkidle");
+  await page.waitForTimeout(150);
+}
+
+// Text whose colour against what is behind it falls under WCAG AA: 4.5:1, or 3:1 for large text.
+async function lowContrast(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const parse = (c: string): number[] | null => {
+      let m = c.match(/^rgba?\(([^)]+)\)$/);
+      if (m) { const p = m[1].split(/[\s,/]+/).filter(Boolean).map(Number); return [p[0], p[1], p[2], p[3] ?? 1]; }
+      m = c.match(/^color\(srgb ([^)]+)\)$/);
+      if (m) { const p = m[1].split(/[\s/]+/).filter(Boolean).map(Number); return [p[0] * 255, p[1] * 255, p[2] * 255, p[3] ?? 1]; }
+      return null;
+    };
+    const lum = ([r, g, b]: number[]) => {
+      const f = (v: number) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+    };
+    const ratio = (a: number[], b: number[]) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+    // The colour behind an element: its own and its ancestors' backgrounds, blended down to the first solid one.
+    const behind = (el: Element | null): number[] | null => {
+      const layers: number[][] = [];
+      for (let n = el; n; n = n.parentElement) {
+        const s = getComputedStyle(n);
+        const c = parse(s.backgroundColor);
+        if (c && c[3] > 0) { layers.push(c); if (c[3] >= 1) break; }
+        if (s.backgroundImage !== "none" && !(c && c[3] >= 1)) return null;   // a gradient: judged by eye, not here
+      }
+      let out = [255, 255, 255];
+      const root = parse(getComputedStyle(document.documentElement).backgroundColor);
+      if (root && root[3] >= 1) out = root.slice(0, 3);
+      for (const l of layers.reverse()) out = out.map((v, i) => v * (1 - l[3]) + l[i] * l[3]);
+      return out;
+    };
+    const faint = (el: Element) => { for (let n: Element | null = el; n; n = n.parentElement) if (Number(getComputedStyle(n).opacity) < 1) return true; return false; };
+    const bad: string[] = [];
+    for (const el of document.querySelectorAll("body *")) {
+      if (![...el.childNodes].some(n => n.nodeType === 3 && n.textContent!.trim())) continue;
+      if (el.closest(".sr-only, canvas, option, [disabled]")) continue;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      if (!r.width || !r.height || s.visibility !== "visible" || faint(el)) continue;
+      const fg = parse(s.color), bg = behind(el);
+      if (!fg || !bg) continue;
+      const color = fg[3] < 1 ? fg.slice(0, 3).map((v, i) => v * fg[3] + bg[i] * (1 - fg[3])) : fg.slice(0, 3);
+      const size = parseFloat(s.fontSize), large = size >= 24 || (size >= 18.66 && Number(s.fontWeight) >= 700);
+      const got = ratio(color, bg);
+      if (got < (large ? 3 : 4.5) - 0.01) bad.push(`${el.tagName.toLowerCase()}.${String(el.className).split(" ").join(".")} "${el.textContent!.trim().slice(0, 30)}" ${got.toFixed(2)}:1`);
+    }
+    return bad;
+  });
+}
+
+test("text passes WCAG AA contrast on every main screen, light and dark", { skip, timeout: 180_000 }, async () => {
+  const failures: string[] = [];
+  for (const scheme of ["light", "dark"] as const) {
+    const { ctx, page, problems } = await context({ ...DESKTOP, colorScheme: scheme, reducedMotion: "reduce" });
+    await page.goto(`${h.base}/`);
+    await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".memory-graph-label")!).opacity) === 1);
+    for (const bad of await lowContrast(page)) failures.push(`${scheme} / ${bad}`);
+    await signIn(page);
+    for (const path of [...SCREENS, `/projects/${projectId}`]) {
+      await open(page, path);
+      for (const bad of await lowContrast(page)) failures.push(`${scheme} ${path} ${bad}`);
+    }
+    assert.deepEqual(problems, []);
+    await ctx.close();
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("keyboard focus is always visible", { skip, timeout: 60_000 }, async () => {
+  const { ctx, page, problems } = await context(DESKTOP);
+  const ring = () => page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null;
+    if (!el || el === document.body) return null;
+    const s = getComputedStyle(el);
+    return { what: `${el.tagName.toLowerCase()} "${(el.textContent || el.getAttribute("aria-label") || "").trim().slice(0, 24)}"`, style: s.outlineStyle, width: parseFloat(s.outlineWidth) };
+  });
+  const check = async (presses: number) => {
+    const seen: string[] = [];
+    for (let i = 0; i < presses; i++) {
+      await page.keyboard.press("Tab");
+      const r = await ring();
+      if (!r) continue;
+      seen.push(r.what);
+      assert.ok(r.style !== "none" && r.width >= 2, `${r.what} shows no focus ring (${r.style} ${r.width}px)`);
+    }
+    assert.ok(seen.length >= Math.min(presses, 5), `focus moved through ${seen.length} controls`);
+  };
+  await page.goto(`${h.base}/`);
+  await check(8);
+  await signIn(page);
+  await open(page, "/memories");
+  await check(16);
+  await open(page, `/projects/${projectId}`);
+  await check(12);
+  assert.deepEqual(problems, []);
+  await ctx.close();
+});
+
+test("every screen fits a phone and its controls are at least 44px to touch", { skip, timeout: 120_000 }, async () => {
+  const { ctx, page, problems } = await context(PHONE);
+  const measure = () => page.evaluate(() => {
+    const client = document.documentElement.clientWidth;
+    const small: string[] = [];
+    // The graph's dots are exempt: they sit on the picture, and each memory is also in the list view.
+    const controls = document.querySelectorAll("button, nav a, a.btn, [role=tab], select, input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=hidden]), .project-steps label");
+    for (const el of controls) {
+      if (el.closest(".mgraph-dot, .chip, .sr-only") || el.classList.contains("linklike")) continue;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      if (!r.width || !r.height || s.visibility !== "visible") continue;
+      if (r.height < 43.5 || r.width < 43.5) small.push(`${el.tagName.toLowerCase()} "${(el.textContent || el.getAttribute("aria-label") || "").trim().slice(0, 24)}" ${Math.round(r.width)}x${Math.round(r.height)}`);
+    }
+    return { scroll: document.documentElement.scrollWidth, client, small };
+  });
+  const wide: string[] = [], small: string[] = [];
+  await page.goto(`${h.base}/`);
+  await page.locator(".memory-graph canvas").waitFor();
+  let r = await measure();
+  if (r.scroll > r.client + 1) wide.push(`/ is ${r.scroll}px on ${r.client}px`);
+  small.push(...r.small.map(s => `/ ${s}`));
+  await signIn(page);
+  for (const path of [...SCREENS, `/projects/${projectId}`]) {
+    await open(page, path);
+    r = await measure();
+    if (r.scroll > r.client + 1) wide.push(`${path} is ${r.scroll}px on ${r.client}px`);
+    small.push(...r.small.map(s => `${path} ${s}`));
+  }
+  assert.deepEqual(wide, []);
+  assert.deepEqual(small, []);
+
+  // The screens sit in a row along the bottom, and the current one is in view.
+  await open(page, "/privacy");
+  const nav = await page.evaluate(() => {
+    const n = document.querySelector(".sidebar nav")!.getBoundingClientRect();
+    const a = document.querySelector(".sidebar nav a.active")!.getBoundingClientRect();
+    return { bottom: Math.round(n.bottom), height: innerHeight, activeIn: a.left >= n.left - 1 && a.right <= n.right + 1 };
+  });
+  assert.equal(nav.bottom, nav.height, "the screens row is at the bottom of the screen");
+  assert.ok(nav.activeIn, "the current screen is scrolled into view");
+  assert.deepEqual(problems, []);
+  await ctx.close();
+});
+
+test("with reduced motion the landing web and the memories graph hold still", { skip, timeout: 60_000 }, async () => {
+  const { ctx, page, problems } = await context({ ...DESKTOP, reducedMotion: "reduce" });
+  await page.goto(`${h.base}/`);
+  await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".memory-graph-label")!).opacity) === 1, null, { timeout: 5_000 });
+  // Both halves of the handoff are on screen at once.
+  const shown = await page.evaluate(() => [...document.querySelectorAll(".handoff")].map(el => Number(getComputedStyle(el).opacity)));
+  assert.deepEqual(shown, [1, 1]);
+  const landing = () => page.evaluate(() => (document.querySelector(".memory-graph canvas") as HTMLCanvasElement).toDataURL());
+  const first = await landing();
+  await page.waitForTimeout(700);
+  assert.equal(await landing(), first, "the landing web does not move");
+
+  await signIn(page);
+  await page.getByRole("button", { name: "Graph", exact: true }).click();
+  await page.locator(".mgraph-stage canvas").waitFor();
+  await page.getByLabel("Message to test").fill("Book my flight");
+  await page.locator(".mgraph form button[type=submit]").click();
+  await page.locator(".mgraph-dot.woken").first().waitFor();
+  await page.waitForTimeout(300);
+  const graph = () => page.evaluate(() => (document.querySelector(".mgraph-stage canvas") as HTMLCanvasElement).toDataURL());
+  const woke = await graph();
+  await page.waitForTimeout(700);
+  assert.equal(await graph(), woke, "woken memories glow without pulsing");
+  await page.getByRole("button", { name: "List", exact: true }).click();
+  assert.deepEqual(problems, []);
+  await ctx.close();
+});
