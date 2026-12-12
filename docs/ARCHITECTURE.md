@@ -84,7 +84,10 @@ calls a tool or you press a button.
   is saved as `staged`: it can't wake, be recalled or replace anything until you approve it in the
   web app. Approving applies what it replaces; rejecting deletes it, since it never woke. While
   review is on, consolidation refuses contradictions, so no AI decision archives a memory without
-  you.
+  you. The changes Review can't hold are refused, not staged: `brain_forget`,
+  `brain_memory_archive`, `brain_memory_cues_commit`, `brain_link_remove` and `brain_todo_complete`
+  answer that review is on and the owner does it in the web app. The owner's own web paths are not
+  affected.
 - **Status.** `brain_status` and the web app's Brain status screen show counts, strength, decay
   health (warns after a week without sleep, fails after two), the last sleep, cue coverage and memories with
   fewer than two hand-picked cues. **Run sleep** in the web app only decays; merging needs an AI app.
@@ -106,8 +109,9 @@ A small list shared by every app connected to one account, kept apart from memor
   their own rows and change none directly. Another account's to-do is not found (404). Read-only
   connections can list but not add or complete. While paused, apps get nothing back and can't add
   or complete; the owner still sees the list in the web app but can't change it until they resume.
-  With review on, a to-do an app adds waits as `staged` in Review and is not open until approved;
-  what the owner adds or completes in the web app never waits. `MAX_OPEN_TODOS_PER_ACCOUNT`
+  With review on, a to-do an app adds waits as `staged` in Review and is not open until approved,
+  and apps can't complete to-dos (the owner marks them done in the web app); what the owner adds
+  or completes in the web app never waits. `MAX_OPEN_TODOS_PER_ACCOUNT`
   (default 500, 0 for no cap) caps open and waiting to-dos per account.
 - **No scheduler.** Due days are shown, never pushed: nothing runs on a timer and nothing sends a
   notification.
@@ -206,8 +210,9 @@ wakes; links never do.
 - **Review.** With review on, a link an app adds waits as `staged`: apps don't see it in a
   listing, sweep or recall, and the graph doesn't draw it, until the owner approves it. The owner's
   own links never wait, and the owner adding a link that waits approves it. If either memory is
-  deleted first, the waiting link goes with it and approving it says so (404). An app removing a
-  link takes effect at once, as `brain_forget` does for a memory.
+  deleted first, the waiting link goes with it and approving it says so (404). With review off,
+  an app removing a link takes effect at once; with review on, `brain_link_remove` is refused and
+  the owner removes it in the web app.
 - **Export and import.** Export includes `memory_links`. Import restores the links whose two
   memories it brings back, using the new ids (or the id of the memory one was merged into); it
   skips links to memories it didn't import, links that would join a memory to itself after a
