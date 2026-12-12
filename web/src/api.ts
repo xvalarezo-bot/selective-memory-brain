@@ -85,7 +85,7 @@ export interface Step { n: number; text: string; done: boolean; done_by: string 
 export interface Blocker { n: number; text: string; by: string; at: string }
 export interface Decision { text: string; by: string; at: string }
 export interface Project {
-  id: string; title: string; goal: string | null; status: "active" | "closed" | "staged";
+  id: string; title: string; goal: string | null; status: "active" | "closing" | "closed" | "staged";
   steps: Step[]; next_step: string | null; blockers: Blocker[]; decisions: Decision[];
   opened_by: string; closed_by: string | null; outcome_memory_id: string | null;
   created_at: string; updated_at: string; closed_at: string | null;

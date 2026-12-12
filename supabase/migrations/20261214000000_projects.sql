@@ -12,8 +12,8 @@
 -- and its log are cleared; the closed project keeps its title and the id of
 -- that memory.
 --
--- This migration only adds tables, so it is safe to apply before the server
--- that uses them is deployed: the running server never reads them.
+-- This migration only adds tables and functions, so it is safe to apply before
+-- the server that uses them is deployed: the running server never reads them.
 
 create table public.projects (
   id                uuid primary key default gen_random_uuid(),
@@ -23,7 +23,10 @@ create table public.projects (
   goal              text check (goal is null or char_length(goal) between 1 and 1000),
   -- staged: opened by an AI app while the owner has review on; it is not on
   -- the board until the owner approves it in the web app.
-  status            text not null default 'active' check (status in ('active', 'closed', 'staged')),
+  -- closing: a close has been claimed and its summary memory is being saved.
+  -- The outcome and cues are kept here, so a close cut short (a crash, a
+  -- deploy) is finished by the next close with the same summary.
+  status            text not null default 'active' check (status in ('active', 'closing', 'closed', 'staged')),
   -- [{ "n": 1, "text": "...", "done": false, "done_by": null, "done_at": null }]
   steps             jsonb not null default '[]'::jsonb
                     check (jsonb_typeof(steps) = 'array' and jsonb_array_length(steps) <= 50),
@@ -46,7 +49,11 @@ create table public.projects (
   created_at        timestamptz not null default now(),
   updated_at        timestamptz not null default now(),
   closed_at         timestamptz,
-  check ((status = 'closed') = (closed_at is not null))
+  closing_at        timestamptz,
+  closing_outcome   text check (closing_outcome is null or char_length(closing_outcome) between 1 and 2000),
+  closing_cues      jsonb check (closing_cues is null or jsonb_typeof(closing_cues) = 'array'),
+  check ((status = 'closed') = (closed_at is not null)),
+  check ((status = 'closing') = (closing_at is not null))
 );
 create index projects_owner_status_idx on public.projects (owner_id, status, updated_at desc);
 create index projects_owner_closed_idx on public.projects (owner_id, closed_at desc) where status = 'closed';
@@ -87,3 +94,78 @@ alter table public.project_log enable row level security;
 create policy "owner reads project log" on public.project_log for select to authenticated using (owner_id = (select auth.uid()));
 revoke all on public.project_log from anon;
 revoke insert, update, delete, truncate, references, trigger on public.project_log from authenticated;
+
+-- One board change and its log entry, in one transaction, so the board never
+-- changes without its log entry and a change is never applied twice.
+--
+-- p_fields holds the board fields the server worked out (steps, next_step,
+-- blockers, decisions, last_step_n, last_blocker_n); missing keys are left as
+-- they are. The board is saved only if its version is still p_version: when
+-- another change landed first this returns null and nothing is written, and
+-- the server applies the change again to the new board.
+--
+-- With p_log_id, it applies a change an app sent while review was on: that
+-- staged log row is marked applied in the same transaction. If it is no
+-- longer waiting (approved or turned down meanwhile), nothing is written.
+create or replace function public.project_apply(
+  p_owner uuid, p_id uuid, p_version integer, p_fields jsonb,
+  p_actor text, p_kind text, p_text text, p_n integer, p_log_id uuid default null
+) returns jsonb
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_log project_log;
+begin
+  update projects set
+    steps          = coalesce(p_fields -> 'steps', steps),
+    blockers       = coalesce(p_fields -> 'blockers', blockers),
+    decisions      = coalesce(p_fields -> 'decisions', decisions),
+    next_step      = case when p_fields ? 'next_step' then p_fields ->> 'next_step' else next_step end,
+    last_step_n    = coalesce((p_fields ->> 'last_step_n')::integer, last_step_n),
+    last_blocker_n = coalesce((p_fields ->> 'last_blocker_n')::integer, last_blocker_n),
+    version        = version + 1
+  where owner_id = p_owner and id = p_id and status = 'active' and version = p_version;
+  if not found then
+    return null;
+  end if;
+
+  if p_log_id is null then
+    insert into project_log (project_id, owner_id, actor, kind, text, n, status, applied_at)
+    values (p_id, p_owner, p_actor, p_kind, p_text, p_n, 'applied', now())
+    returning * into v_log;
+  else
+    update project_log set status = 'applied', applied_at = now()
+     where id = p_log_id and owner_id = p_owner and project_id = p_id and status = 'staged'
+    returning * into v_log;
+    if not found then
+      raise exception 'no change waiting for review with that id' using errcode = 'P0002';
+    end if;
+  end if;
+  return to_jsonb(v_log);
+end $$;
+revoke execute on function public.project_apply(uuid, uuid, integer, jsonb, text, text, text, integer, uuid) from public, anon, authenticated;
+grant execute on function public.project_apply(uuid, uuid, integer, jsonb, text, text, text, integer, uuid) to service_role;
+
+-- The last step of a close, in one transaction: record the summary memory,
+-- clear the board and delete the log. Only a project that is closing is
+-- finished; returns false when there was none.
+create or replace function public.project_finish_close(p_owner uuid, p_id uuid, p_memory uuid)
+returns boolean
+language plpgsql
+set search_path = public
+as $$
+begin
+  update projects set
+    status = 'closed', closed_at = now(), outcome_memory_id = p_memory,
+    goal = null, steps = '[]'::jsonb, next_step = null, blockers = '[]'::jsonb, decisions = '[]'::jsonb,
+    closing_at = null, closing_outcome = null, closing_cues = null, version = version + 1
+  where owner_id = p_owner and id = p_id and status = 'closing';
+  if not found then
+    return false;
+  end if;
+  delete from project_log where owner_id = p_owner and project_id = p_id;
+  return true;
+end $$;
+revoke execute on function public.project_finish_close(uuid, uuid, uuid) from public, anon, authenticated;
+grant execute on function public.project_finish_close(uuid, uuid, uuid) to service_role;

@@ -14,6 +14,10 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { BrainError, isUuid, type Brain } from "./brain.js";
 
 /** Text limits, also enforced by the database. */
+/** A close claimed this long ago and still not finished was cut short; the
+ *  next close finishes it. Saving the summary takes seconds. */
+export const CLOSE_RESUME_AFTER_MS = 60_000;
+
 export const PROJECT_LIMITS = {
   title: 120,
   goal: 1000,
@@ -46,7 +50,7 @@ export interface Project {
   id: string;
   title: string;
   goal: string | null;
-  status: "active" | "closed" | "staged";
+  status: "active" | "closing" | "closed" | "staged";
   steps: Step[];
   next_step: string | null;
   blockers: Blocker[];
@@ -60,6 +64,10 @@ export interface Project {
   created_at: string;
   updated_at: string;
   closed_at: string | null;
+  /** While closing: when the close was claimed, and the outcome and cues it saves. */
+  closing_at: string | null;
+  closing_outcome: string | null;
+  closing_cues: string[] | null;
 }
 
 export interface LogEntry {
@@ -112,7 +120,7 @@ export interface ProjectOptions {
   maxActive: number;
 }
 
-export const PROJECT_COLUMNS = "id, title, goal, status, steps, next_step, blockers, decisions, last_step_n, last_blocker_n, version, opened_by, closed_by, outcome_memory_id, created_at, updated_at, closed_at";
+export const PROJECT_COLUMNS = "id, title, goal, status, steps, next_step, blockers, decisions, last_step_n, last_blocker_n, version, opened_by, closed_by, outcome_memory_id, created_at, updated_at, closed_at, closing_at, closing_outcome, closing_cues";
 const LOG_COLUMNS = "id, project_id, actor, kind, text, n, status, created_at, applied_at";
 
 function fail(context: string, error: { message: string } | null): asserts error is null {
@@ -228,6 +236,7 @@ export class Projects {
     if (!p) throw new BrainError("no project with that id", 404);
     if (p.status === "staged") throw new BrainError("that project waits for the owner's review; it isn't on the board yet", 409);
     if (p.status === "closed") throw new BrainError("that project is closed; its board was cleared when it closed", 409);
+    if (p.status === "closing") throw new BrainError("that project is being closed; its board can't change now", 409);
     return p;
   }
 
@@ -258,7 +267,7 @@ export class Projects {
     const goal = cleanText(input.goal, "a goal", PROJECT_LIMITS.goal);
     if (this.opts.maxActive) {
       const { count, error } = await this.db.from("projects").select("id", { count: "exact", head: true })
-        .eq("owner_id", this.ownerId).in("status", ["active", "staged"]);
+        .eq("owner_id", this.ownerId).in("status", ["active", "closing", "staged"]);
       fail("count projects", error);
       if ((count ?? 0) >= this.opts.maxActive)
         throw new BrainError(`this brain holds at most ${this.opts.maxActive} active projects; close one first`, 403);
@@ -268,7 +277,12 @@ export class Projects {
       .insert({ owner_id: this.ownerId, title, goal, status, opened_by: actor.slice(0, 64) || "unknown" })
       .select(PROJECT_COLUMNS).single();
     fail("open project", error);
-    await this.log(data!.id, actor, "opened", title, null, false);
+    try { await this.log(data!.id, actor, "opened", title, null, false); }
+    catch (err) {
+      // A board with no "opened" entry would break its log: take it back.
+      await this.db.from("projects").delete().eq("owner_id", this.ownerId).eq("id", data!.id);
+      throw err;
+    }
     return data as Project;
   }
 
@@ -278,7 +292,7 @@ export class Projects {
     const activeLimit = Math.min(Math.max(opts.activeLimit ?? 50, 1), 200);
     const closedLimit = Math.min(Math.max(opts.closedLimit ?? 10, 0), 50);
     const { data: active, error: aErr, count } = await this.db.from("projects")
-      .select(PROJECT_COLUMNS, { count: "exact" }).eq("owner_id", this.ownerId).eq("status", "active")
+      .select(PROJECT_COLUMNS, { count: "exact" }).eq("owner_id", this.ownerId).in("status", ["active", "closing"])
       .order("updated_at", { ascending: false }).order("id").limit(activeLimit);
     fail("list projects", aErr);
     let closed: Project[] = [];
@@ -315,24 +329,28 @@ export class Projects {
 
   /** Save fields on the board, but only if nobody changed it since it was
    *  read. Returns null when somebody did, so the caller reads it again. */
-  private async saveBoard(p: Project, fields: Record<string, unknown>): Promise<Project | null> {
-    const { data, error } = await this.db.from("projects").update({ ...fields, version: p.version + 1 })
-      .eq("owner_id", this.ownerId).eq("id", p.id).eq("status", "active").eq("version", p.version).select(PROJECT_COLUMNS);
-    fail("update project", error);
-    return ((data ?? [])[0] as Project | undefined) ?? null;
-  }
-
-  /** Apply one change to an active board and log it. Two apps changing the
-   *  same board at once both land: a change made against an old copy of the
-   *  board is applied again to the new one. */
-  private async applyNow(id: string, actor: string, ch: ReturnType<typeof parseChange>): Promise<Project> {
+  /** Apply one change to an active board and log it, in one transaction.
+   *  Two apps changing the same board at once both land: a change made
+   *  against an old copy of the board is worked out again on the new one.
+   *  With logId, the change is a staged one the owner approved: it is marked
+   *  applied in the same transaction, so it can never be applied twice. */
+  private async applyNow(id: string, actor: string, ch: ReturnType<typeof parseChange>, logId: string | null = null): Promise<{ project: Project; entry: LogEntry }> {
     for (let attempt = 0; attempt < 6; attempt++) {
       const p = await this.active(id);
-      const fields = applyChange(p, ch, actor, new Date().toISOString());
       // A note and a step that was already done still count as an update, so
       // the board shows it changed.
-      const saved = await this.saveBoard(p, fields ?? {});
-      if (saved) return saved;
+      const fields = applyChange(p, ch, actor, new Date().toISOString()) ?? {};
+      const { data, error } = await this.db.rpc("project_apply", {
+        p_owner: this.ownerId, p_id: id, p_version: p.version, p_fields: fields,
+        p_actor: actor.slice(0, 64) || "unknown", p_kind: ch.kind, p_text: ch.text, p_n: ch.n, p_log_id: logId,
+      });
+      if (error && /no change waiting/.test(error.message)) throw new BrainError("no change waiting for review with that id", 404);
+      fail("update project", error);
+      if (data) {
+        const project = await this.get(id);
+        if (!project) throw new BrainError("no project with that id", 404);
+        return { project, entry: data as LogEntry };
+      }
     }
     throw new BrainError("the board kept changing while saving; try again", 409);
   }
@@ -357,8 +375,7 @@ export class Projects {
       const entry = await this.log(id, actor, ch.kind, ch.text, ch.n, true);
       return { project: p, entry, staged: true };
     }
-    const project = await this.applyNow(id, actor, ch);
-    const entry = await this.log(id, actor, ch.kind, ch.text, ch.n, false);
+    const { project, entry } = await this.applyNow(id, actor, ch);
     return { project, entry, staged: false };
   }
 
@@ -372,52 +389,83 @@ export class Projects {
       throw new BrainError("memory is paused by its owner, so the project was not closed. They can resume it in the web app.", 423);
     const current = await this.get(id);
     if (!current || current.status === "staged") throw new BrainError("no project with that id", 404);
-    if (current.status === "closed") return { project: current, memory_id: current.outcome_memory_id, already_closed: true };
+    if (current.status === "closed") return this.alreadyClosed(current);
     if (opts.fromApp && settings.review_writes)
       throw new BrainError("the owner has review on, so apps can't close projects: the closing summary would be a memory they haven't approved. " +
         "Tell the user the project is ready to close; they close it in the web app with the outcome.", 409);
-    const outcome = cleanText(input.outcome, "an outcome", PROJECT_LIMITS.outcome);
-    const cues = Array.isArray(input.cues) ? input.cues.map(c => String(c ?? "").trim()).filter(Boolean) : [];
-    if (!cues.length) throw new BrainError("give 2 to 6 cues for the closing summary");
-    if (cues.length > 12) throw new BrainError("give at most 12 cues");
 
-    // Claim the close first, so two apps closing at once save one memory.
-    const closedAt = new Date().toISOString();
-    const { data: claimed, error: claimErr } = await this.db.from("projects")
-      .update({ status: "closed", closed_at: closedAt, closed_by: actor.slice(0, 64) || "unknown", version: current.version + 1 })
-      .eq("owner_id", this.ownerId).eq("id", id).eq("status", "active").select(PROJECT_COLUMNS);
-    fail("close project", claimErr);
-    const board = ((claimed ?? [])[0] as Project | undefined);
-    if (!board) {
-      const now = await this.get(id);
-      if (now?.status === "closed") return { project: now, memory_id: now.outcome_memory_id, already_closed: true };
-      throw new BrainError("that project changed while closing it; try again", 409);
+    let board: Project;
+    if (current.status === "closing") {
+      // A close is under way. If it was cut short, finish it with the outcome
+      // and cues it was started with, so it saves the same one memory.
+      const since = Date.now() - Date.parse(current.closing_at ?? "");
+      if (!(since >= CLOSE_RESUME_AFTER_MS))
+        throw new BrainError("that project is being closed right now; try again in a minute", 409);
+      const { data, error } = await this.db.from("projects").update({ closing_at: new Date().toISOString() })
+        .eq("owner_id", this.ownerId).eq("id", id).eq("status", "closing").eq("closing_at", current.closing_at!)
+        .select(PROJECT_COLUMNS);
+      fail("resume project close", error);
+      if (!data?.length) return this.afterLostClaim(id);
+      board = data[0] as Project;
+    } else {
+      const outcome = cleanText(input.outcome, "an outcome", PROJECT_LIMITS.outcome);
+      const cues = Array.isArray(input.cues) ? input.cues.map(c => String(c ?? "").trim()).filter(Boolean) : [];
+      if (!cues.length) throw new BrainError("give at least one cue for the closing summary (2 to 6 work best)");
+      if (cues.length > 12) throw new BrainError("give at most 12 cues");
+      // Claim the close first, so two apps closing at once save one memory.
+      const { data, error } = await this.db.from("projects").update({
+        status: "closing", closing_at: new Date().toISOString(), closing_outcome: outcome, closing_cues: cues,
+        closed_by: actor.slice(0, 64) || "unknown", version: current.version + 1,
+      }).eq("owner_id", this.ownerId).eq("id", id).eq("status", "active").select(PROJECT_COLUMNS);
+      fail("close project", error);
+      if (!data?.length) return this.afterLostClaim(id);
+      board = data[0] as Project;
     }
 
+    const outcome = board.closing_outcome ?? "";
     let memoryId: string;
     try {
-      const [saved] = await this.brain.write(actor, [{
+      // The same outcome always makes the same summary, so a close finished
+      // again after a crash merges into the memory it already saved.
+      const [saved] = await this.brain.write(board.closed_by ?? actor, [{
         summary: `Project "${board.title}" closed: ${outcome.split("\n")[0]}`.slice(0, 500),
         body: closingBody(board, outcome),
         type: "episodic",
-        cues,
+        cues: board.closing_cues ?? [],
         salience: 0.7,
       }], { fromApp: opts.fromApp });
       memoryId = saved.id;
     } catch (err) {
       // The summary could not be saved: put the board back as it was.
-      await this.db.from("projects").update({ status: "active", closed_at: null, closed_by: null })
-        .eq("owner_id", this.ownerId).eq("id", id).eq("status", "closed").is("outcome_memory_id", null);
+      await this.db.from("projects").update({ status: "active", closing_at: null, closing_outcome: null, closing_cues: null, closed_by: null })
+        .eq("owner_id", this.ownerId).eq("id", id).eq("status", "closing").eq("closing_at", board.closing_at!);
       throw err;
     }
 
-    const { data: cleared, error } = await this.db.from("projects").update({
-      goal: null, steps: [], next_step: null, blockers: [], decisions: [], outcome_memory_id: memoryId,
-    }).eq("owner_id", this.ownerId).eq("id", id).select(PROJECT_COLUMNS);
-    fail("clear project board", error);
-    const { error: delErr } = await this.db.from("project_log").delete().eq("owner_id", this.ownerId).eq("project_id", id);
-    fail("clear project log", delErr);
-    return { project: (cleared ?? [])[0] as Project, memory_id: memoryId, already_closed: false };
+    // Record the memory, clear the board and delete the log, all at once.
+    const { data: finished, error } = await this.db.rpc("project_finish_close", { p_owner: this.ownerId, p_id: id, p_memory: memoryId });
+    fail("finish closing project", error);
+    const after = await this.get(id);
+    if (!finished) {
+      if (after?.status === "closed") return this.alreadyClosed(after);
+      throw new BrainError("that project changed while closing it; try again", 409);
+    }
+    return { project: after!, memory_id: memoryId, already_closed: false };
+  }
+
+  /** Someone else claimed or finished the close between our read and our claim. */
+  private async afterLostClaim(id: string): Promise<CloseReceipt> {
+    const now = await this.get(id);
+    if (now?.status === "closed") return this.alreadyClosed(now);
+    if (now?.status === "closing") throw new BrainError("that project is being closed right now; try again in a minute", 409);
+    throw new BrainError("that project changed while closing it; try again", 409);
+  }
+
+  /** Closing again changes nothing, except that any log left behind is cleared. */
+  private async alreadyClosed(p: Project): Promise<CloseReceipt> {
+    const { error } = await this.db.from("project_log").delete().eq("owner_id", this.ownerId).eq("project_id", p.id);
+    fail("clear project log", error);
+    return { project: p, memory_id: p.outcome_memory_id, already_closed: true };
   }
 
   // ---------------------------------------------------- review (web app only)
@@ -455,7 +503,7 @@ export class Projects {
 
   async activeCount(): Promise<number> {
     const { count, error } = await this.db.from("projects").select("id", { count: "exact", head: true })
-      .eq("owner_id", this.ownerId).eq("status", "active");
+      .eq("owner_id", this.ownerId).in("status", ["active", "closing"]);
     fail("count active projects", error);
     return count ?? 0;
   }
@@ -463,6 +511,7 @@ export class Projects {
   /** The owner puts a project an app opened on the board. */
   async approveProject(id: string): Promise<Project> {
     if (!isUuid(String(id))) throw new BrainError("no project waiting for review with that id", 404);
+    await this.assertNotPaused("the project was not approved");
     const { data, error } = await this.db.from("projects").update({ status: "active" })
       .eq("owner_id", this.ownerId).eq("id", id).eq("status", "staged").select(PROJECT_COLUMNS);
     fail("approve project", error);
@@ -495,17 +544,14 @@ export class Projects {
     const entry = await this.stagedChange(logId);
     await this.assertNotPaused("the board was not changed");
     const ch = { kind: entry.kind as UpdateKind, text: entry.text, n: entry.n };
-    let project: Project;
-    try { project = await this.applyNow(entry.project_id, entry.actor, ch); }
-    catch (err) {
-      if (err instanceof BrainError && err.status !== 423)
+    try {
+      const { project, entry: applied } = await this.applyNow(entry.project_id, entry.actor, ch, entry.id);
+      return { project, entry: applied, staged: false };
+    } catch (err) {
+      if (err instanceof BrainError && err.status !== 423 && err.status !== 404)
         throw new BrainError(`this change no longer fits the board (${err.message}); turn it down instead`, 409);
       throw err;
     }
-    const { data, error } = await this.db.from("project_log").update({ status: "applied", applied_at: new Date().toISOString() })
-      .eq("owner_id", this.ownerId).eq("id", logId).eq("status", "staged").select(LOG_COLUMNS);
-    fail("approve change", error);
-    return { project, entry: (data ?? [])[0] as LogEntry, staged: false };
   }
 
   async rejectChange(logId: string): Promise<boolean> {
@@ -551,7 +597,7 @@ export class Projects {
       return [`project [${p.id}] ${p.title} | closed ${p.closed_at} by ${p.closed_by}`,
         "Its board and log were cleared when it closed." +
         (p.outcome_memory_id ? ` The outcome is saved as memory ${p.outcome_memory_id}; read it with brain_recall.` : "")].join("\n");
-    const lines = [`project [${p.id}] ${p.title} | active | opened by ${p.opened_by} at ${p.created_at} | updated ${p.updated_at}`,
+    const lines = [`project [${p.id}] ${p.title} | ${p.status} | opened by ${p.opened_by} at ${p.created_at} | updated ${p.updated_at}`,
       `goal: ${p.goal ?? "(not set)"}`];
     lines.push(`next step: ${p.next_step ?? "(not set)"}`);
     if (p.steps.length) {

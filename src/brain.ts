@@ -238,7 +238,7 @@ export class Brain {
     fail("read open to-dos", todoErr);
     // Projects are not memories either: wake lists what is in flight.
     const { data: projects, error: projErr, count: activeProjects } = await this.db.from("projects")
-      .select("id, title, next_step", { count: "exact" }).eq("owner_id", this.ownerId).eq("status", "active")
+      .select("id, title, next_step", { count: "exact" }).eq("owner_id", this.ownerId).in("status", ["active", "closing"])
       .order("updated_at", { ascending: false }).order("id").limit(WAKE_PROJECT_LIMIT);
     fail("read active projects", projErr);
     const last = prev?.[0];

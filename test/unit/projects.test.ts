@@ -12,7 +12,8 @@ function project(over: Partial<Project> = {}): Project {
     id: ID, title: "Synthetic: garden shed", goal: "A shed that keeps the tools dry", status: "active",
     steps: [], next_step: null, blockers: [], decisions: [], last_step_n: 0, last_blocker_n: 0, version: 0,
     opened_by: "Claude", closed_by: null, outcome_memory_id: null,
-    created_at: "2026-12-12T00:00:00Z", updated_at: "2026-12-12T00:00:00Z", closed_at: null, ...over,
+    created_at: "2026-12-12T00:00:00Z", updated_at: "2026-12-12T00:00:00Z", closed_at: null,
+    closing_at: null, closing_outcome: null, closing_cues: null, ...over,
   };
 }
 

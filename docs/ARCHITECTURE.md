@@ -99,7 +99,7 @@ board is where things are.
 
 - **Own tables.** `projects` holds the title, goal, an ordered list of steps (text and a done mark),
   the next step, open blockers, decisions, status (`active`, `staged` while it waits for review,
-  `closed`) and when it was opened, changed and closed. `project_log` is append-only: one row per
+  `closing` while a close is under way, `closed`) and when it was opened, changed and closed. `project_log` is append-only: one row per
   change, with the actor and the time. Neither table has cues, so sweep, recall and search never
   return a board, and sleep, decay, consolidation and archive never read or change one.
 - **Five tools.** `brain_project_open` (title and goal), `brain_project_list` (up to 50 active with a
@@ -109,20 +109,30 @@ board is where things are.
   steps and blockers keep their numbers; marking a done step again changes nothing) and
   `brain_project_close` (outcome and cues). `brain_wake` lists up to 10 active projects with their
   next step, most recently changed first, with how many more are active.
-- **Closing.** Close claims the project, saves ONE episodic memory (summary
-  `Project "<title>" closed: <first line of the outcome>`, the outcome, goal, steps, decisions and
-  open blockers as its body, the cues given at close), then clears the board and deletes its log.
-  If the memory can't be saved, the project stays active. Closing again changes nothing and returns
-  the same memory id. A closed project stays listed with that id; its board never comes back.
-- **Caps.** `MAX_ACTIVE_PROJECTS_PER_ACCOUNT` (default 20, 0 for no cap) counts active and waiting
-  projects. Per board: 50 steps, 20 open blockers, 50 decisions, 1000 log entries. Text: title 120,
+- **Changes are all-or-nothing.** A board change and its log row are written in one database
+  function (`project_apply`), checked against the board's version, so two apps changing the same
+  board can't overwrite each other, a board never changes without its log row, and a waiting change
+  approved twice at once is applied once (the second approval gets 404).
+- **Closing.** Close moves the project to `closing` and stores the outcome and cues, saves ONE
+  episodic memory (summary `Project "<title>" closed: <first line of the outcome>`, the outcome,
+  goal, steps, decisions and open blockers as its body, the cues given at close), then in one
+  database function (`project_finish_close`) marks it `closed` with that memory's id, clears the
+  board and deletes its log. If the memory can't be saved, the project goes back to `active` with
+  its board and log intact. While a close is under way the board can't change, and another close
+  gets a retryable 409, never a false "already closed". A close that stopped after saving the memory
+  is picked up by the next close after a minute, using the stored outcome and cues; the memory
+  write merges the identical summary, so there is still one memory. Closing a closed project
+  changes nothing, returns the same memory id and deletes any leftover log rows. A closed project
+  stays listed with that id; its board never comes back.
+- **Caps.** `MAX_ACTIVE_PROJECTS_PER_ACCOUNT` (default 20, 0 for no cap) counts active, closing and
+  waiting projects. Per board: 50 steps, 20 open blockers, 50 decisions, 1000 log entries. Text: title 120,
   goal 1000, step, next step and blocker 300, decision 500, note 1000, outcome 2000 characters; 1
-  to 12 cues at close.
+  to 12 cues at close (2 to 6 distinctive phrases work best).
 - **Same rules as memories.** Every query is scoped to the account and RLS lets an owner read only
   their own rows and change none directly. Another account's project is not found (404).
   Read-only connections can list and read but not open, update or close. While paused, apps get
   nothing back and wake shows no projects; the owner still sees boards in the web app but can't
-  change them until they resume. Every log entry records the actor, bound the same way as for
+  change, approve or close them until they resume. Every log entry records the actor, bound the same way as for
   memories.
 - **Review.** With review on, a project an app opens waits as `staged` and an app's change waits
   as a `staged` log row; the board stays as it is until the owner approves. A waiting change is

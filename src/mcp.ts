@@ -432,7 +432,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
     inputSchema: {
       id: z.string().describe("The project's id."),
       outcome: z.string().min(1).max(L.outcome).describe("What was done and how it ended; its first line becomes the memory's summary."),
-      cues: z.array(z.string().min(1).max(200)).min(1).max(12).describe("2 to 6 distinctive phrases for recalling this project later."),
+      cues: z.array(z.string().min(1).max(200)).min(1).max(12).describe("1 to 12 cues for recalling this project later; 2 to 6 distinctive phrases work best."),
       actor: actorField,
     },
   }, guard(async ({ id, outcome, cues, actor }) => {

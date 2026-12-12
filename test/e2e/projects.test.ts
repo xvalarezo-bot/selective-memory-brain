@@ -6,6 +6,9 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { idsIn, mcp, personalToken, signUp, startServer, web, type Harness, type User } from "./harness.js";
+import { Brain, BrainError } from "../../src/brain.js";
+import { createEmbedder } from "../../src/embeddings.js";
+import { Projects } from "../../src/projects.js";
 
 let h: Harness;
 let admin: ReturnType<typeof createClient>;
@@ -487,5 +490,152 @@ test("the owner's export includes projects and their logs; import does not resto
   assert.ok(imp.status < 300, JSON.stringify(imp.body));
   assert.equal(imp.body.imported, 1, "the memory comes across");
   assert.equal((await web(h, other, "/projects")).body.active.length, 0, "import leaves projects out");
+  await c.close();
+});
+
+// ------------------------------------------------- failures part way through
+
+function brainOf(u: User) {
+  return new Brain(admin as any, u.id, createEmbedder("hash"), { semanticThreshold: 0.45, sweepLimit: 5, maxMemories: 0 });
+}
+/** The server's database client, with one function made to fail. */
+function failingRpc(name: string) {
+  return new Proxy(admin as any, {
+    get(target, prop) {
+      if (prop === "rpc") return (fn: string, args: unknown) =>
+        fn === name ? Promise.resolve({ data: null, error: { message: "injected failure" } }) : target.rpc(fn, args);
+      const v = target[prop];
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
+}
+
+test("a close that fails part way is put back or finished later, and always saves exactly one memory", async () => {
+  const u = await signUp();
+  const c = await app(u);
+  const id = await open(c, "Synthetic: mend the bike");
+  await c.call("brain_project_update", { id, change: "add_step", text: "Synthetic: patch the tube" });
+  await c.call("brain_project_update", { id, change: "decision", text: "Synthetic: keep the old saddle" });
+  const outcome = "Synthetic: the bike rides again";
+
+  // 1. The summary memory can't be saved: the board goes back to active, as it was.
+  const brain = brainOf(u);
+  const noWrite = { settings: () => brain.settings(), write: async () => { throw new BrainError("injected failure", 500); } };
+  await assert.rejects(new Projects(admin as any, u.id, noWrite as any, { maxActive: 20 }).close("Claude", id, { outcome, cues: ["bike mend"] }), /injected/);
+  let row = await projectRow(id);
+  assert.equal(row.status, "active");
+  assert.deepEqual([row.closing_at, row.closing_outcome, row.closing_cues, row.closed_by], [null, null, null, null]);
+  assert.equal(row.steps.length, 1);
+  assert.equal((await logRows(id)).length, 3);
+  assert.equal(await memoryCount(u), 0);
+
+  // 2. The memory is saved but clearing the board fails: the close stays claimed.
+  await assert.rejects(new Projects(failingRpc("project_finish_close"), u.id, brain, { maxActive: 20 })
+    .close("Claude", id, { outcome, cues: ["bike mend"] }), /injected/);
+  row = await projectRow(id);
+  assert.equal(row.status, "closing");
+  assert.equal(row.closing_outcome, outcome);
+  assert.equal(await memoryCount(u), 1);
+  const { data: firstMem } = await admin.from("memories").select("id").eq("owner_id", u.id).single();
+  // Another close right away is told to wait, never told it is already closed.
+  const busy = await c.call("brain_project_close", { id, outcome: "Synthetic: different words", cues: ["other cue"] });
+  assert.equal(busy.isError, true);
+  assert.match(busy.text, /being closed right now; try again in a minute/);
+  assert.match((await c.call("brain_project_update", { id, change: "note", text: "Synthetic: x" })).text, /being closed/);
+
+  // 3. Once the claim is old, the next close finishes it with the outcome it started with.
+  const { error: ageErr } = await (admin.from("projects") as any).update({ closing_at: new Date(Date.now() - 120_000).toISOString() }).eq("id", id);
+  assert.ifError(ageErr);
+  const done = await c.call("brain_project_close", { id, outcome: "Synthetic: different words", cues: ["other cue"] });
+  assert.equal(done.isError, false, done.text);
+  assert.match(done.text, new RegExp(`^closed \\[${id}\\] Synthetic: mend the bike\\. Outcome saved as memory \\[${(firstMem as any).id}\\]`));
+  assert.equal(await memoryCount(u), 1, "finishing the close merges into the memory it already saved");
+  row = await projectRow(id);
+  assert.equal(row.status, "closed");
+  assert.equal(row.outcome_memory_id, (firstMem as any).id);
+  assert.deepEqual([row.goal, row.steps, row.decisions, row.closing_at, row.closing_outcome], [null, [], [], null, null]);
+  assert.deepEqual(await logRows(id), []);
+  const { data: mem } = await admin.from("memories").select("summary").eq("id", row.outcome_memory_id).single();
+  assert.equal((mem as any).summary, 'Project "Synthetic: mend the bike" closed: Synthetic: the bike rides again');
+
+  // 4. Closing again is harmless and clears any log left behind.
+  const { error: insErr } = await (admin.from("project_log") as any).insert({ project_id: id, owner_id: u.id, actor: "x", kind: "note", text: "Synthetic: left behind", status: "applied", applied_at: new Date().toISOString() });
+  assert.ifError(insErr);
+  assert.match((await c.call("brain_project_close", { id, outcome, cues: ["bike mend"] })).text, /^already closed /);
+  assert.deepEqual(await logRows(id), []);
+  assert.equal(await memoryCount(u), 1);
+  await c.close();
+});
+
+test("two apps closing the same project at once save one memory, and neither gets a false receipt", async () => {
+  const u = await signUp();
+  const claude = await app(u, "Claude");
+  const gpt = await app(u, "ChatGPT");
+  const id = await open(claude, "Synthetic: frame the poster");
+  const results = await Promise.all([
+    claude.call("brain_project_close", { id, outcome: "Synthetic: framed by Claude", cues: ["poster frame"] }),
+    gpt.call("brain_project_close", { id, outcome: "Synthetic: framed by ChatGPT", cues: ["poster frame"] }),
+  ]);
+  const row = await projectRow(id);
+  assert.equal(row.status, "closed");
+  assert.equal(await memoryCount(u), 1);
+  assert.equal(results.filter(r => /^closed /.test(r.text)).length, 1, results.map(r => r.text).join(" / "));
+  for (const r of results.filter(x => !/^closed /.test(x.text))) {
+    if (r.isError) assert.match(r.text, /being closed right now/);
+    else assert.match(r.text, new RegExp(`^already closed .*memory \\[${row.outcome_memory_id}\\]`));
+  }
+  await claude.close(); await gpt.close();
+});
+
+test("a board change and its log entry land together or not at all", async () => {
+  const u = await signUp();
+  const c = await app(u);
+  const id = await open(c, "Synthetic: tune the piano");
+  const before = await projectRow(id);
+  const step = [{ n: 1, text: "Synthetic: call the tuner", done: false, done_by: null, done_at: null }];
+  const call = (over: Record<string, unknown>) => admin.rpc("project_apply" as any, {
+    p_owner: u.id, p_id: id, p_version: before.version, p_fields: { steps: step, last_step_n: 1 },
+    p_actor: "Claude", p_kind: "add_step", p_text: "Synthetic: call the tuner", p_n: null, p_log_id: null, ...over,
+  } as any);
+  // The log entry can't be written (a kind the log refuses): the board doesn't change either.
+  const bad = await call({ p_kind: "not_a_kind" });
+  assert.ok(bad.error, "the log insert must fail");
+  assert.deepEqual(await projectRow(id), before);
+  assert.equal((await logRows(id)).length, 1);
+  // Against an old copy of the board: nothing is written.
+  const stale = await call({ p_version: before.version + 5 });
+  assert.ifError(stale.error);
+  assert.equal(stale.data, null);
+  assert.deepEqual(await projectRow(id), before);
+  // A staged change that isn't waiting can't be applied through the function.
+  const ghost = await call({ p_log_id: "00000000-0000-4000-8000-000000000001" });
+  assert.ok(ghost.error);
+  assert.deepEqual(await projectRow(id), before);
+  // The real path: both land together.
+  assert.match((await c.call("brain_project_update", { id, change: "add_step", text: "Synthetic: call the tuner" })).text, /^updated /);
+  const after = await projectRow(id);
+  assert.equal(after.version, before.version + 1);
+  assert.deepEqual((await logRows(id)).map(e => e.kind), ["opened", "add_step"]);
+  await c.close();
+});
+
+test("approving the same staged change twice at once applies it once", async () => {
+  const u = await signUp();
+  const c = await app(u);
+  const id = await open(c, "Synthetic: plant the bulbs");
+  await web(h, u, "/settings", { method: "PATCH", body: { review_writes: true } });
+  assert.match((await c.call("brain_project_update", { id, change: "add_step", text: "Synthetic: dig the bed" })).text, /^staged/);
+  const [logId] = (await logRows(id)).filter(e => e.status === "staged").map(e => e.id);
+  const res = await Promise.all([1, 2, 3].map(() => web(h, u, `/projects/changes/${logId}/approve`, { method: "POST" })));
+  assert.deepEqual(res.map(r => r.status).sort(), [200, 404, 404]);
+  const row = await projectRow(id);
+  assert.deepEqual(row.steps.map((st: any) => st.text), ["Synthetic: dig the bed"]);
+  assert.deepEqual((await logRows(id)).map(e => [e.kind, e.status]), [["opened", "applied"], ["add_step", "applied"]]);
+  // While paused, nothing waiting can be approved.
+  assert.match((await c.call("brain_project_open", { title: "Synthetic: buy compost", goal: "Synthetic: x" })).text, /^staged/);
+  const { data: waiting } = await admin.from("projects").select("id").eq("owner_id", u.id).eq("status", "staged").single();
+  await web(h, u, "/settings", { method: "PATCH", body: { paused: true } });
+  assert.equal((await web(h, u, `/projects/${(waiting as any).id}/approve`, { method: "POST" })).status, 423);
+  await web(h, u, "/settings", { method: "PATCH", body: { paused: false, review_writes: false } });
   await c.close();
 });

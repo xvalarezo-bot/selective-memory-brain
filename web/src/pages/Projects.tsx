@@ -260,7 +260,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
             </ul>
           </div>
 
-          {p.status === "active" && (
+          {(p.status === "active" || p.status === "closing") && (
             <form className="card stack" onSubmit={close} aria-label={t.projects.closeTitle}>
               <h2>{t.projects.closeTitle}</h2>
               <p className="muted small">{t.projects.closeLead}</p>
