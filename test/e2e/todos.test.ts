@@ -217,7 +217,7 @@ test("with review on, a to-do an app adds is not open until the owner approves i
   assert.doesNotMatch((await c.call("brain_wake")).text, /book the vet|fix the lamp/);
   const early = await c.call("brain_todo_complete", { id: vet });
   assert.equal(early.isError, true);
-  assert.match(early.text, /waits for the owner's review/);
+  assert.match(early.text, /review on, so apps can't complete to-dos/);
   assert.equal((await web(h, u, "/me")).body.todo_staged_count, 2);
   assert.equal((await web(h, u, "/todos/staged")).body.todos.length, 2);
 

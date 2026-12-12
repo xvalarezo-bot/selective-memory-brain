@@ -120,6 +120,14 @@ export function createMcpServer(ctx: Ctx): McpServer {
   // While the owner has paused memory, apps get nothing back and change nothing.
   const awake = () => ctx.brain.assertAwake();
   const roomLine = async (actor: string, paused: boolean) => paused ? null : ctx.rooms.statusLine(actor);
+  // While the owner has review on, apps can't make changes the owner never
+  // sees in Review: archiving, adding cues, removing links, completing to-dos.
+  // They are refused, not staged; the owner does them in the web app.
+  const notUnderReview = async (cant: string, doIt: string) => {
+    if ((await ctx.brain.settings()).review_writes)
+      throw new BrainError(`the owner has review on, so apps can't ${cant}. Tell the user; they ${doIt} in the web app.`, 409);
+  };
+  const REVIEW_REFUSES = (what: string) => ` While the owner has review on, apps can't ${what}: tell the user, who does it in the web app.`;
 
   server.registerTool("brain_wake", {
     title: "Wake the brain",
@@ -266,7 +274,8 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_memory_cues_commit", {
     title: "Add cues to memories",
-    description: "Add 1 to 6 distinctive cues to each of up to 25 active memories. Cues a memory already has are skipped, so sending the same list twice adds nothing.",
+    description: "Add 1 to 6 distinctive cues to each of up to 25 active memories. Cues a memory already has are skipped, so sending the same list twice adds nothing." +
+      REVIEW_REFUSES("add cues"),
     inputSchema: {
       updates: z.array(z.object({
         memory_id: z.string(),
@@ -276,13 +285,15 @@ export function createMcpServer(ctx: Ctx): McpServer {
     },
   }, guard(async ({ updates }) => {
     await awake();
+    await notUnderReview("add cues to memories: a new cue changes what wakes a memory the owner approved", "add cues");
     const r = await ctx.brain.addCues(updates.map(u => ({ memory_id: u.memory_id, cues: [...u.cues] })));
     return `cues: ${r.added} added, ${r.already_present} already there, ${r.memories_updated} memor${r.memories_updated === 1 ? "y" : "ies"} updated`;
   }));
 
   if (canWrite) server.registerTool("brain_memory_archive", {
     title: "Retire one memory with a receipt",
-    description: "Archive one active memory that no longer holds, found by id or by the start of its summary (it must match exactly one). Optionally name the memory that replaces it. reason: SUPERSEDED (default with a replacement), RETIRED (default without), MERGED or REFUTED. Returns a receipt that confirms it can no longer wake. The owner can restore it in the web app.",
+    description: "Archive one active memory that no longer holds, found by id or by the start of its summary (it must match exactly one). Optionally name the memory that replaces it. reason: SUPERSEDED (default with a replacement), RETIRED (default without), MERGED or REFUTED. Returns a receipt that confirms it can no longer wake. The owner can restore it in the web app." +
+      REVIEW_REFUSES("archive memories"),
     inputSchema: {
       id: z.string().optional(),
       summary_prefix: z.string().max(500).optional(),
@@ -293,6 +304,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
     },
   }, guard(async ({ id, summary_prefix, superseded_by_id, superseded_by_summary_prefix, reason }) => {
     await awake();
+    await notUnderReview("archive memories: archiving one is the owner's decision", "archive it");
     const receipt = await ctx.brain.archiveWithReceipt({ id, summary_prefix }, reason,
       { id: superseded_by_id, summary_prefix: superseded_by_summary_prefix });
     return JSON.stringify(receipt, null, 2);
@@ -300,10 +312,12 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_forget", {
     title: "Forget a memory",
-    description: "Archive a memory so it no longer wakes. The owner can restore or delete it for good in the web app.",
+    description: "Archive a memory so it no longer wakes. The owner can restore or delete it for good in the web app." +
+      REVIEW_REFUSES("forget memories"),
     inputSchema: { id: z.string(), actor: actorField },
   }, guard(async ({ id }) => {
     await awake();
+    await notUnderReview("forget memories: archiving one is the owner's decision", "archive it");
     if (!(await ctx.brain.archive(id))) throw new BrainError("no memory with that id");
     return `archived [${id}]`;
   }));
@@ -392,10 +406,12 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_todo_complete", {
     title: "Complete a to-do",
-    description: "Mark one open to-do done, by its id, when the user says it is done. Completing it again changes nothing. Returns a receipt. Completing a to-do saves no memory.",
+    description: "Mark one open to-do done, by its id, when the user says it is done. Completing it again changes nothing. Returns a receipt. Completing a to-do saves no memory." +
+      REVIEW_REFUSES("complete to-dos"),
     inputSchema: { id: z.string().describe("The to-do's id from brain_wake or brain_todo_list."), actor: actorField },
   }, guard(async ({ id, actor }) => {
     await awake();
+    await notUnderReview("complete to-dos: marking one done is the owner's decision", "mark it done");
     return TodoList.formatReceipt(await ctx.todos.complete(who(actor), id));
   }));
 
@@ -490,10 +506,12 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_link_remove", {
     title: "Remove a link",
-    description: "Remove one link by its id (from brain_link_list). The two memories stay as they are. Removing it again changes nothing.",
+    description: "Remove one link by its id (from brain_link_list). The two memories stay as they are. Removing it again changes nothing." +
+      REVIEW_REFUSES("remove links"),
     inputSchema: { id: z.string().describe("The link's id."), actor: actorField },
   }, guard(async ({ id }) => {
     await awake();
+    await notUnderReview("remove links: removing one deletes it for good", "remove it");
     return Links.formatRemoved(await ctx.links.remove(id), id);
   }));
 
