@@ -14,6 +14,7 @@ import { TodoList } from "./todos.js";
 import { Projects } from "./projects.js";
 import { Links } from "./links.js";
 import { Dreams } from "./dreams.js";
+import { Social } from "./social.js";
 import { createMcpServer, SERVER_VERSION } from "./mcp.js";
 import { URL_TOKEN_MAX_DAYS, actorFromLabel, bearerFrom, hashToken, newToken, resolveBrainToken, resolveSupabaseUser } from "./auth.js";
 import { checkClientName } from "./names.js";
@@ -35,6 +36,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   const projectsFor = (ownerId: string, brain = brainFor(ownerId)) => new Projects(db, ownerId, brain, { maxActive: cfg.maxActiveProjects });
   const linksFor = (ownerId: string, brain = brainFor(ownerId)) => new Links(db, ownerId, brain, { maxPerAccount: cfg.maxLinks });
   const dreamsFor = (ownerId: string, brain = brainFor(ownerId)) => new Dreams(db, ownerId, brain, cfg.dreams, cfg.maxLinks);
+  const socialFor = (ownerId: string) => new Social(db, ownerId);
 
   const supabaseOrigin = new URL(cfg.supabaseUrl).origin;
   const https = cfg.publicUrl.startsWith("https://");
@@ -163,6 +165,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     res.json(await brainFor(req.ownerId!).updateSettings({
       paused: req.body?.paused, onboarded: req.body?.onboarded, review_writes: req.body?.review_writes,
     }));
+  }));
+  // Omega: the account's public username. Nothing else about the account is
+  // ever shown to anyone else.
+  api.get("/profile", h(async (req, res) => { res.json(await socialFor(req.ownerId!).profile()); }));
+  api.put("/profile/username", h(async (req, res) => {
+    res.json(await socialFor(req.ownerId!).setUsername(req.body?.username));
   }));
   // Delete the account and, through the foreign keys, every row it owns.
   api.delete("/account", h(async (req, res) => {
