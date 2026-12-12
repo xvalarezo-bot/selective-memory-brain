@@ -73,7 +73,13 @@ export interface Me {
   id: string; email: string | null; mcp_url: string; embeddings: string;
   settings: { paused: boolean; onboarded: boolean; review_writes: boolean }; memory_count: number; memory_limit: number | null;
   staged_count: number;
+  todo_open_count: number; todo_staged_count: number;
 }
+export interface Todo {
+  id: string; text: string; due_on: string | null; status: "open" | "done" | "staged";
+  added_by: string; completed_by: string | null; created_at: string; completed_at: string | null;
+}
+export interface TodoListing { open: Todo[]; open_total: number; open_more: boolean; done: Todo[]; done_more: boolean; staged: number }
 export interface Room { id: string; topic: string; state: "open" | "closing" | "closed"; opened_by: string; opened_at: string; closed_at: string | null; closed_by: string | null; summary_memory_id: string | null }
 export interface Turn { seq: number; actor: string; post_type: "TURN" | "NOTE" | "CHAIR"; content: string; prompt: string | null; ready: boolean | null; handoff: string | null; created_at: string }
 export type { Session };
