@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { api, type Hit, type Memory } from "./api";
-import { cueLinks, degrees, fit, settle, startLayout, stepLayout, woken } from "./graphLayout";
+import { cueLinks, degrees, fit, settle, startLayout, stepLayout, strengthAlpha, woken } from "./graphLayout";
 import type { Strings } from "./i18n";
 import { ErrorNote } from "./ui";
 
@@ -134,7 +134,13 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
           ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(px[i], py[i], R, 0, Math.PI * 2); ctx.fill();
         }
         const dim = quiet && !awake && i !== f && !near.has(i);
-        ctx.fillStyle = awake ? `rgba(185, 255, 242, ${0.6 + 0.4 * ramp})` : `rgba(${COLOR[m.type]}, ${dim ? 0.22 : 0.95})`;
+        // Strength shows as brightness: strong memories glow, fading ones dim.
+        const bright = strengthAlpha(m.strength);
+        if (!awake && !dim && m.strength >= 0.7) {
+          ctx.fillStyle = `rgba(${COLOR[m.type]}, 0.18)`;
+          ctx.beginPath(); ctx.arc(px[i], py[i], r + 3, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.fillStyle = awake ? `rgba(185, 255, 242, ${0.6 + 0.4 * ramp})` : `rgba(${COLOR[m.type]}, ${dim ? 0.22 * bright : bright})`;
         ctx.beginPath(); ctx.arc(px[i], py[i], awake ? r + 1.5 : r, 0, Math.PI * 2); ctx.fill();
         if (i === f) { ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(px[i], py[i], r + 3.5, 0, Math.PI * 2); ctx.stroke(); }
       }
@@ -241,7 +247,7 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
         {m && (
           <div className={`mgraph-preview${pinned ? " pinned" : ""}`} ref={preview} id="mgraph-preview" role="tooltip">
             <strong>{m.summary}</strong>
-            <span className="row-meta">{t.types[m.type]} · {t.graph.recalled(m.fire_count)} · {t.ago(m.last_fired_at ?? m.created_at)}</span>
+            <span className="row-meta">{t.types[m.type]} · {t.detail.strength(Math.round(m.strength * 100))} · {t.graph.recalled(m.fire_count)} · {t.ago(m.last_fired_at ?? m.created_at)}</span>
             {hit && <span className="mgraph-lit small">{t.graph.wokenBy(hit.matched_cue)}</span>}
             <span className="chips">{userCues(m).slice(0, 6).map(c => <span className="chip" key={c}>{c}</span>)}</span>
             {degree[focus!] > 0 && <span className="row-meta">{t.graph.sharedWith(degree[focus!])}</span>}

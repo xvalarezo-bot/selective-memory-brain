@@ -36,6 +36,42 @@ One live room per account. AI apps post `TURN`s in a fixed line format (`My turn
 close when every participant's latest turn says `Ready: yes`, or when you approve in the web app;
 the closer must have read every turn. The summary is saved as a memory and the turns are deleted.
 
+## Upkeep
+
+The upkeep tools follow the private Selective Memory brain, cut down to what is safe for a shared,
+self-hosted service. Everything is per account, and nothing is deleted: what upkeep removes is
+archived with a reason (`RETIRED`, `SUPERSEDED`, `MERGED`, `REFUTED`, or `FORGOTTEN` when you
+archive by hand) and you can restore it. Nothing runs on its own: upkeep happens only when an AI app
+calls a tool or you press a button.
+
+- **Decay.** Memories unused for a week lose strength: 0.98 per week that really passed since the
+  last sleep, a little less for memories recalled often. Strength stops at 0.1, or 0.4 for a painful
+  lesson (valence -0.5 or lower). Decay never archives or deletes: a faded memory stays active and
+  can still wake. It runs only at `brain_sleep` or when you press **Run sleep**; the first sleep
+  starts its clock. Waking the brain never runs it, and read-only apps can't.
+- **Strengthening.** Each recall adds 15% of what's left to full strength, so it gives less each
+  time. Writing the same thing again adds 10% and counts as more evidence.
+- **Sleep and consolidation.** `brain_sleep` runs decay and returns recent memories. The AI app
+  sends back merges and contradictions once per cycle with `brain_consolidate_commit`. Decisions
+  and corrections are never merged. A merge keeps the strongest feeling and the sum of evidence.
+  The cycle is claimed as `processing` with the plan saved, and each step is recorded as it's
+  applied; if a call fails part-way, sending the same plan again finishes the rest without
+  repeating a step, and only then is the cycle marked done with its counts.
+- **Checkpoints.** `brain_checkpoint` saves memories that may name older ones they correct
+  (`supersedes`); those are archived and linked, and `brain_recall_deep` shows the chain.
+- **Staged review.** With review on, what an AI app writes (including a merge or a room's summary)
+  is saved as `staged`: it can't wake, be recalled or replace anything until you approve it in the
+  web app. Approving applies what it replaces; rejecting deletes it, since it never woke. While
+  review is on, consolidation refuses contradictions, so no AI decision archives a memory without
+  you.
+- **Status.** `brain_status` and the web app's Brain status screen show counts, strength, decay
+  health (warns after a week without sleep, fails after two), the last sleep, cue coverage and memories with
+  fewer than two hand-picked cues. **Run sleep** in the web app only decays; merging needs an AI app.
+- **Paused** memory refuses every upkeep tool and reveals nothing.
+
+Left out on purpose: backups, migrations and other operator tools, the self-model, dreaming and
+links between memories.
+
 ## Code layout
 
 ```
@@ -43,8 +79,10 @@ src/
   index.ts        entry point (reads .env)
   config.ts       environment settings
   app.ts          Express app: /mcp, /api (web app), /oauth, static web app
-  mcp.ts          the nine MCP tools
-  brain.ts        memories, cues, wake, sweep, recall, write, forget, export/import
+  mcp.ts          the eighteen MCP tools
+  brain.ts        memories, cues, wake, sweep, recall, write, forget, export/import,
+                  decay, sleep, consolidation, status, timeline, staged review
+  maintenance.ts  upkeep rules and the text the upkeep tools return
   rooms.ts        meeting rooms
   auth.ts         personal tokens, Supabase session check
   oauth.ts        OAuth 2.1 server: discovery, registration, authorize, token, revoke

@@ -7,6 +7,11 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Embedder } from "./embeddings.js";
 import { toPgVector } from "./embeddings.js";
 import { clampUnit, effectiveStrength, humanGap, normalizeText } from "./text.js";
+import {
+  CLAIM_KINDS, clampSigned, cueHistogram, gradeDecay, mergedValence, normalizePrefix,
+  type ArchiveReason, type ClaimKind, type ConsolidationPlan, type ConsolidationResult,
+  type CueAudit, type DecayResult, type DeepMemory, type SleepResult, type StatusReport,
+} from "./maintenance.js";
 
 export type MemoryType = "episodic" | "semantic" | "procedural";
 
@@ -18,6 +23,9 @@ export interface MemoryInput {
   salience?: number;
   remind_at?: string | null;     // ISO time: also fire once, after this time
   remind_until?: string | null;  // optional end of that reminder window
+  valence?: number;              // -1..1; painful lessons (<= -0.5) never fade below a floor
+  claim_kind?: ClaimKind | null; // FACT, INFERENCE, DECISION, SPECULATION, TODO or ERROR
+  supersedes?: string[];         // ids of memories this one corrects: they are archived
 }
 
 export interface Memory {
@@ -29,10 +37,18 @@ export interface Memory {
   salience: number;
   strength: number;
   fire_count: number;
-  status: "active" | "archived";
+  status: "active" | "archived" | "staged";
   created_at: string;
   updated_at: string;
   last_fired_at: string | null;
+  valence: number;
+  claim_kind: ClaimKind | null;
+  evidence_count: number;
+  archive_reason: ArchiveReason | null;
+  archived_at: string | null;
+  superseded_by: string | null;
+  staged_supersedes: string[];
+  staged_reason: "SUPERSEDED" | "MERGED" | null;
   cues?: { id: string; kind: "semantic" | "temporal"; cue_text: string; auto: boolean; fires_after: string | null; fires_until: string | null; fired_at: string | null }[];
 }
 
@@ -55,7 +71,22 @@ export interface BrainOptions {
   maxMemories?: number; // 0 or undefined = no limit (a hook for plan limits)
 }
 
-export interface BrainSettings { paused: boolean; onboarded: boolean }
+export interface BrainSettings {
+  paused: boolean;
+  onboarded: boolean;
+  /** What AI apps write waits for the owner's approval before it can wake. */
+  review_writes: boolean;
+}
+
+export interface SavedMemory { id: string; summary: string; merged: boolean; superseded: string[]; staged: boolean }
+
+export interface WriteOptions {
+  /** Written by an AI app (not by the owner in the web app or an import): held
+   *  for review when the owner has review_writes on. */
+  fromApp?: boolean;
+  /** Why the memories in supersedes go, once a staged memory is approved. */
+  stagedReason?: "SUPERSEDED" | "MERGED";
+}
 
 export interface WakeResult {
   /** null while memory is paused: no session is recorded. */
@@ -73,8 +104,24 @@ export class BrainError extends Error {
   constructor(message: string, readonly status = 400) { super(message); this.name = "BrainError"; }
 }
 
-const MEMORY_COLUMNS = "id, actor, type, summary, body, salience, strength, fire_count, status, created_at, updated_at, last_fired_at";
+const MEMORY_COLUMNS = "id, actor, type, summary, body, salience, strength, fire_count, status, created_at, updated_at, last_fired_at, " +
+  "valence, claim_kind, evidence_count, archive_reason, archived_at, superseded_by" + ", staged_supersedes, staged_reason";
 const MAX_CUES = 12;
+
+/** How far a consolidation plan got: each merge by its index in the plan, and
+ *  the indexes of contradictions already applied. */
+interface CycleProgress {
+  merges: Record<number, { id: string; summary: string; staged: boolean; done: boolean }>;
+  refuted: number[];
+}
+
+/** JSON with object keys sorted, so a plan reads the same after a trip
+ *  through jsonb (which reorders keys). */
+function canonicalJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (v && typeof v === "object") return `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canonicalJson((v as any)[k])}`).join(",")}}`;
+  return JSON.stringify(v ?? null);
+}
 const CUE_COLUMNS = "id, kind, cue_text, auto, fires_after, fires_until, fired_at";
 
 /** PostgREST returns at most max_rows (1000 by default) rows per request, and
@@ -109,17 +156,18 @@ export class Brain {
 
   // ------------------------------------------------------------- settings
   async settings(): Promise<BrainSettings> {
-    const { data, error } = await this.db.from("brain_settings").select("paused, onboarded")
+    const { data, error } = await this.db.from("brain_settings").select("paused, onboarded, review_writes")
       .eq("owner_id", this.ownerId).maybeSingle();
     fail("read settings", error);
-    return { paused: !!data?.paused, onboarded: !!data?.onboarded };
+    return { paused: !!data?.paused, onboarded: !!data?.onboarded, review_writes: !!data?.review_writes };
   }
 
   async updateSettings(patch: Partial<BrainSettings>): Promise<BrainSettings> {
     const current = await this.settings();
     const next = { ...current, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => typeof v === "boolean")) };
     const { error } = await this.db.from("brain_settings").upsert({
-      owner_id: this.ownerId, paused: next.paused, onboarded: next.onboarded, updated_at: new Date().toISOString(),
+      owner_id: this.ownerId, paused: next.paused, onboarded: next.onboarded, review_writes: next.review_writes,
+      updated_at: new Date().toISOString(),
     }, { onConflict: "owner_id" });
     fail("save settings", error);
     return next;
@@ -209,18 +257,23 @@ export class Brain {
   }
 
   // ------------------------------------------------------------- write
-  async write(actor: string, inputs: MemoryInput[]): Promise<{ id: string; summary: string; merged: boolean }[]> {
+  async write(actor: string, inputs: MemoryInput[], opts: WriteOptions = {}): Promise<SavedMemory[]> {
     if (!inputs.length) throw new BrainError("memories must hold at least one memory");
     if (inputs.length > 100) throw new BrainError("write at most 100 memories per call");
-    await this.assertNotPaused();
+    const settings = await this.settings();
+    if (settings.paused)
+      throw new BrainError("memory is paused by its owner, so nothing was saved. They can resume it in the web app.", 423);
+    // With review on, what an AI app writes waits as staged: it can't wake, it
+    // changes no active memory, and the memories it replaces stay until approval.
+    const staging = !!opts.fromApp && settings.review_writes;
     if (this.opts.maxMemories) {
       const { count, error: cErr } = await this.db.from("memories").select("id", { count: "exact", head: true })
-        .eq("owner_id", this.ownerId).eq("status", "active");
+        .eq("owner_id", this.ownerId).in("status", ["active", "staged"]);
       fail("count memories", cErr);
       if ((count ?? 0) + inputs.length > this.opts.maxMemories)
         throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories; archive some first`, 403);
     }
-    const results: { id: string; summary: string; merged: boolean }[] = [];
+    const results: SavedMemory[] = [];
     for (const raw of inputs) {
       const summary = (raw.summary ?? "").trim();
       if (!summary) throw new BrainError("every memory needs a summary");
@@ -237,12 +290,19 @@ export class Brain {
       const remindUntil = parseTime(raw.remind_until, "remind_until");
       if (remindUntil && !remindAt) throw new BrainError("remind_until needs remind_at");
       const salience = clampUnit(raw.salience, 0.5);
+      const valence = raw.valence === undefined || raw.valence === null ? null : clampSigned(raw.valence);
+      const claimKind = raw.claim_kind ?? null;
+      if (claimKind !== null && !CLAIM_KINDS.includes(claimKind)) throw new BrainError(`claim_kind must be one of ${CLAIM_KINDS.join(", ")}`);
+      const supersedes = [...new Set((raw.supersedes ?? []).map(v => String(v).trim()).filter(Boolean))];
+      if (supersedes.length > 20) throw new BrainError("a memory can supersede at most 20 others");
+      if (supersedes.some(v => !isUuid(v))) throw new BrainError("supersedes takes memory ids");
       const summaryNorm = normalizeText(summary);
 
       // Same summary as an active memory: merge into it instead of duplicating.
+      // (A staged write merges only into another staged memory.)
       const { data: existing, error: exErr } = await this.db.from("memories")
-        .select("id, body, salience").eq("owner_id", this.ownerId).eq("status", "active")
-        .eq("summary_norm", summaryNorm).limit(1);
+        .select("id, body, salience, strength, evidence_count, valence, claim_kind, staged_supersedes").eq("owner_id", this.ownerId)
+        .eq("status", staging ? "staged" : "active").eq("summary_norm", summaryNorm).limit(1);
       fail("look for duplicate", exErr);
 
       let id: string;
@@ -250,15 +310,27 @@ export class Brain {
       if (existing?.length) {
         id = existing[0].id;
         merged = true;
+        // Saying the same thing again is evidence for it: it gets a little stronger.
+        const strength = Number(existing[0].strength);
         const { error: upErr } = await this.db.from("memories").update({
           body: body ?? existing[0].body,
           salience: Math.max(salience, Number(existing[0].salience)),
+          strength: Math.min(1, strength + 0.1 * (1 - strength)),
+          evidence_count: Number(existing[0].evidence_count) + 1,
+          valence: valence ?? Number(existing[0].valence),
+          claim_kind: claimKind ?? existing[0].claim_kind,
+          ...(staging ? {
+            staged_supersedes: [...new Set([...(existing[0].staged_supersedes ?? []), ...supersedes])].slice(0, 20),
+            ...(supersedes.length ? { staged_reason: opts.stagedReason ?? "SUPERSEDED" } : {}),
+          } : {}),
         }).eq("owner_id", this.ownerId).eq("id", id);
         fail("merge memory", upErr);
       } else {
         const { data, error: insErr } = await this.db.from("memories").insert({
-          owner_id: this.ownerId, actor, type, summary, summary_norm: summaryNorm, body,
-          salience, strength: 0.4 + 0.4 * salience,
+          owner_id: this.ownerId, actor, type, summary, summary_norm: summaryNorm, body, origin_body: body,
+          salience, strength: 0.4 + 0.4 * salience, valence: valence ?? 0, claim_kind: claimKind,
+          ...(staging ? { status: "staged", staged_supersedes: supersedes,
+            staged_reason: supersedes.length ? opts.stagedReason ?? "SUPERSEDED" : null } : {}),
         }).select("id").single();
         fail("save memory", insErr);
         id = data!.id;
@@ -290,7 +362,8 @@ export class Brain {
         }
         fail("save cues", cueErr);
       }
-      results.push({ id, summary, merged });
+      const superseded = !staging && supersedes.length ? await this.supersede(supersedes.filter(v => v !== id), id, "SUPERSEDED") : [];
+      results.push({ id, summary, merged, superseded, staged: staging });
     }
     return results;
   }
@@ -460,7 +533,7 @@ export class Brain {
     return [...byId.values()].sort((a, b) => b.score - a.score).slice(0, limit);
   }
 
-  async list(opts: { status?: "active" | "archived"; query?: string; limit?: number; offset?: number } = {}) {
+  async list(opts: { status?: "active" | "archived" | "staged"; query?: string; limit?: number; offset?: number } = {}) {
     let q = this.db.from("memories")
       .select(`${MEMORY_COLUMNS}, memory_cues(${CUE_COLUMNS})`, { count: "exact" })
       .eq("owner_id", this.ownerId).eq("status", opts.status ?? "active");
@@ -479,6 +552,8 @@ export class Brain {
   async update(id: string, patch: { summary?: string; body?: string | null; type?: MemoryType; salience?: number; cues?: string[]; status?: "active" | "archived" }) {
     const current = await this.get(id);
     if (!current) throw new BrainError("memory not found", 404);
+    if (patch.status !== undefined && current.status === "staged")
+      throw new BrainError("this memory waits for review: approve or reject it", 409);
     const row: Record<string, unknown> = {};
     let newSummary: string | null = null;
     if (patch.summary !== undefined) {
@@ -493,9 +568,13 @@ export class Brain {
       row.type = patch.type;
     }
     if (patch.salience !== undefined) row.salience = clampUnit(patch.salience, current.salience);
-    if (patch.status !== undefined) {
+    if (patch.status !== undefined && current.status !== "staged") {
       if (patch.status !== "active" && patch.status !== "archived") throw new BrainError("unknown status");
       row.status = patch.status;
+      if (patch.status === "active" && current.status === "archived")
+        Object.assign(row, { archive_reason: null, archived_at: null, superseded_by: null });
+      if (patch.status === "archived" && current.status === "active")
+        Object.assign(row, { archive_reason: "FORGOTTEN", archived_at: new Date().toISOString() });
     }
     if (Object.keys(row).length) {
       const { error } = await this.db.from("memories").update(row).eq("owner_id", this.ownerId).eq("id", id);
@@ -530,10 +609,11 @@ export class Brain {
     return (await this.get(id))!;
   }
 
-  async archive(id: string): Promise<boolean> {
+  async archive(id: string, reason: ArchiveReason = "FORGOTTEN"): Promise<boolean> {
     if (!isUuid(id)) return false;
-    const { data, error } = await this.db.from("memories").update({ status: "archived" })
-      .eq("owner_id", this.ownerId).eq("id", id).select("id");
+    const { data, error } = await this.db.from("memories")
+      .update({ status: "archived", archive_reason: reason, archived_at: new Date().toISOString() })
+      .eq("owner_id", this.ownerId).eq("id", id).neq("status", "staged").select("id");
     fail("archive memory", error);
     return (data ?? []).length > 0;
   }
@@ -544,6 +624,92 @@ export class Brain {
       .eq("owner_id", this.ownerId).eq("id", id).select("id");
     fail("delete memory", error);
     return (data ?? []).length > 0;
+  }
+
+  // ------------------------------------------------------------- review
+  /** The owner lets a staged memory into recall. If an active memory already
+   *  says the same thing, the staged one is folded into it. Then the memories
+   *  it was written to replace are archived. Returns the memory now active. */
+  async approve(id: string): Promise<Memory> {
+    const m = await this.get(id);
+    if (!m || m.status !== "staged") throw new BrainError("no memory waiting for review with that id", 404);
+    const { data: dup, error: dErr } = await this.db.from("memories")
+      .select("id, body, strength, evidence_count").eq("owner_id", this.ownerId).eq("status", "active")
+      .eq("summary_norm", normalizeText(m.summary)).neq("id", id).limit(1);
+    fail("look for duplicate", dErr);
+    let liveId = id;
+    if (dup?.length) {
+      liveId = dup[0].id;
+      const strength = Number(dup[0].strength);
+      const { error: upErr } = await this.db.from("memories").update({
+        body: dup[0].body ?? m.body, strength: Math.min(1, strength + 0.1 * (1 - strength)),
+        evidence_count: Number(dup[0].evidence_count) + m.evidence_count,
+      }).eq("owner_id", this.ownerId).eq("id", liveId);
+      fail("merge approved memory", upErr);
+      const { data: have, error: hErr } = await this.db.from("memory_cues").select("cue_norm")
+        .eq("owner_id", this.ownerId).eq("memory_id", liveId).eq("kind", "semantic");
+      fail("read cues", hErr);
+      const norms = new Set((have ?? []).map(r => r.cue_norm as string));
+      const move = (m.cues ?? []).filter(c => c.kind === "temporal" || (!c.auto && !norms.has(normalizeText(c.cue_text))))
+        .slice(0, MAX_CUES).map(c => c.id);
+      if (move.length) {
+        const { error: mvErr } = await this.db.from("memory_cues").update({ memory_id: liveId })
+          .eq("owner_id", this.ownerId).in("id", move);
+        fail("move cues", mvErr);
+      }
+      const { error: delErr } = await this.db.from("memories").delete().eq("owner_id", this.ownerId).eq("id", id).eq("status", "staged");
+      fail("remove folded memory", delErr);
+    } else {
+      const { data, error } = await this.db.from("memories")
+        .update({ status: "active", staged_supersedes: [], staged_reason: null })
+        .eq("owner_id", this.ownerId).eq("id", id).eq("status", "staged").select("id");
+      if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
+      fail("approve memory", error);
+      if (!data?.length) throw new BrainError("that memory was reviewed a moment ago", 409);
+    }
+    const replaced = m.staged_supersedes.filter(v => v !== liveId);
+    if (replaced.length) {
+      if (m.staged_reason === "MERGED") await this.foldSources(liveId, replaced);
+      else await this.supersede(replaced, liveId, "SUPERSEDED");
+    }
+    return (await this.get(liveId))!;
+  }
+
+  /** The owner turns a staged memory down. It never woke, so it is deleted. */
+  async reject(id: string): Promise<boolean> {
+    if (!isUuid(id)) return false;
+    const { data, error } = await this.db.from("memories").delete()
+      .eq("owner_id", this.ownerId).eq("id", id).eq("status", "staged").select("id");
+    fail("reject memory", error);
+    return (data ?? []).length > 0;
+  }
+
+  async stagedCount(): Promise<number> {
+    const { count, error } = await this.db.from("memories").select("id", { count: "exact", head: true })
+      .eq("owner_id", this.ownerId).eq("status", "staged");
+    fail("count staged memories", error);
+    return count ?? 0;
+  }
+
+  /** A merged memory starts as strong and as well-used as its strongest
+   *  source and carries the evidence of all of them; the sources are archived. */
+  private async foldSources(survivorId: string, sourceIds: string[]) {
+    const { data: sources, error } = await this.db.from("memories")
+      .select("id, strength, fire_count, evidence_count").eq("owner_id", this.ownerId).eq("status", "active")
+      .in("id", sourceIds.filter(v => v !== survivorId));
+    fail("read merged sources", error);
+    const others = sources ?? [];
+    if (!others.length) return;
+    const { data: survivor, error: sErr } = await this.db.from("memories")
+      .select("strength, fire_count, evidence_count").eq("owner_id", this.ownerId).eq("id", survivorId).single();
+    fail("read merged memory", sErr);
+    const { error: upErr } = await this.db.from("memories").update({
+      strength: Math.max(Number(survivor!.strength), ...others.map(r => Number(r.strength))),
+      fire_count: Number(survivor!.fire_count) + others.reduce((n, r) => n + Number(r.fire_count), 0),
+      evidence_count: Number(survivor!.evidence_count) + others.reduce((n, r) => n + Number(r.evidence_count), 0),
+    }).eq("owner_id", this.ownerId).eq("id", survivorId);
+    fail("update merged memory", upErr);
+    await this.supersede(others.map(r => r.id), survivorId, "MERGED");
   }
 
   /** Bring back memories from a file made by exportAll (or a hand-written list). */
@@ -582,10 +748,364 @@ export class Brain {
     return { exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories };
   }
 
+  // ------------------------------------------------------------- upkeep
+  /** Archive these active memories of this account in favour of `by`. */
+  private async supersede(ids: string[], by: string, reason: ArchiveReason): Promise<string[]> {
+    if (!ids.length) return [];
+    const { data, error } = await this.db.from("memories")
+      .update({ status: "archived", archive_reason: reason, archived_at: new Date().toISOString(), superseded_by: by })
+      .eq("owner_id", this.ownerId).eq("status", "active").in("id", ids).select("id");
+    fail("archive replaced memories", error);
+    return (data ?? []).map(r => r.id as string);
+  }
+
+  /** Weaken memories unused for a week, by the time since decay last ran. It
+   *  runs only at sleep, never archives, and never takes a memory below its
+   *  floor. The database locks this account's maintenance row, so concurrent
+   *  calls never decay the same stretch of time twice. */
+  private async decay(now: Date): Promise<DecayResult> {
+    const { data, error } = await this.db.rpc("brain_decay", { p_owner: this.ownerId, p_now: now.toISOString() });
+    fail("decay", error);
+    const r: any = (data ?? [])[0] ?? {};
+    return { weeks_elapsed: Number(r.weeks_elapsed ?? 0), decayed: Number(r.decayed ?? 0), last_decay_at: r.last_decay_at ?? null };
+  }
+
+  /** Decay now, open a sleep cycle, and hand the AI the recent memories to
+   *  consolidate. The AI sends its merges back with consolidate(). */
+  async sleep(actor: string, now = new Date(), opts: { consolidate?: boolean } = {}): Promise<SleepResult> {
+    await this.assertNotPaused();
+    const decay = await this.decay(now);
+    // From the web app there is no AI to consolidate, so that cycle only decays.
+    const consolidate = opts.consolidate ?? true;
+    const { data: cycle, error } = await this.db.from("sleep_cycles").insert({
+      owner_id: this.ownerId, actor, started_at: now.toISOString(), weeks_elapsed: decay.weeks_elapsed,
+      decayed: decay.decayed, ...(consolidate ? {} : { consolidation: "skipped" }),
+    }).select("id").single();
+    fail("start sleep cycle", error);
+    const { data: recent, error: rErr } = await this.db.from("memories")
+      .select("id, type, claim_kind, summary, evidence_count, created_at")
+      .eq("owner_id", this.ownerId).eq("status", "active").in("type", ["episodic", "semantic"])
+      .order("created_at", { ascending: false }).limit(60);
+    fail("read recent memories", rErr);
+    return { cycle_id: cycle!.id as string, decay, candidates: consolidate ? (recent ?? []) as SleepResult["candidates"] : [] };
+  }
+
+  /** Apply the AI's consolidation for one sleep cycle, once. The cycle is
+   *  claimed as 'processing' with the plan saved, and each step is recorded as
+   *  it is applied, so after a failure the same plan can be sent again and it
+   *  finishes the steps that are left without repeating any. Only then is the
+   *  cycle marked done, with its counts. */
+  async consolidate(actor: string, plan: ConsolidationPlan): Promise<ConsolidationResult> {
+    await this.assertNotPaused();
+    const staging = (await this.settings()).review_writes;
+    // With review on, nothing an AI decides may archive a memory without the
+    // owner: merges wait as staged memories, and contradictions are refused.
+    if (staging && plan.contradictions.length)
+      throw new BrainError("review is on, so a contradiction can't archive a memory without the owner's approval. " +
+        "Send the plan again without contradictions (merges wait for the owner's review); the owner can archive the wrong memory in the web app.");
+    const body = { merges: plan.merges, contradictions: plan.contradictions };
+    const { data: cycle, error: cErr } = await this.db.from("sleep_cycles").select("id, consolidation, plan, progress")
+      .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).maybeSingle();
+    fail("read sleep cycle", cErr);
+    if (!cycle) throw new BrainError("no sleep cycle with that id in this brain; run brain_sleep first");
+    if (cycle.consolidation === "done") throw new BrainError("that sleep cycle was already consolidated; run brain_sleep for a new one");
+    if (cycle.consolidation === "skipped") throw new BrainError("that sleep cycle was run from the web app without merging; run brain_sleep for a new one");
+    const resuming = cycle.consolidation === "processing";
+    if (resuming && canonicalJson(cycle.plan) !== canonicalJson(body))
+      throw new BrainError("that sleep cycle is part-way through a different plan; send that same plan again to finish it");
+    const stored = (resuming ? cycle.progress : {}) as Partial<CycleProgress>;
+    const progress: CycleProgress = { merges: stored.merges ?? {}, refuted: stored.refuted ?? [] };
+
+    // Check every step that hasn't started before anything changes. A step
+    // that already started may have archived some of its own sources.
+    const fresh = plan.merges.filter((_, i) => !progress.merges[i]);
+    const ids = [...fresh.flatMap(m => m.ids),
+      ...plan.contradictions.filter((_, j) => !progress.refuted.includes(j)).flatMap(c => [c.keep_id, c.drop_id])];
+    const rows = new Map<string, any>();
+    if (ids.length) {
+      const { data, error } = await this.db.from("memories")
+        .select("id, type, claim_kind, strength, salience, valence, fire_count, evidence_count, last_fired_at")
+        .eq("owner_id", this.ownerId).eq("status", "active").in("id", ids);
+      fail("read memories to consolidate", error);
+      for (const r of data ?? []) rows.set(r.id, r);
+      const missing = ids.find(id => !rows.has(id));
+      if (missing) throw new BrainError(`${missing} is not an active memory in this brain`);
+      for (const m of fresh) {
+        const locked = m.ids.find(id => ["DECISION", "ERROR"].includes(rows.get(id).claim_kind));
+        if (locked) throw new BrainError(`memory ${locked} is a ${rows.get(locked).claim_kind}: keep it out of merges`);
+      }
+    }
+    if (!resuming) {
+      const { data: claimed, error: claimErr } = await this.db.from("sleep_cycles")
+        .update({ consolidation: "processing", plan: body, progress })
+        .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "pending").select("id");
+      fail("claim sleep cycle", claimErr);
+      if (!claimed?.length) throw new BrainError("another app started consolidating that sleep cycle just now; send the same plan again to finish it");
+    }
+    const save = async () => {
+      const { error } = await this.db.from("sleep_cycles").update({ progress })
+        .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "processing");
+      fail("record consolidation progress", error);
+    };
+
+    const result: ConsolidationResult = { merged: [], refuted: [] };
+    for (const [i, m] of plan.merges.entries()) {
+      let step = progress.merges[i];
+      if (!step) {
+        const sources = m.ids.map(id => rows.get(id));
+        // With review on, the merged memory waits for the owner and its sources
+        // stay active until it is approved.
+        const [saved] = await this.write(actor, [{
+          summary: m.summary, body: m.body, type: "semantic", cues: m.cues,
+          salience: Math.max(...sources.map(r => Number(r.salience))),
+          valence: mergedValence(sources.map(r => Number(r.valence))),
+          supersedes: staging ? m.ids : undefined,
+        }], { fromApp: true, stagedReason: "MERGED" });
+        step = progress.merges[i] = { id: saved.id, summary: saved.summary, staged: saved.staged, done: false };
+        await save();
+      }
+      if (!step.done) {
+        if (!step.staged) await this.foldSources(step.id, m.ids);
+        step.done = true;
+        await save();
+      }
+      result.merged.push({ id: step.id, summary: step.summary, sources: m.ids, staged: step.staged });
+    }
+    for (const [j, c] of plan.contradictions.entries()) {
+      if (!progress.refuted.includes(j)) {
+        await this.supersede([c.drop_id], c.keep_id, "REFUTED");
+        progress.refuted.push(j);
+        await save();
+      }
+      result.refuted.push(c);
+    }
+    const { error: doneErr } = await this.db.from("sleep_cycles")
+      .update({ consolidation: "done", consolidated_at: new Date().toISOString(), merged: result.merged.length, refuted: result.refuted.length })
+      .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "processing");
+    fail("close sleep cycle", doneErr);
+    return result;
+  }
+
+  async status(now = new Date()): Promise<StatusReport> {
+    const settings = await this.settings();
+    const empty = { now: now.toISOString(), memories: { active: 0, archived: 0, staged: 0, archived_by_reason: {} },
+      strength: { strong: 0, steady: 0, fading: 0 }, decay: gradeDecay(null, now),
+      sleep: { last_cycle_at: null, pending_consolidation: 0, last_cycle: null },
+      cues: { without_cues: 0, weak_cues: 0, histogram: cueHistogram([]) }, review_writes: settings.review_writes,
+      reminders_waiting: 0, last_session: null, paused: true } as StatusReport;
+    if (settings.paused) return empty;
+    const strengths = await pageAll<{ strength: number }>((from, to) => this.db.from("memories").select("strength")
+      .eq("owner_id", this.ownerId).eq("status", "active").order("id").range(from, to), "read strengths");
+    const archived = await pageAll<{ archive_reason: string | null }>((from, to) => this.db.from("memories").select("archive_reason")
+      .eq("owner_id", this.ownerId).eq("status", "archived").order("id").range(from, to), "read archive reasons");
+    const byReason: Record<string, number> = {};
+    for (const a of archived) { const k = a.archive_reason ?? "FORGOTTEN"; byReason[k] = (byReason[k] ?? 0) + 1; }
+    const { data: maint, error: mErr } = await this.db.from("brain_maintenance").select("last_decay_at")
+      .eq("owner_id", this.ownerId).maybeSingle();
+    fail("read maintenance", mErr);
+    const { data: cycles, error: cErr } = await this.db.from("sleep_cycles")
+      .select("id, actor, started_at, weeks_elapsed, decayed, consolidation, consolidated_at, merged, refuted")
+      .eq("owner_id", this.ownerId).order("started_at", { ascending: false }).limit(1);
+    fail("read sleep cycles", cErr);
+    const { count: pending, error: pErr } = await this.db.from("sleep_cycles").select("id", { count: "exact", head: true })
+      .eq("owner_id", this.ownerId).in("consolidation", ["pending", "processing"]);
+    fail("count pending cycles", pErr);
+    const { count: reminders, error: rErr } = await this.db.from("memory_cues").select("id", { count: "exact", head: true })
+      .eq("owner_id", this.ownerId).eq("kind", "temporal").is("fired_at", null);
+    fail("count reminders", rErr);
+    const { data: sessions, error: sErr } = await this.db.from("brain_sessions").select("started_at, actor")
+      .eq("owner_id", this.ownerId).order("started_at", { ascending: false }).limit(1);
+    fail("read last session", sErr);
+    const audit = await this.cueAudit(0);
+    const staged = await this.stagedCount();
+    const last = cycles?.[0] as any;
+    return {
+      now: now.toISOString(),
+      memories: { active: strengths.length, archived: archived.length, staged, archived_by_reason: byReason },
+      strength: {
+        strong: strengths.filter(r => Number(r.strength) >= 0.7).length,
+        steady: strengths.filter(r => Number(r.strength) >= 0.3 && Number(r.strength) < 0.7).length,
+        fading: strengths.filter(r => Number(r.strength) < 0.3).length,
+      },
+      decay: gradeDecay((maint?.last_decay_at as string | null) ?? null, now),
+      sleep: {
+        last_cycle_at: (last?.started_at as string | undefined) ?? null, pending_consolidation: pending ?? 0,
+        last_cycle: last ? {
+          id: last.id, actor: last.actor, started_at: last.started_at, weeks_elapsed: Number(last.weeks_elapsed),
+          decayed: last.decayed, consolidation: last.consolidation,
+          consolidated_at: last.consolidated_at, merged: last.merged, refuted: last.refuted,
+        } : null,
+      },
+      cues: { without_cues: audit.without_cues_total, weak_cues: audit.weak_cues_total, histogram: audit.histogram },
+      review_writes: settings.review_writes,
+      reminders_waiting: reminders ?? 0,
+      last_session: sessions?.[0] ? { at: sessions[0].started_at as string, actor: sessions[0].actor as string } : null,
+      paused: false,
+    };
+  }
+
+  /** Active memories made within windowDays either side of a date, oldest first. */
+  async timeline(around: Date, windowDays: number, limit = 100) {
+    const lo = new Date(around.getTime() - windowDays * 864e5).toISOString();
+    const hi = new Date(around.getTime() + windowDays * 864e5).toISOString();
+    const { data, error } = await this.db.from("memories").select("id, created_at, type, summary")
+      .eq("owner_id", this.ownerId).eq("status", "active").gte("created_at", lo).lte("created_at", hi)
+      .order("created_at", { ascending: true }).order("id", { ascending: true }).limit(limit + 1);
+    fail("read timeline", error);
+    const rows = (data ?? []) as { id: string; created_at: string; type: string; summary: string }[];
+    return { rows: rows.slice(0, limit), more: rows.length > limit };
+  }
+
+  /** One memory with everything about it: its first version, what replaced it
+   *  and what it replaced. Reading it does not strengthen it. */
+  async deep(id: string): Promise<DeepMemory | null> {
+    const m = await this.get(id);
+    if (!m) return null;
+    const { data: extra, error } = await this.db.from("memories").select("origin_body")
+      .eq("owner_id", this.ownerId).eq("id", id).single();
+    fail("read first version", error);
+    let supersededBy: DeepMemory["superseded_by"] = null;
+    if (m.superseded_by) {
+      const { data: s } = await this.db.from("memories").select("id, summary")
+        .eq("owner_id", this.ownerId).eq("id", m.superseded_by).maybeSingle();
+      if (s) supersededBy = { id: s.id, summary: s.summary };
+    }
+    const { data: replaces, error: rErr } = await this.db.from("memories").select("id, summary, archive_reason")
+      .eq("owner_id", this.ownerId).eq("superseded_by", id).order("created_at").limit(50);
+    fail("read replaced memories", rErr);
+    return {
+      id: m.id, summary: m.summary, type: m.type, status: m.status, actor: m.actor, body: m.body,
+      origin_body: (extra?.origin_body as string | null) ?? null,
+      strength: Number(m.strength), salience: Number(m.salience), valence: Number(m.valence), fire_count: m.fire_count,
+      evidence_count: m.evidence_count, claim_kind: m.claim_kind, archive_reason: m.archive_reason, archived_at: m.archived_at,
+      created_at: m.created_at, last_fired_at: m.last_fired_at,
+      cues: (m.cues ?? []).filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text),
+      superseded_by: supersededBy,
+      replaces: (replaces ?? []).map(r => ({ id: r.id, summary: r.summary, reason: r.archive_reason })),
+    };
+  }
+
+  /** How well cued the active memories are. */
+  async cueAudit(listLimit = 50): Promise<CueAudit> {
+    const memories = await pageAll<{ id: string; summary: string; type: string }>((from, to) => this.db.from("memories")
+      .select("id, summary, type").eq("owner_id", this.ownerId).eq("status", "active")
+      .order("created_at", { ascending: false }).order("id").range(from, to), "read memories for cue audit");
+    const cues = await pageAll<{ memory_id: string }>((from, to) => this.db.from("memory_cues").select("memory_id")
+      .eq("owner_id", this.ownerId).eq("kind", "semantic").eq("auto", false).order("id").range(from, to), "read cues for audit");
+    const counts = new Map<string, number>();
+    for (const c of cues) counts.set(c.memory_id, (counts.get(c.memory_id) ?? 0) + 1);
+    const without = memories.filter(m => !counts.get(m.id));
+    const weak = memories.filter(m => counts.get(m.id) === 1);
+    return {
+      active: memories.length,
+      histogram: cueHistogram(memories.map(m => counts.get(m.id) ?? 0)),
+      without_cues: without.slice(0, listLimit),
+      without_cues_total: without.length,
+      weak_cues: weak.slice(0, listLimit),
+      weak_cues_total: weak.length,
+    };
+  }
+
+  /** Add cues to active memories. Cues a memory already has are skipped, so
+   *  sending the same list twice adds nothing the second time. */
+  async addCues(updates: { memory_id: string; cues: string[] }[]) {
+    await this.assertNotPaused();
+    if (!updates.length || updates.length > 25) throw new BrainError("send 1 to 25 memories at a time");
+    const seen = new Set<string>();
+    for (const u of updates) {
+      if (!isUuid(u.memory_id)) throw new BrainError(`${JSON.stringify(u.memory_id)} is not a memory id`);
+      if (seen.has(u.memory_id.toLowerCase())) throw new BrainError(`memory ${u.memory_id} is listed twice`);
+      seen.add(u.memory_id.toLowerCase());
+      const cues = dedupe(u.cues.map(c => String(c).trim()).filter(Boolean));
+      if (cues.length < 1 || cues.length > 6) throw new BrainError(`memory ${u.memory_id}: give 1 to 6 cues`);
+      if (cues.some(c => c.length > 200)) throw new BrainError("each cue must be 200 characters or fewer");
+      u.cues = cues;
+    }
+    const ids = updates.map(u => u.memory_id);
+    const { data: rows, error } = await this.db.from("memories").select("id")
+      .eq("owner_id", this.ownerId).eq("status", "active").in("id", ids);
+    fail("read memories", error);
+    const found = new Set((rows ?? []).map(r => r.id as string));
+    const missing = ids.find(id => !found.has(id));
+    if (missing) throw new BrainError(`${missing} is not an active memory in this brain`);
+    const { data: have, error: hErr } = await this.db.from("memory_cues").select("memory_id, cue_norm, auto")
+      .eq("owner_id", this.ownerId).eq("kind", "semantic").in("memory_id", ids);
+    fail("read cues", hErr);
+    let added = 0, already = 0;
+    const touched = new Set<string>();
+    const fresh: { memory_id: string; text: string }[] = [];
+    for (const u of updates) {
+      const mine = (have ?? []).filter(h => h.memory_id === u.memory_id);
+      const norms = new Set(mine.map(h => h.cue_norm as string));
+      let handPicked = mine.filter(h => !h.auto).length;
+      for (const c of u.cues) {
+        if (norms.has(normalizeText(c))) { already++; continue; }
+        if (handPicked >= MAX_CUES) throw new BrainError(`memory ${u.memory_id} already has ${MAX_CUES} cues`);
+        fresh.push({ memory_id: u.memory_id, text: c }); norms.add(normalizeText(c)); handPicked++; added++; touched.add(u.memory_id);
+      }
+    }
+    if (fresh.length) {
+      const vectors = await this.embedder.embedMany(fresh.map(f => f.text));
+      const { error: insErr } = await this.db.from("memory_cues").insert(fresh.map((f, i) => ({
+        memory_id: f.memory_id, owner_id: this.ownerId, kind: "semantic", auto: false,
+        cue_text: f.text, cue_norm: normalizeText(f.text), embedding: toPgVector(vectors[i]),
+      })));
+      fail("save cues", insErr);
+    }
+    return { added, already_present: already, memories_updated: touched.size };
+  }
+
+  /** Find exactly one active memory by id or by the start of its summary. */
+  async resolveActive(target: { id?: string; summary_prefix?: string }, what: string) {
+    if (target.id) {
+      if (!isUuid(target.id)) throw new BrainError(`${what}: ${JSON.stringify(target.id)} is not a memory id`);
+      const { data, error } = await this.db.from("memories").select("id, summary, summary_norm")
+        .eq("owner_id", this.ownerId).eq("status", "active").eq("id", target.id).maybeSingle();
+      fail("find memory", error);
+      if (!data) throw new BrainError(`${what}: no active memory with that id`);
+      return data as { id: string; summary: string; summary_norm: string };
+    }
+    if (!target.summary_prefix) throw new BrainError(`${what}: give an id or a summary_prefix`);
+    let prefix: string;
+    try { prefix = normalizePrefix(target.summary_prefix); } catch (err) { throw new BrainError(`${what}: ${(err as Error).message}`); }
+    const { data, error } = await this.db.from("memories").select("id, summary, summary_norm")
+      .eq("owner_id", this.ownerId).eq("status", "active").like("summary_norm", `${prefix}%`).limit(2);
+    fail("find memory", error);
+    if (!data?.length) throw new BrainError(`${what}: no active memory starts with "${target.summary_prefix}"`);
+    if (data.length > 1) throw new BrainError(`${what}: more than one active memory starts with "${target.summary_prefix}"; give more of the summary or the id`);
+    return data[0] as { id: string; summary: string; summary_norm: string };
+  }
+
+  /** Archive one memory on purpose and return a receipt that shows it can no
+   *  longer wake. Nothing changes unless both memories resolve to exactly one. */
+  async archiveWithReceipt(target: { id?: string; summary_prefix?: string }, reason: ArchiveReason | undefined,
+    successor: { id?: string; summary_prefix?: string } | null) {
+    await this.assertNotPaused();
+    const t = await this.resolveActive(target, "memory to archive");
+    const s = successor && (successor.id || successor.summary_prefix) ? await this.resolveActive(successor, "replacement") : null;
+    if (s && s.id === t.id) throw new BrainError("a memory can't replace itself");
+    const why: ArchiveReason = reason ?? (s ? "SUPERSEDED" : "RETIRED");
+    const { data, error } = await this.db.from("memories").update({
+      status: "archived", archive_reason: why, archived_at: new Date().toISOString(), superseded_by: s?.id ?? null,
+    }).eq("owner_id", this.ownerId).eq("id", t.id).eq("status", "active").select("id");
+    fail("archive memory", error);
+    if (!data?.length) throw new BrainError("that memory changed while archiving it; try again");
+    const { data: still, error: mErr } = await this.db.rpc("brain_match_cues", {
+      p_owner: this.ownerId, p_embedding: null, p_message_norm: t.summary_norm, p_threshold: 1, p_limit: 50,
+    });
+    fail("check recall", mErr);
+    return {
+      archived_id: t.id, archived_summary: t.summary, reason: why,
+      superseded_by: s ? { id: s.id, summary: s.summary } : null,
+      verified_absent_from_recall: !(still ?? []).some((r: any) => r.memory_id === t.id),
+      restorable: "the owner can restore it from Archived in the web app",
+    };
+  }
+
   static formatMemory(m: Memory): string {
     const lines = [
       `[${m.id}] ${m.summary}`,
-      `type: ${m.type} | written by: ${m.actor} | status: ${m.status} | strength: ${m.strength.toFixed(2)} | recalled ${m.fire_count} times`,
+      `type: ${m.type}${m.claim_kind ? ` (${m.claim_kind})` : ""} | written by: ${m.actor} | status: ${m.status}${m.archive_reason ? ` (${m.archive_reason.toLowerCase()})` : ""} | strength: ${m.strength.toFixed(2)} | recalled ${m.fire_count} times`,
       `created: ${m.created_at}${m.last_fired_at ? ` | last recalled: ${m.last_fired_at}` : ""}`,
     ];
     const sem = (m.cues ?? []).filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text);

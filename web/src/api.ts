@@ -34,14 +34,45 @@ export async function api<T = any>(path: string, init: { method?: string; body?:
 
 export type MemoryType = "episodic" | "semantic" | "procedural";
 export interface Cue { id: string; kind: "semantic" | "temporal"; cue_text: string; auto: boolean; fires_after: string | null; fired_at: string | null }
+export type ArchiveReason = "FORGOTTEN" | "RETIRED" | "SUPERSEDED" | "MERGED" | "REFUTED";
+export type ClaimKind = "FACT" | "INFERENCE" | "DECISION" | "SPECULATION" | "TODO" | "ERROR";
 export interface Memory {
   id: string; actor: string; type: MemoryType; summary: string; body: string | null; salience: number; strength: number;
-  fire_count: number; status: "active" | "archived"; created_at: string; updated_at: string; last_fired_at: string | null; cues: Cue[];
+  fire_count: number; status: "active" | "archived" | "staged"; created_at: string; updated_at: string; last_fired_at: string | null; cues: Cue[];
+  valence: number; claim_kind: ClaimKind | null; evidence_count: number; archive_reason: ArchiveReason | null;
+  archived_at: string | null; superseded_by: string | null; staged_supersedes: string[]; staged_reason: "SUPERSEDED" | "MERGED" | null;
 }
+export interface DeepMemory {
+  id: string; summary: string; status: string; body: string | null; origin_body: string | null;
+  strength: number; valence: number; fire_count: number; evidence_count: number; claim_kind: ClaimKind | null;
+  last_fired_at: string | null; superseded_by: { id: string; summary: string } | null;
+  replaces: { id: string; summary: string; reason: ArchiveReason | null }[];
+}
+export type Level = "OK" | "WARN" | "FAIL";
+export interface SleepCycle {
+  id: string; actor: string; started_at: string; weeks_elapsed: number; decayed: number;
+  consolidation: "pending" | "processing" | "done" | "skipped"; consolidated_at: string | null; merged: number; refuted: number;
+}
+export interface BrainStatus {
+  now: string; paused: boolean; review_writes: boolean;
+  memories: { active: number; archived: number; staged: number; archived_by_reason: Record<string, number> };
+  strength: { strong: number; steady: number; fading: number };
+  decay: { level: Level; last_decay_at: string | null; hours_since: number | null };
+  sleep: { last_cycle_at: string | null; pending_consolidation: number; last_cycle: SleepCycle | null };
+  cues: { without_cues: number; weak_cues: number; histogram: Record<string, number> };
+  reminders_waiting: number; last_session: { at: string; actor: string } | null;
+}
+export interface CueAudit {
+  active: number; histogram: Record<string, number>;
+  without_cues: { id: string; summary: string; type: MemoryType }[]; without_cues_total: number;
+  weak_cues: { id: string; summary: string; type: MemoryType }[]; weak_cues_total: number;
+}
+export interface TimelineRow { id: string; created_at: string; type: MemoryType; summary: string }
 export interface Hit { id: string; summary: string; type: MemoryType; actor: string; matched_cue: string; match: "exact" | "semantic"; similarity: number | null; score: number }
 export interface Me {
   id: string; email: string | null; mcp_url: string; embeddings: string;
-  settings: { paused: boolean; onboarded: boolean }; memory_count: number; memory_limit: number | null;
+  settings: { paused: boolean; onboarded: boolean; review_writes: boolean }; memory_count: number; memory_limit: number | null;
+  staged_count: number;
 }
 export interface Room { id: string; topic: string; state: "open" | "closing" | "closed"; opened_by: string; opened_at: string; closed_at: string | null; closed_by: string | null; summary_memory_id: string | null }
 export interface Turn { seq: number; actor: string; post_type: "TURN" | "NOTE" | "CHAIR"; content: string; prompt: string | null; ready: boolean | null; handoff: string | null; created_at: string }

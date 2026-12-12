@@ -15,11 +15,20 @@ async function toolsFor(canWrite: boolean) {
   return tools.map(t => t.name).sort();
 }
 
-test("exactly the nine brain tools are offered, and nothing else", async () => {
+test("exactly the eighteen brain tools are offered, and no operator tools", async () => {
   const names = await toolsFor(true);
   assert.deepEqual(names, [...TOOL_NAMES].sort());
-  assert.equal(names.length, 9);
-  assert.ok(names.every(n => n.startsWith("brain_") && !/checkpoint|scope|dream|consolidate/i.test(n)));
+  assert.equal(names.length, 18);
+  // Backups, migrations, session scopes and the regular brain's self-model and
+  // dream steps stay out of the public brain.
+  assert.ok(names.every(n => n.startsWith("brain_") && !/omega|backup|migration|scope|dream|self|skill|index_verify|staged_list/i.test(n)));
+});
+
+test("read-only connections can look at upkeep but never run it", async () => {
+  const ro = await toolsFor(false);
+  for (const n of ["brain_status", "brain_timeline", "brain_recall_deep", "brain_memory_cue_audit"]) assert.ok(ro.includes(n), n);
+  for (const n of ["brain_sleep", "brain_consolidate_commit", "brain_checkpoint", "brain_memory_cues_commit", "brain_memory_archive"])
+    assert.ok(!ro.includes(n), n);
 });
 
 test("a read-only connection gets no tools that change anything", async () => {

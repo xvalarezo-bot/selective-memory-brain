@@ -22,7 +22,8 @@ Desktop, Cursor) can also use `http://localhost:3000/mcp`.
   `Authorization: Bearer smb_pat_…`. Apps that can't set headers can add `?token=smb_pat_…` to the
   URL, but only with a token that expires, because URLs end up in logs.
 
-Read-only connections only get `brain_wake`, `brain_sweep`, `brain_recall` and `brain_room_read`.
+Read-only connections only get `brain_wake`, `brain_sweep`, `brain_recall`, `brain_recall_deep`,
+`brain_timeline`, `brain_status`, `brain_memory_cue_audit` and `brain_room_read`.
 They change nothing: recalling doesn't strengthen a memory, reminders aren't used up, and reading a
 meeting room leaves no trace in it.
 

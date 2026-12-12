@@ -146,3 +146,10 @@ export function fit(L: Layout, w: number, h: number, pad: number): { px: Float64
   for (let i = 0; i < L.n; i++) { px[i] = w / 2 + (L.x[i] - cx) * sx; py[i] = h / 2 + (L.y[i] - cy) * sy; }
   return { px, py };
 }
+
+/** How bright a memory's dot is: strong memories glow, fading ones dim, but
+ *  never so far that they can't be seen or pointed at. */
+export function strengthAlpha(strength: number): number {
+  const s = Number.isFinite(strength) ? Math.min(1, Math.max(0, strength)) : 0.5;
+  return Math.round((0.3 + 0.65 * s) * 1000) / 1000;
+}

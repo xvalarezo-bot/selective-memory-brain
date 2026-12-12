@@ -289,3 +289,104 @@ test("an app asking to connect gets a clear consent screen", async () => {
   }
   assert.deepEqual(codes, [{ scope: "read" }]);
 });
+
+// ------------------------------------------------- upkeep screens (synthetic data)
+function within(testid: string, has: string): HTMLElement | null {
+  return ([...document.querySelectorAll(`[data-testid="${testid}"]`)] as HTMLElement[]).find(e => e.textContent?.includes(has)) ?? null;
+}
+async function clickIn(el: HTMLElement, label: string) {
+  const b = await until(`${label} in row`, () => ([...el.querySelectorAll("button")] as HTMLButtonElement[]).find(x => x.textContent?.trim() === label && !x.disabled));
+  await act(async () => { b.click(); });
+}
+async function setValue(el: HTMLInputElement | HTMLSelectElement, value: string, event = "input") {
+  await act(async () => {
+    const proto = el instanceof window.HTMLSelectElement ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
+    el.dispatchEvent(new window.Event(event, { bubbles: true }));
+  });
+}
+
+test("staged review: an app's memories wait until the owner edits, approves or rejects them", async () => {
+  await go("/review");
+  await see("Review new memories");
+  await click("Turn review on");
+  await see("Nothing waiting");
+  const saved = await tool(token, "brain_write", { actor: "Claude", memories: [
+    { summary: "Synthetic: prefers oat milk", cues: ["oat milk"] },
+    { summary: "Synthetic: runs on Tuesdays", cues: ["running day"] },
+  ] });
+  assert.match(saved, /staged for review/);
+  await go("/memories");
+  await go("/review");
+  await see("2 memories waiting");
+  assert.doesNotMatch(await tool(token, "brain_sweep", { message: "oat milk please" }), /oat milk/i);
+
+  await clickIn(within("review-item", "prefers oat milk")!, "Edit");
+  await type("Summary", "Synthetic: prefers oat milk in coffee");
+  await submit("Save");
+  await see("Synthetic: prefers oat milk in coffee");
+  await clickIn(within("review-item", "oat milk in coffee")!, "Approve");
+  await see("Approved: Synthetic: prefers oat milk in coffee");
+  await until("badge", () => document.querySelector('[data-testid="review-badge"]')?.textContent === "1");
+  assert.match(await tool(token, "brain_sweep", { message: "oat milk please" }), /oat milk in coffee/);
+
+  window.confirm = () => true;
+  await clickIn(within("review-item", "runs on Tuesdays")!, "Reject");
+  await see("Rejected: Synthetic: runs on Tuesdays");
+  await see("Nothing waiting");
+  await until("no badge", () => !document.querySelector('[data-testid="review-badge"]'));
+  await click("Turn review off");
+  await see("Turn review on");
+});
+
+test("brain status: run sleep, read the last sleep and add cues where they're missing", async () => {
+  await tool(token, "brain_write", { actor: "Claude", memories: [{ summary: "Synthetic: the kettle is descaled monthly", cues: ["kettle"] }] });
+  await go("/status");
+  await see("Brain status");
+  await see("Hand-picked cues per memory");
+  assert.ok(document.querySelector('[data-testid="decay-level"]'));
+  await click("Run sleep");
+  await see(/Done: \d+ weakened, none archived\./);
+  await until("last sleep", () => document.querySelector('[data-testid="last-sleep"]')?.textContent?.includes("by web"));
+  await see("Run from here, without merging");
+
+  const row = await until("kettle audit row", () => within("audit-row", "kettle is descaled"));
+  const input = row.querySelector('input[aria-label="New cue"]') as HTMLInputElement;
+  await setValue(input, "descaling");
+  await act(async () => { input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  await clickIn(row, "Save cues");
+  await see("Added 1 cue.");
+  await until("row gone", () => !within("audit-row", "kettle is descaled"));
+  assert.match(await tool(token, "brain_sweep", { message: "time for descaling" }), /kettle is descaled/);
+
+  await click("ES");
+  await see("Estado del cerebro");
+  await see("Dormir ahora");
+  await go("/review");
+  await see("Revisar recuerdos nuevos");
+  await click("EN");
+  await see("Review new memories");
+});
+
+test("memories: timeline view, strength on the detail, why a memory was archived and restore from the row", async () => {
+  await go("/memories");
+  await click("Timeline");
+  const tl = await until("timeline", () => document.querySelector('[data-testid="memory-timeline"]') as HTMLElement | null);
+  await see("Active memories by the day they were made.");
+  const select = tl.querySelector("select") as HTMLSelectElement;
+  await setValue(select, "1", "change");
+  const entry = await until("timeline entry", () => ([...tl.querySelectorAll("button.row")] as HTMLButtonElement[]).find(b => b.textContent?.includes("oat milk in coffee")));
+  await act(async () => { entry.click(); });
+  await see("About this memory");
+  assert.match((await until("strength", () => document.querySelector('[data-testid="memory-strength"]')))!.textContent!, /^Strength \d+%$/);
+  await click("Archive");
+  await click("List");
+  await click("Archived");
+  const reason = await until("archive reason", () => within("archive-reason", "Archived by hand"));
+  assert.ok(reason);
+  const restore = await until("restore", () => document.querySelector('[aria-label="Restore Synthetic: prefers oat milk in coffee"]') as HTMLButtonElement | null);
+  await act(async () => { restore.click(); });
+  await see("Nothing archived");
+  await click("Active");
+  await see("Synthetic: prefers oat milk in coffee");
+});

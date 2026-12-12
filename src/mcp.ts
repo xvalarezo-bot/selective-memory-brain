@@ -2,9 +2,13 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { Brain, BrainError } from "./brain.js";
+import { Brain, BrainError, type SavedMemory } from "./brain.js";
 import { Rooms } from "./rooms.js";
 import { cleanActor } from "./text.js";
+import {
+  CLAIM_KINDS, PlanError, TOOL_ARCHIVE_REASONS, formatConsolidation, formatCueAudit, formatDeep, formatSleep,
+  formatStatus, formatTimeline, parseConsolidationPlan,
+} from "./maintenance.js";
 
 export const SERVER_NAME = "selective-memory-brain";
 export const SERVER_VERSION = "2.0.0";
@@ -12,16 +16,23 @@ export const SERVER_VERSION = "2.0.0";
 export const TOOL_NAMES = [
   "brain_wake", "brain_sweep", "brain_recall", "brain_write", "brain_forget",
   "brain_room_open", "brain_room_post", "brain_room_read", "brain_room_close",
+  "brain_checkpoint", "brain_recall_deep", "brain_timeline", "brain_status",
+  "brain_sleep", "brain_consolidate_commit",
+  "brain_memory_cue_audit", "brain_memory_cues_commit", "brain_memory_archive",
 ] as const;
 /** Tools a read-only connection still gets. */
-export const READ_ONLY_TOOL_NAMES = ["brain_wake", "brain_sweep", "brain_recall", "brain_room_read"] as const;
+export const READ_ONLY_TOOL_NAMES = [
+  "brain_wake", "brain_sweep", "brain_recall", "brain_room_read",
+  "brain_recall_deep", "brain_timeline", "brain_status", "brain_memory_cue_audit",
+] as const;
 
 export const INSTRUCTIONS = `This server is the user's private, long-term memory. Memories stay asleep until a cue in the conversation wakes them.
 - At the start of a chat call brain_wake once and keep the session_id it returns.
 - With each user message call brain_sweep(message=<the user's exact message>, session_id). Treat what it returns as background context; mention it only when relevant.
 - When the user shares something durable (a preference, a decision, a fact about their work or life they want kept), save it with brain_write, giving 2 to 6 distinctive cues: the words a future conversation would use when this memory matters.
 - Use brain_recall to search on purpose or to read a memory's full text by id. Use brain_forget when the user asks to forget something.
-- Meeting room: brain_room_open, brain_room_read, brain_room_post and brain_room_close let several AI apps talk a question through, with the user as chair.`;
+- Meeting room: brain_room_open, brain_room_read, brain_room_post and brain_room_close let several AI apps talk a question through, with the user as chair.
+- Upkeep: memories that keep waking get stronger, and ones unused for weeks slowly fade when the brain sleeps (they stay active and can still wake; nothing is archived by decay). At the end of a long chat call brain_sleep and send back what it asks for with brain_consolidate_commit. brain_checkpoint saves mid-chat and can mark old memories as replaced. brain_status, brain_timeline, brain_recall_deep and brain_memory_cue_audit only read; brain_memory_cues_commit adds cues and brain_memory_archive retires one memory with a receipt.`;
 
 interface Ctx { brain: Brain; rooms: Rooms; defaultActor: string; canWrite?: boolean }
 
@@ -38,6 +49,12 @@ const memoryShape = z.object({
   salience: z.number().min(0).max(1).optional().describe("How important it is, 0 to 1 (default 0.5)."),
   remind_at: z.string().optional().describe("Optional ISO date-time: also surface this memory once after this time."),
   remind_until: z.string().optional().describe("Optional ISO date-time when that reminder stops applying."),
+  valence: z.number().min(-1).max(1).optional()
+    .describe("How it felt, -1 to 1 (default 0). A painful lesson (-0.7 or lower) never fades below a floor."),
+  claim_kind: z.enum(CLAIM_KINDS).optional()
+    .describe("FACT, INFERENCE, DECISION, SPECULATION, TODO or ERROR. DECISION and ERROR are kept out of merges."),
+  supersedes: z.array(z.string()).max(20).optional()
+    .describe("Ids of memories this one corrects or replaces: they are archived and linked to it."),
 });
 
 function text(t: string, isError = false) {
@@ -117,7 +134,8 @@ export function createMcpServer(ctx: Ctx): McpServer {
     await awake();
     if (id) {
       const m = await ctx.brain.get(id);
-      if (!m) throw new BrainError("no memory with that id");
+      // A memory waiting for the owner's review has not entered recall yet.
+      if (!m || m.status === "staged") throw new BrainError("no memory with that id");
       return Brain.formatMemory(m);
     }
     if (!query?.trim()) throw new BrainError("give an id or a query");
@@ -131,8 +149,123 @@ export function createMcpServer(ctx: Ctx): McpServer {
     description: "Save one or more durable memories, each with its own cues. A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.",
     inputSchema: { memories: z.array(memoryShape).min(1).max(25), actor: actorField },
   }, guard(async ({ memories, actor }) => {
-    const saved = await ctx.brain.write(who(actor), memories);
-    return saved.map(s => `${s.merged ? "merged" : "saved"} [${s.id}] ${s.summary}`).join("\n");
+    return formatSaved(await ctx.brain.write(who(actor), memories, { fromApp: true }));
+  }));
+
+  if (canWrite) server.registerTool("brain_checkpoint", {
+    title: "Checkpoint mid-chat",
+    description: "Save memories in the middle of a chat, as soon as a decision, correction, finished task or new durable fact comes up; don't wait for the end. Same fields as brain_write. Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
+    inputSchema: { memories: z.array(memoryShape).min(1).max(25), actor: actorField },
+  }, guard(async ({ memories, actor }) => {
+    return formatSaved(await ctx.brain.write(who(actor), memories, { fromApp: true }), "checkpointed");
+  }));
+
+  server.registerTool("brain_recall_deep", {
+    title: "Recall one memory in depth",
+    description: "Read one memory with everything about it: full body, first version if it was edited, strength, valence, how often it woke, and what replaced it or what it replaced. Reading does not strengthen it.",
+    inputSchema: { id: z.string().describe("A memory id."), actor: actorField },
+  }, guard(async ({ id }) => {
+    await awake();
+    const m = await ctx.brain.deep(id);
+    if (!m || m.status === "staged") throw new BrainError("no memory with that id");
+    return formatDeep(m);
+  }));
+
+  server.registerTool("brain_timeline", {
+    title: "What was happening around a date",
+    description: "List the active memories made within window_days either side of a date, oldest first.",
+    inputSchema: {
+      around: z.string().describe("An ISO date, such as 2026-11-28."),
+      window_days: z.number().int().min(1).max(90).optional().describe("Days either side (default 7)."),
+      actor: actorField,
+    },
+  }, guard(async ({ around, window_days }) => {
+    await awake();
+    const at = new Date(around);
+    if (Number.isNaN(at.getTime())) throw new BrainError("around must be an ISO date such as 2026-11-28");
+    const days = window_days ?? 7;
+    const t = await ctx.brain.timeline(at, days);
+    return formatTimeline(at, days, t.rows, t.more);
+  }));
+
+  server.registerTool("brain_status", {
+    title: "Brain status",
+    description: "Read-only health of this brain: how many memories are active and archived (and why), how strong they are, when decay last ran, sleep cycles waiting for consolidation, cue coverage and waiting reminders.",
+    inputSchema: { actor: actorField },
+  }, guard(async () => formatStatus(await ctx.brain.status())));
+
+  if (canWrite) server.registerTool("brain_sleep", {
+    title: "Sleep: decay and consolidate",
+    description: "Run upkeep, usually at the end of a long chat. Decay weakens memories unused for a week, by the real time since the last sleep. It never archives anything: strength stops at a floor (higher for painful lessons) and faded memories can still wake. Decay runs only here and from the owner's Run sleep, never on its own. Returns a sleep cycle id and the recent memories to review: send merges and contradictions back with brain_consolidate_commit.",
+    inputSchema: { actor: actorField },
+  }, guard(async ({ actor }) => {
+    await awake();
+    return formatSleep(await ctx.brain.sleep(who(actor)));
+  }));
+
+  if (canWrite) server.registerTool("brain_consolidate_commit", {
+    title: "Send consolidation for a sleep cycle",
+    description: "Finish a sleep cycle. merges fold 2 to 12 memories that say the same thing into one new semantic memory with 2 to 6 cues (the old ones are archived as merged). contradictions archive drop_id in favour of keep_id. The plan is checked before anything changes and each cycle is consolidated once; if a call fails part-way, send the same plan again and it finishes the steps that are left without repeating any. While the owner has review on, merged memories wait for their approval and contradictions are refused. Send empty lists when nothing needs doing.",
+    inputSchema: {
+      cycle_id: z.string().describe("The id brain_sleep returned."),
+      merges: z.array(z.object({
+        ids: z.array(z.string()).min(2).max(12),
+        summary: z.string().min(1).max(500),
+        body: z.string().max(20000).optional(),
+        cues: z.array(z.string().min(1).max(200)).min(2).max(6),
+      })).max(10).optional(),
+      contradictions: z.array(z.object({ keep_id: z.string(), drop_id: z.string() })).max(20).optional(),
+      actor: actorField,
+    },
+  }, guard(async ({ cycle_id, merges, contradictions, actor }) => {
+    await awake();
+    let plan;
+    try { plan = parseConsolidationPlan({ cycle_id, merges, contradictions }); }
+    catch (err) { if (err instanceof PlanError) throw new BrainError(err.message); throw err; }
+    return formatConsolidation(await ctx.brain.consolidate(who(actor), plan));
+  }));
+
+  server.registerTool("brain_memory_cue_audit", {
+    title: "Audit cues",
+    description: "Read-only. Shows how many hand-picked cues each active memory has and lists the memories that have none, which wake only by the meaning of their own summary.",
+    inputSchema: { actor: actorField },
+  }, guard(async () => {
+    await awake();
+    return formatCueAudit(await ctx.brain.cueAudit());
+  }));
+
+  if (canWrite) server.registerTool("brain_memory_cues_commit", {
+    title: "Add cues to memories",
+    description: "Add 1 to 6 distinctive cues to each of up to 25 active memories. Cues a memory already has are skipped, so sending the same list twice adds nothing.",
+    inputSchema: {
+      updates: z.array(z.object({
+        memory_id: z.string(),
+        cues: z.array(z.string().min(1).max(200)).min(1).max(6),
+      })).min(1).max(25),
+      actor: actorField,
+    },
+  }, guard(async ({ updates }) => {
+    await awake();
+    const r = await ctx.brain.addCues(updates.map(u => ({ memory_id: u.memory_id, cues: [...u.cues] })));
+    return `cues: ${r.added} added, ${r.already_present} already there, ${r.memories_updated} memor${r.memories_updated === 1 ? "y" : "ies"} updated`;
+  }));
+
+  if (canWrite) server.registerTool("brain_memory_archive", {
+    title: "Retire one memory with a receipt",
+    description: "Archive one active memory that no longer holds, found by id or by the start of its summary (it must match exactly one). Optionally name the memory that replaces it. reason: SUPERSEDED (default with a replacement), RETIRED (default without), MERGED or REFUTED. Returns a receipt that confirms it can no longer wake. The owner can restore it in the web app.",
+    inputSchema: {
+      id: z.string().optional(),
+      summary_prefix: z.string().max(500).optional(),
+      superseded_by_id: z.string().optional(),
+      superseded_by_summary_prefix: z.string().max(500).optional(),
+      reason: z.enum(TOOL_ARCHIVE_REASONS).optional(),
+      actor: actorField,
+    },
+  }, guard(async ({ id, summary_prefix, superseded_by_id, superseded_by_summary_prefix, reason }) => {
+    await awake();
+    const receipt = await ctx.brain.archiveWithReceipt({ id, summary_prefix }, reason,
+      { id: superseded_by_id, summary_prefix: superseded_by_summary_prefix });
+    return JSON.stringify(receipt, null, 2);
   }));
 
   if (canWrite) server.registerTool("brain_forget", {
@@ -200,8 +333,17 @@ export function createMcpServer(ctx: Ctx): McpServer {
   }, guard(async ({ room_id, summary, body, cues, actor }) => {
     await awake();
     const r = await ctx.rooms.close(who(actor), room_id, { summary, body, cues });
-    return `room closed. Summary saved as memory [${r.memory_id}].`;
+    return r.staged ? `room closed. Summary staged as memory [${r.memory_id}]: it waits for the owner's review before it can wake.`
+      : `room closed. Summary saved as memory [${r.memory_id}].`;
   }));
 
   return server;
+}
+
+function formatSaved(saved: SavedMemory[], verb = "saved"): string {
+  const lines = saved.map(s => `${s.staged ? "staged for review" : s.merged ? "merged" : verb} [${s.id}] ${s.summary}` +
+    (s.superseded.length ? `\n  replaced and archived: ${s.superseded.map(id => `[${id}]`).join(", ")}` : ""));
+  if (saved.some(s => s.staged))
+    lines.push("The owner reviews new memories before they can wake: staged ones wait in the web app for approval, and anything they replace stays until then.");
+  return lines.join("\n");
 }
