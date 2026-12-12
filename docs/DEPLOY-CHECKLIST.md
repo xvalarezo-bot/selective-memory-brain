@@ -35,7 +35,8 @@ for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
       Without it, every visitor looks like the proxy and per-person rate limits stop working.
 - [ ] Memory: at least 1 GB with `EMBED_PROVIDER=local`.
 - [ ] Health check path `/health`.
-- [ ] Optional: `MAX_MEMORIES_PER_ACCOUNT` if strangers can sign up.
+- [ ] Optional: `MAX_MEMORIES_PER_ACCOUNT` if strangers can sign up, and `MAX_OPEN_TODOS_PER_ACCOUNT`
+      if 500 open to-dos per account is not the cap you want.
 
 ## Right after the first deploy
 

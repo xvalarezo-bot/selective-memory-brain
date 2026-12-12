@@ -100,8 +100,12 @@ unencrypted. Once it is https, the server also tells browsers to always use http
 
 Pull the latest code, run `npx supabase db push --remote` if there are new files in `supabase/migrations/`,
 then redeploy the container and run `npm run check:deploy` again.
+Always apply the migrations first: each one only adds to the database, so the server that is
+still running keeps working while the new one deploys.
 
 ## Limits for a shared server
 
 `MAX_MEMORIES_PER_ACCOUNT` caps active memories per account (0 = no cap). There is no billing in
 this project; the cap is there so a free tier can be offered later.
+`MAX_OPEN_TODOS_PER_ACCOUNT` caps open to-dos (and those waiting for review) per account. It
+defaults to 500; 0 means no cap.

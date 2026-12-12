@@ -69,6 +69,28 @@ calls a tool or you press a button.
   fewer than two hand-picked cues. **Run sleep** in the web app only decays; merging needs an AI app.
 - **Paused** memory refuses every upkeep tool and reveals nothing.
 
+## To-dos
+
+A small list shared by every app connected to one account, kept apart from memories on purpose.
+
+- **Own table.** `todos` holds the text (up to 500 characters), an optional due day, who added it
+  and who completed it. It has no cues, so sweep and recall never return a to-do, and sleep, decay,
+  consolidation and archive never read or change one. Completing a to-do writes no memory. An open
+  to-do stays open until it is completed.
+- **Three tools.** `brain_todo_add`, `brain_todo_list` (open first, soonest due then oldest, up to
+  50, then the 10 most recently completed, with a note when there are more) and
+  `brain_todo_complete` (by id; completing again changes nothing and says so). `brain_wake` lists
+  up to 10 open to-dos the same way, with how many more are open.
+- **Same rules as memories.** Every query is scoped to the account and RLS lets an owner read only
+  their own rows and change none directly. Another account's to-do is not found (404). Read-only
+  connections can list but not add or complete. While paused, apps get nothing back and can't add
+  or complete; the owner still sees the list in the web app but can't change it until they resume.
+  With review on, a to-do an app adds waits as `staged` in Review and is not open until approved;
+  what the owner adds or completes in the web app never waits. `MAX_OPEN_TODOS_PER_ACCOUNT`
+  (default 500, 0 for no cap) caps open and waiting to-dos per account.
+- **No scheduler.** Due days are shown, never pushed: nothing runs on a timer and nothing sends a
+  notification.
+
 Left out on purpose: backups, migrations and other operator tools, the self-model, dreaming and
 links between memories.
 
@@ -79,10 +101,11 @@ src/
   index.ts        entry point (reads .env)
   config.ts       environment settings
   app.ts          Express app: /mcp, /api (web app), /oauth, static web app
-  mcp.ts          the eighteen MCP tools
+  mcp.ts          the twenty-one MCP tools
   brain.ts        memories, cues, wake, sweep, recall, write, forget, export/import,
                   decay, sleep, consolidation, status, timeline, staged review
   maintenance.ts  upkeep rules and the text the upkeep tools return
+  todos.ts        the shared to-do list
   rooms.ts        meeting rooms
   auth.ts         personal tokens, Supabase session check
   oauth.ts        OAuth 2.1 server: discovery, registration, authorize, token, revoke

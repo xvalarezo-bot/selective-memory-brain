@@ -22,7 +22,8 @@ cued, and easy to take with you or delete.
 - **The server** uses the Supabase secret key and always filters by the account the request
   belongs to. That key stays on the server and is never sent to the browser.
 - **Connected AI apps** see what the tools return for your account: woken memories, recall results,
-  room turns. A read-only connection can't save or archive anything.
+  room turns, and your to-do list. A read-only connection can't save or archive anything, or add
+  or complete a to-do.
 - **Whoever runs the server and the Supabase project** can see the database, as with any hosted
   service. If that's you, nobody else can. If you use someone else's server, they can.
 

@@ -23,13 +23,14 @@ Free to self-host under the MIT license.
 
 | | |
 |---|---|
-| **Wake** | `brain_wake` starts a chat: the time, how long since you last talked, your standing rules, due reminders, any open meeting room, and a session id. |
+| **Wake** | `brain_wake` starts a chat: the time, how long since you last talked, your standing rules, due reminders, open to-dos, any open meeting room, and a session id. |
 | **Sweep** | `brain_sweep` runs on each message and returns only the memories whose cues the message touches. The same memory isn't repeated in one chat. If nothing matches, nothing loads. |
 | **Recall** | `brain_recall` reads one memory by id, or searches by words and meaning when you ask directly. |
 | **Write** | `brain_write` saves memories with 2 to 6 cues each. A one-line summary is always a cue too. A memory whose summary matches an existing one is merged, not duplicated. Reminders fire once at their time. |
 | **Forget** | `brain_forget` archives a memory. You restore or delete it for good in the web app. |
 | **Upkeep** | `brain_sleep` weakens memories unused for a week (they stay active and can still wake; decay never archives, and never runs on its own); the AI app then merges look-alikes and settles contradictions with `brain_consolidate_commit`, which can be resent to finish after a failure. Recalling a memory, or saying it again, makes it stronger. `brain_status`, `brain_timeline`, `brain_recall_deep` (history and first version), `brain_memory_cue_audit` and `brain_memory_cues_commit` (add missing cues), `brain_checkpoint` (save and replace what it corrects) and `brain_memory_archive` (with a receipt) keep the brain healthy. Everything archived can be restored. |
-| **Review** | Turn on review and what your AI apps save waits in the web app until you approve, edit or reject it. While it's on, an AI can't archive a memory through consolidation. |
+| **To-dos** | One small list shared by every app you connect. Tell one app "remind me to buy fish oil" (`brain_todo_add`, with an optional due day) and the next app you open sees it at `brain_wake` until someone completes it (`brain_todo_complete`, safe to repeat). `brain_todo_list` shows open to-dos, then recently completed. To-dos are not memories: no cue wakes them, and sleep and decay never touch them. The web app has a To-dos screen. |
+| **Review** | Turn on review and what your AI apps save waits in the web app until you approve, edit or reject it. The same goes for to-dos an app adds. While it's on, an AI can't archive a memory through consolidation. |
 | **Meeting room** | `brain_room_open/post/read/close` let several AI apps talk a question through with you as chair. Turns follow a simple format, the room closes when everyone is ready or you approve, and the outcome is saved as a memory. |
 
 **Private by default.** Every memory belongs to one account. Row-level security in Postgres means
