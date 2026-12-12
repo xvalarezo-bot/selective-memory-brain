@@ -1,6 +1,38 @@
 # Selective Memory Brain
 
-A private memory for your AI apps that remembers the way people do: **by cues**.
+**Switch AI apps without starting over.**
+
+Tell one AI something worth keeping. Later, in a different AI app, it already knows — because
+both apps share one private brain that remembers the way people do: **by cues**.
+
+## Try the handoff (5 minutes)
+
+This is the whole idea in one test: save a harmless memory in one app, recall it in another,
+without pasting anything between them.
+
+1. **Connect two AI apps** to your brain — for example Claude and ChatGPT. The web app's
+   **Connect** page shows your MCP URL and the steps for each app; details in
+   [docs/CONNECT.md](docs/CONNECT.md). Approve **read and write** for both.
+2. **Add the standing instructions** from [docs/CONNECT.md](docs/CONNECT.md#standing-instructions)
+   to each app, so it wakes and sweeps the brain on its own. Without this step the tools sit
+   unused.
+3. **In the first app**, say:
+
+   > Remember this in my brain: my test word is "purple umbrella", and it means the handoff worked.
+
+4. **In the second app** — a fresh chat, nothing pasted — ask:
+
+   > What does "purple umbrella" mean in my brain?
+
+   If it answers "the handoff worked", your apps now share one memory. Try it by meaning, too:
+   ask *"what was that rainy-day test phrase?"* and the same memory should wake.
+
+Nothing woke? Check that both apps are connected to the **same** brain account, the standing
+instructions are in both, and the first app actually saved it (it should confirm the save; you
+can also see the memory in the web app). Still stuck: ask the second app to search your brain
+for "purple umbrella" — if search finds it but the cue didn't wake it, add a cue in the web app.
+
+## How it works
 
 Most AI memory either loads everything it knows into every chat, or waits for you to type exact
 trigger words. Selective Memory does neither. Each memory carries a few short cues ("aisle seat",
@@ -10,7 +42,7 @@ summer; "is the sauce safe?" brings back the allergy. Nothing else is loaded.
 
 It runs as one small Node server with:
 
-- **An MCP endpoint** (`/mcp`) that Claude, ChatGPT and other AI apps connect to with OAuth.
+- **An MCP endpoint** (`/mcp`) that Claude, ChatGPT, Gemini, Grok, Muse and other MCP apps connect to with OAuth.
 - **A web app** to sign up, browse, search, edit, archive and delete memories, try recall, chair
   meeting rooms, manage connections, pause memory, export, import and delete your account. It is
   in English and Spanish, and shows your memories as a list, a graph of the cues they share, or a
