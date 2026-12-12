@@ -1,5 +1,7 @@
 # Command guidance
 
+> **Local edit (this repository):** there is no `scripts/` folder, launcher, engine or hook here. Every `.claude/skills/impeccable/scripts/impeccable …`, `impeccable …` or `npx impeccable …` command in this file is unavailable: do not run, download or install it. Follow SKILL.md's "Launcher unavailable" rule and do the work by reading files instead. See UPSTREAM.md.
+
 ## Workflow questions
 
 Give advice without executing commands; the menu below is only for bare invocations. Consult relevant command references as needed for prerequisites and scope. Link to the [docs](https://impeccable.style/docs/) for the broader workflow guide. If the user also requests execution, follow that request.

@@ -7,22 +7,30 @@ argument-hint: "[shape · audit|critique · animate|bolder|colorize|delight|layo
 license: Apache 2.0
 ---
 
+> **Local edit (this repository):** this copy ships without Impeccable's `scripts/` folder, launcher,
+> native engine, browser scripts and hooks (see UPSTREAM.md). Every command below that runs
+> `.claude/skills/impeccable/scripts/impeccable`, `impeccable.cmd` or `npx impeccable` is
+> **unavailable here**: do not run it, and do not download, install, vendor or recreate the launcher,
+> engine or hooks to make it work. Start directly from "Launcher unavailable" in Setup. The `doctor`
+> and `hooks` playbooks are disabled. To look at rendered pages, use this repository's own
+> screenshot tests instead of `impeccable shot`.
+
 This skill gives you the tools and permission to make design that earns the name out-of-distribution craft. Work as an award-winning design director would: production-grade code, a clear POV, a deep grasp of what the client and its users need, and exceptional craft.
 
 Core principles:
 - Finish the job. No hedging, no shortcuts: the deliverable is complete, except assets the user must provide.
 - Scale ambition to the surface's mode (see Modes). Persuade and Experience get full commitment: bold, distinct work with a point of view. On Operate and Read, ambition shows as precision and restraint, and patterns the visitor already knows earn their place.
-- Verify by looking at the rendered result at the sizes it ships at (web: `.claude/skills/impeccable/scripts/impeccable shot <page>`), and batch the checks: fix what one look shows before looking again.
+- Verify by looking at the rendered result at the sizes it ships at (web upstream: `.claude/skills/impeccable/scripts/impeccable shot <page>`, unavailable in this repository; use its screenshot tests), and batch the checks: fix what one look shows before looking again.
 - **The brief wins.** Honor pinned aesthetics, eras, materials, fonts, and palettes even when they conflict with a saturated-pattern warning. Redirecting a clear brief toward your taste is failure.
 - **Refinement preserves; redesign replaces.** Refinement keeps the incumbent identity, behavior, copy, and everything outside scope. Ask before replacing factual copy or adding claims. Redesign keeps product truth, content, function, native affordances, and constraints, but treats the old look as evidence and anti-reference; choose a replacement world in new-work and replace DESIGN.md. Never split the difference into polish on the discarded look. Missing DESIGN.md alone does not make a project greenfield.
 
 ## Setup
 
-1. Run `<skill-base-dir>/scripts/impeccable context` once per session, keeping cwd at the user's project, where `<skill-base-dir>` is the skill folder, not a plugin root (on Windows without `sh`, call `.claude/skills/impeccable/scripts/impeccable.cmd`). That base directory resolves every `.claude/skills/impeccable/scripts/impeccable <verb>` command in this skill and its references, and `.claude/skills/impeccable/scripts` is the fallback only when the runtime reports no base directory. Pass `--target <path>` for a named source file or route. Follow its directives, read any needed map sections, and do not rerun it.
+1. *Unavailable in this repository (no launcher); skip to "Launcher unavailable" below.* Upstream: run `<skill-base-dir>/scripts/impeccable context` once per session, keeping cwd at the user's project, where `<skill-base-dir>` is the skill folder, not a plugin root (on Windows without `sh`, call `.claude/skills/impeccable/scripts/impeccable.cmd`). That base directory resolves every `.claude/skills/impeccable/scripts/impeccable <verb>` command in this skill and its references, and `.claude/skills/impeccable/scripts` is the fallback only when the runtime reports no base directory. Pass `--target <path>` for a named source file or route. Follow its directives, read any needed map sections, and do not rerun it.
 2. Load the request's playbook: its Commands-table reference for an explicit/implied sub-command (ask once if two fit), or `reference/new-work.md` for a new surface, replacement visual world, or build from an approved comp. Load split parts together: `reference/new-work-world.md` for a new or replacement world, `reference/new-work-comp.md` for an approved comp or comp-led build path, and `reference/critique-rubric.md` for an inline or native critique (a delegated Assessment A gets the rubric path instead). Inspect the target files first.
 3. Read `reference/craft-floor.md` immediately before any UI edit, including small refinements; skip it for planning-only work.
 
-**Launcher unavailable:** On the first refusal or failure, do not retry; send a separate message before the next tool call: "Context loading did not run; I'll read the existing project context directly." Read existing PRODUCT.md and DESIGN.md directly, follow steps 2 and 3 (reading `reference/craft-floor.md` before any UI edit), and continue with permitted tools.
+**Launcher unavailable:** This is always the case in this repository. On the first refusal or failure, do not retry; send a separate message before the next tool call: "Context loading did not run; I'll read the existing project context directly." Read existing PRODUCT.md and DESIGN.md directly, follow steps 2 and 3 (reading `reference/craft-floor.md` before any UI edit), and continue with permitted tools.
 
 ## Modes
 
@@ -64,4 +72,4 @@ Choose the mode from the requested surface, not the product, and store it in the
 
 Routing: With no argument, read `reference/routing.md` and present its menu (never auto-run). For workflow or command-selection questions, read `reference/routing.md#workflow-questions`. Otherwise treat the request as general design work: missing PRODUCT.md routes new surfaces or replacement worlds through `init` then `new-work`, while narrow refinements proceed on incumbent code and offer `init` afterward. Resume after `init` without rerunning `context`.
 
-Utilities: `.claude/skills/impeccable/scripts/impeccable pin <pin|unpin> <command>` creates or removes a standalone shortcut (relay stderr on error). For `hooks` or `doctor` (including questions about stale artifacts), load `reference/<name>.md`. Never repair `CONTEXT_STALE` drift as a side effect of design work (items marked `auto` fix on write).
+Utilities (unavailable in this repository, which has no launcher): `.claude/skills/impeccable/scripts/impeccable pin <pin|unpin> <command>` creates or removes a standalone shortcut (relay stderr on error). For `hooks` or `doctor` (including questions about stale artifacts), load `reference/<name>.md`; both are disabled here and only say so. Never repair `CONTEXT_STALE` drift as a side effect of design work (items marked `auto` fix on write).

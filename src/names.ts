@@ -31,15 +31,33 @@ export function nameSkeleton(name: string): string {
 export const RESERVED_APP_NAMES: { name: string; key: string; domains: string[] }[] = [
   { name: "Claude", key: "claude", domains: ["claude.ai", "claude.com", "anthropic.com"] },
   { name: "ChatGPT", key: "chatgpt", domains: ["chatgpt.com", "openai.com"] },
-  { name: "Gemini", key: "gemini", domains: ["gemini.google.com", "google.com"] },
+  // Only gemini.google.com: the whole of google.com would also let
+  // script.google.com or sites.google.com, which anyone can publish on,
+  // register as a verified Gemini.
+  { name: "Gemini", key: "gemini", domains: ["gemini.google.com"] },
   { name: "Grok", key: "grok", domains: ["grok.com", "x.ai"] },
   { name: "Muse", key: "muse", domains: [] },
 ];
 
-/** The reserved name a client name claims, if any ("Claude Desktop" claims Claude). */
+/** Splits camelCase and acronym joins into words: "ClaudeAI" becomes
+ *  "Claude AI" and "AIClaude" becomes "AI Claude". */
+function splitCamel(name: string): string {
+  return name
+    .replace(/(\p{Ll}|\p{N})(\p{Lu})/gu, "$1 $2")
+    .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1 $2");
+}
+
+/** The reserved name a client name claims, if any ("Claude Desktop" claims
+ *  Claude, and so does "ClaudeAI"). */
 export function reservedNameIn(clientName: string): (typeof RESERVED_APP_NAMES)[number] | null {
   const sk = nameSkeleton(clientName);
-  const words = new Set(sk.split(" "));
+  const words = new Set<string>();
+  for (const form of [sk, nameSkeleton(splitCamel(clientName))]) {
+    const w = form.split(" ");
+    // Each word, and each pair of neighbours, so "Chat GPT Helper" and
+    // "MyChatGPTHelper" both claim ChatGPT.
+    w.forEach((x, i) => { words.add(x); if (i > 0) words.add(w[i - 1] + x); });
+  }
   const joined = sk.replace(/ /g, "");
   return RESERVED_APP_NAMES.find(r => words.has(r.key) || joined === r.key) ?? null;
 }

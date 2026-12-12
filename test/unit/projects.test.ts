@@ -80,7 +80,10 @@ test("a board reads snapshot first, then the log", () => {
   assert.ok(board > 0 && log > board, text);
   assert.match(text, /1\. \[x\] measure the plot \(done by Claude\)\n2\. \[ \] buy the timber/);
   assert.match(text, /b1\. waiting on the permit/);
-  assert.match(text, /- pine, not cedar \(ChatGPT/);
+  assert.match(text, /decisions:\n- \(ChatGPT, .*\):\n\| pine, not cedar/);
+  // Everything after the header line is quoted project data inside the fence.
+  assert.match(text, /^project \[.*\n<<<project data: quoted from project boards[^\n]*>>>\ngoal:\n\| /);
+  assert.match(text, /<<<end project data>>>\n1 change from apps/);
   assert.match(text, /ChatGPT: marked step 1 done/);
   assert.match(text, /1 change from apps waits for the owner's review/);
 
@@ -94,9 +97,9 @@ test("the list gives one line of state per project and says when there is more",
   const text = Projects.formatListing({ active: [a], active_total: 3, active_more: true,
     closed: [project({ id: "c1", status: "closed", title: "Synthetic: old fence", closed_at: AT, closed_by: "ChatGPT", outcome_memory_id: "m9" })],
     closed_more: false, staged: 2 });
-  assert.match(text, /active projects \(3\):\n- \[.*\] Synthetic: garden shed \| next: order timber \| on step 1: measure/);
+  assert.match(text, /active projects \(3\):\n<<<project data[^\n]*\n- \[.*\] Synthetic: garden shed \| next: order timber \| on step 1: measure/);
   assert.match(text, /\(2 more active;/);
-  assert.match(text, /recently closed:\n- \[c1\] Synthetic: old fence, closed .* by ChatGPT; outcome saved as memory \[m9\]/);
+  assert.match(text, /recently closed:\n<<<project data[^\n]*\n- \[c1\] Synthetic: old fence, closed .* by ChatGPT; outcome saved as memory \[m9\]/);
   assert.match(text, /2 projects opened by apps wait for the owner's review/);
   assert.equal(Projects.formatListing({ active: [], active_total: 0, active_more: false, closed: [], closed_more: false, staged: 0 }), "no active projects");
 });

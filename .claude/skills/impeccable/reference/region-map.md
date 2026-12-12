@@ -1,5 +1,7 @@
 # Region map
 
+> **Local edit (this repository):** there is no `scripts/` folder, launcher, engine or hook here. Every `.claude/skills/impeccable/scripts/impeccable …`, `impeccable …` or `npx impeccable …` command in this file is unavailable: do not run, download or install it. Follow SKILL.md's "Launcher unavailable" rule and do the work by reading files instead. See UPSTREAM.md.
+
 A region map names what is actually visible in the approved comp before asset production. It is not a page build or an asset approval.
 
 1. Run `.claude/skills/impeccable/scripts/impeccable comp-spec --comp <comp.png> --grid` and open the original and gridded images.

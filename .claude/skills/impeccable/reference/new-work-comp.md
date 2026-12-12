@@ -1,5 +1,7 @@
 # New visual work: the comp-led build
 
+> **Local edit (this repository):** there is no `scripts/` folder, launcher, engine or hook here. Every `.claude/skills/impeccable/scripts/impeccable …`, `impeccable …` or `npx impeccable …` command in this file is unavailable: do not run, download or install it. Follow SKILL.md's "Launcher unavailable" rule and do the work by reading files instead. See UPSTREAM.md.
+
 The comp-led branch of [new-work.md](new-work.md) step 6. Both paths and step 7 of new-work.md still apply.
 
 ### Comp-led: the comp is a measured contract

@@ -33,6 +33,7 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
   const editorTurn = useRef(0);
   const setDraft = (d: Draft | null) => { editorTurn.current++; setDraftState(d); };
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   // Only the newest request may update the list, so switching tabs quickly
@@ -80,7 +81,10 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
 
   async function save(d: Draft) {
     if (d.id) await api(`/memories/${d.id}`, { method: "PATCH", body: { summary: d.summary, body: d.body, type: d.type, salience: d.salience, cues: d.cues } });
-    else await api("/memories", { body: { summary: d.summary, body: d.body, type: d.type, salience: d.salience, cues: d.cues } });
+    else {
+      const saved = await api<{ held_beside?: string }>("/memories", { body: { summary: d.summary, body: d.body, type: d.type, salience: d.salience, cues: d.cues } });
+      setNotice(saved?.held_beside ? t.memories.heldForReview : null);
+    }
     setDraft(null); reload(); onChange();
   }
   async function setMemoryStatus(id: string, s: "active" | "archived") {
@@ -119,6 +123,7 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
         </div>
       </div>
       <ErrorNote error={error} />
+      {notice && <p className="ok" role="status" data-testid="memory-notice">{notice}</p>}
 
       {hits && (
         <div className="list" data-testid="search-results">

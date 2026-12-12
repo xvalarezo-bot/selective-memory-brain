@@ -91,6 +91,34 @@ test("the chair runs the room from the web app", async () => {
   await claude.close();
 });
 
+test("under review an app can't close the room, so a rejected summary can't lose the turns; the chair still can", async () => {
+  const owner = await signUp();
+  await web(h, owner, "/settings", { method: "PATCH", body: { review_writes: true } });
+  const claude = await mcp(h, (await personalToken(h, owner, "write", "Claude")).token);
+  const roomId = roomIdOf((await claude.call("brain_room_open", { topic: "Synthetic: paint colour" })).text);
+  await claude.call("brain_room_post", { room_id: roomId, content: turn("Synthetic: sage green.", true) });
+  await claude.call("brain_room_read", { room_id: roomId });
+
+  const refused = await claude.call("brain_room_close", { room_id: roomId, summary: "Synthetic: sage green", cues: ["paint colour"] });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /review on, so apps can't close the meeting room/);
+  const still = await web(h, owner, `/rooms/${roomId}`);
+  assert.equal(still.body.room.state, "open");
+  assert.equal(still.body.turns.length, 1, "the turns are still there");
+  assert.equal((await web(h, owner, "/memories?status=staged")).body.memories.filter((m: any) => /sage green/i.test(m.summary)).length, 0, "no summary was staged");
+
+  // Even after the chair approves closing, the app still can't close it.
+  await web(h, owner, `/rooms/${roomId}/approve-close`, { body: {} });
+  assert.equal((await claude.call("brain_room_close", { room_id: roomId, summary: "Synthetic: sage green", cues: ["paint colour"] })).isError, true);
+
+  const chair = await web(h, owner, `/rooms/${roomId}/close`, { body: { summary: "Synthetic: sage green", cues: ["paint colour"] } });
+  assert.equal(chair.status, 200);
+  assert.equal((await web(h, owner, `/rooms/${roomId}`)).body.room.state, "closed");
+  const desc = (await claude.client.listTools()).tools.find(t => t.name === "brain_room_close")!.description!;
+  assert.match(desc, /review on, apps can't close the meeting room/);
+  await claude.close();
+});
+
 test("other accounts can't see or touch the room", async () => {
   const claude = await mcp(h, (await personalToken(h, u)).token);
   const roomId = roomIdOf((await claude.call("brain_room_open", { topic: "Private meeting" })).text);

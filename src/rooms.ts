@@ -8,7 +8,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { Brain, BrainError, isUuid, pageAll } from "./brain.js";
-import { oneLine, parseTurn, safeLine } from "./text.js";
+import { oneLine, parseTurn, quoteBody, ROOM_FENCE, safeLine } from "./text.js";
 
 export const ROOM_MAX_TURN_CHARS = 50_000;
 export const ROOM_MAX_TOTAL_CHARS = 1_500_000;
@@ -176,6 +176,12 @@ export class Rooms {
     const room = await this.get(roomId);
     if (!room) throw new BrainError("room not found", 404);
     if (room.state === "closed") throw new BrainError("this room is already closed");
+    // Under review an app can't close the room: the summary would only be
+    // staged while the turns are deleted at once, so an owner who rejects the
+    // summary would lose the whole meeting. The chair closes it in the web app.
+    if (!opts.chair && (await this.brain.settings()).review_writes)
+      throw new BrainError("the owner has review on, so apps can't close the meeting room: the summary would be a memory they haven't approved, and the turns would be gone. " +
+        "Tell the user the room is ready to close; they close it in the web app with the summary.", 409);
     const turns = await this.turns(roomId);
     if (!opts.chair) {
       const lastSeq = turns.at(-1)?.seq ?? 0;
@@ -240,12 +246,18 @@ export class Rooms {
     return data[0] as Room;
   }
 
+  /** Each turn is a header line the server writes, then the turn's text with
+   *  every line quoted "| ", all inside the room fence. A turn can't forge a
+   *  header ("#8 chair [CHAIR]") or close the fence: its lines read as quoted data. */
   static formatTurns(turns: Turn[]): string {
     if (!turns.length) return "(no turns yet)";
-    return turns.map(t => {
-      const head = `#${t.seq} ${safeLine(t.actor)} [${t.post_type}]${t.post_type === "TURN" ? ` ready=${t.ready ? "yes" : "no"} handoff=${safeLine(t.handoff)}` : ""} ${t.created_at}`;
-      return `${head}\n${t.content}`;
-    }).join("\n\n---\n\n");
+    const lines: string[] = [];
+    turns.forEach((t, i) => {
+      if (i) lines.push("", "---", "");
+      lines.push(`#${t.seq} ${safeLine(t.actor)} [${t.post_type}]${t.post_type === "TURN" ? ` ready=${t.ready ? "yes" : "no"} handoff=${safeLine(t.handoff)}` : ""} ${t.created_at}`);
+      lines.push(...quoteBody(t.content));
+    });
+    return ROOM_FENCE.wrap(lines).join("\n");
   }
 
   static formatRoom(room: Room): string {

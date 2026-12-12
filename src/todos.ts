@@ -7,6 +7,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { BrainError, isUuid, type Brain } from "./brain.js";
+import { safeLine, TODO_FENCE } from "./text.js";
 
 export const TODO_TEXT_MAX = 500;
 export const TODO_COLUMNS = "id, text, due_on, status, added_by, completed_by, created_at, completed_at";
@@ -210,22 +211,24 @@ export class TodoList {
   }
 
   // ------------------------------------------------------------ formatting
+  // A to-do's text and the names on it were written by apps: one safe line
+  // each, and the listing an app reads back is inside the to-do fence.
   static formatTodo(t: Todo): string {
     const due = t.due_on ? ` (due ${t.due_on})` : "";
-    if (t.status === "done") return `- [${t.id}] ${t.text}${due}, completed ${t.completed_at} by ${t.completed_by}`;
-    return `- [${t.id}] ${t.text}${due}, added by ${t.added_by}`;
+    if (t.status === "done") return `- [${t.id}] ${safeLine(t.text)}${due}, completed ${t.completed_at} by ${safeLine(t.completed_by)}`;
+    return `- [${t.id}] ${safeLine(t.text)}${due}, added by ${safeLine(t.added_by)}`;
   }
 
   static formatListing(l: TodoListing): string {
     const lines: string[] = [];
     if (l.open.length) {
       lines.push(`open to-dos (${l.open_total}):`);
-      for (const t of l.open) lines.push(TodoList.formatTodo(t));
+      lines.push(...TODO_FENCE.wrap(l.open.map(TodoList.formatTodo)));
       if (l.open_more) lines.push(`(${l.open_total - l.open.length} more open; complete some or see them all in the web app)`);
     } else lines.push("no open to-dos");
     if (l.done.length) {
       lines.push("recently completed:");
-      for (const t of l.done) lines.push(TodoList.formatTodo(t));
+      lines.push(...TODO_FENCE.wrap(l.done.map(TodoList.formatTodo)));
       if (l.done_more) lines.push("(more completed to-dos in the web app)");
     }
     if (l.staged) lines.push(`${l.staged} to-do${l.staged === 1 ? "" : "s"} added by apps wait${l.staged === 1 ? "s" : ""} for the owner's review in the web app`);
@@ -235,13 +238,13 @@ export class TodoList {
   static formatAdded(t: Todo): string {
     const due = t.due_on ? ` (due ${t.due_on})` : "";
     return t.status === "staged"
-      ? `staged for review [${t.id}] ${t.text}${due}\nThe owner reviews what apps add: this to-do waits in the web app and is not open until they approve it.`
-      : `added [${t.id}] ${t.text}${due}`;
+      ? `staged for review [${t.id}] ${safeLine(t.text)}${due}\nThe owner reviews what apps add: this to-do waits in the web app and is not open until they approve it.`
+      : `added [${t.id}] ${safeLine(t.text)}${due}`;
   }
 
   static formatReceipt(r: CompleteReceipt): string {
     return r.already_done
-      ? `already complete [${r.id}] ${r.text}: completed ${r.completed_at} by ${r.completed_by}; nothing changed`
-      : `completed [${r.id}] ${r.text} at ${r.completed_at} by ${r.completed_by}`;
+      ? `already complete [${r.id}] ${safeLine(r.text)}: completed ${r.completed_at} by ${safeLine(r.completed_by)}; nothing changed`
+      : `completed [${r.id}] ${safeLine(r.text)} at ${r.completed_at} by ${safeLine(r.completed_by)}`;
   }
 }

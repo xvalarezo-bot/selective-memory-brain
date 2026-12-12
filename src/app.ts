@@ -185,7 +185,11 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
       summary: String(b.summary ?? ""), body: b.body ?? null, type: b.type, salience: b.salience,
       cues: Array.isArray(b.cues) ? b.cues.map(String) : [], remind_at: b.remind_at ?? null,
     }]);
-    res.status(saved.merged ? 200 : 201).json({ ...saved, memory: await brainFor(req.ownerId!).get(saved.id) });
+    res.status(saved.held_beside ? 202 : saved.merged ? 200 : 201).json({ ...saved, memory: await brainFor(req.ownerId!).get(saved.id) });
+  }));
+  // Active memories an app wrote that match one waiting in Review.
+  api.get("/memories/review-duplicates", h(async (req, res) => {
+    res.json({ duplicates: await brainFor(req.ownerId!).reviewDuplicates() });
   }));
   api.get("/memories/:id", h(async (req, res) => {
     const m = await brainFor(req.ownerId!).get(String(req.params.id));
@@ -210,7 +214,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   }));
   // Staged review: what AI apps wrote while review is on waits here.
   api.post("/memories/:id/approve", h(async (req, res) => {
-    res.json(await brainFor(req.ownerId!).approve(String(req.params.id)));
+    res.json(await brainFor(req.ownerId!).approve(String(req.params.id), { replaceDuplicate: req.body?.replace === true }));
   }));
   // Only the owner makes a procedural memory a standing rule, here.
   api.post("/memories/:id/standing-rule", h(async (req, res) => {

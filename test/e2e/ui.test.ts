@@ -741,3 +741,27 @@ test("dreams: run a pass from Review, open a dreamt memory, approve one and reje
   // Let the page's last requests land before the browser is torn down.
   await act(async () => { await sleep(1500); });
 });
+
+test("the owner writing what an app already saved waits in Review beside it, and replaces it only when they say so", async () => {
+  // Review is off here, so the app's memory goes straight in, unapproved.
+  assert.match(await tool(token, "brain_write", { actor: "ChatGPT", memories: [
+    { summary: "Synthetic: likes the window seat", body: "Synthetic: unseen app detail", type: "procedural", salience: 0.9, cues: ["window seat"] },
+  ] }), /^saved/);
+  await go("/memories");
+  await click("New memory");
+  await type("Summary", "Synthetic: likes the window seat");
+  await addCue("seat choice");
+  await submit("Save");
+  await see("Yours waits in Review beside it");
+  await go("/review");
+  const item = await until("held item", () => within("review-item", "likes the window seat"));
+  const dup = await until("duplicate shown", () => item.querySelector('[data-testid="review-duplicate"]'));
+  assert.match(dup.textContent ?? "", /Synthetic: unseen app detail/);
+  assert.match(dup.textContent ?? "", /saved by ChatGPT .*importance 90%/);
+  assert.equal(([...item.querySelectorAll("button")] as HTMLButtonElement[]).some(b => b.textContent?.trim() === "Approve"), false, "no plain approve that would fold it in");
+  await clickIn(item, "Replace it with this one");
+  await see("Replaced the app's memory with yours: Synthetic: likes the window seat");
+  await see("Nothing waiting");
+  assert.doesNotMatch(await tool(token, "brain_wake", { actor: "Claude" }), /unseen app detail|likes the window seat/);
+  await act(async () => { await sleep(1500); });
+});

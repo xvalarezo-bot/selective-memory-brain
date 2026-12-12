@@ -1,3 +1,5 @@
+> **Local edit (this repository):** there is no `scripts/` folder, launcher, engine or hook here. Every `.claude/skills/impeccable/scripts/impeccable …`, `impeccable …` or `npx impeccable …` command in this file is unavailable: do not run, download or install it. Follow SKILL.md's "Launcher unavailable" rule and do the work by reading files instead. See UPSTREAM.md.
+
 > **Additional context needed**: only the target element, when the request does not name one that resolves uniquely on the page.
 
 Generate is the fast lane into live mode: one command boots the helper, selects the element in the browser, and fires Go; one edit writes variants; one call replies and waits for the user's choice. This file owns the lane's plumbing; design planning, authoring, and accept cleanup belong to [live.md](live.md), so read it now if you have not this session. Setup still runs as usual (`impeccable context`, this file, and `craft-floor.md` before editing).

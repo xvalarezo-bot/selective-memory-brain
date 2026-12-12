@@ -1,5 +1,7 @@
 # Init flow
 
+> **Local edit (this repository):** there is no `scripts/` folder, launcher, engine or hook here. Every `.claude/skills/impeccable/scripts/impeccable …`, `impeccable …` or `npx impeccable …` command in this file is unavailable: do not run, download or install it. Follow SKILL.md's "Launcher unavailable" rule and do the work by reading files instead. See UPSTREAM.md.
+
 `init` captures durable product truth in PRODUCT.md. It never invents a visual world or writes DESIGN.md ([new-work.md](new-work.md) creates or expands one; [document.md](document.md) records an incumbent one). Runnable web projects may also receive `.impeccable/live/config.json`.
 
 ## Step 1: Load current state

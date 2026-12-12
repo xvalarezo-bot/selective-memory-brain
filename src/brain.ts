@@ -86,7 +86,19 @@ export interface BrainSettings {
   review_writes: boolean;
 }
 
-export interface SavedMemory { id: string; summary: string; merged: boolean; superseded: string[]; staged: boolean }
+export interface SavedMemory {
+  id: string; summary: string; merged: boolean; superseded: string[]; staged: boolean;
+  /** Set when the owner wrote the same summary as an app's memory they never
+   *  approved: theirs waits in Review beside that one instead of folding in. */
+  held_beside?: string;
+}
+
+/** An active memory an app wrote that the owner never approved, with the same
+ *  summary as a memory waiting in Review. Shown beside it there. */
+export interface ReviewDuplicate {
+  staged_id: string;
+  memory: { id: string; actor: string; type: MemoryType; summary: string; body: string | null; salience: number; created_at: string };
+}
 
 export interface WriteOptions {
   /** Written by an AI app (not by the owner in the web app or an import): held
@@ -319,10 +331,10 @@ export class Brain {
       throw new BrainError("memory is paused by its owner, so nothing was saved. They can resume it in the web app.", 423);
     // With review on, what an AI app writes waits as staged: it can't wake, it
     // changes no active memory, and the memories it replaces stay until approval.
-    const staging = !!opts.fromApp && settings.review_writes;
+    const reviewStaging = !!opts.fromApp && settings.review_writes;
     // The owner's own writes are approved; an app's wait for the owner before
     // a procedural one can become a standing rule.
-    const approved = opts.ownerApproved ?? !opts.fromApp;
+    const ownerWrite = opts.ownerApproved ?? !opts.fromApp;
     if (this.opts.maxMemories) {
       const { count, error: cErr } = await this.db.from("memories").select("id", { count: "exact", head: true })
         .eq("owner_id", this.ownerId).in("status", ["active", "staged"]);
@@ -360,10 +372,26 @@ export class Brain {
 
       // Same summary as an active memory: merge into it instead of duplicating.
       // (A staged write merges only into another staged memory.)
-      const { data: existing, error: exErr } = await this.db.from("memories")
-        .select("id, body, owner_approved, salience, strength, evidence_count, valence, claim_kind, staged_supersedes").eq("owner_id", this.ownerId)
-        .eq("status", staging ? "staged" : "active").eq("summary_norm", summaryNorm).limit(1);
-      fail("look for duplicate", exErr);
+      const findSame = async (status: "active" | "staged") => {
+        const { data, error } = await this.db.from("memories")
+          .select("id, body, owner_approved, salience, strength, evidence_count, valence, claim_kind, staged_supersedes").eq("owner_id", this.ownerId)
+          .eq("status", status).eq("summary_norm", summaryNorm).limit(1);
+        fail("look for duplicate", error);
+        return data ?? [];
+      };
+      let staging = reviewStaging;
+      let approved = ownerWrite;
+      let existing = await findSame(staging ? "staged" : "active");
+      // The owner writing the same summary as an app's memory they never
+      // approved must not approve that memory's unseen text and importance.
+      // Theirs waits in Review beside it, where they choose.
+      let heldBeside: string | undefined;
+      if (ownerWrite && !staging && existing.length && !existing[0].owner_approved) {
+        heldBeside = existing[0].id;
+        staging = true;
+        approved = false;
+        existing = await findSame("staged");
+      }
 
       let id: string;
       let merged = false;
@@ -432,7 +460,7 @@ export class Brain {
         fail("save cues", cueErr);
       }
       const superseded = !staging && supersedes.length ? await this.supersede(supersedes.filter(v => v !== id), id, "SUPERSEDED") : [];
-      results.push({ id, summary, merged, superseded, staged: staging });
+      results.push({ id, summary, merged, superseded, staged: staging, ...(heldBeside ? { held_beside: heldBeside } : {}) });
     }
     return results;
   }
@@ -717,14 +745,23 @@ export class Brain {
   /** The owner lets a staged memory into recall. If an active memory already
    *  says the same thing, the staged one is folded into it. Then the memories
    *  it was written to replace are archived. Returns the memory now active. */
-  async approve(id: string): Promise<Memory> {
+  async approve(id: string, opts: { replaceDuplicate?: boolean } = {}): Promise<Memory> {
     const m = await this.get(id);
     if (!m || m.status !== "staged") throw new BrainError("no memory waiting for review with that id", 404);
     const { data: dup, error: dErr } = await this.db.from("memories")
-      .select("id, body, strength, evidence_count").eq("owner_id", this.ownerId).eq("status", "active")
+      .select("id, body, strength, evidence_count, owner_approved").eq("owner_id", this.ownerId).eq("status", "active")
       .eq("summary_norm", normalizeText(m.summary)).neq("id", id).limit(1);
     fail("look for duplicate", dErr);
     let liveId = id;
+    // An app wrote the same summary earlier and the owner never approved it:
+    // folding in would approve its text and importance unseen. Review shows
+    // both; the owner replaces it with this one, or rejects this one.
+    if (dup?.length && !dup[0].owner_approved) {
+      if (!opts.replaceDuplicate)
+        throw new BrainError("an app already saved a memory with this summary that you haven't approved. Review shows it beside this one: replace it with this one, or reject this one.", 409);
+      await this.supersede([dup[0].id], id, "SUPERSEDED");
+      dup.length = 0;
+    }
     if (dup?.length) {
       liveId = dup[0].id;
       const strength = Number(dup[0].strength);
@@ -763,6 +800,28 @@ export class Brain {
   }
 
   /** The owner turns a staged memory down. It never woke, so it is deleted. */
+  /** For memories waiting in Review: an active memory with the same summary
+   *  that an app wrote and the owner never approved, to show beside it. */
+  async reviewDuplicates(): Promise<ReviewDuplicate[]> {
+    const { data: staged, error } = await this.db.from("memories").select("id, summary_norm")
+      .eq("owner_id", this.ownerId).eq("status", "staged").limit(500);
+    fail("read staged memories", error);
+    const norms = [...new Set((staged ?? []).map(r => r.summary_norm as string))];
+    if (!norms.length) return [];
+    const { data: dups, error: dErr } = await this.db.from("memories")
+      .select("id, actor, type, summary, summary_norm, body, salience, created_at")
+      .eq("owner_id", this.ownerId).eq("status", "active").eq("owner_approved", false).in("summary_norm", norms);
+    fail("read duplicates", dErr);
+    const byNorm = new Map((dups ?? []).map(d => [d.summary_norm as string, d]));
+    return (staged ?? []).flatMap(s => {
+      const d = byNorm.get(s.summary_norm as string);
+      return d ? [{ staged_id: s.id as string, memory: {
+        id: d.id, actor: d.actor, type: d.type, summary: d.summary, body: d.body ?? null,
+        salience: Number(d.salience), created_at: d.created_at,
+      } }] : [];
+    });
+  }
+
   async reject(id: string): Promise<boolean> {
     if (!isUuid(id)) return false;
     const { data, error } = await this.db.from("memories").delete()
