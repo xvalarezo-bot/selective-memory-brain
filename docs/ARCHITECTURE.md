@@ -143,8 +143,57 @@ board is where things are.
 - **Export and import.** Export includes `projects` and `project_log`. Import restores memories
   only, not projects, the same as to-dos.
 
-Left out on purpose: backups, migrations and other operator tools, the self-model, dreaming and
-links between memories.
+## Links
+
+A link joins two memories for a reason, so an app can follow it on purpose. Cues decide what
+wakes; links never do.
+
+- **Own table.** `memory_links` holds the two memories, the type (`related`, `supports`,
+  `contradicts`, `caused`, `part_of`, `replaced_by`), an optional note of up to 300 characters,
+  status (`active`, or `staged` while it waits for review), who added it and when. Direction
+  matters for `caused`, `part_of` and `replaced_by`; the other three read the same both ways and
+  are stored once, smaller id first. Links have no cues and no strength: sweep, recall and search
+  never return a link as a result, and sleep, decay, consolidation and archive never read or change
+  one.
+- **Three tools.** `brain_link_add` (from, to, type, note), `brain_link_list` (one memory's links
+  in both directions, up to 50, each with the other memory's id and summary, the type, which way it
+  reads and the note; an archived neighbor is marked, not hidden) and `brain_link_remove` (by link
+  id; removing again says nothing changed). There is no editing, weighting, auto-linking or
+  suggesting.
+- **Adding is checked in the database.** One function (`memory_link_add`), under a lock per
+  account, checks that both memories exist in the account and are not waiting for review, returns
+  the existing link when the same two memories already have that type (so retries make one row),
+  and enforces the caps. A foreign key on (owner, memory) means a link can never join two
+  accounts' memories, and deleting a memory deletes its links. A memory can't link to itself.
+- **Caps.** 50 links per memory (both directions, waiting ones included) and
+  `MAX_LINKS_PER_ACCOUNT` (default 5000, 0 for no cap) per account. A note is at most 300
+  characters.
+- **Linked recall.** `brain_sweep` and `brain_recall` take `include_linked` (off by default).
+  With it, each returned memory brings up to 3 directly linked active memories, 10 in all (a
+  recall of one memory by id brings up to 10 of its own). Only one hop: a neighbor's links are not
+  followed. Neighbors come after the results under their own heading, each marked with the link
+  that brought it. In sweep, a neighbor is skipped if this chat has seen it, and one that is
+  returned strengthens and counts as seen, the same as a woken memory; a neighbor that is not
+  returned changes nothing. `brain_recall` strengthens nothing, neighbors included, and listing
+  links never does.
+- **Same rules as memories.** Every query is scoped to the account and RLS lets an owner read only
+  their own links and change none directly. Another account's memory or link is not found (404).
+  Read-only connections can list but not add or remove. While paused, apps get nothing back and
+  sweep brings no neighbors; the owner still sees links in the web app but can't add, remove or
+  approve them until they resume. Each link records who added it, bound the same way as for
+  memories.
+- **Review.** With review on, a link an app adds waits as `staged`: apps don't see it in a
+  listing, sweep or recall, and the graph doesn't draw it, until the owner approves it. The owner's
+  own links never wait, and the owner adding a link that waits approves it. If either memory is
+  deleted first, the waiting link goes with it and approving it says so (404). An app removing a
+  link takes effect at once, as `brain_forget` does for a memory.
+- **Export and import.** Export includes `memory_links`. Import restores the links whose two
+  memories it brings back, using the new ids (or the id of the memory one was merged into); it
+  skips links to memories it didn't import, links that would join a memory to itself after a
+  merge, and links past the caps, and reports how many it restored and skipped. Restored links are
+  the owner's, added by `import`.
+
+Left out on purpose: backups, migrations and other operator tools, the self-model and dreaming.
 
 ## Code layout
 
@@ -153,12 +202,14 @@ src/
   index.ts        entry point (reads .env)
   config.ts       environment settings
   app.ts          Express app: /mcp, /api (web app), /oauth, static web app
-  mcp.ts          the twenty-six MCP tools
+  mcp.ts          the twenty-nine MCP tools
   brain.ts        memories, cues, wake, sweep, recall, write, forget, export/import,
                   decay, sleep, consolidation, status, timeline, staged review
   maintenance.ts  upkeep rules and the text the upkeep tools return
   todos.ts        the shared to-do list
   projects.ts     project whiteboards and their log
+  links.ts        links between memories: add, list, remove, review
+  neighbors.ts    linked neighbors for include_linked, and how a link reads
   rooms.ts        meeting rooms
   auth.ts         personal tokens, Supabase session check
   oauth.ts        OAuth 2.1 server: discovery, registration, authorize, token, revoke

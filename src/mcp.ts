@@ -6,6 +6,8 @@ import { Brain, BrainError, type SavedMemory } from "./brain.js";
 import { Rooms } from "./rooms.js";
 import { TODO_TEXT_MAX, TodoList } from "./todos.js";
 import { PROJECT_LIMITS, Projects, UPDATE_KINDS } from "./projects.js";
+import { LINK_NOTE_MAX, LINK_TYPES, Links } from "./links.js";
+import { LINKED_PER_MEMORY, LINKED_TOTAL, formatNeighbors } from "./neighbors.js";
 import { cleanActor } from "./text.js";
 import {
   CLAIM_KINDS, PlanError, TOOL_ARCHIVE_REASONS, formatConsolidation, formatCueAudit, formatDeep, formatSleep,
@@ -23,12 +25,13 @@ export const TOOL_NAMES = [
   "brain_memory_cue_audit", "brain_memory_cues_commit", "brain_memory_archive",
   "brain_todo_add", "brain_todo_list", "brain_todo_complete",
   "brain_project_open", "brain_project_list", "brain_project_read", "brain_project_update", "brain_project_close",
+  "brain_link_add", "brain_link_list", "brain_link_remove",
 ] as const;
 /** Tools a read-only connection still gets. */
 export const READ_ONLY_TOOL_NAMES = [
   "brain_wake", "brain_sweep", "brain_recall", "brain_room_read",
   "brain_recall_deep", "brain_timeline", "brain_status", "brain_memory_cue_audit",
-  "brain_todo_list", "brain_project_list", "brain_project_read",
+  "brain_todo_list", "brain_project_list", "brain_project_read", "brain_link_list",
 ] as const;
 
 export const INSTRUCTIONS = `This server is the user's private, long-term memory. Memories stay asleep until a cue in the conversation wakes them.
@@ -39,12 +42,16 @@ export const INSTRUCTIONS = `This server is the user's private, long-term memory
 - Meeting room: brain_room_open, brain_room_read, brain_room_post and brain_room_close let several AI apps talk a question through, with the user as chair.
 - Upkeep: memories that keep waking get stronger, and ones unused for weeks slowly fade when the brain sleeps (they stay active and can still wake; nothing is archived by decay). At the end of a long chat call brain_sleep and send back what it asks for with brain_consolidate_commit. brain_checkpoint saves mid-chat and can mark old memories as replaced. brain_status, brain_timeline, brain_recall_deep and brain_memory_cue_audit only read; brain_memory_cues_commit adds cues and brain_memory_archive retires one memory with a receipt.
 - To-dos: a small list shared by every app the user connects. When the user asks to be reminded to do something ("remind me to buy fish oil"), add it with brain_todo_add; brain_wake shows what is still open, brain_todo_list shows the whole list, and brain_todo_complete marks one done when the user says it is. To-dos are not memories: don't also save them with brain_write.
-- Projects: a whiteboard for work that spans chats and apps (goal, steps, next step, blockers, decisions). brain_wake lists the active ones; before carrying on with one, read its board with brain_project_read. Record each step forward with brain_project_update (one change per call), and when the work is finished close it with brain_project_close and an outcome: that saves one summary memory and clears the board. Projects are not memories: don't also save their progress with brain_write.`;
+- Projects: a whiteboard for work that spans chats and apps (goal, steps, next step, blockers, decisions). brain_wake lists the active ones; before carrying on with one, read its board with brain_project_read. Record each step forward with brain_project_update (one change per call), and when the work is finished close it with brain_project_close and an outcome: that saves one summary memory and clears the board. Projects are not memories: don't also save their progress with brain_write.
+- Links: when two memories belong together for a reason (one caused the other, supports it, contradicts it, is part of it, or replaced it), link them with brain_link_add; brain_link_list shows a memory's links and brain_link_remove takes one away. Sweep and recall return only what cues wake unless you pass include_linked, which also brings each woken memory's directly linked memories, marked as linked.`;
 
-interface Ctx { brain: Brain; rooms: Rooms; todos: TodoList; projects: Projects; defaultActor: string; canWrite?: boolean }
+interface Ctx { brain: Brain; rooms: Rooms; todos: TodoList; projects: Projects; links: Links; defaultActor: string; canWrite?: boolean }
 
 const actorField = z.string().max(64).optional()
   .describe("Name of the AI app calling, such as Claude or ChatGPT. Defaults to the connection's name.");
+
+const includeLinkedField = z.boolean().optional()
+  .describe(`Off by default. When true, each memory returned also brings the memories it is directly linked to (one hop; at most ${LINKED_PER_MEMORY} per memory and ${LINKED_TOTAL} in all), listed apart and marked as linked, never as if a cue woke them.`);
 
 const memoryShape = z.object({
   summary: z.string().min(1).max(500).describe("One line that states the memory on its own."),
@@ -122,10 +129,11 @@ export function createMcpServer(ctx: Ctx): McpServer {
     inputSchema: {
       message: z.string().max(20000).describe("The user's message, exactly as written."),
       session_id: z.string().optional().describe("The session_id from brain_wake."),
+      include_linked: includeLinkedField,
       actor: actorField,
     },
-  }, guard(async ({ message, session_id, actor }) => {
-    const s = await ctx.brain.sweep(message, session_id ?? null, new Date(), { readOnly });
+  }, guard(async ({ message, session_id, include_linked, actor }) => {
+    const s = await ctx.brain.sweep(message, session_id ?? null, new Date(), { readOnly, includeLinked: !!include_linked });
     return Brain.formatSweep(s, await roomLine(who(actor), s.paused));
   }));
 
@@ -135,20 +143,27 @@ export function createMcpServer(ctx: Ctx): McpServer {
     inputSchema: {
       id: z.string().optional().describe("A memory id from sweep or search results."),
       query: z.string().max(500).optional().describe("What to search for."),
+      include_linked: includeLinkedField,
       actor: actorField,
     },
-  }, guard(async ({ id, query }) => {
+  }, guard(async ({ id, query, include_linked }) => {
     await awake();
+    // Recall on purpose strengthens nothing, and neither do the neighbors it brings.
+    const neighbors = async (ids: string[], perMemory: number) => !include_linked ? [] as string[]
+      : formatNeighbors(await ctx.links.neighbors(ids, perMemory, LINKED_TOTAL));
     if (id) {
       const m = await ctx.brain.get(id);
       // A memory waiting for the owner's review has not entered recall yet.
       if (!m || m.status === "staged") throw new BrainError("no memory with that id");
-      return Brain.formatMemory(m);
+      return [Brain.formatMemory(m), ...(m.status === "active" ? await neighbors([m.id], LINKED_TOTAL) : [])].join("\n");
     }
     if (!query?.trim()) throw new BrainError("give an id or a query");
     const hits = await ctx.brain.search(query);
     if (!hits.length) return "no memories matched";
-    return hits.map(h => `- [${h.id}] ${h.summary} (${h.type}; ${h.match === "exact" ? "words" : `meaning ${h.similarity}`})`).join("\n");
+    return [
+      ...hits.map(h => `- [${h.id}] ${h.summary} (${h.type}; ${h.match === "exact" ? "words" : `meaning ${h.similarity}`})`),
+      ...await neighbors(hits.map(h => h.id), LINKED_PER_MEMORY),
+    ].join("\n");
   }));
 
   if (canWrite) server.registerTool("brain_write", {
@@ -438,6 +453,40 @@ export function createMcpServer(ctx: Ctx): McpServer {
   }, guard(async ({ id, outcome, cues, actor }) => {
     await awake();
     return Projects.formatClose(await ctx.projects.close(who(actor), id, { outcome, cues }, { fromApp: true }));
+  }));
+
+  // -------------------------------------------------------------- links
+  if (canWrite) server.registerTool("brain_link_add", {
+    title: "Link two memories",
+    description: `Link two of the user's memories and say why they belong together. type is one of: related, supports, contradicts (these read the same both ways), caused (from caused to), part_of (from is part of to), replaced_by (from was replaced by to). Adding the same link again returns the one already there. A memory holds at most 50 links. While the owner has review on, the link waits for their approval before it is on the graph or in recall.`,
+    inputSchema: {
+      from: z.string().describe("A memory id."),
+      to: z.string().describe("The other memory's id."),
+      type: z.enum(LINK_TYPES),
+      note: z.string().max(LINK_NOTE_MAX).optional().describe("Optional: why, in a few words."),
+      actor: actorField,
+    },
+  }, guard(async ({ from, to, type, note, actor }) => {
+    await awake();
+    return Links.formatAdded(await ctx.links.add(who(actor), { from, to, type, note }, { fromApp: true }), from);
+  }));
+
+  server.registerTool("brain_link_list", {
+    title: "List a memory's links",
+    description: "Read-only. One memory's links in both directions: for each, the link id, its type and direction, the other memory's id and summary, and the note. A linked memory that is archived is shown and marked. Listing strengthens nothing.",
+    inputSchema: { id: z.string().describe("A memory id."), actor: actorField },
+  }, guard(async ({ id }) => {
+    await awake();
+    return Links.formatListing(await ctx.links.list(id, { limit: 50 }));
+  }));
+
+  if (canWrite) server.registerTool("brain_link_remove", {
+    title: "Remove a link",
+    description: "Remove one link by its id (from brain_link_list). The two memories stay as they are. Removing it again changes nothing.",
+    inputSchema: { id: z.string().describe("The link's id."), actor: actorField },
+  }, guard(async ({ id }) => {
+    await awake();
+    return Links.formatRemoved(await ctx.links.remove(id), id);
   }));
 
   return server;

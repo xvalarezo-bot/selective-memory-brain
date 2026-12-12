@@ -547,3 +547,97 @@ test("projects: open a board, work it, see another app carry on, review what app
   await click("EN");
   await see("No next step set");
 });
+
+test("links: link two memories from the detail, open the other, see the link on the graph, review an app's link, remove one, in English and Spanish", async () => {
+  window.confirm = () => true;
+  const wrote = await tool(token, "brain_write", { actor: "Claude", memories: [
+    { summary: "Synthetic: the gutter overflowed", cues: ["gutter overflow"] },
+    { summary: "Synthetic: the porch ceiling stained", cues: ["porch stain"] },
+  ] });
+  const [gutter, porch] = [...wrote.matchAll(/\[([0-9a-f-]{36})\]/g)].map(m => m[1]);
+  assert.ok(gutter && porch, wrote);
+  const links = () => document.querySelector('[data-testid="memory-links"]')?.textContent ?? "";
+  const openRow = async (summary: string) => {
+    const row = await until(`row ${summary}`, () => [...document.querySelectorAll('[data-testid="memory-list"] .row')].find(r => r.textContent?.includes(summary)) as HTMLButtonElement | undefined);
+    await act(async () => { row.click(); });
+    await until("links section", () => document.querySelector('[data-testid="memory-links"]'));
+  };
+
+  // The owner links them from the gutter memory's detail.
+  await go("/memories");
+  await click("List");
+  await openRow("the gutter overflowed");
+  await until("no links", () => links().includes("No links yet."));
+  await click("Add a link");
+  await type("Other memory", "porch");
+  await click("Find");
+  const pick = await until("search result", () => [...document.querySelectorAll('[data-testid="link-add"] .row')].find(r => r.textContent?.includes("the porch ceiling stained")) as HTMLButtonElement | undefined);
+  await act(async () => { pick.click(); });
+  await see("Linking to: Synthetic: the porch ceiling stained");
+  const kind = field("Kind of link") as unknown as HTMLSelectElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value")!.set!.call(kind, "caused");
+    kind.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  await type("Note (optional)", "Synthetic: water ran under the eaves");
+  await click("Add link");
+  await see("Link added.");
+  await until("link listed", () => links().includes("This caused") && links().includes("Synthetic: water ran under the eaves · added by web"));
+
+  // Clicking the link opens the other memory, where it reads the other way.
+  const other = await until("link button", () => document.querySelector('[aria-label="Open the linked memory: Synthetic: the porch ceiling stained"]') as HTMLButtonElement | null);
+  await act(async () => { other.click(); });
+  await until("other memory", () => (field("Summary") as HTMLInputElement).value === "Synthetic: the porch ceiling stained");
+  await until("reads the other way", () => links().includes("Caused this") && links().includes("Synthetic: the gutter overflowed"));
+  await click("Cancel");
+
+  // The graph draws it with no shared cue, and the preview names it.
+  await click("Graph");
+  await until("graph", () => document.querySelector('[data-testid="memory-graph"]'));
+  await see(/cue links? · 1 link/);
+  await see("contradicts");
+  const dot = await until("dot", () => document.querySelector('.mgraph-dot[aria-label="Synthetic: the gutter overflowed"]') as HTMLButtonElement | null);
+  await act(async () => { dot.focus(); });
+  const preview = await until("preview", () => document.querySelector('[data-testid="graph-links"]'));
+  assert.match(preview.textContent ?? "", /Links:This caused Synthetic: the porch ceiling stained/);
+  await click("List");
+
+  // With review on, a link an app adds waits in Review.
+  await go("/review");
+  await click("Turn review on");
+  await see("Turn review off");
+  assert.match(await tool(token, "brain_link_add", { actor: "Claude", from: porch, to: gutter, type: "contradicts", note: "Synthetic: maybe it was the roof" }), /^staged for review/);
+  await go("/memories");
+  await go("/review");
+  await see("Links from your apps");
+  await until("review badge", () => document.querySelector('[data-testid="review-badge"]')?.textContent === "1");
+  const staged = await until("staged link", () => within("review-link", "maybe it was the roof"));
+  assert.match(staged!.textContent!, /Contradicts/);
+  assert.match(staged!.textContent!, /from Claude/);
+  await clickIn(staged!, "Approve");
+  await see("Link approved.");
+  await until("no review badge", () => !document.querySelector('[data-testid="review-badge"]'));
+  await click("Turn review off");
+  await see("Turn review on");
+
+  // Both links show on the detail; removing one leaves the other.
+  await go("/memories");
+  await openRow("the gutter overflowed");
+  await until("two links", () => document.querySelectorAll('[data-testid="memory-link"]').length === 2);
+  assert.match(links(), /Contradicts/);
+  const contra = [...document.querySelectorAll('[data-testid="memory-link"]')].find(l => l.textContent?.includes("Contradicts")) as HTMLElement;
+  await clickIn(contra, "Remove");
+  await until("one link", () => document.querySelectorAll('[data-testid="memory-link"]').length === 1);
+  assert.match(await tool(token, "brain_link_list", { id: gutter }), /this caused \[.*\] "Synthetic: the porch ceiling stained"/);
+
+  // The same screens in Spanish.
+  await click("ES");
+  await until("Spanish links", () => links().includes("Enlaces") && links().includes("Esto causó") && links().includes("añadido por web"));
+  await click("Cancelar");
+  await go("/review");
+  await see("Revisar");
+  await click("EN");
+  await see("Turn review on");
+  // Let the page's last requests land before the browser is torn down.
+  await act(async () => { await sleep(500); });
+});

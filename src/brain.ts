@@ -12,6 +12,11 @@ import {
   type ArchiveReason, type ClaimKind, type ConsolidationPlan, type ConsolidationResult,
   type CueAudit, type DecayResult, type DeepMemory, type SleepResult, type StatusReport,
 } from "./maintenance.js";
+import { LINK_TYPES, LINKS_PER_MEMORY, SYMMETRIC_LINK_TYPES, capNeighbors, formatNeighbors, linkedNeighbors, type LinkedNeighbor } from "./neighbors.js";
+
+const LINK_TYPE_SET: ReadonlySet<string> = new Set(LINK_TYPES);
+const SYMMETRIC: ReadonlySet<string> = SYMMETRIC_LINK_TYPES;
+
 
 export type MemoryType = "episodic" | "semantic" | "procedural";
 
@@ -406,9 +411,9 @@ export class Brain {
   // ------------------------------------------------------------- sweep
   /** Passive recall for one user message. Wakes only memories whose cues the
    *  message touches; returns nothing when nothing matches. */
-  async sweep(message: string, sessionId: string | null, now = new Date(), opts: { dryRun?: boolean; readOnly?: boolean } = {}) {
+  async sweep(message: string, sessionId: string | null, now = new Date(), opts: { dryRun?: boolean; readOnly?: boolean; includeLinked?: boolean } = {}) {
     if (!opts.dryRun && (await this.settings()).paused)
-      return { now: now.toISOString(), hits: [] as RecallHit[], reminders: [] as Reminder[], embedding_error: null as string | null, paused: true };
+      return { now: now.toISOString(), hits: [] as RecallHit[], linked: [] as LinkedNeighbor[], reminders: [] as Reminder[], embedding_error: null as string | null, paused: true };
     const text = (message ?? "").slice(0, 8000);
     let embedding: number[] | null = null;
     let embeddingError: string | null = null;
@@ -455,6 +460,21 @@ export class Brain {
     }
     hits = hits.slice(0, this.opts.sweepLimit);
 
+    // Only when the app asks: each woken memory may bring the memories it is
+    // linked to, one hop, bounded, and never one this chat has already seen.
+    let linked: LinkedNeighbor[] = [];
+    if (opts.includeLinked && hits.length) {
+      const all = await linkedNeighbors(this.db, this.ownerId, hits.map(h => h.id));
+      const skip = new Set(hits.map(h => h.id));
+      if (validSession && all.length) {
+        const { data: seenN, error: seenNErr } = await this.db.from("session_recalls").select("memory_id")
+          .eq("owner_id", this.ownerId).eq("session_id", validSession).in("memory_id", all.map(n => n.id));
+        fail("read session recalls", seenNErr);
+        for (const r of seenN ?? []) skip.add(r.memory_id as string);
+      }
+      linked = capNeighbors(all, skip);
+    }
+
     // A read-only connection leaves memories and reminders as they are: it does
     // not strengthen what it recalls or use up a reminder. It still notes what
     // this chat has seen, so the same thing isn't repeated on every message.
@@ -466,9 +486,11 @@ export class Brain {
       const seenIds = new Set((seenR ?? []).map(r => r.memory_id as string));
       reminders = reminders.filter(r => !seenIds.has(r.id));
     }
-    const noted = [...hits.map(h => h.id), ...(opts.readOnly ? reminders.map(r => r.id) : [])];
-    if (hits.length && !opts.dryRun && !opts.readOnly) {
-      const { error: touchErr } = await this.db.rpc("brain_touch_memories", { p_owner: this.ownerId, p_ids: hits.map(h => h.id) });
+    // A linked neighbor counts as recalled only because it was returned here.
+    const returned = [...hits.map(h => h.id), ...linked.map(n => n.id)];
+    const noted = [...returned, ...(opts.readOnly ? reminders.map(r => r.id) : [])];
+    if (returned.length && !opts.dryRun && !opts.readOnly) {
+      const { error: touchErr } = await this.db.rpc("brain_touch_memories", { p_owner: this.ownerId, p_ids: returned });
       fail("strengthen memories", touchErr);
     }
     if (noted.length && !opts.dryRun) {
@@ -480,7 +502,7 @@ export class Brain {
         fail("note session recalls", recErr);
       }
     }
-    return { now: now.toISOString(), hits, reminders, embedding_error: embeddingError, paused: false };
+    return { now: now.toISOString(), hits, linked, reminders, embedding_error: embeddingError, paused: false };
   }
 
   static formatSweep(s: Awaited<ReturnType<Brain["sweep"]>>, roomLine: string | null): string {
@@ -492,6 +514,7 @@ export class Brain {
         const how = h.match === "exact" ? "exact cue" : `semantic ${h.similarity}`;
         lines.push(`- [${h.id}] ${h.summary} (${h.type}; cue "${h.matched_cue}", ${how})`);
       }
+      lines.push(...formatNeighbors(s.linked ?? []));
       lines.push("Use brain_recall with an id for the full memory.");
     }
     if (s.reminders.length) {
@@ -748,11 +771,13 @@ export class Brain {
   }
 
   /** Bring back memories from a file made by exportAll (or a hand-written list). */
-  async importMemories(data: unknown): Promise<{ imported: number; merged: number; skipped: number }> {
+  async importMemories(data: unknown, opts: { maxLinks?: number } = {}): Promise<{ imported: number; merged: number; skipped: number; links: number; links_skipped: number }> {
     const list: any[] = Array.isArray(data) ? data : Array.isArray((data as any)?.memories) ? (data as any).memories : [];
     if (!list.length) throw new BrainError("the file holds no memories");
     if (list.length > 5000) throw new BrainError("import at most 5000 memories at a time");
     const inputs: MemoryInput[] = [];
+    /** The id each imported memory had in the file, by its place in inputs. */
+    const oldIds: (string | null)[] = [];
     let skipped = 0;
     for (const m of list) {
       const summary = typeof m?.summary === "string" ? m.summary.trim() : "";
@@ -767,12 +792,46 @@ export class Brain {
         cues: cues.length ? cues.slice(0, MAX_CUES) : [summary.slice(0, 200)],
         salience: typeof m.salience === "number" ? m.salience : 0.5,
       });
+      oldIds.push(typeof m?.id === "string" ? m.id : null);
     }
     let imported = 0, merged = 0;
+    // The file's ids mean nothing here: each memory gets a new id, or the id
+    // of the memory it merged into. Links are restored through that map.
+    const newId = new Map<string, string>();
     for (let i = 0; i < inputs.length; i += 50) {
-      for (const r of await this.write("import", inputs.slice(i, i + 50))) r.merged ? merged++ : imported++;
+      const saved = await this.write("import", inputs.slice(i, i + 50));
+      saved.forEach((r, k) => {
+        r.merged ? merged++ : imported++;
+        const old = oldIds[i + k];
+        if (old) newId.set(old, r.id);
+      });
     }
-    return { imported, merged, skipped };
+    const { links, links_skipped } = await this.importLinks(data, newId, opts.maxLinks ?? 0);
+    return { imported, merged, skipped, links, links_skipped };
+  }
+
+  /** Restore the file's links whose two memories were just imported, under
+   *  their new ids, as the owner's own (approved) links. A link to a memory
+   *  that was not imported (archived, or not in the file), one that would join
+   *  a memory to itself after a merge, or one past a cap is skipped. */
+  private async importLinks(data: unknown, newId: Map<string, string>, maxLinks: number) {
+    const raw: any[] = Array.isArray((data as any)?.memory_links) ? (data as any).memory_links : [];
+    let links = 0, links_skipped = 0;
+    for (const l of raw.slice(0, 20000)) {
+      if (l?.status && l.status !== "active") { links_skipped++; continue; }
+      const from = newId.get(String(l?.from_id)), to = newId.get(String(l?.to_id));
+      const type = String(l?.type ?? "");
+      if (!from || !to || from === to || !LINK_TYPE_SET.has(type)) { links_skipped++; continue; }
+      const note = typeof l?.note === "string" && l.note.trim() ? l.note.replace(/\s+/g, " ").trim().slice(0, 300) : null;
+      const [a, b] = SYMMETRIC.has(type) && to < from ? [to, from] : [from, to];
+      const { data: r, error } = await this.db.rpc("memory_link_add", {
+        p_owner: this.ownerId, p_from: a, p_to: b, p_type: type, p_note: note, p_actor: "import", p_staged: false,
+        p_max_per_memory: LINKS_PER_MEMORY, p_max_per_account: maxLinks,
+      });
+      fail("restore link", error);
+      (r as any)?.outcome === "created" ? links++ : links_skipped++;
+    }
+    return { links, links_skipped };
   }
 
   async exportAll() {
@@ -794,7 +853,12 @@ export class Brain {
       .select("id, project_id, actor, kind, text, n, status, created_at, applied_at")
       .eq("owner_id", this.ownerId).order("created_at", { ascending: true }).order("id", { ascending: true })
       .range(from, to), "export project log");
-    return { exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories, todos, projects, project_log };
+    // Links between memories. Import restores those whose two memories it brings back.
+    const memory_links = await pageAll<Record<string, unknown>>((from, to) => this.db.from("memory_links")
+      .select("id, from_id, to_id, type, note, status, created_by, created_at, approved_at")
+      .eq("owner_id", this.ownerId).order("created_at", { ascending: true }).order("id", { ascending: true })
+      .range(from, to), "export memory links");
+    return { exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories, todos, projects, project_log, memory_links };
   }
 
   // ------------------------------------------------------------- upkeep

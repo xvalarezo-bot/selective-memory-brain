@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { api, type Hit, type Memory } from "./api";
-import { cueLinks, degrees, fit, settle, startLayout, stepLayout, strengthAlpha, woken } from "./graphLayout";
+import { api, type Hit, type Memory, type MemoryLink } from "./api";
+import { cueLinks, degrees, fit, layoutEdges, realLinks, settle, startLayout, stepLayout, strengthAlpha, woken } from "./graphLayout";
 import type { Strings } from "./i18n";
 import { ErrorNote } from "./ui";
 
-// The Memories screen as a web: each dot is one of your memories, and a line
-// joins two memories that share a cue. Point at a dot (or tap it) to preview the
+// The Memories screen as a web: each dot is one of your memories, a faint line
+// joins two memories that share a cue, and a solid line is a link someone made
+// (red and dashed when one contradicts the other, with an arrow when the link
+// has a direction). Point at a dot (or tap it) to preview the
 // memory, click it to open it. Type a message and the memories it would wake
 // light up, with the cue links that carry the matching cue.
 //
@@ -18,11 +20,14 @@ import { ErrorNote } from "./ui";
 
 const COLOR: Record<Memory["type"], string> = { semantic: "147, 197, 253", episodic: "251, 191, 119", procedural: "196, 181, 253" };
 const LIT = "94, 234, 212";
+const LINK = "226, 232, 240";
+const CONTRA = "248, 113, 113";
 const PAD = 26;
 const GAP = 16;     // space between a dot and its preview card
 const userCues = (m: Memory) => m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text);
 const clamp = (v: number) => Math.max(0, Math.min(1, v));
 const short = (s: string, n = 34) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const radius = (m: Memory) => 2.6 + 3.2 * m.salience + Math.min(2, Math.log2(1 + m.fire_count) * 0.6);
 
 export function MemoriesGraph({ memories, total, t, onOpen }: {
   memories: Memory[]; total: number; t: Strings; onOpen: (id: string) => void;
@@ -30,6 +35,20 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
   const ids = useMemo(() => memories.map(m => m.id), [memories]);
   const links = useMemo(() => cueLinks(memories.map(m => ({ id: m.id, cues: userCues(m) }))), [memories]);
   const degree = useMemo(() => degrees(memories.length, links), [memories, links]);
+  // Real links among the memories shown. They arrive after the dots, and the
+  // layout settles again once they do.
+  const [rows, setRows] = useState<MemoryLink[]>([]);
+  useEffect(() => {
+    let live = true;
+    setRows([]);
+    if (ids.length < 2) return;
+    api<{ links: MemoryLink[] }>("/links/among", { body: { ids } })
+      .then(r => { if (live) setRows(r.links); })
+      .catch(e => { if (live) setError(e.message); });
+    return () => { live = false; };
+  }, [ids]);
+  const real = useMemo(() => realLinks(ids, rows), [ids, rows]);
+  const edges = useMemo(() => layoutEdges(links, real), [links, real]);
   const [hits, setHits] = useState<Hit[] | null>(null);
   const lit = useMemo(() => woken(ids, links, hits ?? []), [ids, links, hits]);
   const [focus, setFocus] = useState<number | null>(null);
@@ -49,11 +68,11 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
 
   useEffect(() => {
     const near = new Set<number>();
-    if (focus !== null) for (const l of links) { if (l.a === focus) near.add(l.b); if (l.b === focus) near.add(l.a); }
+    if (focus !== null) for (const l of edges) { if (l.a === focus) near.add(l.b); if (l.b === focus) near.add(l.a); }
     view.current.focus = focus;
     view.current.near = near;
     kick.current();
-  }, [focus, pinned, links]);
+  }, [focus, pinned, edges]);
   useEffect(() => {
     view.current.lit = lit;
     view.current.since = performance.now();
@@ -67,7 +86,7 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
     const n = memories.length;
     const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     const layout = startLayout(n);
-    if (still || !ctx) settle(layout, links);
+    if (still || !ctx) settle(layout, edges);
     let w = 0, h = 0, frame = 0, visible = true;
 
     const size = () => {
@@ -121,9 +140,35 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
         }
       });
 
+      // Real links: solid, over the cue lines; contradicts in red and dashed;
+      // an arrow at the far end when the link has a direction.
+      for (const l of real) {
+        const touched = f !== null && (l.a === f || l.b === f);
+        const rgb = l.type === "contradicts" ? CONTRA : LINK;
+        const alpha = touched ? 0.95 : quiet ? 0.2 : 0.7;
+        ctx.strokeStyle = `rgba(${rgb}, ${alpha})`;
+        ctx.fillStyle = ctx.strokeStyle;
+        ctx.lineWidth = touched ? 2.2 : 1.6;
+        ctx.setLineDash(l.type === "contradicts" ? [5, 4] : []);
+        ctx.beginPath(); ctx.moveTo(px[l.a], py[l.a]); ctx.lineTo(px[l.b], py[l.b]); ctx.stroke();
+        ctx.setLineDash([]);
+        if (l.directed) {
+          const dx = px[l.b] - px[l.a], dy = py[l.b] - py[l.a], d = Math.hypot(dx, dy);
+          if (d > 18) {
+            const ux = dx / d, uy = dy / d, back = radius(memories[l.b]) + 3;
+            const tx = px[l.b] - ux * back, ty = py[l.b] - uy * back;
+            ctx.beginPath();
+            ctx.moveTo(tx, ty);
+            ctx.lineTo(tx - ux * 7 - uy * 3.5, ty - uy * 7 + ux * 3.5);
+            ctx.lineTo(tx - ux * 7 + uy * 3.5, ty - uy * 7 - ux * 3.5);
+            ctx.closePath(); ctx.fill();
+          }
+        }
+      }
+
       for (let i = 0; i < n; i++) {
         const m = memories[i];
-        const r = 2.6 + 3.2 * m.salience + Math.min(2, Math.log2(1 + m.fire_count) * 0.6);
+        const r = radius(m);
         const awake = wake.nodes.has(i);
         if (awake) {
           const pulse = still ? 1 : 0.85 + 0.15 * Math.sin(now / 420 + i);
@@ -165,7 +210,7 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
     const render = (now: number) => {
       frame = 0;
       let moving = false;
-      if (!still && ctx) for (let s = 0; s < 4; s++) moving = stepLayout(layout, links) || moving;
+      if (!still && ctx) for (let s = 0; s < 4; s++) moving = stepLayout(layout, edges) || moving;
       place();
       paint(now);
       const glowing = !still && view.current.lit.nodes.size > 0;
@@ -188,7 +233,7 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
       kick.current = () => {};
       resize?.disconnect(); io?.disconnect(); document.removeEventListener("visibilitychange", update);
     };
-  }, [memories, links]);
+  }, [memories, links, edges, real]);
 
   // A new set of memories can leave the preview pointing past the end.
   useEffect(() => { setFocus(null); setPinned(false); setActive(0); }, [memories]);
@@ -216,6 +261,7 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
 
   const m = focus !== null ? memories[focus] : null;
   const hit = m && hits?.find(x => x.id === m.id);
+  const focusLinks = focus === null ? [] : real.filter(l => l.a === focus || l.b === focus);
   const lead = hits === null ? null : hits.length ? t.graph.woke(hits.length) : t.graph.nothingWoke;
 
   return (
@@ -228,7 +274,7 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
       </form>
       <ErrorNote error={error} />
       <p className="muted small" role="status">
-        {t.graph.stats(memories.length, links.length)}{total > memories.length ? ` ${t.graph.partial(memories.length, total)}` : ""}
+        {t.graph.stats(memories.length, links.length)}{real.length > 0 && ` · ${t.graph.linkStats(real.length)}`}{total > memories.length ? ` ${t.graph.partial(memories.length, total)}` : ""}
         {lead && <> · <span className={hits?.length ? "mgraph-lit" : ""}>{lead}</span></>}
       </p>
       <div className="mgraph-stage" ref={wrap} role="group" aria-label={t.graph.label}
@@ -251,15 +297,30 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
             {hit && <span className="mgraph-lit small">{t.graph.wokenBy(hit.matched_cue)}</span>}
             <span className="chips">{userCues(m).slice(0, 6).map(c => <span className="chip" key={c}>{c}</span>)}</span>
             {degree[focus!] > 0 && <span className="row-meta">{t.graph.sharedWith(degree[focus!])}</span>}
+            {focusLinks.length > 0 && <span className="mgraph-links small" data-testid="graph-links">
+              {t.graph.linksOf}
+              {focusLinks.slice(0, 4).map(l => {
+                const out = l.a === focus;
+                const other = memories[out ? l.b : l.a];
+                const type = l.type as keyof typeof t.links.out;
+                return <span key={l.id} className={`mgraph-link${l.type === "contradicts" ? " contra" : ""}`}>
+                  {(out ? t.links.out : t.links.in)[type]} {short(other.summary, 40)}
+                </span>;
+              })}
+              {focusLinks.length > 4 && <span>{t.graph.moreLinks(focusLinks.length - 4)}</span>}
+            </span>}
             {pinned && <button type="button" className="btn small primary" onClick={() => onOpen(m.id)}>{t.graph.open}</button>}
           </div>
         )}
       </div>
-      {memories.length > 1 && links.length === 0 && <p className="muted small">{t.graph.noLinks}</p>}
+      {memories.length > 1 && links.length === 0 && real.length === 0 && <p className="muted small">{t.graph.noLinks}</p>}
       <div className="mgraph-foot">
         <p className="muted small">{t.graph.hint}</p>
         <ul className="mgraph-legend" aria-hidden="true">
           {(Object.keys(COLOR) as Memory["type"][]).map(k => <li key={k}><i style={{ background: `rgb(${COLOR[k]})` }} />{t.types[k]}</li>)}
+          <li><i className="line cue" />{t.graph.legendCue}</li>
+          <li><i className="line link" />{t.graph.legendLink}</li>
+          <li><i className="line contra" />{t.graph.legendContradicts}</li>
         </ul>
       </div>
     </div>

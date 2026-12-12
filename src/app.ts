@@ -12,6 +12,7 @@ import { Brain, BrainError } from "./brain.js";
 import { Rooms } from "./rooms.js";
 import { TodoList } from "./todos.js";
 import { Projects } from "./projects.js";
+import { Links } from "./links.js";
 import { createMcpServer, SERVER_VERSION } from "./mcp.js";
 import { actorFromLabel, bearerFrom, hashToken, newToken, resolveBrainToken, resolveSupabaseUser } from "./auth.js";
 import { decide, getClient, checkAuthorize, oauthRouter } from "./oauth.js";
@@ -30,6 +31,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   const roomsFor = (ownerId: string, brain = brainFor(ownerId)) => new Rooms(db, ownerId, brain);
   const todosFor = (ownerId: string, brain = brainFor(ownerId)) => new TodoList(db, ownerId, brain, { maxOpen: cfg.maxOpenTodos });
   const projectsFor = (ownerId: string, brain = brainFor(ownerId)) => new Projects(db, ownerId, brain, { maxActive: cfg.maxActiveProjects });
+  const linksFor = (ownerId: string, brain = brainFor(ownerId)) => new Links(db, ownerId, brain, { maxPerAccount: cfg.maxLinks });
 
   const supabaseOrigin = new URL(cfg.supabaseUrl).origin;
   const https = cfg.publicUrl.startsWith("https://");
@@ -103,7 +105,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     const brain = brainFor(caller.ownerId);
     const server = createMcpServer({
       brain, rooms: roomsFor(caller.ownerId, brain), todos: todosFor(caller.ownerId, brain),
-      projects: projectsFor(caller.ownerId, brain), defaultActor: actorFromLabel(caller.label), canWrite: caller.canWrite,
+      projects: projectsFor(caller.ownerId, brain), links: linksFor(caller.ownerId, brain), defaultActor: actorFromLabel(caller.label), canWrite: caller.canWrite,
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => { void transport.close(); void server.close(); });
@@ -136,6 +138,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     const brain = brainFor(req.ownerId!);
     const todos = todosFor(req.ownerId!, brain);
     const projects = projectsFor(req.ownerId!, brain);
+    const links = linksFor(req.ownerId!, brain);
     const { count } = await db.from("memories").select("id", { count: "exact", head: true })
       .eq("owner_id", req.ownerId!).eq("status", "active");
     res.json({
@@ -144,6 +147,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
       staged_count: await brain.stagedCount(),
       todo_open_count: await todos.openCount(), todo_staged_count: await todos.stagedCount(),
       project_active_count: await projects.activeCount(), project_staged_count: await projects.stagedCount(),
+      link_staged_count: await links.stagedCount(),
     });
   }));
   api.patch("/settings", h(async (req, res) => {
@@ -275,6 +279,31 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     res.status((await projectsFor(req.ownerId!).rejectProject(String(req.params.id))) ? 204 : 404).end();
   }));
 
+  // Links between memories: the owner sees them even while memory is paused,
+  // but adding and removing wait until they resume it, as they do for apps.
+  // What the owner links here never needs review.
+  api.get("/memories/:id/links", h(async (req, res) => {
+    res.json(await linksFor(req.ownerId!).list(String(req.params.id), { limit: 200, includeStaged: true }));
+  }));
+  api.post("/links", h(async (req, res) => {
+    const b = req.body ?? {};
+    const r = await linksFor(req.ownerId!).add("web", { from: b.from, to: b.to, type: b.type, note: b.note });
+    res.status(r.existed ? 200 : 201).json(r);
+  }));
+  api.post("/links/among", h(async (req, res) => {
+    res.json({ links: await linksFor(req.ownerId!).among(Array.isArray(req.body?.ids) ? req.body.ids : []) });
+  }));
+  api.get("/links/staged", h(async (req, res) => { res.json({ links: await linksFor(req.ownerId!).staged() }); }));
+  api.post("/links/:id/approve", h(async (req, res) => {
+    res.json(await linksFor(req.ownerId!).approve(String(req.params.id)));
+  }));
+  api.post("/links/:id/reject", h(async (req, res) => {
+    res.status((await linksFor(req.ownerId!).reject(String(req.params.id))) ? 204 : 404).end();
+  }));
+  api.delete("/links/:id", h(async (req, res) => {
+    res.status((await linksFor(req.ownerId!).remove(String(req.params.id))).removed ? 204 : 404).end();
+  }));
+
   api.post("/sweep", h(async (req, res) => {
     const message = String(req.body?.message ?? "");
     res.json(await brainFor(req.ownerId!).sweep(message, null, new Date(), { dryRun: true }));
@@ -283,7 +312,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     res.json({ hits: await brainFor(req.ownerId!).search(String(req.query.q ?? "")) });
   }));
   api.post("/import", h(async (req, res) => {
-    res.json(await brainFor(req.ownerId!).importMemories(req.body));
+    res.json(await brainFor(req.ownerId!).importMemories(req.body, { maxLinks: cfg.maxLinks }));
   }));
   api.get("/export", h(async (req, res) => {
     res.set("Content-Disposition", 'attachment; filename="brain-export.json"').json(await brainFor(req.ownerId!).exportAll());

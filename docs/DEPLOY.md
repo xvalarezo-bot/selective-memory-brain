@@ -111,3 +111,5 @@ this project; the cap is there so a free tier can be offered later.
 defaults to 500; 0 means no cap.
 `MAX_ACTIVE_PROJECTS_PER_ACCOUNT` caps active project boards (and those closing or waiting for review) per
 account. It defaults to 20; 0 means no cap.
+`MAX_LINKS_PER_ACCOUNT` caps links between memories (and those waiting for review) per account. It
+defaults to 5000; 0 means no cap. Each memory holds at most 50 links whatever this is set to.

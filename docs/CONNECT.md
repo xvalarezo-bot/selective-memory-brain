@@ -24,7 +24,7 @@ Desktop, Cursor) can also use `http://localhost:3000/mcp`.
 
 Read-only connections only get `brain_wake`, `brain_sweep`, `brain_recall`, `brain_recall_deep`,
 `brain_timeline`, `brain_status`, `brain_memory_cue_audit`, `brain_todo_list`, `brain_project_list`,
-`brain_project_read` and `brain_room_read`.
+`brain_project_read`, `brain_link_list` and `brain_room_read`.
 They change nothing: recalling doesn't strengthen a memory, reminders aren't used up, and reading a
 meeting room leaves no trace in it.
 

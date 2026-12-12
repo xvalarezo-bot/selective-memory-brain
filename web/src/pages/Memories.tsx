@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { api, type DeepMemory, type Hit, type Memory, type MemoryType, type TimelineRow } from "../api";
+import { api, LINK_TYPES, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type TimelineRow } from "../api";
 import { CueEditor, Empty, ErrorNote } from "../ui";
 import { useT } from "../i18n";
 import { MemoriesGraph } from "../MemoriesGraph";
@@ -161,15 +161,16 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
       )}
       {view === "timeline" && !hits && <Timeline onOpen={id => void open(id)} reloads={reloads} />}
 
-      {draft && <Editor draft={draft} onClose={() => setDraft(null)} onSave={save}
-        onArchive={id => setMemoryStatus(id, "archived")} onRestore={id => setMemoryStatus(id, "active")} onDelete={remove} />}
+      {draft && <Editor key={draft.id ?? "new"} draft={draft} onClose={() => setDraft(null)} onSave={save}
+        onArchive={id => setMemoryStatus(id, "archived")} onRestore={id => setMemoryStatus(id, "active")} onDelete={remove}
+        onOpen={id => void open(id)} />}
     </section>
   );
 }
 
-function Editor({ draft, onClose, onSave, onArchive, onRestore, onDelete }: {
+function Editor({ draft, onClose, onSave, onArchive, onRestore, onDelete, onOpen }: {
   draft: Draft; onClose: () => void; onSave: (d: Draft) => Promise<void>;
-  onArchive: (id: string) => void; onRestore: (id: string) => void; onDelete: (id: string) => void;
+  onArchive: (id: string) => void; onRestore: (id: string) => void; onDelete: (id: string) => void; onOpen: (id: string) => void;
 }) {
   const { t } = useT();
   const [d, setD] = useState(draft);
@@ -210,6 +211,7 @@ function Editor({ draft, onClose, onSave, onArchive, onRestore, onDelete }: {
           </span>
         )}
         {d.deep && <About m={d.deep} />}
+        {d.id && <LinksSection key={d.id} id={d.id} staged={d.status === "staged"} onOpen={onOpen} />}
         <ErrorNote error={error} />
         <div className="actions">
           <button className="btn primary" disabled={busy} type="submit">{t.editor.save}</button>
@@ -253,6 +255,120 @@ function About({ m }: { m: DeepMemory }) {
       {m.origin_body !== null && m.origin_body !== m.body && <details className="small">
         <summary>{t.detail.firstVersion}</summary><pre className="block">{m.origin_body}</pre>
       </details>}
+    </div>
+  );
+}
+
+/** A memory's links: each one opens the other memory; the owner adds and
+ *  removes them here, and what the owner adds never waits for review. */
+function LinksSection({ id, staged, onOpen }: { id: string; staged: boolean; onOpen: (id: string) => void }) {
+  const { t } = useT();
+  const [listing, setListing] = useState<LinkListing | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<Hit[] | null>(null);
+  const [other, setOther] = useState<{ id: string; summary: string } | null>(null);
+  const [type, setType] = useState<LinkType>("related");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try { setListing(await api<LinkListing>(`/memories/${id}/links`)); setError(null); }
+    catch (e: any) { setError(e.message); }
+  }, [id]);
+  useEffect(() => { void load(); }, [load]);
+
+  function reset() { setAdding(false); setQuery(""); setFound(null); setOther(null); setType("related"); setNote(""); }
+  async function find() {
+    if (!query.trim()) { setFound(null); return; }
+    try {
+      const r = await api<{ hits: Hit[] }>(`/search?q=${encodeURIComponent(query)}`);
+      setFound(r.hits.filter(h => h.id !== id).slice(0, 6)); setError(null);
+    } catch (e: any) { setError(e.message); }
+  }
+  async function add() {
+    if (!other) return;
+    setBusy(true);
+    try {
+      const r = await api<{ link: MemoryLink; existed: boolean }>("/links", { body: { from: id, to: other.id, type, note: note.trim() || undefined } });
+      setNotice(r.existed ? t.links.existed : t.links.added); reset(); await load();
+    } catch (e: any) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+  async function remove(linkId: string) {
+    if (!confirm(t.links.removeConfirm)) return;
+    try { await api(`/links/${linkId}`, { method: "DELETE" }); setNotice(null); await load(); }
+    catch (e: any) { setError(e.message); }
+  }
+
+  return (
+    <div className="links-section stack" data-testid="memory-links">
+      <h3>{t.links.title}</h3>
+      <span className="hint">{t.links.lead}</span>
+      {listing && listing.links.length === 0 && <p className="muted small">{t.links.none}</p>}
+      {listing && listing.links.length > 0 && (
+        <ul className="link-list">
+          {listing.links.map(l => (
+            <li key={l.id} className={`link-item${l.type === "contradicts" ? " contra" : ""}`} data-testid="memory-link">
+              <div>
+                <span className="link-kind">{(l.direction === "in" ? t.links.in : t.links.out)[l.type]}</span>
+                <button type="button" className="linklike" aria-label={t.links.openLabel(l.other.summary)} onClick={() => onOpen(l.other.id)}>{l.other.summary}</button>
+                <span className="row-meta">
+                  {l.other.status === "archived" && <span className="pill warn">{t.links.archived}</span>}
+                  {l.status === "staged" && <span className="pill warn">{t.links.waiting}</span>}
+                  {l.note && <> {l.note} ·</>} {t.links.addedBy(l.created_by)}
+                </span>
+              </div>
+              <button type="button" className="btn small" aria-label={t.links.removeLabel(l.other.summary)} onClick={() => void remove(l.id)}>{t.links.remove}</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {listing?.more && <p className="muted small">{t.links.more}</p>}
+      {notice && <p className="ok small" role="status">{notice}</p>}
+      <ErrorNote error={error} />
+      {staged ? <p className="muted small">{t.links.stagedOnly}</p>
+        : !adding ? <div><button type="button" className="btn small" onClick={() => { setAdding(true); setNotice(null); }}>{t.links.add}</button></div>
+        : (
+          <div className="stack" data-testid="link-add">
+            {!other ? (
+              <div className="link-pick">
+                <label>{t.links.find}
+                  <div className="row-form">
+                    <input type="search" value={query} placeholder={t.links.findPlaceholder} onChange={e => setQuery(e.target.value)}
+                      onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); void find(); } }} />
+                    <button type="button" className="btn" onClick={() => void find()}>{t.links.findButton}</button>
+                  </div>
+                </label>
+                {found && found.length === 0 && <p className="muted small">{t.links.noMatches}</p>}
+                {found?.map(h => (
+                  <button key={h.id} type="button" className="row" onClick={() => setOther({ id: h.id, summary: h.summary })}>
+                    <span className="row-title">{h.summary}</span>
+                    <span className="row-meta">{t.types[h.type]} · {t.links.pick}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="small">{t.links.chosen(other.summary)} <button type="button" className="linklike" onClick={() => setOther(null)}>{t.links.change}</button></p>
+            )}
+            <div className="grid2">
+              <label>{t.links.type}
+                <select value={type} onChange={e => setType(e.target.value as LinkType)}>
+                  {LINK_TYPES.map(k => <option key={k} value={k}>{t.links.types[k]}</option>)}
+                </select>
+              </label>
+              <label>{t.links.note}
+                <input maxLength={300} value={note} placeholder={t.links.notePlaceholder} onChange={e => setNote(e.target.value)} />
+              </label>
+            </div>
+            <div className="actions">
+              <button type="button" className="btn primary small" disabled={!other || busy} onClick={() => void add()}>{t.links.save}</button>
+              <button type="button" className="btn ghost small" onClick={reset}>{t.links.cancel}</button>
+            </div>
+          </div>
+        )}
     </div>
   );
 }
