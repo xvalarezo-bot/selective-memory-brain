@@ -8,6 +8,7 @@ import { RecallPage } from "./pages/Recall";
 import { RoomsPage } from "./pages/Rooms";
 import { ReviewPage } from "./pages/Review";
 import { StatusPage } from "./pages/Status";
+import { TodosPage } from "./pages/Todos";
 import { ConnectPage } from "./pages/Connect";
 import { PrivacyPage } from "./pages/Privacy";
 import { OnboardingPage } from "./pages/Onboarding";
@@ -15,6 +16,7 @@ import { ConsentPage } from "./pages/Consent";
 
 const NAV = [
   { to: "/memories", key: "memories" },
+  { to: "/todos", key: "todos" },
   { to: "/review", key: "review" },
   { to: "/status", key: "status" },
   { to: "/recall", key: "recall" },
@@ -63,6 +65,7 @@ function Shell() {
   if (path === "/welcome") return <OnboardingPage me={me} onDone={async () => { await refreshMe(); navigate("/memories"); }} />;
   if (path === "/" || !NAV.some(n => path.startsWith(n.to))) { navigate("/memories"); return null; }
 
+  const waiting = me.staged_count + me.todo_staged_count;
   return (
     <div className="shell">
       <aside className="sidebar">
@@ -70,7 +73,8 @@ function Shell() {
         <nav>
           {NAV.map(n => <Link key={n.to} to={n.to} className={path.startsWith(n.to) ? "active" : ""}>
             {t.shell.nav[n.key]}
-            {n.key === "review" && me.staged_count > 0 && <span className="badge" aria-label={t.shell.waiting(me.staged_count)} data-testid="review-badge">{me.staged_count}</span>}
+            {n.key === "review" && waiting > 0 && <span className="badge" aria-label={t.shell.waiting(waiting)} data-testid="review-badge">{waiting}</span>}
+            {n.key === "todos" && me.todo_open_count > 0 && <span className="badge" aria-label={t.shell.openTodos(me.todo_open_count)} data-testid="todos-badge">{me.todo_open_count}</span>}
           </Link>)}
         </nav>
         <div className="sidebar-foot">
@@ -85,6 +89,7 @@ function Shell() {
       </aside>
       <main className="content">
         {path.startsWith("/memories") && <MemoriesPage onChange={refreshMe} />}
+        {path.startsWith("/todos") && <TodosPage me={me} onChange={refreshMe} />}
         {path.startsWith("/review") && <ReviewPage me={me} onChange={refreshMe} />}
         {path.startsWith("/status") && <StatusPage me={me} onChange={refreshMe} />}
         {path.startsWith("/recall") && <RecallPage />}

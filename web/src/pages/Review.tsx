@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, type Me, type Memory } from "../api";
+import { api, type Me, type Memory, type Todo } from "../api";
 import { CueEditor, Empty, ErrorNote } from "../ui";
 import { useT } from "../i18n";
 
@@ -10,6 +10,7 @@ type Edit = { id: string; summary: string; body: string; cues: string[] };
 export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const { t } = useT();
   const [items, setItems] = useState<Memory[]>([]);
+  const [todos, setTodos] = useState<Todo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -19,12 +20,17 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
 
   const load = useCallback(async () => {
     try {
-      const r = await api<{ memories: Memory[] }>("/memories?status=staged&limit=200");
-      setItems(r.memories); setError(null);
+      const [r, td] = await Promise.all([
+        api<{ memories: Memory[] }>("/memories?status=staged&limit=200"),
+        api<{ todos: Todo[] }>("/todos/staged"),
+      ]);
+      setItems(r.memories); setTodos(td.todos); setError(null);
     } catch (e: any) { setError(e.message); }
     finally { setLoading(false); }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  // Opening Review also refreshes the waiting count in the menu, so the badge
+  // matches what is listed here.
+  useEffect(() => { void load(); onChange(); }, [load, onChange]);
 
   async function toggle() {
     try { await api("/settings", { method: "PATCH", body: { review_writes: !on } }); onChange(); }
@@ -36,6 +42,16 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
     try {
       await api(`/memories/${m.id}/${what}`, { method: "POST" });
       setNotice(what === "approve" ? t.review.approved(m.summary) : t.review.rejected(m.summary));
+      setError(null); await load(); onChange();
+    } catch (e: any) { setError(e.message); }
+    finally { setBusy(null); }
+  }
+  async function actTodo(todo: Todo, what: "approve" | "reject") {
+    if (what === "reject" && !confirm(t.review.todoRejectConfirm)) return;
+    setBusy(todo.id);
+    try {
+      await api(`/todos/${todo.id}/${what}`, { method: "POST" });
+      setNotice(what === "approve" ? t.review.todoApproved(todo.text) : t.review.todoRejected(todo.text));
       setError(null); await load(); onChange();
     } catch (e: any) { setError(e.message); }
     finally { setBusy(null); }
@@ -71,7 +87,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
       <ErrorNote error={error} />
       {notice && <p className="ok" role="status">{notice}</p>}
 
-      {!loading && items.length === 0 && <Empty title={t.review.emptyTitle}>{on ? t.review.emptyOn : t.review.emptyOff}</Empty>}
+      {!loading && items.length === 0 && todos.length === 0 && <Empty title={t.review.emptyTitle}>{on ? t.review.emptyOn : t.review.emptyOff}</Empty>}
       {items.length > 0 && (
         <div className="list" data-testid="review-list">
           <p className="muted small">{t.review.count(items.length)}</p>
@@ -101,6 +117,23 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
                   cues: m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text),
                 })}>{t.review.edit}</button>
                 <button className="btn danger small" disabled={busy === m.id} onClick={() => act(m, "reject")}>{t.review.reject}</button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {todos.length > 0 && (
+        <div className="list" data-testid="review-todos">
+          <h2>{t.review.todosTitle}</h2>
+          <p className="muted small">{t.review.todoCount(todos.length)}</p>
+          {todos.map(todo => (
+            <article key={todo.id} className="row static review-item" data-testid="review-todo">
+              <span className="row-title">{todo.text}</span>
+              <span className="row-meta">{todo.due_on ? `${t.review.todoDue(todo.due_on)} · ` : ""}{t.review.by(todo.added_by, t.ago(todo.created_at))}</span>
+              <div className="actions">
+                <button className="btn primary small" disabled={busy === todo.id} onClick={() => actTodo(todo, "approve")}>{t.review.approve}</button>
+                <button className="btn danger small" disabled={busy === todo.id} onClick={() => actTodo(todo, "reject")}>{t.review.reject}</button>
               </div>
             </article>
           ))}

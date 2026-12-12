@@ -213,6 +213,10 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 500; }
 .badge { display: inline-block; margin-left: .4rem; min-width: 1.3rem; padding: 0 .35rem; border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: .75rem; text-align: center; font-weight: 600; }
 .review-body { color: var(--muted); font-size: .9rem; white-space: pre-wrap; max-height: 8rem; overflow: hidden; }
 .review-item .pill { align-self: flex-start; }
+.todo-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.todo-form input:not([type=date]) { flex: 1 1 14rem; min-width: 0; }
+.todo-form input[type=date] { width: auto; }
+.todo-done .row-title { text-decoration: line-through; color: var(--muted); }
 .row-with-action { display: flex; gap: .5rem; align-items: center; }
 .row-with-action > .row { flex: 1; min-width: 0; }
 .status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; margin-bottom: 1rem; }

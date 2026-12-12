@@ -390,3 +390,64 @@ test("memories: timeline view, strength on the detail, why a memory was archived
   await click("Active");
   await see("Synthetic: prefers oat milk in coffee");
 });
+
+test("to-dos: add with a due day, see an app's to-do, mark done, review what apps add, in English and Spanish", async () => {
+  await go("/todos");
+  await see("One small list for every app you connect.");
+  await see("Nothing to do");
+  await type("New to-do", "Synthetic: buy fish oil");
+  await type("Due date (optional)", "2099-01-31");
+  await submit("Add");
+  const mine = await until("my to-do", () => within("todo-item", "buy fish oil"));
+  assert.match(mine.textContent!, /Due Jan 31, 2099/);
+  assert.match(mine.textContent!, /added by web/);
+  await until("badge 1", () => document.querySelector('[data-testid="todos-badge"]')?.textContent === "1");
+
+  assert.match(await tool(token, "brain_todo_add", { actor: "Claude", text: "Synthetic: water the fern" }), /^added /);
+  await go("/memories");
+  await go("/todos");
+  const theirs = await until("app's to-do", () => within("todo-item", "water the fern"));
+  assert.match(theirs.textContent!, /added by Claude/);
+  // Open to-dos list soonest due first; one with no due day comes after.
+  const order = [...document.querySelectorAll('[data-testid="todo-item"] .row-title')].map(e => e.textContent);
+  assert.deepEqual(order, ["Synthetic: buy fish oil", "Synthetic: water the fern"]);
+
+  await clickIn(within("todo-item", "buy fish oil")!, "Done");
+  await until("moved to completed", () => document.querySelector('[data-testid="todo-done"]')?.textContent?.includes("buy fish oil"));
+  await see("done by web");
+  assert.ok(!within("todo-item", "buy fish oil"), "a done to-do leaves the open list");
+  // To-dos never wake as memories.
+  assert.match(await tool(token, "brain_sweep", { message: "did I water the fern?" }), /nothing woke/);
+
+  // With review on, what an app adds waits in Review.
+  await go("/review");
+  await click("Turn review on");
+  await see("Turn review off"); // the setting is saved before the app adds anything
+  assert.match(await tool(token, "brain_todo_add", { actor: "ChatGPT", text: "Synthetic: book the vet", due: "2099-02-01" }), /staged for review/);
+  await go("/todos");
+  await go("/review");
+  const staged = await until("staged to-do", () => within("review-todo", "book the vet"));
+  assert.match(staged.textContent!, /from ChatGPT/);
+  await see("To-dos from your apps");
+  await until("review badge", () => document.querySelector('[data-testid="review-badge"]')?.textContent === "1");
+  await clickIn(staged, "Approve");
+  await see("Added to your to-dos: Synthetic: book the vet");
+  await until("no review badge", () => !document.querySelector('[data-testid="review-badge"]'));
+  await click("Turn review off");
+  await see("Turn review on");
+  await go("/todos");
+  await until("approved is open", () => within("todo-item", "book the vet"));
+  await until("badge 2", () => document.querySelector('[data-testid="todos-badge"]')?.textContent === "2");
+
+  await click("ES");
+  await see("Una lista pequeña para todas las apps que conectes.");
+  await see("Completados hace poco");
+  await see("Vence el");
+  await clickIn(within("todo-item", "water the fern")!, "Hecho");
+  await clickIn(within("todo-item", "book the vet")!, "Hecho");
+  await see("Nada pendiente");
+  await see("Agrega uno aquí, o pídele a una app conectada que te recuerde algo.");
+  await until("no badge", () => !document.querySelector('[data-testid="todos-badge"]'));
+  await click("EN");
+  await see("Nothing to do");
+});
