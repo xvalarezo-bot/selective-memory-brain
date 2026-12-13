@@ -65,3 +65,28 @@ export const SECRET_PATTERNS: { name: string; re: RegExp }[] = [
 ];
 /** A JWT anywhere; its payload is decoded to see whether it is a service-role key. */
 export const JWT = /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
+
+/** Accessibility overlay widgets. They don't make a site meet WCAG and the FTC has acted on claims that they do. */
+export const OVERLAY_HOSTS = ["acsbapp.com", "acsbap.com", "accessibe.com", "userway.org", "audioeye.com", "equalweb.com",
+  "nagich.co.il", "maxaccess.io", "accessibilityadapter.com", "adally.com", "accessiway.com", "eye-able.com", "reciteme.com"];
+export const OVERLAY_PACKAGES = ["@userway/widget-react", "@accessibe/react", "accessibe", "userway-widget", "@eye-able/react"];
+
+/** Cookie-consent banner packages and code. Where one is found, consent must be granular, recorded and withdrawable. */
+export const CONSENT_PACKAGES = ["react-cookie-consent", "vanilla-cookieconsent", "cookieconsent", "@osano/cookieconsent", "klaro",
+  "tarteaucitronjs", "react-cookie-banner", "@cookiehub/cookiehub", "@usercentrics/cmp-browser-sdk", "cookie-consent-banner"];
+export const CONSENT_CODE = /cookie ?consent|cookieconsent|CookieBanner|cookie banner|consentmanager|onetrust|cookiebot|usercentrics/i;
+
+/** What a privacy notice must cover, in English and Spanish. Pointers for item 1.7; the lawyer checks the words (1.2, 1.3). */
+export const NOTICE_TOPICS: { name: string; en: RegExp; es: RegExp }[] = [
+  { name: "your rights (access, correction, deletion, export)", en: /\byour rights\b|\bright to (access|delete|erasure|correct|know|opt out|portability|object)/i, es: /\btus derechos\b|\bderecho (a|de) (acceder|acceso|supresión|borrar|eliminar|rectifica|portabilidad|oponerte|oposición)/i },
+  { name: "how long data is kept", en: /\bretention\b|\bretain(ed)?\b|\bhow long\b|\bkeep [^.\n]{0,40}\bfor \d|\bkept (for|until)\b/i, es: /\bconserva(mos|ción|n)?\b|\bplazo\b|\bcuánto tiempo\b/i },
+  { name: "who receives it (processors, service providers)", en: /\bsub-?processors?\b|\bprocessors?\b|\bservice providers?\b|\brecipients?\b|\bthird[- ]part(y|ies)\b/i, es: /\bencargados?\b|\bproveedores?\b|\bdestinatarios?\b|\bterceros\b/i },
+  { name: "the legal basis for using it", en: /\b(legal|lawful) basis\b|\blegitimate interests?\b|\bperformance of (a|the|our) contract\b/i, es: /\bbase (legal|jurídica)\b|\binterés legítimo\b|\bejecución (de|del) (un |el )?contrato\b/i },
+  { name: "how to contact the operator", en: /\bcontact\b|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/i, es: /\bcontacto\b|\bcontáctanos\b|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/i },
+  { name: "how to complain to a regulator", en: /\bcomplain(t)?\b|\bsupervisory authority\b|\bdata protection authority\b|\bregulator\b/i, es: /\breclamaci[oó]n\b|\bautoridad de (control|protección de datos)\b/i },
+  { name: "when it was last updated", en: /\blast updated\b|\beffective (date|from|as of)\b|\bupdated on\b/i, es: /(?:^|[^\wáéíóúñü])última actualización|\bvigente desde\b|\bactualizad[oa] el\b/i },
+];
+
+/** A notice saying data isn't sold or shared, or a "Do Not Sell or Share" link (CCPA). */
+export const NOT_SOLD = /\b(do not|don't|never|will not|won't|does not|doesn't)\s+(sell|share|sell or share|sell or rent)\b[^.\n]{0,80}\b(personal|data|information|memories)\b/i;
+export const DO_NOT_SELL_LINK = /do not sell( or share)?( my personal information)?|no vender( ni compartir)?/i;

@@ -1,5 +1,6 @@
 // [SCAN] checks over plain HTTP: the headers and bodies of every kind of response.
 // Only the target is contacted.
+import { isLoopbackOrigin } from "./net.js";
 import type { Result } from "./types.js";
 
 export interface Probe { name: string; path: string; method?: string; body?: string; headers?: Record<string, string> }
@@ -50,28 +51,82 @@ async function one(base: string, probe: Probe): Promise<Seen> {
   }
 }
 
-const REQUIRED = ["content-security-policy", "x-content-type-options", "referrer-policy"];
-const RECOMMENDED = ["permissions-policy"];
+/** One year, the least HSTS max-age the preload list and OWASP accept. */
+export const HSTS_MIN = 31536000;
+const GOOD_REFERRER = /^(no-referrer|same-origin|strict-origin|strict-origin-when-cross-origin)$/i;
+const GOOD_COOP = /^(same-origin|same-origin-allow-popups)\b/i;
+
+/** Splits a CSP into directive name -> sources. */
+export function parseCsp(csp: string): Map<string, string[]> {
+  const m = new Map<string, string[]>();
+  for (const d of csp.split(";")) {
+    const [name, ...vals] = d.trim().split(/\s+/);
+    if (name && !m.has(name.toLowerCase())) m.set(name.toLowerCase(), vals);
+  }
+  return m;
+}
+
+/** What is weak in a CSP: "fail" problems let script or framing through; "warn" problems are weaker hardening. */
+export function cspQuality(csp: string): { fail: string[]; warn: string[] } {
+  const d = parseCsp(csp);
+  const fail: string[] = [], warn: string[] = [];
+  const script = d.get("script-src") ?? d.get("default-src");
+  if (!script) fail.push("no script-src and no default-src, so any script may load");
+  else {
+    const from = d.has("script-src") ? "script-src" : "default-src";
+    const nonceOrHash = script.some(v => /^'(nonce-|sha(256|384|512)-)/.test(v));
+    if (script.includes("'unsafe-eval'")) fail.push(`${from} allows 'unsafe-eval'`);
+    if (script.includes("'unsafe-inline'") && !nonceOrHash) fail.push(`${from} allows 'unsafe-inline' scripts`);
+    for (const v of script) if (/^\*/.test(v) || /^(https?|data|blob):$/i.test(v)) fail.push(`${from} allows any source: ${v}`);
+  }
+  for (const [name, vals] of d) if (vals.includes("*")) fail.push(`${name} allows any origin: *`);
+  const style = d.get("style-src") ?? d.get("default-src");
+  if (style?.includes("'unsafe-inline'") && !style.some(v => /^'(nonce-|sha(256|384|512)-)/.test(v))) warn.push(`${d.has("style-src") ? "style-src" : "default-src"} allows 'unsafe-inline' styles`);
+  const object = d.get("object-src") ?? d.get("default-src");
+  if (!object?.includes("'none'")) warn.push("object-src isn't 'none'");
+  if (!d.has("base-uri")) warn.push("no base-uri");
+  if (!d.has("form-action")) warn.push("no form-action");
+  return { fail, warn };
+}
 
 export function headerCheck(seen: Seen[], https: boolean): Result {
-  const missing: string[] = [], soft: string[] = [], ok: string[] = [];
+  const missing: string[] = [], ok: string[] = [];
+  const csps = new Map<string, string[]>();
   for (const s of seen) {
     if (s.error) { missing.push(`${s.probe.name} ${s.probe.path}: no response (${s.error})`); continue; }
     const h = s.headers;
-    const lack = REQUIRED.filter(k => !h[k]);
-    if (h["x-content-type-options"] && h["x-content-type-options"].toLowerCase() !== "nosniff") lack.push("x-content-type-options=nosniff");
+    const label = `${s.probe.name} ${s.probe.method ?? "GET"} ${s.probe.path} → ${s.status}`;
+    const lack: string[] = [];
+    if (!h["content-security-policy"]) lack.push("content-security-policy");
+    else csps.set(h["content-security-policy"], [...(csps.get(h["content-security-policy"]) ?? []), s.probe.path]);
+    if ((h["x-content-type-options"] ?? "").toLowerCase() !== "nosniff") lack.push("x-content-type-options: nosniff");
+    if (!GOOD_REFERRER.test((h["referrer-policy"] ?? "").split(",").pop()!.trim())) lack.push(`referrer-policy that doesn't leak full addresses${h["referrer-policy"] ? ` (has ${h["referrer-policy"]})` : ""}`);
     const framed = /frame-ancestors\s+('none'|'self')/.test(h["content-security-policy"] ?? "") || /^(deny|sameorigin)$/i.test(h["x-frame-options"] ?? "");
     if (!framed) lack.push("frame-ancestors or x-frame-options");
-    if (https && !/max-age=\d{7,}/.test(h["strict-transport-security"] ?? "")) lack.push("strict-transport-security (max-age of at least ~4 months)");
-    const label = `${s.probe.name} ${s.probe.method ?? "GET"} ${s.probe.path} → ${s.status}`;
+    if (!h["permissions-policy"]) lack.push("permissions-policy");
+    if (/text\/html/i.test(h["content-type"] ?? "") && !GOOD_COOP.test(h["cross-origin-opener-policy"] ?? "")) lack.push("cross-origin-opener-policy: same-origin (HTML pages)");
+    if (https) {
+      const age = Number(/max-age=(\d+)/i.exec(h["strict-transport-security"] ?? "")?.[1] ?? 0);
+      if (age < HSTS_MIN) lack.push(`strict-transport-security max-age of at least ${HSTS_MIN} (one year)${age ? `; has ${age}` : ""}`);
+    }
     if (lack.length) missing.push(`${label}: missing ${lack.join(", ")}`);
     else ok.push(label);
-    const rec = RECOMMENDED.filter(k => !h[k]);
-    if (rec.length) soft.push(`${label}: no ${rec.join(", ")}`);
   }
-  if (missing.length) return { status: "fail", summary: `${missing.length} of ${seen.length} response kinds lack a required security header.`, evidence: [...missing, ...ok.map(o => `ok: ${o}`)], fix: "Set the headers in one middleware that runs before every route, error handlers and 404s included." };
-  if (soft.length) return { status: "warn", summary: `All ${seen.length} response kinds have the required headers; none sends Permissions-Policy.`, evidence: [...ok.map(o => `ok: ${o}`), `recommended: Permissions-Policy (e.g. camera=(), microphone=(), geolocation=(), interest-cohort=())`], fix: "Add `Permissions-Policy: camera=(), microphone=(), geolocation=()` in the same middleware (a separate fix PR)." };
-  return { status: "pass", summary: `All ${seen.length} response kinds carry the security headers.`, evidence: ok };
+  const cspFail: string[] = [], cspWarn: string[] = [];
+  for (const [csp, paths] of csps) {
+    const q = cspQuality(csp);
+    const on = `CSP on ${paths.length} response kind${paths.length === 1 ? "" : "s"} (${paths.slice(0, 3).join(", ")}${paths.length > 3 ? ", …" : ""})`;
+    cspFail.push(...q.fail.map(x => `${on}: ${x}`));
+    cspWarn.push(...q.warn.map(x => `${on}: ${x}`));
+  }
+  const notes = [https ? `HSTS required: at least ${HSTS_MIN} seconds` : "plain-http target: HSTS is checked only when the scan targets the https address", ...[...csps.keys()].map(c => `CSP seen: ${c}`)];
+  if (missing.length || cspFail.length) return {
+    status: "fail", summary: `${missing.length} of ${seen.length} response kinds lack a required security header${cspFail.length ? `, and the CSP has ${cspFail.length} weak spots` : ""}.`,
+    evidence: [...missing, ...cspFail, ...cspWarn.map(w => `weaker: ${w}`), ...ok.map(o => `ok: ${o}`), ...notes],
+    fix: "Set every header in one middleware that runs before every route, error handlers and 404s included: Permissions-Policy (e.g. camera=(), microphone=(), geolocation=()), Cross-Origin-Opener-Policy: same-origin, HSTS max-age=31536000 on https, and a CSP without unsafe or wildcard script sources.",
+  };
+  if (cspWarn.length) return { status: "warn", summary: `All ${seen.length} response kinds have the required headers; the CSP could be tighter.`, evidence: [...cspWarn, ...ok.map(o => `ok: ${o}`), ...notes], fix: "Tighten the CSP as listed (for example, move inline styles to the stylesheet so style-src can drop 'unsafe-inline')." };
+  return { status: "pass", summary: `All ${seen.length} response kinds carry the security headers, and the CSP has no weak spots.`, evidence: [...ok, ...notes] };
 }
 
 export function securityTxtCheck(seen: Seen[], now = new Date()): Result {
@@ -147,7 +202,7 @@ export function cspOrigins(csp: string): string[] {
   return [...out];
 }
 
-const loopback = (o: string) => /^(https?:\/\/)?(127\.\d+\.\d+\.\d+|localhost|\[::1\])(:\d+)?/.test(o);
+const loopback = isLoopbackOrigin;
 
 /** Is an origin's company named in the notice? Matches a distinctive label of its host name. */
 export function namedIn(origin: string, notice: string): boolean {

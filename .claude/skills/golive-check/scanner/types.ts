@@ -35,7 +35,10 @@ export interface Result {
   fix?: string;
 }
 
-export interface Finding extends Item, Result {}
+export interface Finding extends Item, Result {
+  /** Set only on a HUMAN or LAWYER item a person signed off. */
+  signOff?: SignOff;
+}
 
 export interface SignOff { id: string; by: string; date: string; note?: string }
 

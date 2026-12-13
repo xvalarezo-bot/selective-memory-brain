@@ -52,3 +52,25 @@ Headings only; the lawyer writes the text, in English and Spanish:
 - EN: To report content that infringes your copyright, write to {DMCA_AGENT_EMAIL} with the details 17 U.S.C. 512(c)(3) asks for.
 - ES: Para denunciar contenido que infrinja tus derechos de autor, escribe a {DMCA_AGENT_EMAIL} con los datos que pide la ley.
 - For the lawyer: whether to register a DMCA agent with the US Copyright Office depends on whether friend sharing makes this a host of others' content.
+
+## 9. What the privacy notice must cover (item 1.7) [LAWYER]
+
+Headings only; the lawyer writes the text, in English and Spanish (`docs/PRIVACY.md` and `docs/PRIVACY.es.md`). The scanner looks for each topic in both files:
+1. Last updated: {DATE}. 2. What is stored and why. 3. Your rights: access, correction, export, deletion, objection, and how to use them. 4. How long each kind of data is kept (section 4 above). 5. Who receives it: each processor or service provider, what for, and where. 6. The legal basis for each use. 7. Contact (section 3 above). 8. How to complain to a data protection authority. 9. Cookies and browser storage (section 11 below).
+
+## 10. Not sold or shared (item 2.6) [LAWYER]
+
+- EN: We never sell or share your personal data, for advertising or for anything else.
+- ES: Nunca vendemos ni compartimos tus datos personales, ni para publicidad ni para nada más.
+- For the lawyer: this is true only while the app has no trackers (item 2.5). If trackers are ever added, this sentence must go and a Do Not Sell or Share link must be added instead.
+
+## 11. Cookies and browser storage (item 2.7) [LAWYER]
+
+- EN: Selective Memory keeps only what it needs to work in your browser: {NAME}: {PURPOSE}, kept {HOW_LONG}. It sets no advertising or analytics cookies.
+- ES: Selective Memory solo guarda en tu navegador lo que necesita para funcionar: {NAME}: {PURPOSE}, se conserva {HOW_LONG}. No usa cookies de publicidad ni de analítica.
+- For XV: item 2.7 in the report lists every cookie and storage key the scan saw, signed out and signed in. List each one here. A name that holds the project id may be written with `<project>` in its place.
+
+## 12. Accessibility statement (item 5.4) [LAWYER]
+
+- EN: We aim for Selective Memory to meet WCAG 2.1 level AA. Known gaps: {KNOWN_GAPS}. If something stops you from using it, write to {CONTACT_EMAIL} and we'll reply within {DAYS} days.
+- ES: Queremos que Selective Memory cumpla las WCAG 2.1 nivel AA. Problemas conocidos: {KNOWN_GAPS}. Si algo te impide usarlo, escribe a {CONTACT_EMAIL} y te responderemos en un plazo de {DAYS} días.

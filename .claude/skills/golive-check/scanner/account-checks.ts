@@ -128,14 +128,32 @@ export class SyntheticAccount {
 
   /** Signs a browser page in through the app's own sign-in form. */
   signIn = async (page: Page) => {
+    // By field type, not label, so it works in English and in Spanish. The first tab is "Sign in".
     await page.goto(this.c.base + "/", { waitUntil: "domcontentloaded" });
-    await page.getByRole("tab", { name: "Sign in" }).click().catch(() => {});
-    await page.getByLabel("Email").first().fill(this.c.email);
-    await page.getByLabel("Password").first().fill(this.c.password);
+    await page.locator('[role="tab"]').first().click({ timeout: 5_000 }).catch(() => {});
+    await page.locator('input[type="email"]').first().fill(this.c.email);
+    await page.locator('input[type="password"]').first().fill(this.c.password);
     await page.locator('button[type="submit"]').first().click();
     // Signed in once the app's navigation shows up.
     await page.locator("nav a[href^='/']").first().waitFor({ timeout: 15_000 });
     await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
+  };
+
+  /** 4.7: the address of the consent screen for a newly registered synthetic app, as /oauth/authorize sends a browser there. */
+  consentUrl = async (): Promise<string> => {
+    const c = this.c;
+    const redirect = "http://127.0.0.1:9/golive-callback";
+    const reg = await fetch(`${c.base}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_name: "Golive Synthetic App", redirect_uris: [redirect] }) });
+    const client = await reg.json().catch(() => ({})) as { client_id?: string };
+    if (!client.client_id) throw new Error(`couldn't register a test OAuth app: ${reg.status}`);
+    const challenge = createHash("sha256").update(randomBytes(32).toString("base64url")).digest("base64url");
+    const q = new URLSearchParams({ client_id: client.client_id, redirect_uri: redirect, code_challenge: challenge, code_challenge_method: "S256", response_type: "code", state: "golive" });
+    const auth = await fetch(`${c.base}/oauth/authorize?${q}`, { redirect: "manual" });
+    const loc = auth.headers.get("location");
+    if (!loc) throw new Error(`/oauth/authorize didn't send the browser to a consent screen: ${auth.status}`);
+    // Keep the path and query, on the address being scanned.
+    const u = new URL(loc, c.base);
+    return new URL(u.pathname + u.search, c.base).href;
   };
 
   /** 4.2: consent names the app and its access, Deny works, nothing approves by itself. */

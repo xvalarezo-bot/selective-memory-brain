@@ -25,9 +25,11 @@ import { fileURLToPath } from "node:url";
 import { CATALOG } from "./catalog.js";
 import { Repo } from "./files.js";
 import { configCheck, cspNoticeCheck, cspOrigins, fetchAll, headerCheck, leakCheck, securityTxtCheck } from "./http-checks.js";
-import { privacyDoc, repoChecks } from "./repo-checks.js";
+import { DISCLAIMER_FILE, privacyDoc, repoChecks } from "./repo-checks.js";
+import { parseDraft, type Draft } from "./disclaimer.js";
 import { dnsChecks, type TxtLookup } from "./dns-checks.js";
 import { manualEvidence } from "./manual.js";
+import { isLoopbackOrigin } from "./net.js";
 import { markdown, toFindings, verdict, type RunInfo } from "./report.js";
 import type { Finding, Result, SignOff } from "./types.js";
 
@@ -38,7 +40,8 @@ export interface ScanOptions {
   allowOrigins?: string[];
   mailDomain?: string;
   dkimSelectors?: string[];
-  signOffs?: SignOff[];
+  /** Read from the sign-offs file; each is checked (id, by, date) before it counts. */
+  signOffs?: unknown[];
   chromePath?: string | null;
   /** For tests: a fake DNS. */
   txt?: TxtLookup;
@@ -60,6 +63,9 @@ export async function runScan(o: ScanOptions): Promise<{ findings: Finding[]; in
   const repo = new Repo(o.repo);
   const pdoc = privacyDoc(repo, o.repoOptions);
   const notice = pdoc ? repo.read(pdoc) : null;
+  const dfile = o.repoOptions?.disclaimerFile ?? DISCLAIMER_FILE;
+  let disclaimer: Draft | null = null;
+  try { disclaimer = repo.has(dfile) ? parseDraft(repo.read(dfile)) : null; } catch { /* 12.4 reports it */ }
 
   if (o.target) {
     const seen = await fetchAll(o.target);
@@ -73,7 +79,7 @@ export async function runScan(o: ScanOptions): Promise<{ findings: Finding[]; in
 
     // The app's own backend, when it is on this machine, may be reached by the browser.
     const csp = seen[0]?.headers["content-security-policy"] ?? "";
-    const allow = [...(o.allowOrigins ?? []), ...cspOrigins(csp).filter(x => /^https?:\/\/(127\.|localhost)/.test(x))];
+    const allow = [...(o.allowOrigins ?? []), ...cspOrigins(csp).filter(isLoopbackOrigin)];
 
     let account: import("./account-checks.js").SyntheticAccount | null = null;
     if (o.account) {
@@ -94,9 +100,9 @@ export async function runScan(o: ScanOptions): Promise<{ findings: Finding[]; in
       if (chrome) {
         try {
           const { browserChecks } = await import("./browser-checks.js");
-          Object.assign(results, await browserChecks({ target: o.target, chromePath: chrome, allowOrigins: allow, notice, signIn: account?.signIn }));
-          ran.push("browser checks (headless Chrome, fresh profiles)");
-          if (!account) for (const id of ["4.3", "5.2"]) results[id] = { status: "not_run", summary: "Needs a signed-in synthetic account (--account local).", evidence: [] };
+          Object.assign(results, await browserChecks({ target: o.target, chromePath: chrome, allowOrigins: allow, notice, disclaimer, signIn: account?.signIn, consentUrl: account?.consentUrl }));
+          ran.push("browser checks (headless Chrome, fresh profiles, English and Spanish)");
+          if (!account) for (const id of ["4.3", "4.7", "5.2"]) results[id] = { status: "not_run", summary: "Needs a signed-in synthetic account (--account local).", evidence: [] };
         } catch (e) {
           notes.push(`The browser checks stopped early: ${(e as Error).message.split("\n")[0]}`);
         }
@@ -155,7 +161,8 @@ async function main() {
     const env = (k: string) => { const v = process.env[k]; if (!v) throw new Error(`${k} is not set (npx supabase status -o env)`); return v; };
     account = { supabaseUrl: env("SUPABASE_URL"), anonKey: env("SUPABASE_ANON_KEY"), serviceKey: env("SUPABASE_SERVICE_ROLE_KEY") };
   }
-  const signOffs: SignOff[] = a.one("signoffs") ? JSON.parse(readFileSync(a.one("signoffs")!, "utf8")) : [];
+  const signOffs: unknown = a.one("signoffs") ? JSON.parse(readFileSync(a.one("signoffs")!, "utf8")) : [];
+  if (!Array.isArray(signOffs)) throw new Error("--signoffs must be a JSON list of {id, by, date, note}");
   const { findings, info } = await runScan({
     repo: a.one("repo") ?? process.cwd(), target: a.one("target"), account,
     allowOrigins: a.many("allow-origin"), mailDomain: a.one("mail-domain"), dkimSelectors: a.many("dkim-selector"),

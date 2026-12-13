@@ -5,7 +5,7 @@ description: Run the go-live compliance check for Selective Memory Brain in one 
 
 # Go-live check
 
-One run checks every item in `checklist.md` (60 items in 12 areas) and writes `golive-report/report.md` and `report.json`. Each item is tagged:
+One run checks every item in `checklist.md` (70 items in 12 areas) and writes `golive-report/report.md` and `report.json`. Each item is tagged:
 
 - **[SCAN]** checked against the running app, over HTTP or in headless Chrome.
 - **[CODE]** checked in the repository.
@@ -20,7 +20,8 @@ One run checks every item in `checklist.md` (60 items in 12 areas) and writes `g
 2. **Nothing leaves the machine.** No telemetry. The browser records every request to an outside origin, then blocks it. The only network traffic is to the target, the local Supabase stack, and DNS lookups for `--mail-domain`.
 3. **It proposes; it never fixes.** Every failure comes with a proposed fix in the report. Fixes land as their own pull requests after the report is read.
 4. **Legal text is a draft.** Everything in `drafts/` is tagged [LAWYER] and is not wired into the app. Words in `{BRACES}` are facts only the owner can give.
-5. **Pinned dependencies.** `axe-core` and `playwright-core` are pinned to exact versions in `package.json` and the lockfile; the run uses the Chrome already on the machine and downloads nothing.
+5. **Pinned dependencies.** `axe-core` 4.14.1 and `playwright-core` 1.66.0 are pinned to exact versions (no `^` or `~`) in `package.json` and the lockfile; the run uses the Chrome already on the machine and downloads nothing.
+6. **It never runs the code it scans.** The repository checks read files as text. The English and Spanish strings in `web/src/i18n.ts` are read by parsing the file with the TypeScript parser, never by importing it, so nothing in the scanned repository can run during a scan.
 
 ## How to run it
 
@@ -45,15 +46,15 @@ Checks that can't run here say NOT RUN with the reason (no Chrome, no target, no
 
 ## What each kind of check does
 
-- **Repository:** greps the tracked files (scanner files excluded) for tracker SDKs, font and CDN addresses, billing, SMS and marketing-mail packages, affiliate links, secrets and `service_role` keys, tables without row-level security, owner columns that don't cascade on delete, English strings without a Spanish twin, legal documents without a `.es.md` twin, and the disclaimer drafts' parity.
-- **HTTP:** fetches each kind of response (page, 404, API 401 and 400, MCP, OAuth, static file, `/config.js`, `security.txt`) and checks the security headers on every one, the keys `/config.js` gives out, stack traces, and that every CSP origin is named in the privacy notice.
-- **Browser:** fresh Chrome profiles, no clicks: third-party requests and cookies before consent, Global Privacy Control, the reject button against the accept button, font and script origins, the beta disclaimer on sign-in and the main screen, axe WCAG 2.1 A/AA in English and Spanish, and `lang="es"`.
-- **Synthetic account:** OAuth consent (Deny works, read-only scope gets no write tools), pause and disconnect keep data, export holds every kind of record made, and deleting the account leaves zero rows and kills its tokens.
+- **Repository:** greps the tracked files (scanner files excluded) for tracker SDKs, consent banners, accessibility overlays, font and CDN addresses, billing, SMS and marketing-mail packages, affiliate links, secrets and `service_role` keys, tables without row-level security, row-level security policies that aren't owner-only (public or anon roles, `using`/`with check` without `auth.uid()`), owner columns that don't cascade on delete, English strings without a Spanish twin, legal documents without a `.es.md` twin, the topics a privacy notice must cover (rights, retention, recipients, legal basis, contact, complaints, last updated), a not-sold-or-shared statement or Do Not Sell or Share link, an accessibility statement, and the disclaimer drafts. Billing (cancel path, renewal terms) and marketing mail (unsubscribe, postal address) are checked once that code exists, and say INFO until then.
+- **HTTP:** fetches each kind of response (page, 404, API 401 and 400, MCP, OAuth, static file, `/config.js`, `security.txt`) and checks the security headers on every one: a CSP with no `unsafe-eval`, no `unsafe-inline` or wildcard script sources (style `unsafe-inline` and a missing `object-src 'none'`, `base-uri` or `form-action` are warnings), `nosniff`, a strict Referrer-Policy, framing blocked, Permissions-Policy, Cross-Origin-Opener-Policy on pages, and on https an HSTS max-age of at least one year; the keys `/config.js` gives out, stack traces, and that every CSP origin is named in the privacy notice.
+- **Browser:** fresh Chrome profiles, no clicks: third-party requests and cookies before consent, Global Privacy Control, the reject button against the accept button, font and script origins, every cookie and storage key set on any visit against the privacy notice, axe WCAG 2.1 A/AA in English and Spanish, and `lang="es"`. The beta disclaimer is checked on the sign-in page, the main screen after sign-in and the MCP app-connection consent screen, each in English and Spanish: the screen must show the exact wording in `drafts/beta-disclaimer.json` for that screen and language, with links to the privacy policy and terms. Every draft must say it is a beta, AI can make mistakes, there are no guarantees, and use is at your own risk.
+- **Synthetic account:** signs in through the web app in English and Spanish, opens the consent screen for a synthetic MCP app, then checks OAuth consent (Deny works, read-only scope gets no write tools), pause and disconnect keep data, export holds every kind of record made, and deleting the account leaves zero rows and kills its tokens.
 - **DNS:** SPF, DKIM and DMARC for `--mail-domain`.
 
 ## Reading the report
 
-The first line is the verdict. "Fix first" lists automated failures; "Waiting on a person or lawyer" lists every [HUMAN] and [LAWYER] item with the evidence gathered for it. Each item shows its status, the rule behind it (a pointer, not legal advice), the evidence (files and lines, URLs, headers, axe rule ids) and a proposed fix.
+The first line is the verdict; it ends with who signed off which item and when. "Fix first" lists automated failures; "Waiting on a person or lawyer" lists every [HUMAN] and [LAWYER] item with the evidence gathered for it. Each item shows its status, the rule behind it (a pointer, not legal advice), the evidence (files and lines, URLs, headers, axe rule ids) and a proposed fix.
 
 ## Sign-offs
 
@@ -62,6 +63,8 @@ A JSON list a person writes, for [HUMAN] and [LAWYER] items only:
 ```json
 [{ "id": "4.6", "by": "XV", "date": "2026-12-20", "note": "Approved EN and ES wording" }]
 ```
+
+A sign-off counts only if `id` is a [HUMAN] or [LAWYER] item, `by` names a person (up to 80 characters), and `date` is a real day written `YYYY-MM-DD` that isn't in the future. Anything else is ignored and the report says why. The verdict, the report's "Signed off by a person" section and `report.json` show who signed off each item and when. The file records a person's decision; the scanner can't check that the person really made it, so keep it under review like any other change.
 
 ## Tests
 

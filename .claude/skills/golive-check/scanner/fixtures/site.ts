@@ -4,6 +4,18 @@
 // browser checks record and block every outside request.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { readFileSync } from "node:fs";
+import type { Draft, Lang, Screen } from "../disclaimer.js";
+
+// The good fixture shows the drafted beta disclaimer word for word, so the
+// fixture tests move with the drafts.
+const DRAFT = JSON.parse(readFileSync(new URL("../../drafts/beta-disclaimer.json", import.meta.url), "utf8")) as Draft;
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function disclaimerHtml(screen: Screen, lang: Lang): string {
+  const d = DRAFT.screens[screen]![lang]!;
+  const c = COPY[lang];
+  return `<p>${esc(d.text)}</p><p><a href="${esc(d.links.privacy)}">${c.privacy}</a> · <a href="${esc(d.links.terms)}">${c.terms}</a></p>`;
+}
 
 export type Profile = "bad" | "good";
 
@@ -14,7 +26,8 @@ export function fakeJwt(role: string, iss = "golive-fixture"): string {
 }
 
 const GOOD_HEADERS: Record<string, string> = {
-  "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://fixtureproject.supabase.co; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://fixtureproject.supabase.co; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+  "Cross-Origin-Opener-Policy": "same-origin",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",
@@ -25,7 +38,8 @@ const COPY = {
   en: {
     title: "Fixture Memory: sign in",
     h1: "Sign in to Fixture Memory",
-    beta: "Fixture Memory is in beta, so things may change.",
+    appTitle: "Fixture Memory: your memories", appH1: "Your memories", settings: "Settings", empty: "No memories yet.",
+    consentTitle: "Fixture Memory: connect an app", consentH1: "Connect Golive Synthetic App?", allow: "Allow", deny: "Deny",
     privacy: "Privacy policy", terms: "Terms of service",
     contact: "Run by Fixture Example Ltd. Contact: hello@example.com",
     email: "Email", button: "Send sign-in link",
@@ -33,7 +47,8 @@ const COPY = {
   es: {
     title: "Fixture Memory: inicia sesión",
     h1: "Inicia sesión en Fixture Memory",
-    beta: "Fixture Memory está en beta, así que puede cambiar.",
+    appTitle: "Fixture Memory: tus recuerdos", appH1: "Tus recuerdos", settings: "Ajustes", empty: "Aún no hay recuerdos.",
+    consentTitle: "Fixture Memory: conectar una app", consentH1: "¿Conectar Golive Synthetic App?", allow: "Permitir", deny: "Denegar",
     privacy: "Política de privacidad", terms: "Términos del servicio",
     contact: "Lo gestiona Fixture Example Ltd. Contacto: hello@example.com",
     email: "Correo", button: "Enviar enlace de acceso",
@@ -49,10 +64,29 @@ function goodPage(lang: "en" | "es"): string {
 <title>${c.title}</title><link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
 <body><main>
 <h1>${c.h1}</h1>
-<p>${c.beta} <a href="/legal/privacy">${c.privacy}</a> · <a href="/legal/terms">${c.terms}</a></p>
+${disclaimerHtml("signin", lang)}
 <form><label for="email">${c.email}</label> <input id="email" type="email" autocomplete="email"> <button type="submit">${c.button}</button></form>
 <p>${c.contact}</p>
 </main></body></html>`;
+}
+
+function shell(lang: Lang, title: string, body: string): string {
+  return `<!doctype html>
+<html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title}</title><link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
+<body>${body}</body></html>`;
+}
+
+/** The main screen after sign-in: the fixture "signs in" by opening it. */
+function goodApp(lang: Lang, sub = ""): string {
+  const c = COPY[lang];
+  return shell(lang, c.appTitle, `<header>${disclaimerHtml("main", lang)}<nav><a href="/app">${c.appH1}</a> · <a href="/app/settings">${c.settings}</a></nav></header>
+<main><h1>${sub === "settings" ? c.settings : c.appH1}</h1><p>${c.empty}</p></main>`);
+}
+
+function goodConsent(lang: Lang): string {
+  const c = COPY[lang];
+  return shell(lang, c.consentTitle, `<main><h1>${c.consentH1}</h1>${disclaimerHtml("mcp_consent", lang)}<form><button type="button">${c.allow}</button> <button type="button">${c.deny}</button></form></main>`);
 }
 
 function legalPage(kind: "privacy" | "terms"): string {
@@ -76,10 +110,17 @@ const BAD_PAGE = `<!doctype html>
 <div id="banner"><span>We use cookies.</span> <button style="font-size:20px;padding:12px 32px">Accept all</button></div>
 </body></html>`;
 
+// Signed in, the bad fixture says only "Beta" with no links, and its consent
+// screen has no disclaimer at all.
+const BAD_APP = `<!doctype html><html><head><meta charset="utf-8"><title>App</title></head>
+<body><div>Beta</div><div><a href="/app">Memories</a></div><div>No memories yet.</div></body></html>`;
+const BAD_CONSENT = `<!doctype html><html><head><meta charset="utf-8"><title>Connect</title></head>
+<body><div>Connect Golive Synthetic App?</div><button>Allow</button></body></html>`;
+
 const BAD_JS = `document.cookie = "_ga=GA1.1.fixture; path=/";
 localStorage.setItem("_hjSession_fixture", "1");`;
 
-function pickLang(req: IncomingMessage): "en" | "es" {
+function pickLang(req: IncomingMessage): Lang {
   return /^es\b/i.test(String(req.headers["accept-language"] ?? "")) ? "es" : "en";
 }
 
@@ -103,6 +144,8 @@ function handle(profile: Profile, req: IncomingMessage, res: ServerResponse) {
 
   if (profile === "good") {
     if (p === "/" || p === "/privacy") return send(200, "text/html; charset=utf-8", goodPage(pickLang(req)));
+    if (p === "/app" || p === "/app/settings") return send(200, "text/html; charset=utf-8", goodApp(pickLang(req), p.slice(5)));
+    if (p === "/connect") return send(200, "text/html; charset=utf-8", goodConsent(pickLang(req)));
     if (p === "/legal/privacy") return send(200, "text/html; charset=utf-8", legalPage("privacy"));
     if (p === "/legal/terms") return send(200, "text/html; charset=utf-8", legalPage("terms"));
     if (p === "/app.js") return send(200, "text/javascript", "document.documentElement.dataset.ready = '1';");
@@ -121,6 +164,8 @@ function handle(profile: Profile, req: IncomingMessage, res: ServerResponse) {
 
   // bad
   if (p === "/" || p === "/privacy") return send(200, "text/html", BAD_PAGE);
+  if (p === "/app") return send(200, "text/html", BAD_APP);
+  if (p === "/connect") return send(200, "text/html", BAD_CONSENT);
   if (p === "/bad.js") return send(200, "text/javascript", BAD_JS);
   if (p === "/logo.png") return send(200, "image/png", "");
   if (p === "/config.js") return send(200, "text/javascript", `window.CONFIG = { url: "https://fixtureproject.supabase.co", key: "${fakeJwt("service_role")}" };`);

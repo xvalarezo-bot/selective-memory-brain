@@ -6,6 +6,8 @@ import { createRequire } from "node:module";
 import type { Browser, BrowserContext, Page, Request } from "playwright-core";
 import { CDN_HOSTS, TRACKER_COOKIES, TRACKER_HOSTS } from "./lists.js";
 import { cspOrigins, namedIn } from "./http-checks.js";
+import { isLoopbackOrigin } from "./net.js";
+import { SCREEN_NAMES, screenShows, type Draft, type Lang, type Screen, type ScreenSeen } from "./disclaimer.js";
 import type { Result } from "./types.js";
 
 const CANDIDATES = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
@@ -20,8 +22,12 @@ export interface BrowserOptions {
   allowOrigins?: string[];
   /** Privacy notice text, to see whether contacted origins are named. */
   notice: string | null;
-  /** Signs a page in as a synthetic account (account mode only). */
+  /** The beta disclaimer drafts: the wording each screen must show (items 4.1, 4.3, 4.7). */
+  disclaimer?: Draft | null;
+  /** Signs a page in as a synthetic account (account mode only). Must work whatever the browser language. */
   signIn?: (page: Page) => Promise<void>;
+  /** A fresh address of the MCP app-connection consent screen for a synthetic app (account mode only). */
+  consentUrl?: () => Promise<string>;
   /** Extra signed-in paths to scan for accessibility (default: links in the app's nav, up to 6). */
   signedInPaths?: string[];
 }
@@ -69,6 +75,7 @@ async function run(browser: Browser, o: BrowserOptions): Promise<Record<string, 
   const settle = async (p: Page) => { await p.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {}); await p.waitForTimeout(1500); };
 
   const out: Record<string, Result> = {};
+  const storageSeen: Stored[] = [];
 
   // ---- Fresh English visit, no clicks.
   const ctx = await fresh();
@@ -122,11 +129,7 @@ async function run(browser: Browser, o: BrowserOptions): Promise<Record<string, 
     ? { status: "fail", summary: "The sign-in page doesn't link to a readable privacy policy and terms.", evidence: [...missingLegal, ...legalPages.filter(x => x.ok).map(x => `ok: ${x.kind} ${short(x.url)}`)], fix: "Publish both as public pages (drafts for the lawyer are in drafts/legal-drafts.md) and link them from the sign-in page and the disclaimer." }
     : { status: "pass", summary: "Privacy policy and terms are linked and open signed out.", evidence: legalPages.map(x => `${x.kind}: ${short(x.url)} (${x.why})`) };
 
-  const beta = sentenceWith(text, /\bbeta\b/i);
-  out["4.1"] = beta && privacyLink && termsLink
-    ? { status: "pass", summary: "The sign-in page shows the beta disclaimer with privacy and terms links.", evidence: [beta] }
-    : { status: "fail", summary: beta ? "The sign-in page says beta but lacks privacy or terms links." : "The sign-in page shows no beta disclaimer.", evidence: [beta ?? "no sentence mentioning beta", privacyLink ? `privacy link: ${short(privacyLink.href)}` : "no privacy link", termsLink ? `terms link: ${short(termsLink.href)}` : "no terms link"], fix: "Add the sign-in disclaimer from drafts/beta-disclaimer.json once the lawyer approves it (separate PR)." };
-
+  const signinSeen: Partial<Record<Lang, ScreenSeen>> = { en: { url: page.url(), text, links } };
   const contactText = [text, ...legalPages.map(x => x.text)].join("\n");
   const email = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.exec(contactText)?.[0];
   const mailto = links.find(l => l.href.startsWith("mailto:"));
@@ -148,6 +151,7 @@ async function run(browser: Browser, o: BrowserOptions): Promise<Record<string, 
     await p.close();
   }
   const enText = text;
+  storageSeen.push(...await storageOn(ctx, page, "first visit"));
   await ctx.close();
 
   // ---- 12.3 and 5.1 in Spanish (fresh profile, Spanish browser)
@@ -157,6 +161,8 @@ async function run(browser: Browser, o: BrowserOptions): Promise<Record<string, 
   await esPage.goto(o.target, { waitUntil: "domcontentloaded" }); await settle(esPage);
   const lang = await esPage.evaluate(() => document.documentElement.lang).catch(() => "");
   const esText = await esPage.evaluate(() => document.body.innerText).catch(() => "");
+  signinSeen.es = { url: esPage.url(), text: esText, links: await linksOn(esPage) };
+  storageSeen.push(...await storageOn(esCtx, esPage, "Spanish visit"));
   pub.push(`${o.target} (es)`);
   pubViolations.push(...(await axe(esPage, axeSrc)).map(v => `${o.target} (es): ${v}`));
   await esCtx.close();
@@ -166,6 +172,8 @@ async function run(browser: Browser, o: BrowserOptions): Promise<Record<string, 
   out["5.1"] = pubViolations.length
     ? { status: "fail", summary: `${pubViolations.length} WCAG 2.1 A/AA problems on public pages.`, evidence: pubViolations.slice(0, 40), fix: "Fix each rule axe names; its help link is in the evidence." }
     : { status: "pass", summary: `No axe WCAG 2.1 A/AA violations on ${pub.length} public page views.`, evidence: pub };
+
+  out["4.1"] = disclaimerResult("signin", signinSeen, o.disclaimer);
 
   // ---- 2.3 GPC
   const gpcReqs: Req[] = [];
@@ -220,43 +228,67 @@ async function run(browser: Browser, o: BrowserOptions): Promise<Record<string, 
   const outside = uniq(all.filter(r => r.origin !== target).map(r => r.origin));
   const allowedByCsp = cspOrigins(csp);
   const notInCsp = outside.filter(x => !allowedByCsp.some(c => c === x || (c.startsWith("*.") && hostOf(x).endsWith(c.slice(1))) || hostOf(c.includes("://") ? c : `https://${c}`) === hostOf(x)));
-  const notNamed = outside.filter(x => !/^https?:\/\/(127\.|localhost|\[::1\])/.test(x) && !(o.notice && namedIn(x, o.notice)));
+  const notNamed = outside.filter(x => !isLoopbackOrigin(x) && !(o.notice && namedIn(x, o.notice)));
   out["3.4"] = notInCsp.length || notNamed.length
     ? { status: "fail", summary: "Pages contact outside origins that the CSP or the privacy notice leaves out.", evidence: [...notInCsp.map(x => `not in CSP: ${x}`), ...notNamed.map(x => `not in privacy notice: ${x}`)], fix: "Remove the request, or allow it in the CSP and name the service in the privacy notice." }
     : { status: outside.length ? "pass" : "info", summary: outside.length ? `All ${outside.length} outside origins contacted are in the CSP and the notice.` : "Pages contact no outside origins.", evidence: outside.length ? outside : [`${all.length} requests over 4 fresh visits, all to ${target}`] };
 
-  // ---- Signed in (account mode): 4.3, 5.2
+  // ---- Signed in (account mode): 4.3, 4.7, 5.2, in English and then Spanish
   if (o.signIn) {
-    const sCtx = await fresh();
-    const sPage = await sCtx.newPage();
-    try {
-      await o.signIn(sPage);
-    } catch (e) {
-      // A sign-in the scanner couldn't drive says nothing about the app: report it as not run.
-      const why = { status: "not_run" as const, summary: "The scanner couldn't sign the synthetic account in through the web app.", evidence: [String((e as Error).message).split("\n")[0].slice(0, 200), `stopped at ${sPage.url()}`] };
-      out["4.3"] = why; out["5.2"] = why;
+    const mainSeen: Partial<Record<Lang, ScreenSeen>> = {};
+    const consentSeen: Partial<Record<Lang, ScreenSeen>> = {};
+    for (const lang of ["en", "es"] as const) {
+      const sCtx = await fresh({ locale: lang === "es" ? "es-ES" : "en-US" });
+      const sPage = await sCtx.newPage();
+      try {
+        await o.signIn(sPage);
+      } catch (e) {
+        // A sign-in the scanner couldn't drive says nothing about the app: report it as not run.
+        const why = { status: "not_run" as const, summary: `The scanner couldn't sign the synthetic account in through the web app (${lang}).`, evidence: [String((e as Error).message).split("\n")[0].slice(0, 200), `stopped at ${sPage.url()}`] };
+        for (const id of ["4.3", "4.7", "5.2"]) out[id] ??= why;
+        await sCtx.close();
+        break;
+      }
+      await settle(sPage);
+      mainSeen[lang] = { url: sPage.url(), text: await sPage.evaluate(() => document.body.innerText).catch(() => ""), links: await linksOn(sPage) };
+      storageSeen.push(...await storageOn(sCtx, sPage, `signed in (${lang})`));
+      if (lang === "en") {
+        const navPaths = o.signedInPaths ?? uniq(await sPage.$$eval("nav a[href^='/']", as => as.map(a => (a as HTMLAnchorElement).pathname)).catch(() => [] as string[])).slice(0, 6);
+        const views = [sPage.url()];
+        const v2: string[] = (await axe(sPage, axeSrc)).map(v => `${new URL(sPage.url()).pathname}: ${v}`);
+        for (const p of navPaths) {
+          await sPage.goto(new URL(p, o.target).href, { waitUntil: "domcontentloaded" }); await settle(sPage);
+          views.push(p);
+          v2.push(...(await axe(sPage, axeSrc)).map(v => `${p}: ${v}`));
+        }
+        out["5.2"] = v2.length
+          ? { status: "fail", summary: `${v2.length} WCAG 2.1 A/AA problems on signed-in screens.`, evidence: v2.slice(0, 40), fix: "Fix each rule axe names; its help link is in the evidence." }
+          : { status: "pass", summary: `No axe WCAG 2.1 A/AA violations on ${views.length} signed-in screens.`, evidence: views };
+      }
+      if (o.consentUrl) {
+        const url = await o.consentUrl();
+        await sPage.goto(url, { waitUntil: "domcontentloaded" }); await settle(sPage);
+        consentSeen[lang] = { url: sPage.url().replace(/([?&](code_challenge|state)=)[^&]+/g, "$1…"), text: await sPage.evaluate(() => document.body.innerText).catch(() => ""), links: await linksOn(sPage) };
+      }
       await sCtx.close();
-      return out;
     }
-    await settle(sPage);
-    const sText = await sPage.evaluate(() => document.body.innerText).catch(() => "");
-    const sBeta = sentenceWith(sText, /\bbeta\b/i);
-    out["4.3"] = sBeta
-      ? { status: "pass", summary: "The main screen after sign-in shows the beta disclaimer.", evidence: [sBeta] }
-      : { status: "fail", summary: "The main screen after sign-in shows no beta disclaimer.", evidence: [`screen: ${sPage.url()}`, `first line: ${firstLine(sText)}`], fix: "Add the main-screen disclaimer from drafts/beta-disclaimer.json once approved (separate PR)." };
-    const navPaths = o.signedInPaths ?? uniq(await sPage.$$eval("nav a[href^='/']", as => as.map(a => (a as HTMLAnchorElement).pathname)).catch(() => [] as string[])).slice(0, 6);
-    const views = [sPage.url()];
-    const v2: string[] = (await axe(sPage, axeSrc)).map(v => `${new URL(sPage.url()).pathname}: ${v}`);
-    for (const p of navPaths) {
-      await sPage.goto(new URL(p, o.target).href, { waitUntil: "domcontentloaded" }); await settle(sPage);
-      views.push(p);
-      v2.push(...(await axe(sPage, axeSrc)).map(v => `${p}: ${v}`));
-    }
-    out["5.2"] = v2.length
-      ? { status: "fail", summary: `${v2.length} WCAG 2.1 A/AA problems on signed-in screens.`, evidence: v2.slice(0, 40), fix: "Fix each rule axe names; its help link is in the evidence." }
-      : { status: "pass", summary: `No axe WCAG 2.1 A/AA violations on ${views.length} signed-in screens.`, evidence: views };
-    await sCtx.close();
+    if (mainSeen.en) out["4.3"] ??= disclaimerResult("main", mainSeen, o.disclaimer);
+    if (mainSeen.en) out["4.7"] ??= o.consentUrl
+      ? disclaimerResult("mcp_consent", consentSeen, o.disclaimer)
+      : { status: "not_run", summary: "No consent screen address: needs a synthetic account (--account local).", evidence: [] };
   }
+
+  // ---- 2.7 cookies and browser storage the app sets, against the privacy notice
+  const kinds = new Map<string, string[]>();
+  for (const x of storageSeen) { const k = `${x.kind} ${x.name}`; kinds.set(k, uniq([...(kinds.get(k) ?? []), x.where])); }
+  const unlisted = [...kinds.keys()].filter(k => !(o.notice && listedIn(k.slice(k.indexOf(" ") + 1), o.notice)));
+  out["2.7"] = !kinds.size
+    ? { status: "pass", summary: "The app sets no cookies or browser storage on any visit the scan made.", evidence: [`looked after ${o.signIn ? "signed-out and signed-in visits" : "signed-out visits"} in English and Spanish`] }
+    : !o.notice
+      ? { status: "fail", summary: "The app stores things in the browser, and there's no privacy notice to list them.", evidence: [...kinds].map(([k, w]) => `${k} (${w.join(", ")})`), fix: "List each cookie and storage key, what it's for and how long it lasts, in the privacy notice." }
+      : unlisted.length
+        ? { status: "fail", summary: `${unlisted.length} of ${kinds.size} cookies or storage keys aren't listed in the privacy notice.`, evidence: [...unlisted.map(k => `not listed: ${k} (${kinds.get(k)!.join(", ")})`), ...[...kinds.keys()].filter(k => !unlisted.includes(k)).map(k => `listed: ${k}`)], fix: "List each one in the privacy notice: its name, what it's for and how long it lasts (a name with a project id may be written with <project> in its place)." }
+        : { status: "pass", summary: `All ${kinds.size} cookies and storage keys the app sets are listed in the privacy notice.`, evidence: [...kinds].map(([k, w]) => `${k} (${w.join(", ")})`) };
   return out;
 }
 
@@ -284,10 +316,45 @@ async function axe(p: Page, src: string): Promise<string[]> {
   return v.map(x => `${x.id} (${x.impact}, ${x.n} element${x.n === 1 ? "" : "s"}, e.g. ${x.first}): ${x.help} ${x.url}`);
 }
 
+interface Stored { kind: "cookie" | "localStorage" | "sessionStorage"; name: string; where: string }
+
+async function linksOn(p: Page) {
+  return p.$$eval("a[href]", as => as.map(a => ({ text: (a.textContent ?? "").trim(), href: (a as HTMLAnchorElement).href }))).catch(() => [] as { text: string; href: string }[]);
+}
+
+async function storageOn(ctx: BrowserContext, p: Page, where: string): Promise<Stored[]> {
+  const st = await p.evaluate(() => ({ local: Object.keys(localStorage), session: Object.keys(sessionStorage) })).catch(() => ({ local: [] as string[], session: [] as string[] }));
+  return [
+    ...(await ctx.cookies()).map(c => ({ kind: "cookie" as const, name: c.name, where })),
+    ...st.local.map(name => ({ kind: "localStorage" as const, name, where })),
+    ...st.session.map(name => ({ kind: "sessionStorage" as const, name, where })),
+  ];
+}
+
+/** Is a cookie or storage name written in the notice? Parts that vary by project (numbers, ids) may be written as a placeholder. */
+export function listedIn(name: string, notice: string): boolean {
+  const parts = name.split(/([-_.:])/);
+  const variable = (p: string) => /^\d+$/.test(p) || /^[0-9a-f]{8,}$/i.test(p) || /^[a-z0-9]{16,}$/i.test(p);
+  const re = parts.map(p => /^[-_.:]$/.test(p) ? p.replace(/[.]/g, "\\.") : variable(p) ? "\\S*?" : p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("");
+  return new RegExp(`(^|[^\\w-])${re}($|[^\\w-])`, "i").test(notice);
+}
+
+function disclaimerResult(screen: Screen, seen: Partial<Record<Lang, ScreenSeen>>, d: Draft | null | undefined): Result {
+  const name = SCREEN_NAMES[screen];
+  if (!d) return { status: "fail", summary: `No disclaimer drafts to check the ${name} against.`, evidence: ["no drafts/beta-disclaimer.json"], fix: "Restore the drafts." };
+  const ev: string[] = [];
+  let ok = true;
+  for (const lang of ["en", "es"] as const) {
+    const s = seen[lang];
+    if (!s) { ok = false; ev.push(`${lang}: the scan didn't reach the ${name}`); continue; }
+    const r = screenShows(s, d.screens[screen]?.[lang], lang);
+    ok &&= r.ok; ev.push(...r.evidence);
+  }
+  return ok
+    ? { status: "pass", summary: `The ${name} shows the drafted beta disclaimer with privacy and terms links, in English and Spanish.`, evidence: ev }
+    : { status: "fail", summary: `The ${name} doesn't show the drafted beta disclaimer with both links in both languages.`, evidence: ev, fix: `Add the ${screen} disclaimer from drafts/beta-disclaimer.json once XV and the lawyer approve it (4.6), in a separate PR.` };
+}
+
 const uniq = <T>(xs: T[]) => [...new Set(xs)];
 const short = (u: string) => u.length > 120 ? u.slice(0, 117) + "…" : u;
 const firstLine = (t: string) => (t.split("\n").map(s => s.trim()).find(Boolean) ?? "(empty)").slice(0, 120);
-function sentenceWith(text: string, re: RegExp): string | null {
-  const s = text.split(/(?<=[.!?])\s+|\n+/).find(x => re.test(x));
-  return s ? s.trim().slice(0, 240) : null;
-}
