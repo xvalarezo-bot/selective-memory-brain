@@ -14,7 +14,8 @@
 // Like Brain, every query here filters by this.ownerId itself.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { BrainError } from "./brain.js";
+import { BrainError, isUuid } from "./brain.js";
+import { oneLine } from "./text.js";
 
 /** Usernames: 3 to 20 lowercase letters, digits and underscore, starting with a letter. */
 export const USERNAME_RE = /^[a-z][a-z0-9_]{2,19}$/;
@@ -31,6 +32,33 @@ export function normalizeUsername(raw: unknown): string {
 /** The username rules as words, for error messages. */
 export const USERNAME_RULE = "A username is 3 to 20 characters: lowercase letters, numbers and underscore, starting with a letter.";
 
+/** Friend attempts (by username, email, share link or QR code) per sender per day. */
+export const FRIEND_ATTEMPTS_PER_DAY = 20;
+/** Waiting requests one sender may have out, sent by username or share link. */
+export const FRIEND_PENDING_CAP = 50;
+/** A request or email lookup answers no sooner than this, so how long it takes
+ *  can't tell the sender whether an account exists. */
+export const REQUEST_FLOOR_MS = 400;
+export const NICKNAME_MAX = 24;
+
+/** A nickname the owner gives a friend: one line, no hidden characters, no
+ *  quotes, brackets or angle brackets (so it can't pass for markup or a fence
+ *  in an AI app's output), at most 24 characters. Empty means none. */
+export function cleanNickname(raw: unknown): string | null {
+  const v = oneLine(raw).replace(/["'`<>\[\]{}\\|]/g, "").replace(/\s+/g, " ").trim();
+  return [...v].slice(0, NICKNAME_MAX).join("").trim() || null;
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Someone else, as this account may see them: their username only. */
+export interface Person { id: string; username: string | null; previous_username: string | null }
+export interface Friend extends Person { nickname: string | null; since: string }
+export interface IncomingRequest { id: string; from: Person; via: "username" | "email" | "link"; created_at: string; expires_at: string }
+/** A request this account sent by username or link. Declined and dropped
+ *  requests read as pending until they expire: a decline is silent. */
+export interface OutgoingRequest { id: string; to: Person; via: "username" | "link"; status: "pending"; created_at: string; expires_at: string }
+
 export interface Profile {
   username: string | null;
   /** The handle given up in the last rename, which friends see as "formerly @x" until previous_until. */
@@ -45,8 +73,25 @@ function fail(context: string, error: { message: string } | null): asserts error
   if (error) throw new Error(`${context}: ${error.message}`);
 }
 
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
 export class Social {
-  constructor(private db: SupabaseClient, readonly ownerId: string) {}
+  constructor(private db: SupabaseClient, readonly ownerId: string, private opts: { requestFloorMs?: number } = {}) {}
+
+  /** Usernames (and "formerly" handles) of these accounts. */
+  private async people(ids: string[]): Promise<Map<string, Person>> {
+    const out = new Map<string, Person>(ids.map(id => [id, { id, username: null, previous_username: null }]));
+    if (!ids.length) return out;
+    const { data, error } = await this.db.from("profiles").select("owner_id, username, previous_username, previous_until")
+      .in("owner_id", [...new Set(ids)]);
+    fail("read usernames", error);
+    const now = new Date();
+    for (const p of data ?? []) out.set(p.owner_id, {
+      id: p.owner_id, username: p.username,
+      previous_username: p.previous_until && new Date(p.previous_until) > now ? p.previous_username : null,
+    });
+    return out;
+  }
 
   // ------------------------------------------------------------ usernames
   async profile(): Promise<Profile> {
@@ -92,5 +137,148 @@ export class Social {
     const p = await this.profile();
     if (!p.username) throw new BrainError("Pick a username first, on the Friends screen. It's how friends find you.", 409);
     return p.username;
+  }
+
+  async setRequestsQrOnly(on: boolean): Promise<Profile> {
+    await this.requireUsername();
+    const { error } = await this.db.from("profiles").update({ requests_qr_only: on }).eq("owner_id", this.ownerId);
+    fail("save setting", error);
+    return this.profile();
+  }
+
+  // ------------------------------------------------------------ requests
+  /** Sends a friend request by username or email. The answer is the same
+   *  whether the account exists, has blocked this one, takes requests only
+   *  through its QR code, or already has one waiting, and it takes at least
+   *  REQUEST_FLOOR_MS either way. */
+  async sendRequest(input: { username?: unknown; email?: unknown }): Promise<{ sent: true }> {
+    const byEmail = input.email !== undefined && input.email !== null && input.email !== "";
+    const target = byEmail ? String(input.email).normalize("NFKC").trim() : normalizeUsername(input.username);
+    if (byEmail ? target.length > 254 || !EMAIL_RE.test(target) : !USERNAME_RE.test(target))
+      throw new BrainError(byEmail ? "That doesn't look like an email address." : USERNAME_RULE);
+    await this.requireUsername();
+    const started = Date.now();
+    try {
+      const { data, error } = await this.db.rpc("friend_request_send", {
+        p_sender: this.ownerId, p_via: byEmail ? "email" : "username", p_target: target,
+        p_daily: FRIEND_ATTEMPTS_PER_DAY, p_pending_cap: FRIEND_PENDING_CAP,
+      });
+      fail("send friend request", error);
+      return this.requestOutcome(data as string);
+    } finally {
+      const wait = (this.opts.requestFloorMs ?? REQUEST_FLOOR_MS) - (Date.now() - started);
+      if (wait > 0) await sleep(wait);
+    }
+  }
+
+  protected requestOutcome(outcome: string): { sent: true } {
+    switch (outcome) {
+      case "sent": case "quiet": return { sent: true };
+      case "self": throw new BrainError("That's you.");
+      case "rate_limited": throw new BrainError(`You've used today's ${FRIEND_ATTEMPTS_PER_DAY} friend requests and codes. Try again tomorrow.`, 429);
+      case "pending_cap": throw new BrainError(`You have ${FRIEND_PENDING_CAP} friend requests waiting. Cancel some, or wait for answers.`, 429);
+      default: throw new Error(`friend request: unexpected outcome ${outcome}`);
+    }
+  }
+
+  async incoming(): Promise<IncomingRequest[]> {
+    const { data, error } = await this.db.from("friend_requests").select("id, sender_id, via, created_at, expires_at")
+      .eq("recipient_id", this.ownerId).eq("status", "pending").gt("expires_at", new Date().toISOString())
+      .order("created_at", { ascending: false }).limit(100);
+    fail("read friend requests", error);
+    const who = await this.people((data ?? []).map(r => r.sender_id));
+    return (data ?? []).map(r => ({ id: r.id, from: who.get(r.sender_id)!, via: r.via, created_at: r.created_at, expires_at: r.expires_at }));
+  }
+
+  async outgoing(): Promise<OutgoingRequest[]> {
+    const { data, error } = await this.db.from("friend_requests").select("id, recipient_id, via, created_at, expires_at")
+      .eq("sender_id", this.ownerId).neq("via", "email").in("status", ["pending", "declined", "closed"])
+      .gt("expires_at", new Date().toISOString()).order("created_at", { ascending: false }).limit(100);
+    fail("read sent requests", error);
+    const who = await this.people((data ?? []).map(r => r.recipient_id));
+    return (data ?? []).map(r => ({
+      id: r.id, to: who.get(r.recipient_id)!, via: r.via, status: "pending" as const, created_at: r.created_at, expires_at: r.expires_at,
+    }));
+  }
+
+  /** Accepts a friend request. Only the web app calls this; AI apps can't. */
+  async acceptRequest(id: string): Promise<{ friend: Friend }> {
+    await this.requireUsername();
+    if (!isUuid(id)) throw new BrainError("That request isn't waiting any more.", 404);
+    const { data, error } = await this.db.rpc("friend_request_accept", { p_owner: this.ownerId, p_request: id });
+    fail("accept friend request", error);
+    if (data !== "ok") throw new BrainError("That request isn't waiting any more.", 404);
+    const { data: req } = await this.db.from("friend_requests").select("sender_id").eq("id", id).eq("recipient_id", this.ownerId).single();
+    return { friend: (await this.friends()).find(f => f.id === req!.sender_id)! };
+  }
+
+  /** The recipient declines (the sender is not told) or the sender cancels. */
+  async endRequest(id: string, as: "recipient" | "sender"): Promise<boolean> {
+    if (!isUuid(id)) return false;
+    const { data, error } = await this.db.rpc("friend_request_end", { p_owner: this.ownerId, p_request: id, p_as: as });
+    fail("end friend request", error);
+    return data === true;
+  }
+
+  // ------------------------------------------------------------ friends
+  async friends(): Promise<Friend[]> {
+    const { data, error } = await this.db.from("friendships").select("friend_id, nickname, created_at")
+      .eq("owner_id", this.ownerId).order("created_at", { ascending: true }).limit(1000);
+    fail("read friends", error);
+    const who = await this.people((data ?? []).map(r => r.friend_id));
+    return (data ?? []).map(r => ({ ...who.get(r.friend_id)!, nickname: r.nickname, since: r.created_at }));
+  }
+
+  /** The friend this account calls by this username or account id. */
+  async friend(ref: string): Promise<Friend | null> {
+    const name = normalizeUsername(ref);
+    return (await this.friends()).find(f => f.id === ref || (!!f.username && f.username === name)) ?? null;
+  }
+
+  async setNickname(friendId: string, raw: unknown): Promise<Friend> {
+    if (!isUuid(friendId)) throw new BrainError("no friend with that id", 404);
+    const nickname = cleanNickname(raw);
+    const { data, error } = await this.db.from("friendships").update({ nickname })
+      .eq("owner_id", this.ownerId).eq("friend_id", friendId).select("friend_id");
+    fail("save nickname", error);
+    if (!data?.length) throw new BrainError("no friend with that id", 404);
+    return (await this.friend(friendId))!;
+  }
+
+  async removeFriend(friendId: string): Promise<boolean> {
+    if (!isUuid(friendId)) return false;
+    const { data, error } = await this.db.rpc("friend_remove", { p_owner: this.ownerId, p_friend: friendId });
+    fail("remove friend", error);
+    return data === true;
+  }
+
+  /** Blocks a friend by account id, or whoever sent or got a request by its id. */
+  async block(ref: { friendId?: string; requestId?: string }): Promise<void> {
+    let target: string | null = null;
+    if (ref.friendId && isUuid(ref.friendId)) target = (await this.friend(ref.friendId))?.id ?? null;
+    if (ref.requestId && isUuid(ref.requestId)) {
+      const { data, error } = await this.db.from("friend_requests").select("sender_id, recipient_id")
+        .eq("id", ref.requestId).or(`sender_id.eq.${this.ownerId},recipient_id.eq.${this.ownerId}`).maybeSingle();
+      fail("read friend request", error);
+      if (data) target = data.sender_id === this.ownerId ? data.recipient_id : data.sender_id;
+    }
+    if (!target) throw new BrainError("nobody to block there", 404);
+    const { error } = await this.db.rpc("friend_block", { p_owner: this.ownerId, p_target: target });
+    fail("block", error);
+  }
+
+  async blocked(): Promise<Person[]> {
+    const { data, error } = await this.db.from("blocks").select("blocked_id").eq("owner_id", this.ownerId)
+      .order("created_at", { ascending: false }).limit(500);
+    fail("read blocks", error);
+    const who = await this.people((data ?? []).map(r => r.blocked_id));
+    return (data ?? []).map(r => who.get(r.blocked_id)!);
+  }
+
+  async unblock(id: string): Promise<boolean> {
+    if (!isUuid(id)) return false;
+    const { data, error } = await this.db.from("blocks").delete().eq("owner_id", this.ownerId).eq("blocked_id", id).select("blocked_id");
+    fail("unblock", error);
+    return (data ?? []).length > 0;
   }
 }

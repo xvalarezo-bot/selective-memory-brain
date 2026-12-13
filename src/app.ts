@@ -172,6 +172,47 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   api.put("/profile/username", h(async (req, res) => {
     res.json(await socialFor(req.ownerId!).setUsername(req.body?.username));
   }));
+  api.patch("/profile", h(async (req, res) => {
+    if (typeof req.body?.requests_qr_only !== "boolean") return void res.status(400).json({ error: "send requests_qr_only: true or false" });
+    res.json(await socialFor(req.ownerId!).setRequestsQrOnly(req.body.requests_qr_only));
+  }));
+
+  // Omega: friends. Accepting a friend request happens here, in the web app,
+  // and nowhere else: no AI app tool can do it.
+  api.get("/friends", h(async (req, res) => {
+    const s = socialFor(req.ownerId!);
+    res.json({ friends: await s.friends(), incoming: await s.incoming(), outgoing: await s.outgoing() });
+  }));
+  api.post("/friends/requests", h(async (req, res) => {
+    res.status(202).json(await socialFor(req.ownerId!).sendRequest({ username: req.body?.username, email: req.body?.email }));
+  }));
+  api.post("/friends/requests/:id/accept", h(async (req, res) => {
+    res.json(await socialFor(req.ownerId!).acceptRequest(String(req.params.id)));
+  }));
+  api.post("/friends/requests/:id/decline", h(async (req, res) => {
+    res.status((await socialFor(req.ownerId!).endRequest(String(req.params.id), "recipient")) ? 204 : 404).end();
+  }));
+  api.post("/friends/requests/:id/cancel", h(async (req, res) => {
+    res.status((await socialFor(req.ownerId!).endRequest(String(req.params.id), "sender")) ? 204 : 404).end();
+  }));
+  api.post("/friends/requests/:id/block", h(async (req, res) => {
+    await socialFor(req.ownerId!).block({ requestId: String(req.params.id) });
+    res.status(204).end();
+  }));
+  api.patch("/friends/:id", h(async (req, res) => {
+    res.json(await socialFor(req.ownerId!).setNickname(String(req.params.id), req.body?.nickname));
+  }));
+  api.delete("/friends/:id", h(async (req, res) => {
+    res.status((await socialFor(req.ownerId!).removeFriend(String(req.params.id))) ? 204 : 404).end();
+  }));
+  api.post("/friends/:id/block", h(async (req, res) => {
+    await socialFor(req.ownerId!).block({ friendId: String(req.params.id) });
+    res.status(204).end();
+  }));
+  api.get("/blocks", h(async (req, res) => { res.json({ blocked: await socialFor(req.ownerId!).blocked() }); }));
+  api.delete("/blocks/:id", h(async (req, res) => {
+    res.status((await socialFor(req.ownerId!).unblock(String(req.params.id))) ? 204 : 404).end();
+  }));
   // Delete the account and, through the foreign keys, every row it owns.
   api.delete("/account", h(async (req, res) => {
     if (req.body?.confirm !== "delete my brain") return void res.status(400).json({ error: 'send {"confirm":"delete my brain"}' });

@@ -64,10 +64,15 @@ async function rest(key: string, path: string, init: { method?: string; body?: u
   return { status: res.status, body: text ? JSON.parse(text) : null };
 }
 
-const OMEGA_TABLES = ["profiles", "username_holds"];
+const OMEGA_TABLES = ["profiles", "username_holds", "friendships", "blocks", "friend_requests", "social_attempts"];
 const OMEGA_RPCS: [string, Record<string, unknown>][] = [
   ["username_set", { p_owner: "00000000-0000-0000-0000-000000000000", p_username: "abcdef" }],
   ["username_owner", { p_username: "abcdef" }],
+  ["social_account_by_email", { p_email: "someone@example.com" }],
+  ["friend_request_send", { p_sender: "00000000-0000-0000-0000-000000000000", p_via: "username", p_target: "abcdef", p_daily: 0, p_pending_cap: 0 }],
+  ["friend_request_accept", { p_owner: "00000000-0000-0000-0000-000000000000", p_request: "00000000-0000-0000-0000-000000000000" }],
+  ["friend_block", { p_owner: "00000000-0000-0000-0000-000000000000", p_target: "00000000-0000-0000-0000-000000000001" }],
+  ["friend_remove", { p_owner: "00000000-0000-0000-0000-000000000000", p_friend: "00000000-0000-0000-0000-000000000001" }],
 ];
 
 test("Omega's tables and functions are closed to the public key and to signed-in users", async () => {
