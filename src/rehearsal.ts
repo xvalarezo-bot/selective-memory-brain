@@ -151,7 +151,10 @@ interface State {
   runTodos: Map<string, string | null>;
 }
 
-const MEMORY_COLUMNS = "id, actor, type, summary, summary_norm, body, salience, strength, fire_count, status, created_at, valence, " +
+// Supabase sets extra_float_digits to 0, so a real column comes back with six
+// significant digits; read the reals as float8 to compare the stored value itself.
+const MEMORY_COLUMNS = "id, actor, type, summary, summary_norm, body, salience::float8, strength::float8, fire_count, status, created_at, " +
+  "valence::float8, " +
   "claim_kind, origin_body, evidence_count, archive_reason, archived_at, superseded_by, staged_supersedes, owner_approved";
 
 async function readState(db: SupabaseClient, owner: string): Promise<State> {

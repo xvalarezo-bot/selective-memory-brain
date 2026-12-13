@@ -16,8 +16,9 @@ const db = admin as any;
 const hash = createEmbedder("hash");
 const opts = { semanticThreshold: 0.45, sweepLimit: 5, maxMemories: 0 };
 
-/** The fixture with node-a1 as an ERROR memory, so it is the one guardrail. */
-const file = () => fixture(d => { d.memories[0].claim_kind = "ERROR"; });
+/** The fixture with node-a1 as an ERROR memory, so it is the one guardrail, and a salience and
+ * valence that need more than the six digits Supabase prints for a real column. */
+const file = () => fixture(d => { d.memories[0].claim_kind = "ERROR"; d.memories[0].salience = 0.6648015648663759; d.memories[1].valence = -0.123456789; });
 const input = () => { const f = file(); return parseImport(f.file, f.manifest, REV); };
 
 const evalBytes = JSON.stringify({
