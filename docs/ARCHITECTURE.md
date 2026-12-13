@@ -296,8 +296,15 @@ them, declined, takes only QR requests or is already asked, so neither the list 
 tells the sender anything. A request by email makes no row there at all. A sender may make 20
 attempts a day and have 50 rows waiting; the database counts both under a lock. Requests by email
 count toward the 20 a day but not the 50, because counting them would show which addresses found
-an account. Taking a row back ends the real request behind it. There is no message field. A request by email gives the same answer, after the same minimum
-time, whether the account exists, blocked the sender, is already asked or only takes QR requests,
+an account. A row is found and shown only by the name typed, or for a link by the owner's
+username at the moment it was used, never by the account behind it: asking @old and then @new
+after a rename makes two rows, and a link to someone already asked by that name joins their row.
+Asking the same name again restarts its 30 days, the same way whatever happened on the other side.
+Taking a row back ends the real request behind it if it is still waiting, including one to a name
+that was registered after it was first asked; it never ends a decline, so the 90-day wait stays.
+Once two people become friends, their rows for each other end and don't come back if they later
+unfriend. There is no message field. A request by email, and looking at or using a code, gives the
+same answer after the same minimum time, whether the account exists, blocked the sender, is already asked or only takes QR requests,
 so nobody can learn who uses the service. "Requests only through my QR" turns off requests by
 username and email. Requests are accepted only in the web app, after a warning about accepting
 strangers; no MCP tool can accept one.
@@ -333,10 +340,12 @@ An app can accept only one share id after the user's yes; when an app accepts, t
 so loudly ("@x added via ChatGPT, undo?") and counts it as told only after that text is built.
 An accept the app then undid is still told ("added, then removed"). With review on the copy waits
 for the owner's approval, and an app can't decline, undo or send a friend request either.
-Undo works for 7 days after accepting and only while the copy is unchanged and not approved; after
-that it is an ordinary memory of the owner's. The copy is "shared by @x" only while it is still
+Undo works for 7 days after accepting and only while the copy is still active, unchanged, not
+approved and not linked to another memory; it locks the copy first, so a change made at the same
+moment wins. After that it is an ordinary memory of the owner's. The copy is "shared by @x" only while it is still
 what the friend sent: once its text, kind or claim changes (an edit, an import, an app merging the
-same summary into it), another app adds evidence to it, or its importance passes the 0.5 cap, a
+same summary into it), another app adds evidence to it, its cues are added, changed or removed (a reminder firing doesn't
+count), or its importance passes the 0.5 cap, a
 trigger marks the provenance changed and the app shows "started as a memory @x shared, changed
 since". Two shares with the same summary accepted at once give one copy and a 409. Removing or blocking a friend ends every waiting request and share both
 ways; copies already accepted stay with their new owner. A block committed first makes a share
