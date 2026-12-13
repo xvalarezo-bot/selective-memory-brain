@@ -313,3 +313,62 @@ test("asking the same name again restarts its row's 30 days, whatever happened o
     assert.ok(days > 29.9 && days <= 30, `${r.target}: ${days}`);
   }
 });
+
+test("taking a row back ends the request to whoever holds the name now, and to whoever held it before", async () => {
+  const [ana, p1] = await Promise.all([named(), named()]);
+  const x = p1.name;
+  await ask(ana.u, { username: x });
+  // p1 gives @x up; once its hold runs out, p2 takes it.
+  await admin().from("profiles").update({ username_changed_at: new Date(Date.now() - 31 * 86_400_000).toISOString() }).eq("owner_id", p1.u.id);
+  await withUsername(h, p1.u);
+  await admin().from("username_holds").update({ held_until: new Date(Date.now() - 1000).toISOString() }).eq("username", x);
+  const p2 = { u: await signUp(), name: "" };
+  p2.name = await withUsername(h, p2.u, x);
+  assert.equal((await ask(ana.u, { username: x })).status, 202);
+  assert.equal((await lists(p2.u)).incoming.length, 1, "the name reaches p2 now");
+  const out = (await lists(ana.u)).outgoing;
+  assert.deepEqual(out.map(o => o.to.username), [x], "still one row");
+  assert.equal((await web(h, ana.u, `/friends/requests/${out[0].id}/cancel`, { body: {} })).status, 204);
+  assert.equal((await lists(p2.u)).incoming.length, 0, "p2's request ended");
+  assert.equal((await lists(p1.u)).incoming.length, 0, "p1's earlier one too");
+});
+
+test("taking back and accepting at the same moment: exactly one wins", async () => {
+  for (let i = 0; i < 6; i++) {
+    const [ana, ben] = await Promise.all([named(), named()]);
+    await ask(ana.u, { username: ben.name });
+    const row = (await lists(ana.u)).outgoing[0];
+    const req = (await lists(ben.u)).incoming[0];
+    const [c, a] = await Promise.all([
+      web(h, ana.u, `/friends/requests/${row.id}/cancel`, { body: {} }),
+      web(h, ben.u, `/friends/requests/${req.id}/accept`, { body: {} }),
+    ]);
+    const friends = (await lists(ana.u)).friends.length;
+    if (a.status === 200) {
+      assert.equal(c.status, 404, `round ${i}: cancel after accept`);
+      assert.equal(friends, 1);
+    } else {
+      assert.equal(c.status, 204, `round ${i}: ${a.status} ${JSON.stringify(a.body)}`);
+      assert.equal(a.status, 404);
+      assert.equal(friends, 0);
+    }
+    assert.equal((await lists(ana.u)).outgoing.length, 0);
+  }
+});
+
+test("taking back and asking again at the same moment never leave a request without its row", async () => {
+  for (let i = 0; i < 6; i++) {
+    const [ana, ben] = await Promise.all([named(), named()]);
+    await ask(ana.u, { username: ben.name });
+    const row = (await lists(ana.u)).outgoing[0];
+    const [c, s] = await Promise.all([
+      web(h, ana.u, `/friends/requests/${row.id}/cancel`, { body: {} }),
+      ask(ana.u, { username: ben.name }),
+    ]);
+    assert.equal(c.status, 204);
+    assert.equal(s.status, 202);
+    const waiting = (await lists(ben.u)).incoming.length;
+    const rows = (await lists(ana.u)).outgoing.length;
+    assert.equal(waiting, rows, `round ${i}: a request waits only while ana's row shows it`);
+  }
+});

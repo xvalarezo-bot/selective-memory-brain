@@ -300,8 +300,11 @@ an account. A row is found and shown only by the name typed, or for a link by th
 username at the moment it was used, never by the account behind it: asking @old and then @new
 after a rename makes two rows, and a link to someone already asked by that name joins their row.
 Asking the same name again restarts its 30 days, the same way whatever happened on the other side.
-Taking a row back ends the real request behind it if it is still waiting, including one to a name
-that was registered after it was first asked; it never ends a decline, so the 90-day wait stays.
+Taking a row back ends every real request behind it that is still waiting, including one to a name
+registered after it was first asked and one to whoever gave the name up before someone else took
+it; it never ends a decline, so the 90-day wait stays. Asking and taking back both take the
+sender's lock and then the pair lock, and accepting takes the same pair lock, so taking back and
+accepting at the same moment can't both succeed.
 Once two people become friends, their rows for each other end and don't come back if they later
 unfriend. There is no message field. A request by email, and looking at or using a code, gives the
 same answer after the same minimum time, whether the account exists, blocked the sender, is already asked or only takes QR requests,

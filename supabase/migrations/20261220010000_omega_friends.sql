@@ -74,8 +74,9 @@ create index friend_requests_recipient_idx on public.friend_requests (recipient_
 create index friend_requests_sender_idx on public.friend_requests (sender_id, status, created_at desc);
 
 -- The sender's own view of what they sent: the name as they typed it, or the
--- owner of a share link they used. target_id is who it reached, if anyone;
--- it is never shown to the sender. A row reads as waiting until it expires,
+-- owner of a share link they used. target_id is the account the name leads
+-- to now, if any, and earlier_ids any account it led to before (a name given
+-- up and taken by someone else); neither is ever shown to the sender. A row reads as waiting until it expires,
 -- the sender cancels it, or the two become friends.
 create table public.friend_sent (
   id           uuid primary key default gen_random_uuid(),
@@ -83,6 +84,7 @@ create table public.friend_sent (
   via          text not null check (via in ('username', 'link')),
   target       text not null check (char_length(target) between 1 and 64),
   target_id    uuid references auth.users(id) on delete set null,
+  earlier_ids  uuid[] not null default '{}' check (cardinality(earlier_ids) <= 8),
   created_at   timestamptz not null default now(),
   expires_at   timestamptz not null default now() + interval '30 days',
   cancelled_at timestamptz
@@ -150,10 +152,18 @@ $$;
 
 -- Counts one friend attempt against the daily limit. Returns false, and
 -- counts nothing, when the limit is reached. Takes the sender's lock.
+-- One account's own lock: every change to what that account sent (asking,
+-- taking back, using a code) takes it first, then a pair lock. Accepting
+-- takes only the pair lock, so the order is always sender, then pair.
+create or replace function public.social_sender_lock(p_owner uuid) returns void
+language sql security invoker set search_path = public, pg_temp as $$
+  select pg_advisory_xact_lock(hashtextextended('social:' || p_owner::text, 0))
+$$;
+
 create or replace function public.social_attempt(p_owner uuid, p_kind text, p_daily int) returns boolean
 language plpgsql security invoker set search_path = public, pg_temp as $$
 begin
-  perform pg_advisory_xact_lock(hashtextextended('social:' || p_owner::text, 0));
+  perform public.social_sender_lock(p_owner);
   if p_daily > 0 and (select count(*) from public.social_attempts
       where owner_id = p_owner and kind = p_kind and at > now() - interval '1 day') >= p_daily then
     return false;
@@ -197,6 +207,9 @@ begin
     when 'email' then public.social_account_by_email(p_target)
     else p_target::uuid end;   -- from the link's own row, so the account exists
   if v_target = p_sender then return 'self'; end if;
+  -- The pair lock comes before the sender's row is touched, the same order
+  -- as taking a row back, so the two never wait on each other.
+  if v_target is not null then perform public.social_pair_lock(p_sender, v_target); end if;
 
   -- The sender's own row, one per name: the username typed, or for a link the
   -- owner's username as it was when the link was used. Rows are found and
@@ -212,11 +225,17 @@ begin
       limit 1;
     if v_sent is not null then
       -- Asking the same name again restarts the row's 30 days, the same way
-      -- whatever happened on the other side. If the name now leads to an
-      -- account (it was registered since), remember it, unseen, so taking the
-      -- row back ends that request.
+      -- whatever happened on the other side. The row follows the account the
+      -- name leads to now (registered since, or given up and taken by someone
+      -- else), unseen, and keeps any earlier one, so taking the row back ends
+      -- every request the name reached.
       update public.friend_sent
-        set expires_at = now() + interval '30 days', target_id = coalesce(target_id, v_target)
+        set expires_at = now() + interval '30 days',
+            earlier_ids = case when target_id is not null and v_target is not null and target_id <> v_target
+                                and not target_id = any(earlier_ids)
+                               then (earlier_ids || target_id)[greatest(1, cardinality(earlier_ids) - 6):]
+                               else earlier_ids end,
+            target_id = coalesce(v_target, target_id)
         where id = v_sent;
     end if;
     if v_sent is null then
@@ -229,7 +248,6 @@ begin
   end if;
   if v_target is null then return 'quiet'; end if;
 
-  perform public.social_pair_lock(p_sender, v_target);
   update public.friend_requests set status = 'expired'
     where status = 'pending' and expires_at <= now()
       and least(sender_id, recipient_id) = least(p_sender, v_target)
@@ -298,24 +316,31 @@ create or replace function public.friend_request_end(p_owner uuid, p_request uui
 language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
   v_sent public.friend_sent%rowtype;
+  v_ids uuid[];
+  v_id uuid;
 begin
   if p_as = 'recipient' then
     update public.friend_requests set status = 'declined', decided_at = now()
       where id = p_request and recipient_id = p_owner and status = 'pending';
     return found;
   elsif p_as = 'sender' then
-    update public.friend_sent set cancelled_at = now()
-      where id = p_request and sender_id = p_owner and cancelled_at is null and expires_at > now()
-      returning * into v_sent;
+    -- Sender's lock, then the pair locks (in a fixed order), then the row: the
+    -- same order as asking, and after any accept holding a pair lock, so
+    -- taking back and accepting can't both succeed.
+    perform public.social_sender_lock(p_owner);
+    select * into v_sent from public.friend_sent
+      where id = p_request and sender_id = p_owner and cancelled_at is null and expires_at > now();
     if v_sent.id is null then return false; end if;
+    v_ids := array(select distinct x from unnest(v_sent.earlier_ids || v_sent.target_id) x where x is not null order by x);
+    foreach v_id in array v_ids loop perform public.social_pair_lock(p_owner, v_id); end loop;
+    update public.friend_sent set cancelled_at = now()
+      where id = p_request and cancelled_at is null and expires_at > now();
+    if not found then return false; end if;   -- accepted (or ended) meanwhile
     -- Only a request still waiting ends. A decline (and its 90-day wait) or a
     -- quietly dropped request stays as it is, so taking the row back and
     -- asking again never reaches someone who said no.
-    if v_sent.target_id is not null then
-      perform public.social_pair_lock(p_owner, v_sent.target_id);
-      update public.friend_requests set status = 'cancelled', decided_at = now()
-        where sender_id = p_owner and recipient_id = v_sent.target_id and status = 'pending';
-    end if;
+    update public.friend_requests set status = 'cancelled', decided_at = now()
+      where sender_id = p_owner and recipient_id = any(v_ids) and status = 'pending';
     return true;
   end if;
   raise exception 'unknown side %', p_as;
@@ -364,7 +389,7 @@ declare
   f text;
 begin
   foreach f in array array[
-    'public.social_pair_lock(uuid, uuid)', 'public.social_are_friends(uuid, uuid)', 'public.social_blocked(uuid, uuid)',
+    'public.social_pair_lock(uuid, uuid)', 'public.social_sender_lock(uuid)', 'public.social_are_friends(uuid, uuid)', 'public.social_blocked(uuid, uuid)',
     'public.social_close_pair(uuid, uuid)', 'public.social_account_by_email(text)', 'public.social_attempt(uuid, text, int)',
     'public.friend_request_send(uuid, text, text, int, int)', 'public.friend_request_accept(uuid, uuid)',
     'public.friend_request_end(uuid, uuid, text)', 'public.social_sent_done(uuid, uuid)', 'public.friend_remove(uuid, uuid)', 'public.friend_block(uuid, uuid)'
