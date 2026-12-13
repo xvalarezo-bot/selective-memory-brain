@@ -32,7 +32,7 @@
 // and to-dos. Not carried, and counted in the report's not_carried list:
 // strength, fire_count and last_fired_at (use starts again here; strength is
 // set from salience), updated_at, origin_body (set to the imported body),
-// staged_supersedes and staged_reason, a link's author and dates (a link is
+// staged_supersedes and staged_reason, cue ids, a link's author and dates (a link is
 // saved as the migration's own), and an export's projects, project log, dream
 // proposals and shares. A staged memory is refused: the conversion approves,
 // archives or excludes it first.
@@ -154,7 +154,7 @@ function isoOrNull(v: unknown): string | null | undefined {
   if (!m) return undefined;
   const [, y, mo, d, h, mi, sec] = m;
   if (!realDay(+y, +mo, +d) || +h > 23 || +mi > 59 || (sec !== undefined && +sec > 59)) return undefined;
-  if (m[8] !== "Z" && (+m[9] > 14 || +m[10] > 59)) return undefined;
+  if (m[8] !== "Z" && (+m[9] > 14 || +m[10] > 59 || (+m[9] === 14 && +m[10] > 0))) return undefined;
   return Number.isNaN(Date.parse(v)) ? undefined : v;
 }
 
@@ -183,7 +183,8 @@ const MEMORY_NOT_CARRIED: Record<string, string> = {
   origin_body: "origin_body (set to the imported body)", staged_supersedes: "staged_supersedes",
   staged_reason: "staged_reason",
 };
-const CUE_KEYS = new Set(["id", "kind", "cue_text", "text", "auto", "fires_after", "fires_until", "fired_at"]);
+const CUE_KEYS = new Set(["kind", "cue_text", "text", "auto", "fires_after", "fires_until", "fired_at"]);
+const CUE_NOT_CARRIED: Record<string, string> = { id: "cue ids (a cue gets a new id)" };
 const MERGED_KEYS = new Set(["source_id", "actor", "created_at", "summary"]);
 const EXCLUDED_KEYS = new Set(["source_id", "reason", "actor", "created_at", "summary"]);
 const LINK_KEYS = new Set(["from", "to", "from_id", "to_id", "from_node", "to_node", "type", "note", "strength", "status"]);
@@ -191,7 +192,21 @@ const LINK_NOT_CARRIED: Record<string, string> = {
   id: "link ids", created_by: "link authors (a link is saved as the migration's)",
   created_at: "link created_at times (a link is dated when it is saved)", approved_at: "link approved_at times",
 };
+const MANIFEST_KEYS = new Set(["format", "source_revision", "entries"]);
+const MANIFEST_ENTRY_KEYS = new Set(["source_id", "outcome"]);
 const TODO_KEYS = new Set(["source_id", "id", "text", "due_on", "status", "added_by", "completed_by", "created_at", "completed_at"]);
+
+/** A record's source id, from source_id or id. Both present must agree, and
+ *  one that is there must be text: nothing falls back to the other name. */
+function nameOf(r: Record<string, unknown>): { id: string | null; problem?: string } {
+  const a = r.source_id, b = r.id;
+  const name = a !== undefined ? "source_id" : "id", v = a !== undefined ? a : b;
+  if (v === undefined) return { id: null, problem: "needs a source_id" };
+  if (typeof v !== "string") return { id: null, problem: `${name} must be text` };
+  if (!v || v.length > 200) return { id: null, problem: `${name} must be 1 to 200 characters` };
+  if (a !== undefined && b !== undefined && a !== b) return { id: v, problem: "has both source_id and a different id; give one name" };
+  return { id: v };
+}
 
 /** Says what is meaningful in a value that is not carried. */
 const holds = (v: unknown) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && v.length === 0);
@@ -222,25 +237,32 @@ export function parseImport(fileBytes: string | Uint8Array, manifestBytes: strin
   const unknownKeys = (o: Record<string, unknown>, known: ReadonlySet<string>, ignored: Record<string, string>, where: string) => {
     for (const k of Object.keys(o)) {
       if (known.has(k)) continue;
-      if (k in ignored) { if (holds(o[k])) tally(ignored[k]); continue; }
+      if (Object.hasOwn(ignored, k)) { if (holds(o[k])) tally(ignored[k]); continue; }
       problems.push(`${where}: has a field the import does not know (${k.slice(0, 40)}); the conversion must move it or drop it`);
     }
   };
   for (const k of Object.keys(file)) {
     if (!TOP_KEYS.has(k)) problems.push(`the import file has a section the import does not know (${k.slice(0, 40)})`);
-    else if (k in TOP_NOT_CARRIED && holds(file[k])) tally(TOP_NOT_CARRIED[k], Array.isArray(file[k]) ? file[k].length : 1);
+    else if (Object.hasOwn(TOP_NOT_CARRIED, k) && holds(file[k])) tally(TOP_NOT_CARRIED[k], Array.isArray(file[k]) ? file[k].length : 1);
   }
   if (file.cues !== undefined) problems.push("cues belong to each memory, not to the file");
+  // An export says how many memories it holds; a file that lost some on the way is refused.
+  if (file.count !== undefined && file.count !== (Array.isArray(file.memories) ? file.memories.length : -1))
+    problems.push(`the export says it holds ${String(file.count).slice(0, 20)} memories, but the file has ${Array.isArray(file.memories) ? file.memories.length : 0}`);
   if (file.links !== undefined && file.memory_links !== undefined) problems.push("the import file has both links and memory_links; keep one list");
 
   // ---------------------------------------------------------------- manifest
   const manifestMap = new Map<string, Outcome>();
+  for (const k of Object.keys(manifest)) if (!MANIFEST_KEYS.has(k))
+    problems.push(`the manifest has a field the import does not know (${k.slice(0, 40)})`);
   const entries: unknown[] = Array.isArray(manifest.entries) ? manifest.entries : [];
   if (!Array.isArray(manifest.entries)) problems.push("the manifest has no entries list");
   for (const [i, e] of entries.entries()) {
     const id = isObj(e) ? str(e.source_id) : null;
     const outcome = isObj(e) ? e.outcome : null;
     if (!id || id.length > 200) { problems.push(`manifest entry ${i + 1}: source_id must be 1 to 200 characters`); continue; }
+    const extra = Object.keys(e as object).filter(k => !MANIFEST_ENTRY_KEYS.has(k));
+    if (extra.length) { problems.push(`manifest entry ${id}: has a field the import does not know (${extra[0].slice(0, 40)})`); continue; }
     if (!["moved", "merged", "excluded"].includes(outcome)) { problems.push(`manifest entry ${id}: outcome must be moved, merged or excluded`); continue; }
     if (manifestMap.has(id)) { problems.push(`manifest entry ${id}: listed twice`); continue; }
     manifestMap.set(id, outcome as Outcome);
@@ -261,12 +283,11 @@ export function parseImport(fileBytes: string | Uint8Array, manifestBytes: strin
   let autoRebuilt = 0;
   for (const [i, raw] of rawMemories.entries()) {
     const m = isObj(raw) ? raw : {};
-    const source_id = str(m.source_id) ?? str(m.id);
-    const at = `memory ${source_id ?? `#${i + 1}`}`;
+    const named = nameOf(m);
+    const at = `memory ${named.id || `#${i + 1}`}`;
     const p = (msg: string) => problems.push(`${at}: ${msg}`);
-    if (!source_id || source_id.length > 200) { p("source_id must be 1 to 200 characters"); continue; }
-    if (m.source_id !== undefined && m.id !== undefined && m.id !== m.source_id)
-      { p("has both source_id and a different id; give one name"); continue; }
+    if (named.problem || !named.id) { p(named.problem ?? "needs a source_id"); continue; }
+    const source_id = named.id;
     claim(source_id, "moved", at);
     unknownKeys(m, MEMORY_KEYS, MEMORY_NOT_CARRIED, at);
 
@@ -323,12 +344,14 @@ export function parseImport(fileBytes: string | Uint8Array, manifestBytes: strin
       const o = typeof c === "string" ? { kind: "semantic", cue_text: c } : isObj(c) ? c : null;
       if (!o) { p("every cue must be text or a cue object"); continue; }
       const before = problems.length;
-      unknownKeys(o, CUE_KEYS, {}, `${at}, a cue`);
+      unknownKeys(o, CUE_KEYS, CUE_NOT_CARRIED, `${at}, a cue`);
       if (problems.length > before) continue;
       if (o.text !== undefined && o.cue_text !== undefined) { p("a cue has both text and cue_text"); continue; }
       const text = str(o.cue_text) ?? str(o.text);
       const kind = o.kind ?? "semantic";
       if (o.auto !== undefined && typeof o.auto !== "boolean") { p("a cue's auto must be true or false"); continue; }
+      if (kind !== "temporal" && (o.fires_after != null || o.fires_until != null || o.fired_at != null))
+        { p("a plain (semantic) cue can't carry fires_after, fires_until or fired_at; make it a temporal cue or leave them empty"); continue; }
       if (o.auto === true) {
         // The summary cue is made again from the summary. One that says
         // something else would be lost, so it is refused instead.
@@ -351,8 +374,6 @@ export function parseImport(fileBytes: string | Uint8Array, manifestBytes: strin
         continue;
       }
       if (kind !== "semantic") { p(`cue kind ${String(kind)} is not semantic or temporal`); continue; }
-      if (o.fires_after != null || o.fires_until != null || o.fired_at != null)
-        { p("a plain (semantic) cue can't carry fires_after, fires_until or fired_at; make it a temporal cue or leave them empty"); continue; }
       if (!text) { p("a cue has no text"); continue; }
       if (oneLine(text) !== text) { p(`cue "${oneLine(text).slice(0, 60)}" must be one line with no hidden characters or extra spaces`); continue; }
       if (text.length > 200) { p(`cue "${text.slice(0, 60)}" is ${text.length} characters; the limit is 200`); continue; }
@@ -463,9 +484,9 @@ export function parseImport(fileBytes: string | Uint8Array, manifestBytes: strin
     linkSeen.set(key, i + 1);
     const parts: string[] = [];
     if (l.note != null) {
-      const n = typeof l.note === "string" ? oneLine(l.note) : "";
-      if (!n) { problems.push(`${at}: note must be text`); continue; }
-      parts.push(n);
+      if (typeof l.note !== "string" || !l.note) { problems.push(`${at}: note must be text`); continue; }
+      if (oneLine(l.note) !== l.note) { problems.push(`${at}: note must be one line with no hidden characters or extra spaces; the import does not change it`); continue; }
+      parts.push(l.note);
     }
     if (l.strength !== undefined && l.strength !== null) {
       if (typeof l.strength !== "number" || !Number.isFinite(l.strength)) { problems.push(`${at}: strength must be a number`); continue; }
@@ -482,11 +503,10 @@ export function parseImport(fileBytes: string | Uint8Array, manifestBytes: strin
   if (file.todos !== undefined && !Array.isArray(file.todos)) problems.push("todos must be a list");
   for (const [i, raw] of (Array.isArray(file.todos) ? file.todos : []).entries()) {
     const t = isObj(raw) ? raw : {};
-    const id = str(t.source_id) ?? str(t.id);
-    const at = `to-do ${id ?? `#${i + 1}`}`;
-    if (!id || id.length > 200) { problems.push(`${at}: source_id must be 1 to 200 characters`); continue; }
-    if (t.source_id !== undefined && t.id !== undefined && t.id !== t.source_id)
-      { problems.push(`${at}: has both source_id and a different id; give one name`); continue; }
+    const named = nameOf(t);
+    const at = `to-do ${named.id || `#${i + 1}`}`;
+    if (named.problem || !named.id) { problems.push(`${at}: ${named.problem ?? "needs a source_id"}`); continue; }
+    const id = named.id;
     if (todoIds.has(id)) { problems.push(`${at}: appears more than once`); continue; }
     todoIds.add(id);
     unknownKeys(t, TODO_KEYS, {}, at);
@@ -596,10 +616,53 @@ type MapRow = { source_id: string; memory_id: string | null; outcome: Outcome };
 const embedderMismatch = (run: string, had: string, now: string) =>
   new MigrationError(`migration run ${run} made its cues with embedder ${had}; resume it with the same embedder (this one is ${now}), or clean it up first`);
 
-async function finishedReport(db: SupabaseClient, owner: string, run: string): Promise<MigrationReport> {
+async function finishedReport(db: SupabaseClient, owner: string, run: string, input: ParsedImport): Promise<MigrationReport> {
   const { data, error } = await db.from("migration_runs").select("report").eq("owner_id", owner).eq("id", run).single();
   fail("read the finished run", error);
+  // A finished run is checked again, not trusted: a memory or to-do deleted
+  // since it finished makes the run not ok, as it would on a resume.
+  const { unexplained } = await accountFor(db, owner, run, input);
+  if (unexplained.length) throw notFinished(unexplained, "the run finished, but");
   return data!.report as MigrationReport;
+}
+
+const notFinished = (unexplained: SkippedRow[], lead = "the run is not finished:") =>
+  new MigrationError(`${lead} ${unexplained.length} source records are not accounted for; clean the run up and import again`,
+    unexplained.slice(0, 50).map(u => `${u.kind} ${u.ref}: ${u.reason}`));
+
+/** Reads the map and the run's to-dos again and says what is not accounted
+ *  for: a manifest id with no row or another outcome, a map row the manifest
+ *  does not list, a memory or to-do the run saved that is gone. */
+async function accountFor(db: SupabaseClient, owner: string, run: string, input: ParsedImport) {
+  const map = await readMap(db, owner, run);
+  const todoRows = await pageAll<{ source_id: string; todo_id: string | null }>((f, t) =>
+    db.from("migration_todos").select("source_id, todo_id").eq("owner_id", owner).eq("migration_id", run)
+      .order("source_id").range(f, t), "read the migration's to-dos");
+  const unexplained: SkippedRow[] = [];
+  for (const [id, outcome] of input.manifest) {
+    const row = map.get(id);
+    if (!row) unexplained.push({ kind: "memory", ref: id, reason: `the manifest says ${outcome}, but it has no map row` });
+    else if (row.outcome !== outcome) unexplained.push({ kind: "memory", ref: id, reason: `the manifest says ${outcome}, but the map says ${row.outcome}` });
+    else if (outcome !== "excluded" && !row.memory_id) unexplained.push({ kind: "memory", ref: id, reason: "its memory was deleted after it was imported" });
+  }
+  for (const id of map.keys()) if (!input.manifest.has(id))
+    unexplained.push({ kind: "memory", ref: id, reason: "the map has a row the manifest does not list" });
+  const savedTodos = new Map(todoRows.map(r => [r.source_id, r.todo_id]));
+  for (const t of input.todos) {
+    if (!savedTodos.has(t.source_id)) unexplained.push({ kind: "todo", ref: t.source_id, reason: "it has no map row" });
+    else if (!savedTodos.get(t.source_id)) unexplained.push({ kind: "todo", ref: t.source_id, reason: "it was deleted after it was imported" });
+  }
+  const listed = new Set(input.todos.map(t => t.source_id));
+  for (const id of savedTodos.keys()) if (!listed.has(id))
+    unexplained.push({ kind: "todo", ref: id, reason: "the run has a to-do row the file does not list" });
+  // Counted from the manifest, so only rows that are accounted for count.
+  const counts = { moved: 0, merged: 0, excluded: 0 };
+  for (const [id, outcome] of input.manifest) {
+    const row = map.get(id);
+    if (row && row.outcome === outcome && (outcome === "excluded" || row.memory_id)) counts[outcome]++;
+  }
+  const todos = input.todos.filter(t => savedTodos.get(t.source_id)).length;
+  return { unexplained, counts, todos };
 }
 
 /** The run's map: source id -> memory id (null when excluded). */
@@ -622,7 +685,7 @@ export async function runImport(db: SupabaseClient, embedder: Embedder, owner: s
   if (existing && !same)
     throw new MigrationError(`this account already has migration run ${existing.id} for another input; clean it up before importing a changed file`);
   if (existing && existing.embedder !== embedder.name) throw embedderMismatch(existing.id, existing.embedder, embedder.name);
-  if (existing?.status === "done") return await finishedReport(db, owner, existing.id);
+  if (existing?.status === "done") return await finishedReport(db, owner, existing.id, input);
   let map = existing ? await readMap(db, owner, existing.id) : new Map<string, MapRow>();
 
   const ours = new Set([...map.values()].map(r => r.memory_id).filter(Boolean) as string[]);
@@ -653,7 +716,7 @@ export async function runImport(db: SupabaseClient, embedder: Embedder, owner: s
     throw new MigrationError(`this account already has migration run ${o.run_id} for another input; clean it up before importing a changed file`);
   if (o.outcome === "embedder") throw embedderMismatch(o.run_id, (await currentRun(db, owner))?.embedder ?? "another", embedder.name);
   const run = o.run_id;
-  if (o.outcome === "done") return await finishedReport(db, owner, run);
+  if (o.outcome === "done") return await finishedReport(db, owner, run, input);
   const resumed = o.outcome === "resume";
 
   // Excluded records first: they are only map rows.
@@ -738,7 +801,7 @@ export async function runImport(db: SupabaseClient, embedder: Embedder, owner: s
     const key = `${a}|${b}|${l.type}`;
     const first = savedLinks.get(key);
     if (first) {
-      skipped.push({ kind: "link", ref, reason: `the same link as ${first} once merged records share a memory${l.note ? `; its note was "${l.note.slice(0, 80)}"` : ""}` });
+      skipped.push({ kind: "link", ref, reason: `the same link as ${first} once merged records share a memory${l.note ? `; its note was "${l.note}"` : ""}` });
       continue;
     }
     savedLinks.set(key, ref);
@@ -775,41 +838,24 @@ export async function runImport(db: SupabaseClient, embedder: Embedder, owner: s
   // memory and to-do the run saved must still be there. One deleted since it
   // was saved is not counted as moved: the run can't finish until it is
   // cleaned up.
-  map = await readMap(db, owner, run);
-  const todoRows = await pageAll<{ source_id: string; todo_id: string | null }>((f, t) =>
-    db.from("migration_todos").select("source_id, todo_id").eq("owner_id", owner).eq("migration_id", run)
-      .order("source_id").range(f, t), "read the migration's to-dos");
-  const unexplained: SkippedRow[] = [];
-  for (const [id, outcome] of input.manifest) {
-    const row = map.get(id);
-    if (!row) unexplained.push({ kind: "memory", ref: id, reason: `the manifest says ${outcome}, but it has no map row` });
-    else if (row.outcome !== outcome) unexplained.push({ kind: "memory", ref: id, reason: `the manifest says ${outcome}, but the map says ${row.outcome}` });
-    else if (outcome !== "excluded" && !row.memory_id) unexplained.push({ kind: "memory", ref: id, reason: "its memory was deleted after it was imported" });
-  }
-  const savedTodos = new Map(todoRows.map(r => [r.source_id, r.todo_id]));
-  for (const t of input.todos) {
-    if (!savedTodos.has(t.source_id)) unexplained.push({ kind: "todo", ref: t.source_id, reason: "it has no map row" });
-    else if (!savedTodos.get(t.source_id)) unexplained.push({ kind: "todo", ref: t.source_id, reason: "it was deleted after it was imported" });
-  }
-  const counts = { moved: 0, merged: 0, excluded: 0 };
-  for (const r of map.values()) if (r.outcome === "excluded" || r.memory_id) counts[r.outcome]++;
+  const { unexplained, counts, todos: savedTodoCount } = await accountFor(db, owner, run, input);
   const report: MigrationReport = {
     migration_id: run, source_revision: input.source_revision, manifest_sha256: input.manifest_sha256,
     file_sha256: input.file_sha256, embedder: embedder.name, resumed, ...counts,
     archived: input.memories.filter(m => m.status === "archived").length,
-    todos: todoRows.filter(r => r.todo_id).length, links, supersessions,
+    todos: savedTodoCount, links, supersessions,
     merged_into: input.memories.flatMap(m => m.merged_from.map(g => ({ source_id: g.source_id, into: m.source_id })))
       .sort((a, b) => (a.source_id < b.source_id ? -1 : 1)),
     skipped, not_carried: input.not_carried, auto_cues_rebuilt: input.auto_cues_rebuilt,
     unexplained, ok: unexplained.length === 0,
   };
-  if (!report.ok)
-    throw new MigrationError(`the run is not finished: ${unexplained.length} source records are not accounted for; clean the run up and import again`,
-      unexplained.slice(0, 50).map(u => `${u.kind} ${u.ref}: ${u.reason}`));
-  const { error: doneErr } = await db.from("migration_runs")
+  if (!report.ok) throw notFinished(unexplained);
+  const { data: finished, error: doneErr } = await db.from("migration_runs")
     .update({ status: "done", completed_at: new Date().toISOString(), report })
-    .eq("owner_id", owner).eq("id", run).eq("status", "running");
+    .eq("owner_id", owner).eq("id", run).eq("status", "running").select("id");
   fail("finish the run", doneErr);
+  if ((finished ?? []).length !== 1)
+    throw new MigrationError("the migration run was cleaned up or finished by another import while this one was finishing");
   return report;
 }
 
