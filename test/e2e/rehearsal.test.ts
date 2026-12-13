@@ -89,8 +89,14 @@ test("a field changed after the import and a memory written outside it are each 
 });
 
 test("an import killed halfway and resumed ends with the same digest as one that ran straight through", async () => {
+  // Several straight runs, so a symmetric link lands in both id orders at least once.
   const straight = await signUp();
   await runImport(db, hash, straight.id, input());
+  for (let i = 0; i < 4; i++) {
+    const again = await signUp();
+    await runImport(db, hash, again.id, input());
+    assert.equal((await accountDigest(db, again.id)).sha256, (await accountDigest(db, straight.id)).sha256);
+  }
   const resumed = await signUp();
   await assert.rejects(runImport(db, failingOn(3), resumed.id, input()), /injected embedding failure/);
   assert.equal((await currentRun(db, resumed.id))?.status, "running");

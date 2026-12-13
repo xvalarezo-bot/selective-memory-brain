@@ -241,7 +241,12 @@ function digestOf(s: State) {
     cues: (s.cues.get(m.id) ?? []).map(c => cueKey(c.kind, c.cue_text, c.fires_after, c.fires_until, c.fired_at) +
       (c.auto ? "|auto" : "") + (c.has_embedding ? "|vec" : "")).sort(),
   })).sort((a, b) => ((a.source ?? "") < (b.source ?? "") ? -1 : 1));
-  const links = s.links.map(l => JSON.stringify([name(l.from_id), name(l.to_id), l.type, l.note, l.status, s.runLinks.has(l.id)])).sort();
+  // A symmetric link is stored in id order, and ids differ between accounts, so name its ends in source order.
+  const links = s.links.map(l => {
+    let [from, to] = [name(l.from_id), name(l.to_id)];
+    if (SYMMETRIC.has(l.type) && (to ?? "") < (from ?? "")) [from, to] = [to, from];
+    return JSON.stringify([from, to, l.type, l.note, l.status, s.runLinks.has(l.id)]);
+  }).sort();
   const todoSource = new Map([...s.runTodos].filter(([, t]) => t).map(([src, t]) => [t!, src]));
   const todos = [...s.todos.values()].map(t => JSON.stringify([todoSource.get(t.id) ?? `outside:${t.id}`, t.text, t.due_on, t.status,
     t.added_by, t.completed_by, Date.parse(t.created_at), t.completed_at && Date.parse(t.completed_at)])).sort();
