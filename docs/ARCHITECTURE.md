@@ -11,9 +11,13 @@ When a message arrives (`brain_sweep`), the server:
 2. Finds cues that either **appear in the message as a phrase** (exact match) or are **close in
    meaning** (cosine similarity at or above `SEMANTIC_THRESHOLD`, default 0.4 for the local model, set from `npm run calibrate:recall`), using a pgvector
    HNSW index inside the `brain_match_cues` database function.
-3. Ranks the memories those cues belong to, exact matches first, then by match strength, importance, how strong the memory is
+3. Ranks the memories those cues belong to by one activation per memory, then by importance, how strong the memory is
    and how recently it was used (strength fades with a 90-day half-life and grows a little each time
-   it's recalled).
+   it's recalled). Activation is the best meaning similarity of any of its cues; an exact hit
+   adds evidence weighted by how much of the message its longest matching cue covers
+   (`0.5 + 0.5 × cue words / message words`, combined as `1 − (1 − exact) × (1 − similarity)`), so a message
+   that is exactly a cue scores 1, while a short common phrase inside a long message no longer outranks the
+   memory the message is really about. Any exact hit still wakes a memory whatever the threshold.
 4. Leaves out memories already woken in this chat, returns at most `SWEEP_LIMIT`, and marks them
    recalled.
 5. Adds any reminders that are due. A reminder fires once.

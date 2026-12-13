@@ -376,3 +376,38 @@ test("export and the meeting room read past the 1000-row limit of one database r
   assert.match(read.text, /#1100 Gemini/);
   await c.close();
 });
+
+test("a short phrase shared by many memories doesn't crowd out the one a long message is about", async () => {
+  const carol = await signUp();
+  const { token } = await personalToken(h, carol);
+  const c = await mcp(h, token);
+  const crowd = [
+    "Booked the team dinner at the harbour restaurant",
+    "Renewed the office printer lease for two years",
+    "Painted the spare bedroom a pale green colour",
+    "Moved the weekly standup from Monday to Tuesday",
+    "Ordered winter tyres for the delivery van",
+    "Swapped the kitchen kettle for a quieter model",
+  ];
+  const w = await c.call("brain_write", { actor: "Claude", memories: [
+    ...crowd.map(summary => ({ summary, cues: ["project falcon", summary.toLowerCase().split(" ").slice(1, 4).join(" ")] })),
+    { summary: "Safety board approved the falcon launch checklist after the second inspection",
+      cues: ["safety board approved launch checklist", "second inspection of the launch checklist"] },
+  ] });
+  assert.equal(w.isError, false, w.text);
+  const ids = idsIn(w.text);
+  assert.equal(ids.length, 7, "seven separate memories");
+  const target = ids[6];
+
+  // The message holds the shared two-word cue, so all six crowd memories match
+  // it word for word; before, those exact hits filled all five places.
+  const asked = await c.call("brain_sweep", {
+    message: "For project falcon, did the safety board approve the launch checklist after the second inspection?",
+  });
+  assert.ok(asked.text.includes(target), `the checklist memory wakes: ${asked.text}`);
+
+  // A message that is exactly a cue still wakes every memory that carries it.
+  const exact = await c.call("brain_sweep", { message: "project falcon" });
+  assert.equal(ids.slice(0, 6).filter(id => exact.text.includes(id)).length, 5, "five of the six, the sweep limit");
+  await c.close();
+});
