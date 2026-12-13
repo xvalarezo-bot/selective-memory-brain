@@ -104,6 +104,100 @@ test("an excluded record needs a reason", () => {
 
 // ---------------------------------------------------------------- reverse
 
+test("dates need their offset and a real day and time; the text is kept as written", () => {
+  for (const bad of ["2025-02-30T10:00:00Z", "2025-03-01T10:00:00", "2025-03-01T24:00:00Z", "2025-03-01T10:61:00Z", "2025-03-01", "March 1 2025", "2025-03-01T10:00:00+15:00"]) {
+    const problems = problemsOf(fixture(d => { d.memories[0].created_at = bad; }));
+    assert.ok(problems.some(p => /node-a1: created_at must be the original date and time/.test(p)), `${bad}: ${JSON.stringify(problems)}`);
+  }
+  const ok = parseImport(...Object.values(fixture(d => { d.memories[0].created_at = "2025-03-01T10:00:00.123456+02:00"; })).slice(0, 2) as [string, string], REV);
+  assert.equal(ok.memories[0].created_at, "2025-03-01T10:00:00.123456+02:00", "microseconds and the offset are kept");
+  const due = problemsOf(fixture(d => { d.todos[0].due_on = "2027-02-30"; }));
+  assert.ok(due.some(p => /todo-1: due_on must be a real date/.test(p)), JSON.stringify(due));
+});
+
+test("temporal cues: one line, a window that makes sense, no repeats, at most 12", () => {
+  const t = (over: Record<string, unknown> = {}) => ({ kind: "temporal", cue_text: "reminder", fires_after: "2027-06-01T09:00:00Z", ...over });
+  const cases: [unknown[], RegExp][] = [
+    [[t({ fires_until: "2027-05-01T09:00:00Z" })], /fires_until must come after its fires_after/],
+    [[t({ fired_at: "2027-05-01T09:00:00Z" })], /can't have fired before its fires_after/],
+    [[t({ cue_text: "two\nlines" })], /temporal cue's text must be one line/],
+    [[t(), t()], /the same temporal cue twice/],
+    [Array.from({ length: 13 }, (_, i) => t({ cue_text: `reminder ${i}` })), /13 temporal cues; the limit is 12/],
+    [[t({ fires_after: "2027-06-31T09:00:00Z" })], /temporal cue needs fires_after/],
+  ];
+  for (const [cues, want] of cases) {
+    const problems = problemsOf(fixture(d => { d.memories[4].cues = cues; }));
+    assert.ok(problems.some(p => want.test(p)), `${want} in ${JSON.stringify(problems)}`);
+  }
+});
+
+test("a summary cue is made again from the summary; one that says something else is refused", () => {
+  const f = fixture(d => { d.memories[0].cues = [{ kind: "semantic", cue_text: d.memories[0].summary, auto: true }, "foghorn schedule"]; });
+  const p = parseImport(f.file, f.manifest, REV);
+  assert.equal(p.auto_cues_rebuilt, 1);
+  assert.deepEqual(p.memories[0].cues.map(c => c.text), ["foghorn schedule"]);
+  const problems = problemsOf(fixture(d => { d.memories[0].cues = [{ kind: "semantic", cue_text: "an older summary", auto: true }]; }));
+  assert.ok(problems.some(p => /summary cue \(auto\) that is not its summary/.test(p)), JSON.stringify(problems));
+});
+
+test("nothing in the file is dropped without a word: unknown fields are refused, known ones not carried are counted", () => {
+  const problems = problemsOf(fixture(d => {
+    d.memories[0].mood = "sunny";
+    d.memories[1].memory_cues = [];
+    d.extra_section = [];
+    d.memory_links = [];
+    d.links[0].weight = 2;
+    d.todos[0].priority = "high";
+    d.memories[2].status = "staged";
+  }));
+  for (const w of [/node-a1: has a field the import does not know \(mood\)/, /node-b2: has both cues and memory_cues/,
+    /a section the import does not know \(extra_section\)/, /both links and memory_links/, /link 1: has a field the import does not know \(weight\)/,
+    /to-do todo-1: has a field the import does not know \(priority\)/, /node-c3: is a staged write waiting for review; staged memories are not carried/])
+    assert.ok(problems.some(p => w.test(p)), `${w} in ${JSON.stringify(problems)}`);
+
+  const f = fixture(d => {
+    d.memories[0].strength = 0.9; d.memories[0].fire_count = 4; d.memories[1].strength = 0.2;
+    d.projects = [{ id: "p1" }]; d.dream_proposals = []; d.links[1].created_by = "claude";
+  });
+  const p = parseImport(f.file, f.manifest, REV);
+  assert.deepEqual(p.not_carried, [
+    { what: "link authors (a link is saved as the migration's)", count: 1 },
+    { what: "memory fire counts (use starts again)", count: 1 },
+    { what: "memory strength (set again from salience)", count: 2 },
+    { what: "projects (an export's project boards)", count: 1 },
+  ]);
+});
+
+test("links: the same link twice, either way round for a link with no direction, or to itself, is refused", () => {
+  const problems = problemsOf(fixture(d => {
+    d.links.push({ from_node: "node-c3", to_node: "node-a1" });                  // related, the other way round
+    d.links.push({ from_id: "node-e5", to_id: "node-a1", type: "supports" });     // the same supports link again
+    d.links.push({ from_id: "node-a1", to_id: "node-a1", type: "caused" });
+  }));
+  for (const w of [/link 4: is the same link as link 1/, /link 5: is the same link as link 2/, /link 6: links node-a1 to itself/])
+    assert.ok(problems.some(p => w.test(p)), `${w} in ${JSON.stringify(problems)}`);
+  // A link with a direction may go both ways.
+  const f = fixture(d => { d.links.push({ from_id: "node-a1", to_id: "node-e5", type: "caused" }, { from_id: "node-e5", to_id: "node-a1", type: "caused" }); });
+  assert.equal(parseImport(f.file, f.manifest, REV).links.length, 5);
+});
+
+test("supersessions that go round in a circle, directly or through a merged record, are refused", () => {
+  const self = problemsOf(fixture(d => { d.memories[1].superseded_by = "node-b2"; }));
+  assert.ok(self.some(p => /node-b2: can't be superseded by itself/.test(p)), JSON.stringify(self));
+  const loop = problemsOf(fixture(d => { d.memories[2].superseded_by = "node-b2"; }));
+  assert.ok(loop.some(p => /memories node-b2 -> node-c3 -> node-b2 supersede each other in a circle/.test(p)), JSON.stringify(loop));
+  const merged = problemsOf(fixture(d => { d.memories[1].superseded_by = "node-c3b"; d.memories[2].superseded_by = "node-b2"; }));
+  assert.ok(merged.some(p => /supersede each other in a circle/.test(p)), JSON.stringify(merged));
+});
+
+test("evidence_count is carried, and must be a whole number from 1", () => {
+  const f = fixture(d => { d.memories[0].evidence_count = 3; });
+  assert.equal(parseImport(f.file, f.manifest, REV).memories[0].evidence_count, 3);
+  assert.equal(parseImport(fixture().file, fixture().manifest, REV).memories[1].evidence_count, 1);
+  const problems = problemsOf(fixture(d => { d.memories[0].evidence_count = 0.5; }));
+  assert.ok(problems.some(p => /evidence_count must be a whole number/.test(p)), JSON.stringify(problems));
+});
+
 const mem = (id: string, over: Record<string, unknown> = {}) => ({
   id, summary: `Synthetic memory ${id}`, body: null, type: "semantic", salience: 0.5, valence: 0, claim_kind: null,
   status: "active", archive_reason: null, superseded_by: null, created_at: `2025-01-0${id.length % 9 + 1}T00:00:00.000Z`,
@@ -154,6 +248,55 @@ test("the reverse converter sorts each change by how it can go back", () => {
   assert.deepEqual(r.batches.flat(), r.changes.filter(c => c.class === "restorable" || c.class === "translation").map(c => c.n));
   // The same input always gives the same manifest.
   assert.equal(buildReverseManifest(baseline, current, map).sha256, r.sha256);
+});
+
+test("the reverse manifest sees every kind of change, and a new memory carries all it needs", () => {
+  const map: MapRow[] = ["1", "2", "3", "4", "5", "6"].map(n => ({ source_id: `old-${n}`, memory_id: `m${n}`, outcome: "moved" as const }));
+  const rem = (at: string) => ({ kind: "temporal", cue_text: `reminder at ${at}`, auto: false, fires_after: at, fires_until: null, fired_at: null });
+  const baseline = exp([
+    mem("m1", { status: "archived", archive_reason: null }), mem("m2", { status: "archived", archive_reason: "SUPERSEDED", superseded_by: "m3" }),
+    mem("m3"), mem("m4"), mem("m5", { memory_cues: [...mem("m5").memory_cues, rem("2027-01-01T09:00:00Z")] }), mem("m6"),
+  ], {
+    memory_links: [{ from_id: "m3", to_id: "m4", type: "related", note: "old note", status: "active" }],
+    project_log: [{ id: "l1", text: "Synthetic step" }], dream_proposals: [{ id: "d1", reason: "synthetic", status: "pending" }],
+  });
+  const current = exp([
+    mem("m1", { status: "archived", archive_reason: "RETIRED" }),
+    mem("m2", { status: "archived", archive_reason: "SUPERSEDED", superseded_by: "m4" }),
+    mem("m3", { owner_approved: true }), mem("m4"),
+    // The reminder fired: that is use, not a change. A new reminder is one.
+    mem("m5", { memory_cues: [...mem("m5").memory_cues, { ...rem("2027-01-01T09:00:00Z"), fired_at: "2027-01-01T09:00:05Z" }, rem("2027-02-01T09:00:00Z")] }),
+    mem("m6", { memory_cues: mem("m6").memory_cues.filter(c => c.auto) }),
+    mem("n1", { status: "archived", archive_reason: "RETIRED", archived_at: "2026-12-01T00:00:00Z", actor: "claude", owner_approved: true,
+      evidence_count: 2, superseded_by: null,
+      memory_cues: [...Array.from({ length: 9 }, (_, i) => ({ kind: "semantic", cue_text: `new cue ${i}`, auto: false })), rem("2027-03-01T09:00:00Z")] }),
+  ], {
+    memory_links: [{ from_id: "m3", to_id: "m4", type: "related", note: "new note", status: "active" }],
+    project_log: [{ id: "l1", text: "Synthetic step, applied" }], dream_proposals: [{ id: "d1", reason: "synthetic", status: "rejected" }],
+  });
+  const r = buildReverseManifest(baseline, current, map);
+  const by = (kind: string) => r.changes.filter(c => c.kind === kind);
+  assert.deepEqual(by("archive_reason_changed").map(c => [c.source_id, c.class, c.detail]), [["old-1", "decision", { from: null, to: "RETIRED" }]]);
+  assert.deepEqual(by("supersession_changed").map(c => [c.source_id, c.class, c.detail]), [["old-2", "translation", { from_source: "old-3", to_source: "old-4" }]]);
+  assert.deepEqual(by("approval_changed").map(c => [c.source_id, c.class]), [["old-3", "decision"]]);
+  assert.deepEqual(by("link_changed").map(c => [c.class, (c.detail as any).note]), [["translation", "new note"]]);
+  assert.deepEqual(by("reminders_added").map(c => [c.source_id, c.class, (c.detail as any).added.map((x: any) => x.fires_after)]),
+    [["old-5", "translation", ["2027-02-01T09:00:00Z"]]]);
+  assert.deepEqual(by("reminders_removed"), [], "a reminder that fired is not removed");
+  assert.deepEqual(by("cues_removed").map(c => c.source_id), ["old-6"]);
+  assert.deepEqual(by("project_log_changed").map(c => c.class), ["decision"]);
+  assert.deepEqual(by("dream_proposal_changed").map(c => c.class), ["decision"]);
+  // A new archived memory with 9 cues needs reshaping, and its detail has everything the old brain needs.
+  const n1 = by("new_memory")[0];
+  assert.equal(n1.class, "translation");
+  assert.match(n1.action, /archive it after the checkpoint; choose at most 6 of its 9 cues/);
+  assert.deepEqual(Object.fromEntries(["status", "archive_reason", "archived_at", "actor", "owner_approved", "evidence_count", "created_at"]
+    .map(k => [k, (n1.detail as any)[k]])),
+    { status: "archived", archive_reason: "RETIRED", archived_at: "2026-12-01T00:00:00Z", actor: "claude", owner_approved: true, evidence_count: 2, created_at: mem("n1").created_at });
+  assert.equal((n1.detail as any).cues.length, 9);
+  assert.deepEqual((n1.detail as any).reminders, [{ text: "reminder at 2027-03-01T09:00:00Z", fires_after: "2027-03-01T09:00:00Z", fires_until: null }]);
+  // Nothing changed means no change.
+  assert.deepEqual(buildReverseManifest(baseline, baseline, map).changes, []);
 });
 
 test("the reverse manifest batches 25 at a time and needs two exports", () => {

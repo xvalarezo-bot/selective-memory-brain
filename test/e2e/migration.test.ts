@@ -60,7 +60,8 @@ async function contents(owner: string) {
 /** Every row of an account in the tables a migration or its cleanup could touch, ids and all. */
 async function everything(owner: string) {
   const out: Record<string, unknown[]> = {};
-  for (const t of ["memories", "memory_cues", "memory_links", "todos", "projects", "rooms", "dream_proposals", "migration_runs", "migration_map", "migration_todos"])
+  for (const t of ["memories", "memory_cues", "memory_links", "todos", "projects", "rooms", "dream_proposals", "memory_provenance",
+    "session_recalls", "migration_runs", "migration_map", "migration_todos", "migration_links"])
     out[t] = (await rows(t, owner)).sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
   return out;
 }
@@ -143,6 +144,71 @@ test("an export, imported again, keeps every carried field", async () => {
   assert.deepEqual(y.memories, x.memories);
   assert.deepEqual(y.links, x.links);
   assert.deepEqual(y.todos, x.todos);
+  // What the export holds that is not carried is counted, not dropped quietly.
+  const nc = Object.fromEntries(report.not_carried.map(n => [n.what, n.count]));
+  assert.equal(nc["memory strength (set again from salience)"], 5);
+  assert.equal(nc["memory updated_at times"], 5);
+  assert.equal(nc["link authors (a link is saved as the migration's)"], 2);
+  assert.equal(report.auto_cues_rebuilt, 5, "each summary cue is made again from its summary");
+  assert.equal(report.embedder, "hash");
+});
+
+test("a run is bound to its embedder: a resume with another one is refused", async () => {
+  const u = await signUp();
+  await assert.rejects(importInto(u, fixture(), failingOn(3)), /injected/);
+  assert.equal((await currentRun(db, u.id))!.embedder, "hash");
+  const before = await everything(u.id);
+  const other: Embedder = { name: "local:all-MiniLM-L6-v2", embedMany: async texts => hash.embedMany(texts) };
+  await assert.rejects(importInto(u, fixture(), other),
+    (e: unknown) => e instanceof MigrationError && /made its cues with embedder hash; resume it with the same embedder \(this one is local:all-MiniLM-L6-v2\)/.test(e.message));
+  // The database refuses it too, whatever the caller checked.
+  const p = parseImport(fixture().file, fixture().manifest, REV);
+  const { data } = await admin.rpc("migration_run_open", { p_owner: u.id, p_source_revision: REV, p_manifest_sha256: p.manifest_sha256,
+    p_file_sha256: p.file_sha256, p_embedder: "local:all-MiniLM-L6-v2" });
+  assert.equal((data as any[])[0].outcome, "embedder");
+  assert.deepEqual(await everything(u.id), before, "nothing changed");
+  assert.equal((await importInto(u)).ok, true, "the same embedder resumes it");
+});
+
+test("a resume after a saved memory or to-do was deleted is not ok, and says which", async () => {
+  const u = await signUp();
+  await assert.rejects(importInto(u, fixture(), failingOn(4)), /injected/);
+  const map = await rows("migration_map", u.id);
+  const a1 = map.find(r => r.source_id === "node-a1")!;
+  await admin.from("memories").delete().eq("id", a1.memory_id);
+  await assert.rejects(importInto(u), (e: unknown) => e instanceof MigrationError
+    && /not finished: 1 source records are not accounted for/.test(e.message) && /memory node-a1: its memory was deleted after it was imported/.test(e.message));
+  assert.equal((await currentRun(db, u.id))!.status, "running", "the run is not marked done");
+  // A deleted to-do is caught the same way.
+  const todo = (await rows("migration_todos", u.id)).find(r => r.source_id === "todo-1")!;
+  await admin.from("todos").delete().eq("id", todo.todo_id);
+  await assert.rejects(importInto(u), (e: unknown) => e instanceof MigrationError && /todo todo-1: it was deleted after it was imported/.test(e.message));
+});
+
+test("the supersession pass reports a memory already superseded by something else instead of counting it", async () => {
+  const u = await signUp();
+  // Stop at the last memory, so node-b2 is saved but its supersession is not set.
+  await assert.rejects(importInto(u, fixture(), failingOn(5)), /injected/);
+  const map = await rows("migration_map", u.id);
+  const b2 = map.find(r => r.source_id === "node-b2")!.memory_id, d4 = map.find(r => r.source_id === "node-d4")!.memory_id;
+  await admin.from("memories").update({ superseded_by: d4 }).eq("id", b2);
+  const report = await importInto(u);
+  assert.equal(report.supersessions, 0);
+  assert.deepEqual(report.skipped.filter(r => r.kind === "supersession"),
+    [{ kind: "supersession", ref: "node-b2", reason: "its memory is already superseded by another memory; left as it was" }]);
+  assert.equal((await rows("memories", u.id)).find(m => m.id === b2)!.superseded_by, d4, "and left as it was");
+});
+
+test("two source links that land on the same memories after a merge: the second is reported with its note", async () => {
+  const u = await signUp();
+  const report = await importInto(u, fixture(d => {
+    d.links.push({ from_id: "node-a1", to_id: "node-c3b", type: "related", note: "via the merged record" });
+  }));
+  assert.equal(report.links, 2);
+  assert.deepEqual(report.skipped.filter(r => r.kind === "link" && r.ref.includes("node-c3b")), [{ kind: "link",
+    ref: "node-a1 -> node-c3b (related, link 4)",
+    reason: `the same link as node-a1 -> node-c3 (related, link 1) once merged records share a memory; its note was "via the merged record"` }]);
+  assert.deepEqual(report.merged_into, [{ source_id: "node-c3b", into: "node-c3" }]);
 });
 
 // ----------------------------------------------------- stop halfway, resume
@@ -171,13 +237,13 @@ test("an import stopped halfway and resumed ends the same as one that ran straig
 
 test("a memory whose save fails leaves no memory, cue or map row behind", async () => {
   const u = await signUp();
-  const { data: opened } = await admin.rpc("migration_run_open", { p_owner: u.id, p_source_revision: REV, p_manifest_sha256: "a".repeat(64), p_file_sha256: "b".repeat(64) });
+  const { data: opened } = await admin.rpc("migration_run_open", { p_owner: u.id, p_source_revision: REV, p_manifest_sha256: "a".repeat(64), p_file_sha256: "b".repeat(64), p_embedder: "hash" });
   const run = (opened as any[])[0].run_id;
   const { error } = await admin.rpc("migration_import_memory", {
     p_owner: u.id, p_run: run, p_source_id: "node-broken", p_original_summary: null, p_actor: "claude",
     p_created_at: "2025-01-01T00:00:00Z", p_type: "semantic", p_summary: "Broken synthetic memory", p_summary_norm: "broken synthetic memory",
     p_body: null, p_salience: 0.5, p_valence: 0, p_claim_kind: null, p_status: "active", p_archived_at: null, p_archive_reason: null,
-    p_owner_approved: false, p_cues: [{ kind: "semantic", text: "broken cue", norm: "broken cue", auto: false, embedding: "[1,2,3]" }],
+    p_owner_approved: false, p_evidence_count: 1, p_cues: [{ kind: "semantic", text: "broken cue", norm: "broken cue", auto: false, embedding: "[1,2,3]" }],
     p_merged: [], p_max: 0,
   });
   assert.ok(error, "a cue with a bad embedding fails the save");
@@ -194,7 +260,7 @@ test("a resume with a changed file, manifest or revision is refused until cleanu
   await assert.rejects(importInto(u, changed), (e: unknown) => e instanceof MigrationError && /another input; clean it up/.test(e.message));
   const { data: other } = await admin.rpc("migration_run_open", {
     p_owner: u.id, p_source_revision: "another-rev", p_manifest_sha256: parseImport(fixture().file, fixture().manifest, REV).manifest_sha256,
-    p_file_sha256: sha256(fixture().file),
+    p_file_sha256: sha256(fixture().file), p_embedder: "hash",
   });
   assert.equal((other as any[])[0].outcome, "mismatch");
   assert.deepEqual(await everything(u.id), before, "nothing changed");
@@ -224,12 +290,12 @@ test("cleanup returns the account to exactly what it was, and leaves its own row
   const { data: added } = await admin.rpc("memory_link_add", { p_owner: u.id, p_from: x, p_to: y, p_type: "related", p_note: null,
     p_actor: "owner", p_staged: false, p_max_per_memory: 50, p_max_per_account: 0 });
   const mid = await everything(u.id);
-  await assert.rejects(cleanupRun(db, u.id, report.migration_id), (e: unknown) => e instanceof MigrationError && /outside links: 1/.test(e.message));
+  await assert.rejects(cleanupRun(db, u.id, report.migration_id), (e: unknown) => e instanceof MigrationError && /links between its memories and memories outside it: 1/.test(e.message));
   assert.deepEqual(await everything(u.id), mid, "a refused cleanup removes nothing");
 
   await admin.from("memory_links").delete().eq("owner_id", u.id).eq("id", (added as any).link.id);
   const done = await cleanupRun(db, u.id, report.migration_id);
-  assert.deepEqual(done, { outcome: "removed", memories: 5, todos: 2, map_rows: 7 });
+  assert.deepEqual(done, { outcome: "removed", memories: 5, todos: 2, links: 2, recall_log_rows: 0, map_rows: 7 });
   assert.deepEqual(await everything(u.id), before);
 });
 
@@ -244,11 +310,80 @@ test("cleanup refuses while a memory or project outside the run points at a migr
     status: "closed", closed_by: "owner", closed_at: new Date().toISOString(), outcome_memory_id: c3.id }).select("id").single();
   assert.equal(error, null, JSON.stringify(error));
   await assert.rejects(cleanupRun(db, u.id, report.migration_id),
-    (e: unknown) => e instanceof MigrationError && /superseded memories: 1/.test(e.message) && /project outcomes: 1/.test(e.message));
+    (e: unknown) => e instanceof MigrationError && /memories outside the run superseded by one of its memories: 1/.test(e.message) && /project outcomes that are its memories: 1/.test(e.message));
   assert.equal((await rows("memories", u.id)).length, 6, "nothing was removed");
   await admin.from("projects").delete().eq("id", project!.id);
   await admin.from("memories").delete().eq("id", own.id);
   assert.equal((await cleanupRun(db, u.id, report.migration_id)).outcome, "removed");
+});
+
+test("cleanup refuses while the owner's own work is on the migrated memories, and lets use go with them", async () => {
+  const u = await signUp();
+  const report = await importInto(u);
+  const brain = brainOf(u);
+  const own = (await brain.write("owner", [{ summary: "Synthetic own note about the brass compass", cues: ["brass compass"] }]))[0];
+  const mems = await rows("memories", u.id);
+  const by = (s: string, status = "active") => mems.find(m => m.summary === s && m.status === status)!.id;
+  const a1 = by("Harbor lighthouse keeper rotates every Tuesday"), c3 = by("Water the greenhouse basil before nine");
+  const e5 = by("Ferry trip to the pelican island in June"), d4 = by("Harbor lighthouse keeper rotates every Tuesday", "archived");
+  const pair = (x: string, y: string) => (x < y ? [x, y] : [y, x]);
+  const clean = await everything(u.id);
+
+  // Each kind of the owner's own work, one at a time: cleanup refuses and removes nothing.
+  const cases: [string, () => Promise<unknown>][] = [
+    ["dream proposals about its memories: 1", async () => {
+      const [x, y] = pair(a1, own.id);
+      return admin.from("dream_proposals").insert({ owner_id: u.id, a_id: x, b_id: y, kind: "related", score: 0.7, reason: "synthetic", created_by: "web" });
+    }],
+    ["dream proposals about its memories: 1", async () => {
+      const [x, y] = pair(a1, e5);   // between two migrated memories, rejected: still the owner's decision
+      return admin.from("dream_proposals").insert({ owner_id: u.id, a_id: x, b_id: y, kind: "related", score: 0.7, reason: "synthetic",
+        created_by: "web", status: "rejected", decided_at: new Date().toISOString() });
+    }],
+    ["shared-by records on its memories: 1", async () =>
+      admin.from("memory_provenance").insert({ owner_id: u.id, memory_id: c3, shared_at: new Date().toISOString(), accepted_by: "web" })],
+    ["links between its memories that the owner added: 1", async () => {
+      const [x, y] = pair(c3, e5);
+      return admin.rpc("memory_link_add", { p_owner: u.id, p_from: x, p_to: y, p_type: "related", p_note: null, p_actor: "owner",
+        p_staged: false, p_max_per_memory: 50, p_max_per_account: 0 });
+    }],
+    ["cues added to its memories after the import: 1", async () =>
+      admin.from("memory_cues").insert({ owner_id: u.id, memory_id: d4, kind: "semantic", cue_text: "synthetic added cue", cue_norm: "synthetic added cue" })],
+    ["its memories edited since the import: 1", async () => admin.from("memories").update({ body: "Synthetic: edited by the owner." }).eq("id", e5)],
+    ["its memories edited since the import: 1", async () => admin.from("memories").update({ status: "archived", archive_reason: "RETIRED", archived_at: new Date().toISOString() }).eq("id", a1)],
+    ["its to-dos changed since the import: 1", async () => {
+      const t = (await rows("migration_todos", u.id)).find(r => r.source_id === "todo-1")!;
+      return admin.from("todos").update({ status: "done", completed_at: new Date().toISOString(), completed_by: "owner" }).eq("id", t.todo_id);
+    }],
+  ];
+  for (const [label, apply] of cases) {
+    const r: any = await apply();
+    assert.equal(r?.error ?? null, null, `${label}: ${JSON.stringify(r?.error)}`);
+    const mid = await everything(u.id);
+    await assert.rejects(cleanupRun(db, u.id, report.migration_id),
+      (e: unknown) => e instanceof MigrationError && e.problems.length === 1 && e.problems[0] === label, label);
+    assert.deepEqual(await everything(u.id), mid, `${label}: a refused cleanup removes nothing`);
+    // Put the account back the way the import left it, for the next case.
+    for (const t of ["dream_proposals", "memory_provenance"]) await admin.from(t).delete().eq("owner_id", u.id);
+    await admin.from("memory_links").delete().eq("owner_id", u.id).eq("created_by", "owner");
+    await admin.from("memory_cues").delete().eq("owner_id", u.id).eq("cue_text", "synthetic added cue");
+    for (const m of clean.memories as any[]) {
+      const { id, owner_id: _o, updated_at: _u, ...rest } = m;
+      await admin.from("memories").update(rest).eq("id", id);
+    }
+    for (const t of clean.todos as any[]) {
+      const { id, owner_id: _o, updated_at: _u, ...rest } = t;
+      await admin.from("todos").update(rest).eq("id", id);
+    }
+  }
+
+  // Use is not the owner's work: a recall of a migrated memory goes with it, counted.
+  const { data: session } = await admin.from("brain_sessions").insert({ owner_id: u.id, actor: "claude" }).select("id").single();
+  await admin.from("session_recalls").insert({ session_id: session!.id, memory_id: a1, owner_id: u.id });
+  const done = await cleanupRun(db, u.id, report.migration_id);
+  assert.deepEqual(done, { outcome: "removed", memories: 5, todos: 2, links: 2, recall_log_rows: 1, map_rows: 7 });
+  const left = await rows("memories", u.id);
+  assert.deepEqual(left.map(m => m.id), [own.id], "the owner's own memory stays");
 });
 
 // ----------------------------------------------------- summaries and merging
@@ -286,7 +421,7 @@ test("one account can't use, map or clean up another account's run", async () =>
     p_owner: b.id, p_run: report.migration_id, p_source_id: "node-x", p_original_summary: null, p_actor: "claude",
     p_created_at: "2025-01-01T00:00:00Z", p_type: "semantic", p_summary: "Synthetic intruder", p_summary_norm: "synthetic intruder",
     p_body: null, p_salience: 0.5, p_valence: 0, p_claim_kind: null, p_status: "active", p_archived_at: null, p_archive_reason: null,
-    p_owner_approved: false, p_cues: [], p_merged: [], p_max: 0,
+    p_owner_approved: false, p_evidence_count: 1, p_cues: [], p_merged: [], p_max: 0,
   });
   assert.equal((m as any[])[0].outcome, "not_found");
   const { data: t } = await admin.rpc("migration_import_todo", { p_owner: b.id, p_run: report.migration_id, p_source_id: "todo-x",
@@ -294,15 +429,22 @@ test("one account can't use, map or clean up another account's run", async () =>
   assert.equal((t as any[])[0].outcome, "not_found");
 
   // The database itself refuses a map row that crosses accounts.
-  const { data: opened } = await admin.rpc("migration_run_open", { p_owner: b.id, p_source_revision: REV, p_manifest_sha256: "c".repeat(64), p_file_sha256: "d".repeat(64) });
+  const { data: opened } = await admin.rpc("migration_run_open", { p_owner: b.id, p_source_revision: REV, p_manifest_sha256: "c".repeat(64), p_file_sha256: "d".repeat(64), p_embedder: "hash" });
   const bRun = (opened as any[])[0].run_id;
   const aMemory = (await rows("memories", a.id))[0].id;
   const aTodo = (await rows("todos", a.id))[0].id;
+  const aLink = (await rows("memory_links", a.id))[0].id;
+  // Nor can one account's run link the other's memories.
+  const { data: l } = await admin.rpc("migration_import_link", { p_owner: b.id, p_run: report.migration_id, p_from: aMemory, p_to: aMemory,
+    p_type: "related", p_note: null, p_max_per_memory: 50, p_max_per_account: 0 });
+  assert.equal((l as any).outcome, "not_found");
   for (const [table, row] of [
     ["migration_map", { owner_id: b.id, migration_id: bRun, source_id: "x1", memory_id: aMemory, outcome: "moved" }],
     ["migration_map", { owner_id: b.id, migration_id: report.migration_id, source_id: "x2", memory_id: null, outcome: "excluded", reason: "x" }],
     ["migration_map", { owner_id: a.id, migration_id: bRun, source_id: "x3", memory_id: aMemory, outcome: "moved" }],
     ["migration_todos", { owner_id: b.id, migration_id: bRun, source_id: "x4", todo_id: aTodo }],
+    ["migration_links", { owner_id: b.id, migration_id: bRun, link_id: aLink }],
+    ["migration_links", { owner_id: a.id, migration_id: bRun, link_id: aLink }],
   ] as const) {
     const { error } = await admin.from(table).insert(row);
     assert.match(String(error?.message), /foreign key/, `${table} ${JSON.stringify(row)}`);
@@ -324,7 +466,7 @@ test("the migration tables and functions are closed to the public key and to sig
   const before = await everything(u.id);
   const zero = "00000000-0000-0000-0000-000000000000";
   for (const [who, key] of [["anon", process.env.SUPABASE_ANON_KEY!], ["the owner signed in", u.jwt]] as const) {
-    for (const t of ["migration_runs", "migration_map", "migration_todos"]) {
+    for (const t of ["migration_runs", "migration_map", "migration_todos", "migration_links"]) {
       const r = await rest(key, `${t}?select=*`);
       assert.ok(r === 401 || r === 403, `${who} can't read ${t} (got ${r})`);
       const w = await rest(key, t, {});
@@ -332,10 +474,11 @@ test("the migration tables and functions are closed to the public key and to sig
     }
     for (const [fn, args] of [
       ["migration_cleanup", { p_owner: u.id, p_run: report.migration_id }],
-      ["migration_run_open", { p_owner: u.id, p_source_revision: "x", p_manifest_sha256: "a".repeat(64), p_file_sha256: "b".repeat(64) }],
+      ["migration_run_open", { p_owner: u.id, p_source_revision: "x", p_manifest_sha256: "a".repeat(64), p_file_sha256: "b".repeat(64), p_embedder: "hash" }],
+      ["migration_import_link", { p_owner: zero, p_run: zero, p_from: zero, p_to: zero, p_type: "related", p_note: null, p_max_per_memory: 50, p_max_per_account: 0 }],
       ["migration_import_memory", { p_owner: zero, p_run: zero, p_source_id: "x", p_original_summary: null, p_actor: "x", p_created_at: null,
         p_type: "semantic", p_summary: "x", p_summary_norm: "x", p_body: null, p_salience: 0.5, p_valence: 0, p_claim_kind: null, p_status: "active",
-        p_archived_at: null, p_archive_reason: null, p_owner_approved: false, p_cues: [], p_merged: [], p_max: 0 }],
+        p_archived_at: null, p_archive_reason: null, p_owner_approved: false, p_evidence_count: 1, p_cues: [], p_merged: [], p_max: 0 }],
       ["migration_import_todo", { p_owner: zero, p_run: zero, p_source_id: "x", p_text: "x", p_due_on: null, p_status: "open", p_added_by: "x",
         p_completed_by: null, p_created_at: null, p_completed_at: null }],
     ] as const) {
