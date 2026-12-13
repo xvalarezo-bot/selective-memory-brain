@@ -87,6 +87,8 @@ export interface Me {
   link_staged_count: number;
   dream_pending_count?: number;
 }
+export interface Person { id: string; username: string | null; previous_username: string | null }
+export interface Profile { username: string | null; previous_username: string | null; previous_until: string | null; can_rename_at: string | null; requests_qr_only: boolean }
 export interface Todo {
   id: string; text: string; due_on: string | null; status: "open" | "done" | "staged";
   added_by: string; completed_by: string | null; created_at: string; completed_at: string | null;

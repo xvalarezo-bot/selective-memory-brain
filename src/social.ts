@@ -14,7 +14,9 @@
 // Like Brain, every query here filters by this.ownerId itself.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { randomBytes } from "node:crypto";
 import { BrainError, isUuid } from "./brain.js";
+import { hashToken } from "./auth.js";
 import { oneLine } from "./text.js";
 
 /** Usernames: 3 to 20 lowercase letters, digits and underscore, starting with a letter. */
@@ -40,6 +42,19 @@ export const FRIEND_PENDING_CAP = 50;
  *  can't tell the sender whether an account exists. */
 export const REQUEST_FLOOR_MS = 400;
 export const NICKNAME_MAX = 24;
+/** QR codes and share links. */
+export const IN_PERSON_MINUTES = 15;
+export const LINK_MAX_DAYS = 7;
+/** Codes made, and codes looked at before use, per account per day. */
+export const INVITE_ATTEMPTS_PER_DAY = 100;
+export type InviteKind = "in_person" | "link";
+/** One answer for every code that doesn't work, whatever the reason. */
+export const INVITE_INVALID = "This code doesn't work. Ask your friend for a new one.";
+/** A code as the person who made it sees it. The token itself is shown once,
+ *  when it is made; only its hash is kept. */
+export interface Invite { id: string; kind: InviteKind; created_at: string; expires_at: string; used_at: string | null }
+/** What using a code did. */
+export type RedeemResult = { result: "friends" | "requested"; with: Person };
 
 /** A nickname the owner gives a friend: one line, no hidden characters, no
  *  quotes, brackets or angle brackets (so it can't pass for markup or a fence
@@ -281,4 +296,87 @@ export class Social {
     fail("unblock", error);
     return (data ?? []).length > 0;
   }
+
+  // ------------------------------------------------------------ QR codes and share links
+  /** Makes an in-person code (15 minutes, works once, scanning makes friends)
+   *  or a share link (up to 7 days, only sends a request). Revokes this
+   *  account's live codes of the same kind. */
+  async createInvite(kind: unknown, days?: unknown): Promise<Invite & { token: string }> {
+    if (kind !== "in_person" && kind !== "link") throw new BrainError("kind must be in_person or link");
+    const d = days === undefined || days === null ? LINK_MAX_DAYS : Number(days);
+    if (kind === "link" && (!Number.isInteger(d) || d < 1 || d > LINK_MAX_DAYS))
+      throw new BrainError(`a share link lasts 1 to ${LINK_MAX_DAYS} days`);
+    await this.requireUsername();
+    const token = randomBytes(32).toString("base64url");
+    const { data, error } = await this.db.rpc("friend_invite_create", {
+      p_owner: this.ownerId, p_kind: kind, p_token_hash: hashToken(token),
+      p_minutes: kind === "in_person" ? IN_PERSON_MINUTES : d * 24 * 60, p_daily: INVITE_ATTEMPTS_PER_DAY,
+    });
+    fail("make code", error);
+    if (!data) throw new BrainError(`You've made ${INVITE_ATTEMPTS_PER_DAY} codes today. Try again tomorrow.`, 429);
+    const { data: row, error: rErr } = await this.db.from("friend_invites").select("id, kind, created_at, expires_at, used_at")
+      .eq("owner_id", this.ownerId).eq("id", data as string).single();
+    fail("read code", rErr);
+    return { ...(row as Invite), token };
+  }
+
+  /** This account's codes that still work. */
+  async invites(): Promise<Invite[]> {
+    const { data, error } = await this.db.from("friend_invites").select("id, kind, created_at, expires_at, used_at")
+      .eq("owner_id", this.ownerId).is("revoked_at", null).gt("expires_at", new Date().toISOString())
+      .order("created_at", { ascending: false }).limit(20);
+    fail("read codes", error);
+    return ((data ?? []) as Invite[]).filter(i => i.kind === "link" || !i.used_at);
+  }
+
+  /** Revokes one code by id, or every live code of a kind. True when any changed. */
+  async revokeInvites(ref: { id?: string; kind?: unknown }): Promise<boolean> {
+    let q = this.db.from("friend_invites").update({ revoked_at: new Date().toISOString() })
+      .eq("owner_id", this.ownerId).is("revoked_at", null);
+    if (ref.id !== undefined) { if (!isUuid(ref.id)) return false; q = q.eq("id", ref.id); }
+    else if (ref.kind === "in_person" || ref.kind === "link") q = q.eq("kind", ref.kind);
+    else throw new BrainError("say which code, or which kind");
+    const { data, error } = await q.select("id");
+    fail("revoke code", error);
+    return (data ?? []).length > 0;
+  }
+
+  /** Whose code is this, and what would using it do? Changes nothing. */
+  async peekInvite(token: unknown): Promise<{ kind: InviteKind; owner: Person }> {
+    const hash = tokenHash(token);
+    if (!hash) throw new BrainError(INVITE_INVALID, 404);
+    const { data, error } = await this.db.rpc("friend_invite_peek", { p_user: this.ownerId, p_token_hash: hash, p_daily: INVITE_ATTEMPTS_PER_DAY });
+    fail("read code", error);
+    if (!data) throw new BrainError(INVITE_INVALID, 404);
+    if (data === this.ownerId) throw new BrainError("That's your own code. Show it to a friend to scan.", 400);
+    const { data: inv } = await this.db.from("friend_invites").select("kind").eq("token_hash", hash).single();
+    return { kind: inv!.kind, owner: (await this.people([data as string])).get(data as string)! };
+  }
+
+  /** Uses a code: an in-person code makes the two friends now; a share link
+   *  sends its owner a friend request. Every code that doesn't work, for
+   *  whatever reason, gets the same answer. */
+  async redeemInvite(token: unknown): Promise<RedeemResult> {
+    await this.requireUsername();
+    const hash = tokenHash(token);
+    if (!hash) throw new BrainError(INVITE_INVALID, 404);
+    const { data: inv } = await this.db.from("friend_invites").select("owner_id").eq("token_hash", hash).maybeSingle();
+    const { data, error } = await this.db.rpc("friend_invite_redeem", {
+      p_user: this.ownerId, p_token_hash: hash, p_daily: FRIEND_ATTEMPTS_PER_DAY, p_pending_cap: FRIEND_PENDING_CAP,
+    });
+    fail("use code", error);
+    switch (data as string) {
+      case "friends": case "requested":
+        return { result: data as "friends" | "requested", with: (await this.people([inv!.owner_id])).get(inv!.owner_id)! };
+      case "invalid": throw new BrainError(INVITE_INVALID, 404);
+      case "self": throw new BrainError("That's your own code. Show it to a friend to scan.", 400);
+      default: this.requestOutcome(data as string); throw new Error("unreachable");
+    }
+  }
+}
+
+/** The hash a code is kept under, or null for anything that can't be one. */
+function tokenHash(token: unknown): string | null {
+  const t = typeof token === "string" ? token.trim() : "";
+  return /^[A-Za-z0-9_-]{43}$/.test(t) ? hashToken(t) : null;
 }

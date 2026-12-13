@@ -64,8 +64,12 @@ async function rest(key: string, path: string, init: { method?: string; body?: u
   return { status: res.status, body: text ? JSON.parse(text) : null };
 }
 
-const OMEGA_TABLES = ["profiles", "username_holds", "friendships", "blocks", "friend_requests", "social_attempts"];
+const OMEGA_TABLES = ["profiles", "username_holds", "friendships", "blocks", "friend_requests", "social_attempts", "friend_invites"];
 const OMEGA_RPCS: [string, Record<string, unknown>][] = [
+  ["friend_invite_create", { p_owner: "00000000-0000-0000-0000-000000000000", p_kind: "link", p_token_hash: "0".repeat(64), p_minutes: 1, p_daily: 1 }],
+  ["friend_invite_live", { p_token_hash: "0".repeat(64) }],
+  ["friend_invite_peek", { p_user: "00000000-0000-0000-0000-000000000000", p_token_hash: "0".repeat(64), p_daily: 1 }],
+  ["friend_invite_redeem", { p_user: "00000000-0000-0000-0000-000000000000", p_token_hash: "0".repeat(64), p_daily: 1, p_pending_cap: 1 }],
   ["username_set", { p_owner: "00000000-0000-0000-0000-000000000000", p_username: "abcdef" }],
   ["username_owner", { p_username: "abcdef" }],
   ["social_account_by_email", { p_email: "someone@example.com" }],

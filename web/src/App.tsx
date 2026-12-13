@@ -14,6 +14,8 @@ import { ConnectPage } from "./pages/Connect";
 import { PrivacyPage } from "./pages/Privacy";
 import { OnboardingPage } from "./pages/Onboarding";
 import { ConsentPage } from "./pages/Consent";
+import { AddFriendPage } from "./pages/AddFriend";
+import { pendingInvite } from "./invite";
 
 const NAV = [
   { to: "/memories", key: "memories" },
@@ -63,12 +65,14 @@ function Shell() {
   // The OAuth consent screen works signed in or out.
   if (path === "/connect") return <ConsentPage session={session} />;
 
-  if (!session) return <AuthPage />;
+  if (!session) return <AuthPage note={pendingInvite() ? t.add.signInFirst : undefined} />;
   if (!me) return <main className="center-page"><p className="muted">{t.shell.loadingBrain}</p></main>;
 
   if (!me.settings.onboarded && path !== "/welcome") { navigate("/welcome"); return null; }
-  if (path === "/welcome") return <OnboardingPage me={me} onDone={async () => { await refreshMe(); navigate("/memories"); }} />;
-  if (path === "/" || !NAV.some(n => path.startsWith(n.to))) { navigate("/memories"); return null; }
+  if (path === "/welcome") return <OnboardingPage me={me} onDone={async () => { await refreshMe(); navigate(pendingInvite() ? "/add" : "/memories"); }} />;
+  // A friend's code scanned before signing in waits on this device until now.
+  if (path !== "/add" && pendingInvite()) { navigate("/add"); return null; }
+  if (path !== "/add" && (path === "/" || !NAV.some(n => path.startsWith(n.to)))) { navigate("/memories"); return null; }
 
   const waiting = me.staged_count + me.todo_staged_count + me.project_staged_count + (me.link_staged_count ?? 0) + (me.dream_pending_count ?? 0);
   return (
@@ -96,6 +100,7 @@ function Shell() {
         </div>
       </aside>
       <main className="content">
+        {path === "/add" && <AddFriendPage />}
         {path.startsWith("/memories") && <MemoriesPage onChange={refreshMe} />}
         {path.startsWith("/todos") && <TodosPage me={me} onChange={refreshMe} />}
         {path.startsWith("/projects") && <ProjectsPage me={me} onChange={refreshMe} />}

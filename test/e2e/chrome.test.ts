@@ -13,7 +13,7 @@ import { existsSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { createClient } from "@supabase/supabase-js";
-import { admin, startServer, type Harness } from "./harness.js";
+import { admin, signUp, startServer, web, withUsername, type Harness } from "./harness.js";
 import { pkceChallenge } from "../../src/oauth.js";
 
 const CANDIDATES = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
@@ -467,5 +467,45 @@ test("a dream pass from Review fits a phone, and approving it links the two memo
   await card.getByRole("button", { name: "Approve", exact: true }).click();
   await see("Linked as related. You'll see the link on both memories.");
   await page.setViewportSize({ width: 1280, height: 800 });
+  assert.deepEqual(problems, []);
+});
+
+test("a friend's QR code opened signed out waits through sign-up, then makes friends on one press", { skip }, async () => {
+  const ana = await signUp();
+  const anaName = await withUsername(h, ana);
+  const code = (await web(h, ana, "/invites", { body: { kind: "in_person" } })).body;
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const p = await ctx.newPage();
+  watch(p);
+  const seen: string[] = [];
+  p.on("request", r => seen.push(r.url()));
+  await p.goto(code.url);
+  // The code leaves the address before anything else; the server never sees it in a URL.
+  await p.getByTestId("auth-waiting").waitFor({ timeout: 10_000 });
+  assert.equal(new URL(p.url()).hash, "");
+  assert.ok(seen.every(u => !u.includes(code.token)), "the code never travels in a URL");
+
+  await p.getByRole("tab", { name: "Create account" }).click();
+  await p.getByLabel("Email").first().fill(`chrome-friend-${randomUUID()}@example.com`);
+  await p.getByLabel("Password").first().fill(password);
+  await p.locator('button[type="submit"]', { hasText: "Create account" }).click();
+  await p.getByRole("button", { name: "Next", exact: true }).first().click();
+  await p.getByRole("button", { name: "Skip", exact: true }).first().click();
+  await p.getByRole("button", { name: "Go to my brain", exact: true }).first().click();
+  await p.waitForURL(/\/add$/);
+
+  // A username comes first; then the code's owner, the stranger warning and one button.
+  await p.getByTestId("username-input").fill(`zq${randomBytes(4).toString("hex").replace(/[0-9]/g, "k")}`);
+  await p.getByRole("button", { name: "Save username", exact: true }).click();
+  await p.getByTestId("add-owner").waitFor({ timeout: 10_000 });
+  assert.equal(await p.getByTestId("add-owner").textContent(), `@${anaName}`);
+  await p.getByText("Only add people you know.").first().waitFor();
+  assert.equal((await web(h, ana, "/friends")).body.friends.length, 0, "looking makes nobody friends");
+  await p.getByTestId("add-confirm").click();
+  await p.getByText(`You and @${anaName} are now friends.`).first().waitFor({ timeout: 10_000 });
+  assert.equal((await web(h, ana, "/friends")).body.friends.length, 1);
+  const wide = await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  assert.equal(wide, false, "fits a phone");
+  await ctx.close();
   assert.deepEqual(problems, []);
 });

@@ -209,6 +209,21 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     await socialFor(req.ownerId!).block({ friendId: String(req.params.id) });
     res.status(204).end();
   }));
+  // Omega: QR codes and share links. A code is only ever used by POST with
+  // the signed-in user's session; no GET acts on one.
+  api.get("/invites", h(async (req, res) => { res.json({ invites: await socialFor(req.ownerId!).invites() }); }));
+  api.post("/invites", h(async (req, res) => {
+    const made = await socialFor(req.ownerId!).createInvite(req.body?.kind, req.body?.days);
+    res.status(201).json({ ...made, url: `${cfg.publicUrl}/add#i=${made.token}` });
+  }));
+  api.post("/invites/revoke", h(async (req, res) => {
+    res.status((await socialFor(req.ownerId!).revokeInvites({ kind: req.body?.kind })) ? 204 : 404).end();
+  }));
+  api.delete("/invites/:id", h(async (req, res) => {
+    res.status((await socialFor(req.ownerId!).revokeInvites({ id: String(req.params.id) })) ? 204 : 404).end();
+  }));
+  api.post("/invites/peek", h(async (req, res) => { res.json(await socialFor(req.ownerId!).peekInvite(req.body?.token)); }));
+  api.post("/invites/redeem", h(async (req, res) => { res.json(await socialFor(req.ownerId!).redeemInvite(req.body?.token)); }));
   api.get("/blocks", h(async (req, res) => { res.json({ blocked: await socialFor(req.ownerId!).blocked() }); }));
   api.delete("/blocks/:id", h(async (req, res) => {
     res.status((await socialFor(req.ownerId!).unblock(String(req.params.id))) ? 204 : 404).end();

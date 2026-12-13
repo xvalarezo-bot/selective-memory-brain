@@ -426,3 +426,10 @@ label.inline input, label.inline select { width: auto; }
   .seg button { min-width: var(--tap); }
   .project-list .btn, .token .btn { flex: none; }
 }
+
+/* Omega: friends. A handle is always shown whole, never as a link. */
+.narrow-col { max-width: 34rem; }
+.handle-input { display: flex; align-items: center; gap: .25rem; }
+.handle-input > span { color: var(--muted); font-weight: 600; }
+.handle-input > input { flex: 1; }
+.handle-big { font-size: 1.5rem; font-weight: 650; overflow-wrap: anywhere; }

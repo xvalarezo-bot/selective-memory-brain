@@ -5,7 +5,7 @@ import { Brand, ErrorNote, LangToggle } from "../ui";
 import { MemoryGraph } from "../MemoryGraph";
 import { useT } from "../i18n";
 
-export function AuthPage({ intro }: { intro?: boolean }) {
+export function AuthPage({ intro, note: waiting }: { intro?: boolean; note?: string }) {
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -45,6 +45,7 @@ export function AuthPage({ intro }: { intro?: boolean }) {
 
   const form = (
     <>
+      {waiting && <p className="notice" role="status" data-testid="auth-waiting">{waiting}</p>}
       {problem && <p className="notice warn" role="alert" data-testid="link-problem">{t.link[problem]}</p>}
       <div className="tabs" role="tablist">
         <button role="tab" aria-selected={mode === "signin"} className={mode === "signin" ? "active" : ""} onClick={() => setMode("signin")}>{t.signIn}</button>
