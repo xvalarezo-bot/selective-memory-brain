@@ -1,7 +1,24 @@
-# Privacy
+# Privacy Policy
+
+Last updated: 2026-12-13
+
+Selective Memory is a memory service for your AI apps, now in beta. This policy says what we keep,
+why, who else handles it, how long we keep it and what you can do about it. "We" means the people
+who run this Selective Memory service. You can reach us at
+[blue-0020@muse.ai](mailto:blue-0020@muse.ai).
 
 Selective Memory is built so that your memories are yours: private by default, loaded only when
 cued, and easy to take with you or delete.
+
+## In short
+
+- We never sell or share your personal data, for advertising or anything else.
+- We don't use your memories, or anything else you store, to train AI models, and we don't let
+  anyone else do that with them.
+- There are no ads, no analytics and no tracking cookies.
+- Delete a memory or your whole account in the app and it is gone at once. During the beta the
+  database has no automatic backups, so no older copy of it is kept in a backup.
+- You must be at least 13 years old to use Selective Memory.
 
 ## What is stored
 
@@ -14,6 +31,8 @@ cued, and easy to take with you or delete.
 | Connected apps and personal tokens (name, access level, last used) | |
 | Your username, your friends, the nicknames you gave them, who you blocked, requests and codes | Your email shown to anyone: friends find you by username; a request by email never says whether you have an account |
 | Shared memories: a copy of the text from when it was sent, and on yours, who shared it and when | QR codes and share links in readable form. Only a hash of each is kept |
+| Each time you accepted the beta notice: which version, when, on which screen and in which language | |
+| Server logs: the address you connect from, the time and the page or tool asked for | |
 
 ## Who can see it
 
@@ -33,15 +52,104 @@ cued, and easy to take with you or delete.
   Their apps never get to read your brain: search, recall, sweep, the review inbox and export reach
   only the account they belong to, and the end-to-end tests try each one from a friend's account
   and from an unrelated third one.
-- **Whoever runs the server and the Supabase project** can see the database, as with any hosted
-  service. If that's you, nobody else can. If you use someone else's server, they can.
+- **The people who run this service** can see the database, as with any hosted service. We look
+  only when we must: to keep the service running, to fix a problem you report or to answer a legal
+  demand we are bound by.
 
-## Where text goes
+## Why we use it (legal basis)
 
-With the default `EMBED_PROVIDER=local`, cue and message text is turned into embeddings inside the
-server and goes nowhere else. With `EMBED_PROVIDER=openai`, that text is sent to OpenAI's
-embeddings API. The AI apps you connect see the memories they're given, under their own privacy
-terms.
+- **To provide the service you signed up for** (performance of our contract with you): storing
+  your memories, waking them for the apps you connect, your friends and shares, export and
+  deletion.
+- **To keep it secure and working** (our legitimate interests): sign-in, rate limits and logs.
+  We keep these as short as we can and never use them to profile you.
+- **To meet the law** (legal obligation): for example, answering a valid legal request.
+
+## Who else handles it (service providers)
+
+We use these service providers to run Selective Memory. They process your data only on our
+instructions, to provide their service to us, and they may store or process it outside your
+country, including in the United States.
+
+| Provider | What it does | What it handles |
+|---|---|---|
+| Supabase | Database and sign-in | Everything listed under "What is stored" |
+| Google Cloud | Runs the server (Cloud Run) and keeps its logs | Requests while they are handled, and server logs |
+| OpenAI | Only if this service is set to use OpenAI's embeddings (it isn't today) | Cue and message text, to turn it into embeddings |
+
+With the setting this service uses today, cue and message text is turned into embeddings inside
+our server and goes nowhere else. The AI apps you connect are not our providers: you choose them,
+they see the memories they're given, and they handle them under their own privacy terms.
+
+We never sell or share your personal data, and we don't give it to anyone else unless the law
+requires it.
+
+## Training AI models
+
+We don't use your memories, cues, to-dos, projects, rooms or anything else you store to train AI
+models, and we don't let our providers do that with them. The AI apps you connect read what you
+let them read; whether they train on it is set by their own terms and your settings there.
+
+## How long we keep it (retention)
+
+- **Your account and memories**: until you delete them, or your account. Memories you archive
+  stay until you delete them.
+- **Deleting**: when you delete a memory or your account in the app, it is gone at once.
+- **Backups**: none. The beta runs on Supabase's free plan, which makes no automatic backups of
+  the database. That means a deleted item is not kept in any copy, and it also means data lost
+  in a failure can't be restored by us: Export in the app is the way to keep your own copy.
+- **Database and sign-in logs** (at Supabase): 1 day.
+- **Server logs** (at Google Cloud): up to 30 days.
+- **Meeting room turns**: until the room closes.
+- **Beta notice accepts**: as long as your account exists.
+
+## Cookies and browser storage
+
+Selective Memory sets no cookies. It keeps these few items in your browser's storage so the app
+works; none of them tracks you, and none is shared with anyone.
+
+| Name | Where | What it's for | How long it stays |
+|---|---|---|---|
+| `lang` | Local storage | Your language choice | Until you clear it |
+| `memoriesView` | Local storage | Whether Memories shows a list or a graph | Until you clear it |
+| `pending-invite` | Local storage | A friend's code opened before you signed in | Until it is used, or 24 hours |
+| `sb-<project>-auth-token` | Local storage | Keeps you signed in (Supabase Auth; `<project>` is the project's id) | Until you sign out |
+| `sb-<project>-auth-token-code-verifier` | Local storage | A one-time check while a sign-in link is used | Until that sign-in finishes |
+| `sb-<project>-auth-token-flow-<id>-code-verifier` | Local storage | The same check, for one sign-in flow | Until that sign-in finishes |
+| `pending-disclaimer-accept` | Session storage | The beta notice you accepted on the sign-in form, until it is recorded | Until it is sent, or the tab closes |
+
+## Your rights
+
+Wherever you live, you can:
+
+- **access** your data and **export** it (the right to data portability): Export in the app gives
+  you all of it as a file (see "Your controls" for what it holds);
+- **correct** it: edit any memory in the app;
+- **delete** it (the right to erasure): delete any memory, or your whole account, in the app;
+- **object** to or **restrict** how we use it, and **withdraw** a choice you made;
+- **not be discriminated against** for using any of these rights.
+
+For anything the app doesn't do for you, write to
+[blue-0020@muse.ai](mailto:blue-0020@muse.ai). We answer within 30 days. We may need to confirm
+the request comes from the account's owner.
+
+## Complaints
+
+If you think we have mishandled your data, please tell us first at
+[blue-0020@muse.ai](mailto:blue-0020@muse.ai). You also have the right to complain to a data
+protection authority, such as the supervisory authority where you live or work, or, in the United
+States, your state's attorney general.
+
+## Children
+
+You must be at least 13 years old to use Selective Memory. If the law where you live sets a higher
+age for using a service like this on your own, you must be at least that age. We don't knowingly
+keep data about anyone younger; if you think we do, write to us and we will delete it.
+
+## Changes to this policy
+
+When we change this policy we update the date at the top. If a change matters, we tell you in the
+app before it applies.
 
 ## Your controls (web app)
 
@@ -70,13 +178,18 @@ terms.
   too; apps can't decline, undo or send friend requests for you. When you decline, the sender is
   never told: it looks to them like it is still waiting, until it runs out.
 - **Archive, restore, delete** any memory.
-- **Export** everything as JSON, and **import** it into another server. Export includes to-dos,
-  project boards, links between memories and dreams; import brings back memories, the links between
-  the memories it brings back, and the dreams you rejected between them.
+- **Export** everything as JSON, and **import** it into another server. Export includes your
+  memories and their cues, to-dos, project boards, links between memories, dreams, meeting rooms
+  and their turns, your settings, your username and each time you accepted the beta notice.
+  It leaves out sign-in and upkeep bookkeeping (hashes of your access tokens, short-lived codes,
+  sessions and sleep runs) and, for now, your friends, friend requests, blocks and shares on their
+  way, because those also hold other people's details. You see all of these in the app. Import brings back memories, the links between the memories it brings back,
+  and the dreams you rejected between them; it lists what it doesn't bring back. It never copies a
+  username, settings or a beta notice accept: the new account sets its own.
 - **Dreams** are guesses about which memories belong together. They stay in your review inbox
   until you approve or reject them, and no app can approve one.
 - **Delete account**: removes your account and, through database cascades, every memory, cue,
-  session, room, token and setting, and your friendships, requests and shares. Copies a friend
+  session, room, token, setting and beta notice accept, and your friendships, requests and shares. Copies a friend
   already accepted stay theirs, marked as from a deleted account.
 
 ## Security details
@@ -100,5 +213,9 @@ terms.
   camelCase names such as "ClaudeAI" are split into words first. Gemini is verified only on
   gemini.google.com, not the rest of google.com, where anyone can publish pages.
 
-To report a security problem, open a private security advisory on the GitHub repository rather
-than a public issue.
+To report a security problem, write to [blue-0020@muse.ai](mailto:blue-0020@muse.ai) (also listed
+at `/.well-known/security.txt`) rather than opening a public issue.
+
+## Contact
+
+[blue-0020@muse.ai](mailto:blue-0020@muse.ai)

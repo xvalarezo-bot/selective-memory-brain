@@ -135,6 +135,8 @@ test("an import keeps claim, valence, archived state, author and date, and maps 
 test("an export, imported again, keeps every carried field", async () => {
   const [a, b] = await Promise.all([signUp(), signUp()]);
   await importInto(a);
+  const accepted = await db.from("disclaimer_acceptances").insert({ owner_id: a.id, version: "2026-12-13", screen: "main", lang: "en" });
+  assert.ifError(accepted.error);
   const exported: any = await brainOf(a).exportAll();
   const manifest = JSON.stringify({ format: MANIFEST_FORMAT, source_revision: REV, entries: exported.memories.map((m: any) => ({ source_id: m.id, outcome: "moved" })) });
   const file = JSON.stringify({ ...exported, migration: { source_revision: REV, manifest_sha256: sha256(manifest) } });
@@ -150,6 +152,8 @@ test("an export, imported again, keeps every carried field", async () => {
   assert.equal(nc["memory strength (set again from salience)"], 5);
   assert.equal(nc["memory updated_at times"], 5);
   assert.equal(nc["link authors (a link is saved as the migration's)"], 2);
+  assert.equal(nc["beta notice accepts (the new account accepts for itself)"], 1);
+  assert.equal((await db.from("disclaimer_acceptances").select("id").eq("owner_id", b.id)).data?.length, 0, "an accept is never copied to another account");
   assert.equal(report.auto_cues_rebuilt, 5, "each summary cue is made again from its summary");
   assert.equal(report.embedder, "hash");
 });

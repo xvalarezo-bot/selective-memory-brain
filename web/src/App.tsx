@@ -18,6 +18,7 @@ import { AddFriendPage } from "./pages/AddFriend";
 import { FriendsPage } from "./pages/Friends";
 import { SharedPage } from "./pages/Shared";
 import { pendingInvite } from "./invite";
+import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
 
 const NAV = [
   { to: "/memories", key: "memories" },
@@ -38,7 +39,7 @@ export function App() {
 }
 
 function Shell() {
-  const { t } = useT();
+  const { t, lang } = useT();
   const path = usePath();
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [me, setMe] = useState<Me | null>(null);
@@ -52,10 +53,18 @@ function Shell() {
     return () => data.subscription.unsubscribe();
   }, []);
 
+  // A beta-notice accept ticked on the sign-in form is sent once the session
+  // starts; /me is read only after it, so it shows the accept.
+  const accepting = useRef<Promise<unknown>>(Promise.resolve());
   const refreshMe = useCallback(async () => {
+    await accepting.current;
     try { setMe(await api<Me>("/me")); } catch { setMe(null); }
   }, []);
-  useEffect(() => { if (session) void refreshMe(); else setMe(null); }, [session, refreshMe]);
+  useEffect(() => {
+    if (!session) { setMe(null); return; }
+    accepting.current = sendPendingAccept();
+    void refreshMe();
+  }, [session, refreshMe]);
   // Friends and their shares arrive from outside: read the counts again on each screen change.
   const first = useRef(true);
   useEffect(() => { if (first.current) { first.current = false; return; } if (session) void refreshMe(); }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -74,6 +83,9 @@ function Shell() {
 
   if (!session) return <AuthPage note={pendingInvite() ? t.add.signInFirst : undefined} />;
   if (!me) return <main className="center-page"><p className="muted">{t.shell.loadingBrain}</p></main>;
+
+  // Nothing in the app opens until the current beta notice is accepted.
+  if (me.disclaimer && !me.disclaimer.accepted) return <AcceptGate version={me.disclaimer.version} onAccepted={refreshMe} />;
 
   if (!me.settings.onboarded && path !== "/welcome") { navigate("/welcome"); return null; }
   if (path === "/welcome") return <OnboardingPage me={me} onDone={async () => { await refreshMe(); navigate(pendingInvite() ? "/add" : "/memories"); }} />;
@@ -109,6 +121,7 @@ function Shell() {
         </div>
       </aside>
       <main className="content">
+        <p className="beta-banner" data-testid="beta-main"><DisclaimerText text={t.beta.main} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
         {path === "/add" && <AddFriendPage />}
         {path.startsWith("/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing} />}
         {path.startsWith("/friends") && <FriendsPage me={me} onChange={refreshMe} />}
@@ -123,5 +136,33 @@ function Shell() {
         {path.startsWith("/privacy") && <PrivacyPage me={me} onChange={refreshMe} />}
       </main>
     </div>
+  );
+}
+
+/** Shown once after sign-in when the current beta notice hasn't been
+ *  accepted yet (a sign-in from another tab, a magic link, or a new wording). */
+function AcceptGate({ version, onAccepted }: { version: string; onAccepted: () => Promise<void> }) {
+  const { t, lang } = useT();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <main className="center-page">
+      <div className="card narrow stack" data-testid="beta-gate">
+        <div className="card-top"><Brand /><LangToggle /></div>
+        <h1>{t.beta.gateTitle}</h1>
+        <p className="lead">{t.beta.gateLead}</p>
+        <section className="beta-note" aria-label={t.beta.region}>
+          <p><DisclaimerText text={t.beta.main} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
+        </section>
+        {error && <p className="error" role="alert">{error}</p>}
+        <div className="actions">
+          <button className="btn primary" disabled={busy} data-testid="beta-accept" onClick={async () => {
+            setBusy(true); setError(null);
+            try { await acceptOnMain(lang, version); await onAccepted(); } catch (e: any) { setError(e?.message ?? t.failed); setBusy(false); }
+          }}>{t.beta.accept}</button>
+          <button className="btn ghost" disabled={busy} onClick={() => supabase.auth.signOut()}>{t.shell.signOut}</button>
+        </div>
+      </div>
+    </main>
   );
 }

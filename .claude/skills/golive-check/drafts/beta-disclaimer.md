@@ -1,8 +1,8 @@
 # Beta disclaimer: drafts
 
-**Status: DRAFT, waiting on lawyer review [LAWYER].** Not legal advice. Not wired into the app: a separate PR adds them once XV and the lawyer approve the wording (checklist items 4.1, 4.3, 4.6, 4.7 and 12.4).
+**Status: in the app since 2026-12-13, on the owner's go for the beta; no lawyer review yet [LAWYER].** Not legal advice. The app shows these words exactly (web/src/i18n.ts, `beta.*`), and each accept is recorded with the version in src/disclaimer.ts. Change this file, `beta-disclaimer.json`, the app strings and that version together (checklist items 4.1, 4.3, 4.6, 4.7, 4.8 and 12.4).
 
-The words below are the same as `beta-disclaimer.json`, which the scanner reads; a test keeps them in step. Tone: calm and short. Every draft says four things in both languages: it's a beta, AI can make mistakes, there are no guarantees, and you use it at your own risk (item 12.4 checks each one). Each one links to the Privacy Policy and the Terms, which don't exist yet as public pages (item 1.6). The links point at `/legal/privacy` and `/legal/terms` as placeholders.
+The words below are the same as `beta-disclaimer.json`, which the scanner reads; a test keeps them in step. Tone: calm and short. Every draft says four things in both languages: it's a beta, AI can make mistakes, there are no guarantees, and you use it at your own risk (item 12.4 checks each one). Each one links to the Privacy Policy and the Terms, which the app serves as public pages at `/legal/privacy` and `/legal/terms` (from docs/PRIVACY.md and docs/TERMS.md, with Spanish twins).
 
 A screen passes 4.1, 4.3 or 4.7 only when it shows these exact words for its language, with both links. Change the words here and the scanner checks the new ones.
 
@@ -24,6 +24,6 @@ A screen passes 4.1, 4.3 or 4.7 only when it shows these exact words for its lan
 ## Questions for the lawyer
 
 1. Is "no guarantees" with "at your own risk" enough on screen, or should each line point to a warranty disclaimer in the Terms?
-2. Should the sign-in line ask for a tick ("I agree to the Terms") or is a link before "Create account" enough where you plan to launch? (No box is drafted; ticking one would be the user's act.)
+2. The app now asks for an explicit accept (a box the person ticks on the sign-in form and the consent screen, an Accept button on the main screen) and records who accepted which version, when, where and in which language. Is that enough as consent to the Terms where you plan to launch?
 3. Does "the AI apps you connect can make mistakes" describe the service fairly, given the service stores memories and the connected apps write them?
 4. Does the Spanish need a regional variant (Spain vs Latin America)?

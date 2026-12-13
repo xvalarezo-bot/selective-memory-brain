@@ -1,7 +1,7 @@
 // Omega commit 3: in-person QR codes and share links.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { admin, signUp, startServer, web, withUsername, type Harness, type User } from "./harness.js";
+import { admin, handle, signUp, startServer, web, withUsername, type Harness, type User } from "./harness.js";
 import { INVITE_INVALID, REQUEST_FLOOR_MS } from "../../src/social.js";
 
 let h: Harness;
@@ -189,7 +189,7 @@ test("scans count toward the friend-request limit", async () => {
 
 test("a link row shows the owner's name as it was when used, and joins a row for that same name", async () => {
   const ana = await named();
-  const ghost = `ghost${Date.now().toString(36)}`;
+  const ghost = handle("ghost");
   assert.equal((await web(h, ana.u, "/friends/requests", { body: { username: ghost } })).status, 202);
   const ben = { u: await signUp(), name: "" };
   ben.name = await withUsername(h, ben.u, ghost);

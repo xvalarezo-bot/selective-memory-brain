@@ -8,6 +8,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { createElement, act } from "react";
 import { startServer, type Harness } from "./harness.js";
 import { pkceChallenge } from "../../src/oauth.js";
+import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
 
 const nodeFetch = globalThis.fetch;
 let h: Harness;
@@ -22,7 +23,7 @@ before(async () => {
     nodeFetch(typeof input === "string" && input.startsWith("/") ? `${h.base}${input}` : input, init)) as typeof fetch;
   (window as any).fetch = globalThis.fetch;
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-  (window as any).__BRAIN_CONFIG__ = { supabaseUrl: h.cfg.supabaseUrl, supabaseAnonKey: h.cfg.supabaseAnonKey, publicUrl: h.base };
+  (window as any).__BRAIN_CONFIG__ = { supabaseUrl: h.cfg.supabaseUrl, supabaseAnonKey: h.cfg.supabaseAnonKey, publicUrl: h.base, disclaimerVersion: DISCLAIMER_VERSION };
   const appPath = "../../web/src/App.tsx";
   const { App } = await import(appPath);
   appSupabase = (await import("../../web/src/api.ts" as string)).supabase;
@@ -85,6 +86,12 @@ async function submit(buttonLabel: string) {
   const b = await until(`submit ${buttonLabel}`, () => { const x = button(buttonLabel, 'button[type="submit"]'); return x && !x.disabled ? x : null; });
   await act(async () => { b.click(); });
 }
+/** Ticks the beta notice's accept box on the screen showing now. */
+async function tick() {
+  const box = await until("beta accept box", () => document.querySelector('input[type="checkbox"][data-testid="beta-accept"]') as HTMLInputElement | null);
+  if (!box.checked) await act(async () => { box.click(); });
+  assert.ok(box.checked);
+}
 async function go(path: string) {
   await act(async () => { window.history.pushState({}, "", path); window.dispatchEvent(new window.PopStateEvent("popstate")); });
 }
@@ -105,6 +112,14 @@ test("a new person signs up and is walked through onboarding", async () => {
   await click("Create account");
   await type("Email", email);
   await type("Password", "correct horse battery staple");
+  // The beta notice and the minimum age show on the form, and the account
+  // can't be made until the notice is accepted.
+  assert.match(document.querySelector('[data-testid="beta-signin"]')?.textContent ?? "", /Privacy Policy/);
+  assert.equal(document.querySelector('[data-testid="beta-signin"] a[href="/legal/privacy?lang=en"]')?.textContent, "Privacy Policy");
+  assert.ok(document.querySelector('[data-testid="beta-signin"] a[href="/legal/terms?lang=en"]'));
+  await see("You must be at least 13 years old to create an account.");
+  assert.equal((document.querySelector('[data-testid="beta-accept"]') as HTMLInputElement).required, true, "the form can't be sent without the accept");
+  await tick();
   await submit("Create account");
   await see("A memory that wakes up when it's relevant");
   assert.equal(window.location.pathname, "/welcome");
@@ -125,6 +140,21 @@ test("a new person signs up and is walked through onboarding", async () => {
   await click("Go to my brain");
   await until("memories page", () => window.location.pathname === "/memories");
   await see("1 active memory");
+});
+
+test("the accept ticked at sign-up is recorded with its version, screen and language, and the main screen keeps the notice", async () => {
+  const jwt = (await (appSupabase.auth as any).getSession()).data.session.access_token as string;
+  const get = async (path: string) => (await nodeFetch(`${h.base}/api${path}`, { headers: { Authorization: `Bearer ${jwt}` } })).json();
+  const me = await get("/me");
+  assert.equal(me.disclaimer.version, DISCLAIMER_VERSION);
+  assert.equal(me.disclaimer.accepted, true);
+  const rows = (await get("/export")).disclaimer_acceptances;
+  assert.equal(rows.length, 1);
+  assert.deepEqual({ version: rows[0].version, screen: rows[0].screen, lang: rows[0].lang, client_id: rows[0].client_id }, { version: DISCLAIMER_VERSION, screen: "signin", lang: "en", client_id: null });
+  assert.ok(rows[0].accepted_at);
+  await go("/memories");
+  await until("main notice", () => document.querySelector('[data-testid="beta-main"] a[href="/legal/privacy?lang=en"]'));
+  assert.equal(document.querySelector('[data-testid="beta-gate"]'), null, "no second ask once accepted");
 });
 
 test("memories can be added, searched, edited, archived and restored", async () => {
@@ -287,6 +317,11 @@ test("an app asking to connect gets a clear consent screen", async () => {
   // And which account the app would get.
   assert.equal(document.querySelector('[data-testid="signed-in-email"]')?.textContent, email);
   await see("Not you?");
+  // The beta notice is on the consent screen, and allowing needs its accept.
+  assert.ok(document.querySelector('[data-testid="beta-consent"] a[href="/legal/terms?lang=en"]'));
+  await click("Allow read only");
+  await see("Tick the box to accept the beta notice first.");
+  await tick();
   await click("Allow read only");
   // The browser would now go back to claude.ai; check a code was issued for a read-only grant.
   const admin = (await import("@supabase/supabase-js")).createClient(h.cfg.supabaseUrl, h.cfg.supabaseServiceKey, { auth: { persistSession: false, autoRefreshToken: false } });

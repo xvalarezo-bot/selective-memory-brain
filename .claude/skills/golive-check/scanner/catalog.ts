@@ -38,6 +38,7 @@ export const CATALOG: Item[] = [
   { id: "4.5", area: 4, tag: "LAWYER", method: "manual", title: "Do EU AI Act Art. 50 transparency duties or the California bot law apply?", basis: "EU AI Act Art. 50 (from Aug 2026); Bus. & Prof. Code 17940-17943" },
   { id: "4.6", area: 4, tag: "HUMAN", method: "manual", title: "The owner approved the beta disclaimer wording in English and Spanish", basis: "Owner's go-live rule" },
   { id: "4.7", area: 4, tag: "SCAN", method: "browser", title: "The MCP app-connection consent screen shows the beta disclaimer, with privacy and terms links, in English and Spanish", basis: "Owner's go-live rule; FTC Act s.5 (deception); GDPR Art. 7" },
+  { id: "4.8", area: 4, tag: "SCAN", method: "account", title: "Accepting the beta disclaimer is an explicit act, an app can't be approved without it, and the app records who accepted which version, when, on which screen and in which language", basis: "Owner's go-live rule; GDPR Art. 7(1) (able to show consent)" },
 
   // 5. Accessibility
   { id: "5.1", area: 5, tag: "SCAN", method: "browser", title: "Public pages have no axe WCAG 2.1 A/AA violations (English and Spanish)", basis: "WCAG 2.1 AA; ADA Title III; EU EAA (EN 301 549)" },

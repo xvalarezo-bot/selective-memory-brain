@@ -40,6 +40,7 @@ Generated from `scanner/catalog.ts`; a unit test fails if the two differ. Tags: 
 - **4.5** [LAWYER] Do EU AI Act Art. 50 transparency duties or the California bot law apply? _(EU AI Act Art. 50 (from Aug 2026); Bus. & Prof. Code 17940-17943)_
 - **4.6** [HUMAN] The owner approved the beta disclaimer wording in English and Spanish _(Owner's go-live rule)_
 - **4.7** [SCAN] The MCP app-connection consent screen shows the beta disclaimer, with privacy and terms links, in English and Spanish _(Owner's go-live rule; FTC Act s.5 (deception); GDPR Art. 7)_
+- **4.8** [SCAN] Accepting the beta disclaimer is an explicit act, an app can't be approved without it, and the app records who accepted which version, when, on which screen and in which language _(Owner's go-live rule; GDPR Art. 7(1) (able to show consent))_
 
 ## 5. Accessibility (WCAG 2.1 AA)
 

@@ -44,11 +44,11 @@ test("checklist.md lists exactly the catalog, with the same tags and titles", ()
   assert.deepEqual(parsed.map(m => [m![1], m![2], m![3], m![4]]), CATALOG.map(i => [i.id, i.tag, i.title, i.basis]));
 });
 
-test("the disclaimer drafts: markdown and JSON say the same, short, in both languages, waiting on a lawyer", () => {
+test("the disclaimer drafts: markdown and JSON say the same, short, in both languages, and say where lawyer review stands", () => {
   const d = JSON.parse(read("drafts/beta-disclaimer.json"));
   const md = read("drafts/beta-disclaimer.md");
   assert.match(d.status, /lawyer/i);
-  assert.match(d.status, /not wired/i);
+  assert.match(d.status, /in the app/i);
   assert.deepEqual(Object.keys(d.screens).sort(), ["main", "mcp_consent", "signin"]);
   for (const [screen, langs] of Object.entries<any>(d.screens)) {
     for (const lang of ["en", "es"]) {
@@ -334,4 +334,20 @@ test("a full run on the clean fixtures gives evidence for every item it checked"
     const { findings } = await runScan({ repo: goodRepo, target: site.base, chromePath: null, repoOptions: FIXTURE_REPO_OPTIONS });
     for (const f of findings.filter(f => f.status !== "not_run")) assert.ok(f.evidence.length, `${f.id} gives evidence`);
   } finally { await site.stop(); }
+});
+
+test("the app shows the beta disclaimer exactly as drafted, on every screen, linking to the public legal pages", async () => {
+  const { STRINGS } = await import("../../web/src/i18n.ts" as string);
+  const PRIVACY_PATH = "/legal/privacy", TERMS_PATH = "/legal/terms";   // web/src/disclaimer.tsx and src/legal.ts
+  const drafts = JSON.parse(read("drafts/beta-disclaimer.json")).screens;
+  const key = { signin: "signin", mcp_consent: "consent", main: "main" } as const;
+  for (const screen of Object.keys(key) as (keyof typeof key)[])
+    for (const lang of ["en", "es"] as const) {
+      assert.equal(STRINGS[lang].beta[key[screen]], drafts[screen][lang].text, `${screen} ${lang}`);
+      assert.equal(drafts[screen][lang].links.privacy, PRIVACY_PATH);
+      assert.equal(drafts[screen][lang].links.terms, TERMS_PATH);
+      // The words the app turns into links are in the text.
+      assert.ok(drafts[screen][lang].text.includes(STRINGS[lang].beta.privacy), `${screen} ${lang} names the privacy policy`);
+      assert.ok(drafts[screen][lang].text.includes(STRINGS[lang].beta.terms), `${screen} ${lang} names the terms`);
+    }
 });

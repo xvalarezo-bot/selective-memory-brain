@@ -143,6 +143,7 @@ async function signIn(ctx: BrowserContext) {
   await p.goto(`${h.base}/`);
   await p.getByLabel("Email").first().fill(email);
   await p.getByLabel("Password").first().fill(password);
+  await p.getByTestId("beta-accept").check();
   await p.locator('form button[type="submit"]').first().click();
   await p.waitForURL(/\/memories$/, { timeout: 15_000 });
   await p.close();

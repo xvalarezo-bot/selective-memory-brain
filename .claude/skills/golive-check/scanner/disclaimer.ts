@@ -51,7 +51,7 @@ export function draftProblems(d: Draft): string[] {
       for (const c of missingConcepts(v.text, lang)) problems.push(`${s}.${lang}: doesn't say "${c}"`);
     }
   }
-  if (!/lawyer/i.test(d.status ?? "")) problems.push("status must say it waits on lawyer review");
+  if (!/lawyer/i.test(d.status ?? "")) problems.push("status must say where lawyer review stands");
   return problems;
 }
 

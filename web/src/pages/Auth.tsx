@@ -4,6 +4,7 @@ import type { LinkProblem } from "../auth-url";
 import { Brand, ErrorNote, LangToggle } from "../ui";
 import { MemoryGraph } from "../MemoryGraph";
 import { useT } from "../i18n";
+import { ACCESSIBILITY_PATH, DisclaimerText, PRIVACY_PATH, TERMS_PATH, legalHref, rememberSigninAccept } from "../disclaimer";
 
 export function AuthPage({ intro, note: waiting }: { intro?: boolean; note?: string }) {
   const [mode, setMode] = useState<"signin" | "signup">("signin");
@@ -13,12 +14,16 @@ export function AuthPage({ intro, note: waiting }: { intro?: boolean; note?: str
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [problem, setProblem] = useState<LinkProblem | null>(null);
-  const { t } = useT();
+  const [accepted, setAccepted] = useState(false);
+  const { t, lang } = useT();
   useEffect(() => { let live = true; void linkProblem.then(p => { if (live) setProblem(p); }); return () => { live = false; }; }, []);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (!accepted) { setError(t.beta.acceptFirst); return; }
     setBusy(true); setError(null); setNote(null);
+    // The accept is recorded once the session starts (the server needs to know who accepted).
+    rememberSigninAccept(lang);
     try {
       if (mode === "signup") {
         const { data, error } = await supabase.auth.signUp({
@@ -37,7 +42,9 @@ export function AuthPage({ intro, note: waiting }: { intro?: boolean; note?: str
 
   async function magicLink() {
     if (!email) { setError(t.emailFirst); return; }
+    if (!accepted) { setError(t.beta.acceptFirst); return; }
     setBusy(true); setError(null);
+    rememberSigninAccept(lang);
     const { error } = await supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: window.location.href } });
     setBusy(false);
     if (error) setError(error.message); else setNote(t.linkSent);
@@ -55,6 +62,14 @@ export function AuthPage({ intro, note: waiting }: { intro?: boolean; note?: str
         <label>{t.email}<input type="email" required autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} /></label>
         <label>{t.password}<input type="password" required minLength={8} autoComplete={mode === "signup" ? "new-password" : "current-password"}
           value={password} onChange={e => setPassword(e.target.value)} /></label>
+        {mode === "signup" && <p className="muted small" data-testid="min-age">{t.beta.minAge}</p>}
+        <section className="beta-note" aria-label={t.beta.region} data-testid="beta-signin">
+          <p><DisclaimerText text={t.beta.signin} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
+          <label className="check">
+            <input type="checkbox" required checked={accepted} onChange={e => setAccepted(e.target.checked)} data-testid="beta-accept" />
+            <span>{t.beta.acceptSignin}</span>
+          </label>
+        </section>
         <ErrorNote error={error} />
         {note && <p className="ok" role="status">{note}</p>}
         <button className="btn primary" disabled={busy} type="submit">{mode === "signup" ? t.createAccount : t.signIn}</button>
@@ -88,7 +103,14 @@ export function AuthPage({ intro, note: waiting }: { intro?: boolean; note?: str
       <div className="card auth-card">
         {form}
       </div>
-      <p className="landing-apps muted small">{t.apps}</p>
+      <div className="landing-apps">
+      <p className="muted small">{t.apps}</p>
+      <nav className="landing-legal small" aria-label={t.legal.nav}>
+        <a href={legalHref(PRIVACY_PATH, lang)}>{t.beta.privacy}</a>
+        <a href={legalHref(TERMS_PATH, lang)}>{t.beta.terms}</a>
+        <a href={legalHref(ACCESSIBILITY_PATH, lang)}>{t.legal.accessibility}</a>
+      </nav>
+      </div>
     </main>
   );
 }

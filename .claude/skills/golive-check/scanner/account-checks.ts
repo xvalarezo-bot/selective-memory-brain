@@ -133,9 +133,15 @@ export class SyntheticAccount {
     await page.locator('[role="tab"]').first().click({ timeout: 5_000 }).catch(() => {});
     await page.locator('input[type="email"]').first().fill(this.c.email);
     await page.locator('input[type="password"]').first().fill(this.c.password);
+    // A required box on the form (the beta notice) is the person's to tick: the synthetic person ticks it.
+    for (const box of await page.locator('form input[type="checkbox"][required]').all()) await box.check();
     await page.locator('button[type="submit"]').first().click();
-    // Signed in once the app's navigation shows up.
-    await page.locator("nav a[href^='/']").first().waitFor({ timeout: 15_000 });
+    // Signed in once the app's navigation shows up. If the app asks once more to
+    // accept its notice before opening, accept it.
+    const nav = page.locator("nav a[href^='/']").first();
+    const accept = page.locator('[data-testid="beta-gate"] button').first();
+    await Promise.race([nav.waitFor({ timeout: 15_000 }), accept.waitFor({ timeout: 15_000 }).then(() => accept.click())]);
+    await nav.waitFor({ timeout: 15_000 });
     await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
   };
 
@@ -155,6 +161,67 @@ export class SyntheticAccount {
     const u = new URL(loc, c.base);
     return new URL(u.pathname + u.search, c.base).href;
   };
+
+  private async disclaimerVersion(): Promise<string | undefined> {
+    return (await api(this.c, "/me")).body?.disclaimer?.version;
+  }
+
+  /** 4.8: accepting the beta notice is an explicit act, and the app records who
+   *  accepted which version, when, on which screen and in which language. Runs
+   *  right after setup, before anything else accepts for this account. */
+  async disclaimerAccept(): Promise<Result> {
+    const c = this.c;
+    const ev: string[] = [], problems: string[] = [];
+    const me0 = await api(c, "/me");
+    const d0 = me0.body?.disclaimer;
+    ev.push(`new account, /api/me disclaimer: ${JSON.stringify(d0 ?? null)}`);
+    if (!d0?.version) return { status: "fail", summary: "The app doesn't say which beta notice version applies or whether it was accepted.", evidence: ev, fix: "Record each accept (version, screen, language, time) and report it in /api/me." };
+    if (d0.accepted) problems.push("a brand-new account already counts as having accepted, without doing anything");
+    const version = String(d0.version);
+
+    // Connecting an app needs the accept on its consent screen.
+    const redirect = "http://127.0.0.1:9/golive-callback";
+    const reg = await fetch(`${c.base}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_name: "Golive Synthetic App", redirect_uris: [redirect] }) });
+    const client = await reg.json().catch(() => ({})) as { client_id?: string };
+    if (!client.client_id) return { status: "fail", summary: "Couldn't register a test OAuth app.", evidence: [...ev, `register: ${reg.status}`] };
+    const challenge = createHash("sha256").update(randomBytes(32).toString("base64url")).digest("base64url");
+    const params = { client_id: client.client_id, redirect_uri: redirect, code_challenge: challenge, code_challenge_method: "S256", response_type: "code", state: "golive" };
+    const bare = await api(c, "/oauth/decision", { body: { ...params, approve: true, access: "read" } });
+    ev.push(`approve an app without accepting: ${bare.status}`);
+    if (bare.status < 400 || /[?&]code=/.test(bare.body?.redirect_to ?? "")) problems.push("an app was approved without the beta notice being accepted");
+    const stale = await api(c, "/oauth/decision", { body: { ...params, approve: true, access: "read", accept: "0000-00-00", lang: "en" } });
+    ev.push(`approve accepting an old version: ${stale.status}`);
+    if (stale.status < 400) problems.push("an accept of another version was taken as an accept of this one");
+    const ok = await api(c, "/oauth/decision", { body: { ...params, approve: true, access: "read", accept: version, lang: "es" } });
+    ev.push(`approve accepting version ${version} in Spanish: ${ok.status}, ${/[?&]code=/.test(ok.body?.redirect_to ?? "") ? "code issued" : "no code"}`);
+    if (!/[?&]code=/.test(ok.body?.redirect_to ?? "")) problems.push("accepting on the consent screen didn't let the approval through");
+
+    // The web app's own accept.
+    const wrong = await api(c, "/disclaimer/accept", { body: { screen: "main", version: "0000-00-00", lang: "en" } });
+    const noScreen = await api(c, "/disclaimer/accept", { body: { screen: "anywhere", version, lang: "en" } });
+    ev.push(`accept an old version: ${wrong.status}; accept on an unknown screen: ${noScreen.status}`);
+    if (wrong.status < 400) problems.push("an accept of another version was recorded");
+    if (noScreen.status < 400) problems.push("an accept with no valid screen was recorded");
+    const mid = (await api(c, "/me")).body?.disclaimer;
+    if (mid?.accepted) problems.push("accepting for one app counted as accepting for the web app");
+    const acc = await api(c, "/disclaimer/accept", { body: { screen: "main", version, lang: "en" } });
+    ev.push(`accept on the main screen in English: ${acc.status}`);
+    if (acc.status >= 300) problems.push("the main screen's accept wasn't recorded");
+    const me1 = (await api(c, "/me")).body?.disclaimer;
+    ev.push(`then /api/me disclaimer: ${JSON.stringify(me1 ?? null)}`);
+    if (!me1?.accepted || !me1?.accepted_at) problems.push("after accepting, the app doesn't show it as accepted with a time");
+
+    // The record itself, as the owner gets it in an export.
+    const rows: any[] = (await this.export())?.disclaimer_acceptances ?? [];
+    ev.push(`export holds ${rows.length} accept records: ${rows.map(r => `${r.screen}/${r.lang}/${r.version}${r.client_id ? " for an app" : ""}`).join(", ") || "none"}`);
+    const has = (screen: string, lang: string) => rows.some(r => r.screen === screen && r.lang === lang && r.version === version && r.accepted_at && (screen !== "mcp_consent" || r.client_id === client.client_id));
+    if (!has("main", "en")) problems.push("the export has no record of the main-screen accept with its version, language and time");
+    if (!has("mcp_consent", "es")) problems.push("the export has no record of the consent-screen accept with its app, version, language and time");
+    if (rows.length !== 2) problems.push(`expected 2 accept records (one per explicit accept), found ${rows.length}`);
+    return problems.length
+      ? { status: "fail", summary: "Accepting the beta notice isn't an explicit, recorded act everywhere.", evidence: [...problems, ...ev], fix: "Ask for an explicit accept on each screen, refuse an app approval without it, and record version, screen, language and time for each." }
+      : { status: "pass", summary: "Accepting the beta notice is an explicit act on each screen, an app can't be approved without it, and each accept is recorded with its version, screen, language and time.", evidence: ev };
+  }
 
   /** 4.2: consent names the app and its access, Deny works, nothing approves by itself. */
   async oauthConsent(): Promise<Result> {
@@ -185,7 +252,8 @@ export class SyntheticAccount {
     ev.push(`deny: ${deny.status} → ${String(deny.body?.redirect_to ?? "").replace(/state=[^&]+/, "state=…")}`);
     if (!/error=access_denied/.test(deny.body?.redirect_to ?? "") || /[?&]code=/.test(deny.body?.redirect_to ?? "")) problems.push("Deny didn't send access_denied back");
 
-    const ok = await api(c, "/oauth/decision", { body: { ...params, approve: true, access: "read" } });
+    // The approval carries the beta notice accept the consent screen asks for (4.8 checks that part).
+    const ok = await api(c, "/oauth/decision", { body: { ...params, approve: true, access: "read", accept: await this.disclaimerVersion(), lang: "en" } });
     const code = /[?&]code=([^&]+)/.exec(ok.body?.redirect_to ?? "")?.[1];
     ev.push(`approve read-only: ${ok.status}, ${code ? "code issued" : "no code"}`);
     if (code) {
