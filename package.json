@@ -23,7 +23,8 @@
     "calibrate:recall": "tsx scripts/calibrate-recall.ts",
     "calibrate:dreams": "tsx scripts/calibrate-dreams.ts",
     "check:deploy": "tsx scripts/check-deploy.ts",
-    "migrate": "tsx scripts/migrate.ts"
+    "migrate": "tsx scripts/migrate.ts",
+    "convert": "tsx scripts/convert-xv-brain.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
