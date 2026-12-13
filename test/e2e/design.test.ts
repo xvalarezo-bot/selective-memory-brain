@@ -176,6 +176,7 @@ test("keyboard focus is always visible", { skip, timeout: 60_000 }, async () => 
     assert.ok(seen.length >= Math.min(presses, 5), `focus moved through ${seen.length} controls`);
   };
   await page.goto(`${h.base}/`);
+  await page.locator("a, button").first().waitFor();
   await check(8);
   await signIn(page);
   await open(page, "/memories");

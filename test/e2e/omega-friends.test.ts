@@ -1,7 +1,7 @@
 // Omega commit 2: friend requests, friendships, nicknames and blocks.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { admin, signUp, startServer, web, withUsername, type Harness, type User } from "./harness.js";
+import { admin, handle, signUp, startServer, web, withUsername, type Harness, type User } from "./harness.js";
 import { FRIEND_ATTEMPTS_PER_DAY, FRIEND_PENDING_CAP, REQUEST_FLOOR_MS } from "../../src/social.js";
 
 let h: Harness;
@@ -98,7 +98,7 @@ test("requests by email give one identical answer whether the account exists, is
 test("the sender's list shows exactly one waiting row per person asked, whatever happened on the other side", async () => {
   const [ana, ben, cal, dee, eve] = await Promise.all([named(), named(), named(), named(), named()]);
   // ben: still waiting. cal: declined. dee: blocked ana. eve: takes requests only by QR. ghost: no such account.
-  const ghost = `ghost${Date.now().toString(36)}`;
+  const ghost = handle("ghost");
   assert.equal((await web(h, eve.u, "/profile", { method: "PATCH", body: { requests_qr_only: true } })).status, 200);
   for (const who of [ben, cal, dee, eve]) assert.equal((await ask(ana.u, { username: who.name })).status, 202);
   const calReq = (await lists(cal.u)).incoming[0];
@@ -276,7 +276,7 @@ test("a renamed account asked by both names shows two rows, each under the name 
 
 test("a name asked before it existed, asked again once it does, is one row that taking back ends", async () => {
   const ana = await named();
-  const ghost = `ghost${Date.now().toString(36)}`;
+  const ghost = handle("ghost");
   assert.equal((await ask(ana.u, { username: ghost })).status, 202);
   const ben = { u: await signUp(), name: "" };
   ben.name = await withUsername(h, ben.u, ghost);
@@ -300,7 +300,7 @@ test("once a request is accepted the sender's row is gone, and unfriending doesn
 
 test("asking the same name again restarts its row's 30 days, whatever happened on the other side", async () => {
   const [ana, ben, cal] = await Promise.all([named(), named(), named()]);
-  const ghost = `ghost${Date.now().toString(36)}`;
+  const ghost = handle("ghost");
   for (const name of [ben.name, cal.name, ghost]) await ask(ana.u, { username: name });
   const calReq = (await lists(cal.u)).incoming[0];
   await web(h, cal.u, `/friends/requests/${calReq.id}/decline`, { body: {} });

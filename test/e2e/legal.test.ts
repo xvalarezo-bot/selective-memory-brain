@@ -43,7 +43,7 @@ test("the privacy policy covers what the go-live rules ask for", async () => {
   // Honest about backups: nothing says deleted data lingers in backups, in either language or in the terms.
   for (const [doc, lang] of [["privacy", "en"], ["privacy", "es"], ["terms", "en"], ["terms", "es"]]) {
     const html = await (await fetch(`${h.base}/legal/${doc}?lang=${lang}`)).text();
-    assert.doesNotMatch(html, /backups? within|backups? (are|is) kept for|en un plazo de 30 días|copias de seguridad se (conservan|borran)/i, `${doc} ${lang} implies no backups`);
+    assert.doesNotMatch(html, /backups? within|backups? (are|is) kept for|copias de seguridad[^.]{0,80}30 días|copias de seguridad se (conservan|borran)/i, `${doc} ${lang} implies no backups`);
   }
 });
 
