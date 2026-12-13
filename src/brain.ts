@@ -489,7 +489,7 @@ export class Brain {
     fail("match cues", error);
 
     let hits: RecallHit[] = (data ?? []).map((r: any) => {
-      const activation = r.exact ? 1 : Number(r.similarity);
+      const activation = Number(r.activation);
       const lastActive = new Date(r.last_fired_at ?? r.created_at);
       const eff = effectiveStrength(Number(r.strength), lastActive, now);
       return {
@@ -499,7 +499,10 @@ export class Brain {
         score: activation * (0.85 + 0.15 * eff) + 0.05 * Number(r.salience),
       } as RecallHit;
     });
-    hits.sort((a, b) => (a.match === b.match ? b.score - a.score : a.match === "exact" ? -1 : 1));
+    // One ranking for both kinds of match: the database scores an exact hit by how
+    // much of the message its cue covers, so a short common phrase no longer
+    // outranks a memory the message is really about.
+    hits.sort((a, b) => b.score - a.score);
 
     // Inside one session, do not surface the same memory twice.
     let validSession: string | null = null;
@@ -630,7 +633,7 @@ export class Brain {
       id: r.memory_id, summary: r.summary, type: r.type, actor: r.actor, matched_cue: r.cue_text,
       match: r.exact ? "exact" : "semantic",
       similarity: r.similarity === null ? null : Number(Number(r.similarity).toFixed(3)),
-      score: r.exact ? 1 : Number(r.similarity),
+      score: Number(r.activation),
     });
     const words = normalizeText(q).split(" ").filter(w => w.length > 2).slice(0, 6);
     if (words.length) {
