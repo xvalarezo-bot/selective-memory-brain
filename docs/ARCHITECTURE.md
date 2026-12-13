@@ -536,7 +536,8 @@ a whole-number index or a `content_sha256`, two shards with one index or path, o
   each rewording, each shorter summary for one over 500 characters, each merge (only inside a
   group) and each TODO-tagged memory's choice to copy it to the to-do list or skip it, merged ones
   included. A merge is refused when its memories are superseded differently or one supersedes
-  another. A merged
+  another. A merged memory's own summary and body are not imported, so they need no decision; only a
+  merged TODO's summary can be given, as the text of its to-do. A merged
   memory's cues are pooled with its host's, its original author, date and summary go in
   `merged_from`, and links that a merge would turn into a self link are listed.
 - **Links.** Non-speculative links whose two ends both move become one `related` link per pair,
@@ -546,11 +547,12 @@ a whole-number index or a `content_sha256`, two shards with one index or path, o
 - **Preflight.** The import file is checked by `parseImport` itself, so the importer's rules
   (summary collisions, lengths, cues, actor, salience and valence ranges, type) are the gate.
   Until every problem is settled the import and manifest are written as `.draft.json` and the
-  command exits with code 2. Text in fields the import only keeps for the record (an original or
-  merged summary, an excluded memory's summary or actor) that would pass the importer's limits stays
-  in the private planned map only and is listed by id.
+  command exits with code 2. A field the import only keeps for the record (an original or merged
+  summary, author or date, an excluded memory's summary, author or date) that is empty, over the
+  importer's limit or a date without an offset is left out of the import, kept in the private planned
+  map and listed by id with the reason.
 - **Privacy.** The outputs hold real memory text. `--out` must name a new folder whose parent
-  exists and is outside any git repository; the folder is made readable by its owner only and each
+  exists and is outside any git repository, a work tree or a bare one; the folder is made readable by its owner only and each
   file is created fresh (never through a link, never over an existing file) with owner-only
   access. `report.redacted.json` holds
   counts, source ids and field names, never text, and is the one file to show reviewers. Tests use

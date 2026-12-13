@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -690,8 +690,13 @@ test("probe: text over the importer's limits in map fields stays in the private 
   ]);
   const r = run(s, decisions({ merges: [{ into: "q-host", from: ["q-guest"] }], summaries: { "q-long": "Synthetic shorter" } }));
   assert.equal(r.ready, true, r.report.problems.concat(r.report.preflight.problems).join("; "));
+  const over = "over the importer's limit";
   assert.deepEqual(r.redacted.text_kept_in_map_only, [
-    { source_id: "q-long", field: "original_summary" }, { source_id: "q-pending", field: "excluded actor" }, { source_id: "q-pending", field: "excluded summary" }]);
+    { source_id: "q-long", field: "original_summary", reason: over }, { source_id: "q-pending", field: "excluded actor", reason: over },
+    { source_id: "q-pending", field: "excluded summary", reason: over }]);
+  const pendingRow = fileOf(r, "planned-map").rows.find((x: any) => x.source_id === "q-pending");
+  assert.equal(pendingRow.original_summary, huge, "the private map keeps the old text the import leaves out");
+  assert.equal(pendingRow.original_actor, "a".repeat(70));
   assert.equal(fileOf(r, "planned-map").rows.find((x: any) => x.source_id === "q-long").original_summary, huge);
 });
 
@@ -707,4 +712,70 @@ test("probe: links over 50 on a memory keep the strongest; a long note is shorte
   const note = out.find((l: any) => l.from_node === "pa").note;
   assert.ok(note.length <= 300 && /across 60 links/.test(note), note);
   assert.equal(r.report.preflight.passed, true, r.report.preflight.problems.join("; "));
+});
+
+test("probe (round 2): a merged memory's text needs no decision; only a merged TODO's summary can be given", () => {
+  const s = snap([
+    node("g-host", { summary: "Synthetic pair [ARCHIVED_AS:MERGED] note", body: "Synthetic host." }),
+    node("g-guest", { summary: "Synthetic pair [ARCHIVED_AS:MERGED] note", body: "Synthetic guest [ARCHIVED_AS:MERGED] body." }),
+  ]);
+  const merge = { merges: [{ into: "g-host", from: ["g-guest"] }] };
+  const r = run(s, decisions({ ...merge, summaries: { "g-host": "Synthetic pair note" } }));
+  assert.equal(r.ready, true, r.report.problems.concat(r.report.preflight.problems).join("; "));
+  assert.equal(fileOf(r, "import").memories[0].merged_from[0].summary, "Synthetic pair [ARCHIVED_AS:MERGED] note", "the record keeps the old summary");
+  const pointless = run(s, decisions({ ...merge, summaries: { "g-host": "Synthetic pair note", "g-guest": "x" }, bodies: { "g-guest": "x" } }));
+  const all = pointless.report.problems.join("\n");
+  assert.match(all, /rewords g-guest, which is merged into g-host; only a merged TODO's summary is used/);
+  assert.match(all, /gives a body for g-guest, which is merged into g-host; its body is not imported/);
+  // The host still needs its own decision.
+  const host = run(s, decisions(merge));
+  assert.ok(host.report.problems.some((p: string) => /g-host's summary still carries a tag/.test(p)));
+  assert.ok(!host.report.problems.some((p: string) => /g-guest/.test(p)), host.report.problems.join("; "));
+});
+
+test("probe (round 2): a merged TODO with a long summary can be copied once its text is given", () => {
+  const long = "Synthetic chore " + "x".repeat(520);
+  const longGuest = snap([
+    node("t-host", { summary: "Synthetic chore pair", body: "[TODO] Synthetic host." }),
+    node("t-guest", { summary: "Synthetic chore pair", body: "[TODO] Synthetic guest." }),
+  ]);
+  const merge = { merges: [{ into: "t-host", from: ["t-guest"] }] };
+  const stuck = run(longGuest, decisions({ ...merge, todos: { "t-host": "copy", "t-guest": "copy" }, summaries: { "t-guest": long } }));
+  assert.ok(stuck.report.problems.some((p: string) => /to-do copied from t-guest needs text of 1 to 500 characters/.test(p)));
+  const ok = run(longGuest, decisions({ ...merge, todos: { "t-host": "copy", "t-guest": "copy" }, summaries: { "t-guest": "Synthetic guest chore" } }));
+  assert.equal(ok.ready, true, ok.report.problems.concat(ok.report.preflight.problems).join("; "));
+  assert.deepEqual(fileOf(ok, "import").todos.map((t: any) => t.text).sort(), ["Synthetic chore pair", "Synthetic guest chore"]);
+});
+
+test("probe (round 2): empty or unreadable record-only fields stay in the map and are listed, not refused", () => {
+  const s = snap([
+    node("e-pending", { review_state: "PENDING_REVIEW", summary: "", actor: "", created_at: "2025-01-01T09:00:00" }),
+    node("e-host", { summary: "Synthetic pair" }),
+    node("e-guest", { summary: "Synthetic pair", actor: "b".repeat(70), created_at: "2025-01-02T09:00:00" }),
+    node("e-empty", { summary: "" }),
+  ]);
+  const r = run(s, decisions({ merges: [{ into: "e-host", from: ["e-guest"] }], summaries: { "e-empty": "Synthetic given summary" } }));
+  assert.equal(r.ready, true, r.report.problems.concat(r.report.preflight.problems).join("; "));
+  assert.deepEqual(r.redacted.text_kept_in_map_only, [
+    { source_id: "e-empty", field: "original_summary", reason: "empty" },
+    { source_id: "e-guest", field: "merged actor", reason: "over the importer's limit" },
+    { source_id: "e-guest", field: "merged created_at", reason: "not a date and time with an offset" },
+    { source_id: "e-pending", field: "excluded actor", reason: "empty" },
+    { source_id: "e-pending", field: "excluded created_at", reason: "not a date and time with an offset" },
+    { source_id: "e-pending", field: "excluded summary", reason: "empty" },
+  ]);
+  assert.equal(fileOf(r, "planned-map").rows.find((x: any) => x.source_id === "e-pending").original_created_at, "2025-01-01T09:00:00");
+  // Without a summary of its own, a memory still needs one from the decisions file.
+  assert.ok(run(s, decisions({ merges: [{ into: "e-host", from: ["e-guest"] }] })).report.problems.some((p: string) => /e-empty has no summary/.test(p)));
+});
+
+test("probe (round 2): --out refuses a parent inside a bare repository", () => {
+  const base = mkdtempSync(join(tmpdir(), "conv-bare-"));
+  try {
+    execFileSync("git", ["init", "-q", "--bare", join(base, "bare.git")]);
+    assert.throws(() => checkOut(join(base, "bare.git", "out"), []), /inside the git repository/);
+    mkdirSync(join(base, "bare.git", "objects", "deep"), { recursive: true });
+    assert.throws(() => checkOut(join(base, "bare.git", "objects", "deep", "out"), []), /inside the git repository/);
+    assert.equal(checkOut(join(base, "fresh"), []), join(realpathSync(base), "fresh"));
+  } finally { rmSync(base, { recursive: true, force: true }); }
 });

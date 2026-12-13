@@ -276,6 +276,9 @@ interface Prepared {
   /** Tag moves that need noting: an archive tag the new brain does not know, or one on an active memory. */
   archiveTagDropped: string | null;
   bodyNeedsDecision: boolean;
+  /** The old summary is empty, or keeps a tag the importer refuses once leading tags are taken off. */
+  noSummary: boolean;
+  summaryTagLeft: boolean;
 }
 
 interface CueChoice { text: string; weight: number; order: number; kind: "semantic" | "temporal"; fires_after: string | null; fires_until: string | null; from: string }
@@ -348,10 +351,21 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
   // Text longer than the importer keeps in a map field stays only in the
   // private planned map.
   const MAP_TEXT = 20000;
-  const mapOnly: { source_id: string; field: string }[] = [];
+  // Empty text, text over the importer's limit and dates it can't read are
+  // left out of record-only fields (an original, merged or excluded summary,
+  // author or date) and listed by id; the planned map keeps the old value.
+  const mapOnly: { source_id: string; field: string; reason: string }[] = [];
   const fitMap = (id: string, field: string, text: string | null, limit = MAP_TEXT) => {
-    if (text !== null && text.length > limit) { mapOnly.push({ source_id: id, field }); return null; }
+    if (text === null) return null;
+    if (text.length === 0) { mapOnly.push({ source_id: id, field, reason: "empty" }); return null; }
+    if (text.length > limit) { mapOnly.push({ source_id: id, field, reason: "over the importer's limit" }); return null; }
     return text;
+  };
+  const fitDate = (id: string, field: string, v: unknown) => {
+    if (v === undefined || v === null) return null;
+    const iso = isoOrNull(v);
+    if (!iso) { mapOnly.push({ source_id: id, field, reason: "not a date and time with an offset" }); return null; }
+    return iso;
   };
   const excluded: { source_id: string; reason: string; actor: string | null; created_at: string | null; summary: string | null }[] = [];
   const exclusions: Record<string, number> = record();
@@ -370,7 +384,7 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     if (review !== "FINAL") {
       const state = review === null ? "none" : KNOWN_REVIEW_STATES.has(review) ? review : "another";
       excluded.push({ source_id: n.id, reason: `not final in the old brain (review state ${state}); it stays there until reviewed`,
-        actor: fitMap(n.id, "excluded actor", str(n.actor), 64), created_at: isoOrNull(n.created_at) ?? null,
+        actor: fitMap(n.id, "excluded actor", str(n.actor), 64), created_at: fitDate(n.id, "excluded created_at", n.created_at),
         summary: fitMap(n.id, "excluded summary", str(n.summary)) });
       tally(exclusions, "the owner's, not final");
       continue;
@@ -388,11 +402,6 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     if (!p) problems.push(`the decisions file chooses a claim kind for ${id}, which does not move`);
     else if (p.claims.length < 2) problems.push(`the decisions file chooses a claim kind for ${id}, whose text carries ${p.claims.length ? "one claim tag" : "none"}; there is nothing to choose`);
     else if (choice !== null && !p.claims.includes(choice)) problems.push(`the decisions file chooses ${choice} for ${id}, which carries ${p.claims.join(" and ")}; choose one of those or null`);
-  }
-  for (const id of Object.keys(d.bodies)) {
-    const p = movingIds.get(id);
-    if (!p) problems.push(`the decisions file gives a body for ${id}, which does not move`);
-    else if (!p.bodyNeedsDecision) problems.push(`the decisions file gives a body for ${id}, whose body needs none; bodies are replaced only where a tag the importer refuses is left`);
   }
 
   const groupsByKey = new Map<string, Prepared[]>();
@@ -420,9 +429,26 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     for (const id of m.from) hostOf.set(id, m.into);
     mergedInto.set(m.into, [...m.from].sort(byText));
   }
+  // A merged memory's summary and body are not imported, so they need no
+  // decision; only a merged TODO's summary is used, as its to-do text.
+  const todoGuest = (p: Prepared) => p.status === "active" && p.claim_kind === "TODO";
   for (const id of Object.keys(d.summaries)) {
-    if (!movingIds.has(id)) problems.push(`the decisions file rewords ${id}, which does not move`);
-    else if (hostOf.has(id)) problems.push(`the decisions file rewords ${id}, which is merged into ${hostOf.get(id)}`);
+    const p = movingIds.get(id);
+    if (!p) problems.push(`the decisions file rewords ${id}, which does not move`);
+    else if (hostOf.has(id) && !todoGuest(p)) problems.push(`the decisions file rewords ${id}, which is merged into ${hostOf.get(id)}; only a merged TODO's summary is used, as its to-do text`);
+  }
+  for (const id of Object.keys(d.bodies)) {
+    const p = movingIds.get(id);
+    if (!p) problems.push(`the decisions file gives a body for ${id}, which does not move`);
+    else if (hostOf.has(id)) problems.push(`the decisions file gives a body for ${id}, which is merged into ${hostOf.get(id)}; its body is not imported`);
+    else if (!p.bodyNeedsDecision) problems.push(`the decisions file gives a body for ${id}, whose body needs none; bodies are replaced only where a tag the importer refuses is left`);
+  }
+  for (const p of moving) {
+    if (hostOf.has(p.id)) continue;
+    const reworded = has(d.summaries, p.id);
+    if (p.noSummary && !reworded) problems.push(`memory ${p.id} has no summary; give one in the decisions file`);
+    if (p.summaryTagLeft && !reworded) problems.push(`memory ${p.id}'s summary still carries a tag the importer refuses; give its summary in the decisions file`);
+    if (p.bodyNeedsDecision && !has(d.bodies, p.id)) problems.push(`memory ${p.id}'s body still carries a tag the importer refuses; give its body in the decisions file`);
   }
 
   // ------------------------------------------------------------- supersession
@@ -563,7 +589,8 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
         ? { kind: "temporal", cue_text: c.text, fires_after: c.fires_after, fires_until: c.fires_until }
         : { kind: "semantic", cue_text: c.text }),
       superseded_by,
-      merged_from: merged.map(g => ({ source_id: g.id, actor: str(g.node.actor), created_at: str(g.node.created_at), summary: fitMap(g.id, "merged summary", g.rawSummary) })),
+      merged_from: merged.map(g => ({ source_id: g.id, actor: fitMap(g.id, "merged actor", str(g.node.actor), 64),
+        created_at: fitDate(g.id, "merged created_at", g.node.created_at), summary: fitMap(g.id, "merged summary", g.rawSummary) })),
     });
   }
   memories.sort((a, b) => byText(String(a.created_at), String(b.created_at)) || byText(a.source_id, b.source_id));
@@ -624,7 +651,10 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
   for (const p of todoTagged.sort((a, b) => byText(a.id, b.id))) {
     const choice = get(d.todos, p.id) ?? d.todo_default;
     todoChoices.push({ source_id: p.id, choice });
-    if (choice === "copy") todos.push({ source_id: `todo-from-${p.id}`, text: p.summary, status: "open", added_by: p.node.actor, created_at: p.node.created_at });
+    if (choice === "copy") {
+      if (!p.summary || p.summary.length > 500) problems.push(`the to-do copied from ${p.id} needs text of 1 to 500 characters; give its summary in the decisions file`);
+      todos.push({ source_id: `todo-from-${p.id}`, text: p.summary, status: "open", added_by: p.node.actor, created_at: p.node.created_at });
+    }
   }
   const undecidedTodos = todoChoices.filter(t => t.choice === null).length;
   if (undecidedTodos) problems.push(`${undecidedTodos} TODO-tagged ${undecidedTodos === 1 ? "memory needs" : "memories need"} a choice: copy to the to-do list or skip`);
@@ -737,7 +767,11 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     const p = movingIds.get(source_id);
     if (!p) {
       const e = excluded.find(x => x.source_id === source_id)!;
-      return { source_id, outcome: o, destination: null, reason: e.reason, original_actor: e.actor, original_created_at: e.created_at, original_summary: e.summary };
+      const n = byId.get(source_id)!;
+      const own = e.summary !== null || e.actor !== null || e.created_at !== null || mapOnly.some(x => x.source_id === source_id);
+      // The private map keeps the owner's old values even where the import leaves them out.
+      return { source_id, outcome: o, destination: null, reason: e.reason, original_actor: e.actor ?? (own ? str(n.actor) : null),
+        original_created_at: e.created_at ?? (own ? str(n.created_at) : null), original_summary: e.summary ?? (own ? str(n.summary) : null) };
     }
     return {
       source_id, outcome: o, destination: hostOf.get(source_id) ?? source_id, reason: null,
@@ -807,7 +841,6 @@ function prepare(n: Record<string, any>, d: Decisions, problems: string[]): Prep
   if (status !== "active" && status !== "archived") problems.push(`memory ${id}'s status is ${String(status)}, not active or archived`);
   if (!MEMORY_TYPES.has(n.type) && n.type !== "self") problems.push(`memory ${id}'s type is not one this brain has`);
   const rawSummary = typeof n.summary === "string" ? n.summary : "";
-  if (!rawSummary) problems.push(`memory ${id} has no summary`);
   if (n.body !== undefined && n.body !== null && typeof n.body !== "string") problems.push(`memory ${id}'s body is not text`);
 
   let body = typeof n.body === "string" ? n.body : "";
@@ -839,14 +872,13 @@ function prepare(n: Record<string, any>, d: Decisions, problems: string[]): Prep
   // A tag the importer would still refuse: the owner gives the text instead.
   const bodyNeedsDecision = CLAIM_ANYWHERE_LEAD.test(body) || ARCHIVED_ANYWHERE.test(body);
   const approvedBody = get(d.bodies, id);
-  if (bodyNeedsDecision && approvedBody === undefined) problems.push(`memory ${id}'s body still carries a tag the importer refuses; give its body in the decisions file`);
   if (approvedBody !== undefined) body = approvedBody;
-  if ((CLAIM_ANYWHERE_LEAD.test(summary) || ARCHIVED_ANYWHERE.test(summary)) && get(d.summaries, id) === undefined)
-    problems.push(`memory ${id}'s summary still carries a tag the importer refuses; give its summary in the decisions file`);
+  const summaryTagLeft = CLAIM_ANYWHERE_LEAD.test(baseSummary) || ARCHIVED_ANYWHERE.test(baseSummary);
   return {
     node: n, id, status, rawSummary, baseSummary, summary, body: body === "" ? null : body,
     claims, claim_kind, archive_reason, metaStripped, summaryTagStripped: fromSummary.kinds.length + fromSummary.archives.length > 0,
     bodyTagRun: fromBody.kinds.length, summaryTidied, archiveTagDropped, bodyNeedsDecision,
+    noSummary: !rawSummary, summaryTagLeft,
   };
 }
 

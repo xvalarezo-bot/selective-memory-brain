@@ -28,10 +28,16 @@ export function inside(path: string, dir: string) {
   return r === "" || (!isAbsolute(r) && r !== ".." && !r.startsWith(`..${sep}`));
 }
 
-/** The nearest folder above a path (or the path) holding .git, or null. */
-function repoAbove(dir: string): string | null {
+/** A folder git would take as a repository itself: a bare one, or a .git folder. */
+function isGitDir(d: string) {
+  return existsSync(join(d, "HEAD")) && existsSync(join(d, "objects")) && existsSync(join(d, "refs"));
+}
+
+/** The nearest folder above a path (or the path) that is in a git repository,
+ *  a work tree with .git or a bare repository, or null. */
+export function repoAbove(dir: string): string | null {
   for (let d = dir; ; d = dirname(d)) {
-    if (existsSync(join(d, ".git"))) return d;
+    if (existsSync(join(d, ".git")) || isGitDir(d)) return d;
     if (dirname(d) === d) return null;
   }
 }
