@@ -265,6 +265,8 @@ export function parseImport(fileBytes: string | Uint8Array, manifestBytes: strin
     const at = `memory ${source_id ?? `#${i + 1}`}`;
     const p = (msg: string) => problems.push(`${at}: ${msg}`);
     if (!source_id || source_id.length > 200) { p("source_id must be 1 to 200 characters"); continue; }
+    if (m.source_id !== undefined && m.id !== undefined && m.id !== m.source_id)
+      { p("has both source_id and a different id; give one name"); continue; }
     claim(source_id, "moved", at);
     unknownKeys(m, MEMORY_KEYS, MEMORY_NOT_CARRIED, at);
 
@@ -349,6 +351,8 @@ export function parseImport(fileBytes: string | Uint8Array, manifestBytes: strin
         continue;
       }
       if (kind !== "semantic") { p(`cue kind ${String(kind)} is not semantic or temporal`); continue; }
+      if (o.fires_after != null || o.fires_until != null || o.fired_at != null)
+        { p("a plain (semantic) cue can't carry fires_after, fires_until or fired_at; make it a temporal cue or leave them empty"); continue; }
       if (!text) { p("a cue has no text"); continue; }
       if (oneLine(text) !== text) { p(`cue "${oneLine(text).slice(0, 60)}" must be one line with no hidden characters or extra spaces`); continue; }
       if (text.length > 200) { p(`cue "${text.slice(0, 60)}" is ${text.length} characters; the limit is 200`); continue; }
@@ -481,6 +485,8 @@ export function parseImport(fileBytes: string | Uint8Array, manifestBytes: strin
     const id = str(t.source_id) ?? str(t.id);
     const at = `to-do ${id ?? `#${i + 1}`}`;
     if (!id || id.length > 200) { problems.push(`${at}: source_id must be 1 to 200 characters`); continue; }
+    if (t.source_id !== undefined && t.id !== undefined && t.id !== t.source_id)
+      { problems.push(`${at}: has both source_id and a different id; give one name`); continue; }
     if (todoIds.has(id)) { problems.push(`${at}: appears more than once`); continue; }
     todoIds.add(id);
     unknownKeys(t, TODO_KEYS, {}, at);
