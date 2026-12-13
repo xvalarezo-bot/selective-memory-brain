@@ -169,10 +169,12 @@ const ms = (iso: string) => Date.parse(iso);
 // The fields each kind of record may have. Anything else is refused, so
 // nothing in a file is dropped without a word.
 const TOP_KEYS = new Set(["format", "migration", "memories", "excluded", "links", "memory_links", "todos",
-  "exported_at", "count", "projects", "project_log", "dream_proposals", "shared"]);
+  "exported_at", "count", "projects", "project_log", "dream_proposals", "shared", "disclaimer_acceptances"]);
 const TOP_NOT_CARRIED: Record<string, string> = {
   projects: "projects (an export's project boards)", project_log: "project log entries",
   dream_proposals: "dream proposals", shared: "shared-by records (provenance)",
+  // Each account accepts the beta notice for itself.
+  disclaimer_acceptances: "beta notice accepts (the new account accepts for itself)",
 };
 const MEMORY_KEYS = new Set(["source_id", "id", "original_summary", "summary", "body", "type", "salience", "valence",
   "claim_kind", "evidence_count", "status", "archive_reason", "archived_at", "actor", "created_at", "owner_approved",
