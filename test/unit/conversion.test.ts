@@ -402,7 +402,7 @@ test("determinism: the same pinned tree and decisions give byte-identical files"
     assert.equal(imp.format, IMPORT_FORMAT);
     assert.equal(imp.migration.manifest_sha256, sha256(a.files[1].bytes));
     assert.equal(imp.migration.source_revision, rev);
-    assert.equal(a.report.committed_at, "2026-01-01T00:00:00Z".replace("Z", "+00:00"));
+    assert.equal(a.report.committed_at, "2026-01-01T00:00:00.000Z");
     // A new commit with a change gives a different file under a different pin.
     writeFileSync(join(dir, "nodes/g-1.json"), JSON.stringify(node("g-1", { summary: "Synthetic changed" })));
     execFileSync("git", ["-C", dir, "-c", "commit.gpgsign=false", "-c", "user.name=s", "-c", "user.email=s@example.invalid", "commit", "-qam", "change"]);

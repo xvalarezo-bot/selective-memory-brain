@@ -145,7 +145,9 @@ export function readTree(repo: string, revision: string): Snapshot {
   try { kind = text("cat-file", "-t", revision); } catch { throw new MigrationError(`commit ${revision} is not in the repository at ${repo}`); }
   if (kind !== "commit") throw new MigrationError(`${revision} is a ${kind}, not a commit`);
   const tree = text("rev-parse", `${revision}^{tree}`);
-  const committed_at = text("show", "-s", "--format=%cI", revision);
+  // Commit time in UTC from the epoch seconds, so the text does not depend on
+  // the git version (some print +00:00, others Z).
+  const committed_at = new Date(Number(text("show", "-s", "--format=%ct", revision)) * 1000).toISOString();
   const blobs = new Map<string, string>();
   for (const entry of git("ls-tree", "-r", "-z", "--full-tree", revision).toString("utf8").split("\0")) {
     if (!entry) continue;
