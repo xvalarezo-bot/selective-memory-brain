@@ -266,6 +266,73 @@ dream is a proposal the owner approves or rejects in the web app.
 Left out on purpose: backups, migrations and other operator tools, the self-model, and dreams that
 act on their own.
 
+## Friends and shared memories
+
+Every person has their own account and their own brain. Friendship is the only thing that crosses
+between accounts, and a shared memory is a copy, never a live link. Isolation is the point, so every
+cross-account step runs inside one database function that checks, in the same transaction, that the
+two accounts are friends, that neither blocked the other and that the caller is the right side.
+The server passes only the account it read from the signed-in session; no request body names who
+is acting.
+
+**Usernames.** 3 to 20 characters: lowercase letters, numbers and underscore, starting with a
+letter. Uniqueness is checked on a folded form (`username_fold`): case, underscores and lookalikes
+(`0`/`o`, `1`/`l`/`i`, `3`/`e`, `rn`/`m`, `vv`/`w` and the like) fold together, so `xav1er`,
+`xavier` and `xav_ier` are one name. A handle may not contain, anywhere after folding, the name of
+this app or a well-known AI app (`admin`, `system`, `support`, `omega`, `brain`, `claude`,
+`chatgpt`, `gemini`, `grok`, `muse`, `xv` and vendor lookalikes) or a word that reads as an
+instruction to an AI (`ignore`, `approve`, `accept`, `instruction`, `prompt`, `override`,
+`assistant`, `tool`, `wake`, `share_all`). A name can change once every 30 days; the old one is held
+for 90 days and friends see "formerly @old" meanwhile. Friendships point at account ids, never at
+handles, so a rename never moves a friendship. There are no display names: each person types their
+own nickname for a friend ("Dad"), at most 24 characters on one line, and the @handle always shows
+beside it.
+
+**Friend requests.** A request lasts 30 days. One may wait per pair; a decline is silent (the
+sender sees it waiting until it runs out) and starts a 90-day wait before the same sender may ask
+again. A sender may make 20 attempts a day and have 50 waiting; the database counts both under a
+lock. There is no message field. A request by email gives the same answer, after the same minimum
+time, whether the account exists, blocked the sender, is already asked or only takes QR requests,
+so nobody can learn who uses the service. "Requests only through my QR" turns off requests by
+username and email. Requests are accepted only in the web app, after a warning about accepting
+strangers; no MCP tool can accept one.
+
+**QR codes and share links.** Two kinds, both random tokens stored only as hashes. An in-person
+code lives 15 minutes and works once: showing it is the owner's yes, so scanning it makes the two
+people friends on one press. A share link lives 1 to 7 days and only sends a request that the owner
+accepts. The token travels in the address's `#` part, which browsers never send to a server, and
+the landing page removes it from the address before anything loads. Redeeming is a POST with a
+session; opening a link changes nothing. Someone without an account signs up and the code waits;
+it is checked again after sign-up. A wrong, used, turned-off or expired code all look the same.
+The owner can turn off one code or all links at once.
+
+**Sharing a memory** (only with `MEMORY_SHARING=on`). Sending needs a friendship and the owner's
+yes: an app passes `user_confirmed` and one memory id per call, a read-only connection can't send,
+and with review on the share waits in the owner's web app before it goes. 20 shares a day and 50
+waiting per sender. The memory's text is copied into the share when it is sent, so later edits
+don't change what the friend gets. Until the friend accepts, wake and the lists show only who sent
+it (their @handle and the recipient's own nickname), what kind it is and when it runs out, at most
+three items and then a count: never the summary, cues, details, or how many memories anyone has.
+The text shows only in a separate preview, fenced between `<<<shared memory>>>` markers.
+
+Accepting runs `share_accept`, its own insert that never goes through write, approve or merge: it
+always makes a new memory with a new id in the recipient's brain, never an approved standing rule,
+with importance capped at 0.5, cues checked again and hidden characters stripped. Its provenance
+row records the sender's account id and when; if the sender deletes their account, that column
+becomes empty and the copy stays, shown as from a deleted account. Accepting twice makes one copy.
+An app can accept only one share id after the user's yes; when an app accepts, the next wake says
+so loudly ("@x added via ChatGPT, undo?") until the app shows it, and with review on the copy waits
+for the owner's approval. Removing or blocking a friend ends every waiting request and share both
+ways; copies already accepted stay with their new owner. A block committed first makes a share
+accept fail, because `share_accept` checks it in the same transaction that makes the copy. Import
+never treats "shared by" in a file as verified.
+
+**Tables.** `profiles`, `username_holds`, `friend_requests`, `friendships` (with each side's
+nickname), `blocks`, `social_attempts`, `friend_invites`, `memory_shares` and `memory_provenance` have row-level security on and
+no policies, and `anon` and `authenticated` can't touch them or run their functions: only the
+server's service role can. Each row that points at a memory does so on (owner, id), like the rest
+of the schema.
+
 ## Account limits and boundaries in the database
 
 - **Caps hold under load.** Memories, to-dos, projects and links are each capped per account
@@ -288,7 +355,7 @@ src/
   index.ts        entry point (reads .env)
   config.ts       environment settings
   app.ts          Express app: /mcp, /api (web app), /oauth, static web app
-  mcp.ts          the thirty MCP tools
+  mcp.ts          the MCP tools: thirty-two, and six more for sharing when it is on
   brain.ts        memories, cues, wake, sweep, recall, write, forget, export/import,
                   decay, sleep, consolidation, status, timeline, staged review
   maintenance.ts  upkeep rules and the text the upkeep tools return
@@ -298,6 +365,8 @@ src/
   neighbors.ts    linked neighbors for include_linked, and how a link reads
   rooms.ts        meeting rooms
   dreams.ts       dream passes and the owner's approve and reject
+  social.ts       usernames, friend requests, friends, nicknames, blocks, QR codes and links
+  shares.ts       shared memories: send, preview, accept, decline, undo, provenance
   auth.ts         personal tokens, Supabase session check
   oauth.ts        OAuth 2.1 server: discovery, registration, authorize, token, revoke
   names.ts        app names: lookalike folding, well-known AI names checked against redirect hosts
@@ -319,6 +388,7 @@ test/e2e/         real server + real local Supabase, including the web pages
 | `/api/*` | the web app | Supabase session (JWT) |
 | `/.well-known/oauth-*`, `/oauth/*` | AI apps during sign-in | OAuth |
 | `/connect` | you, during sign-in | the consent page |
+| `/add` | someone opening a friend's QR code or link | none to look; a session to accept |
 | `/health` | your host | none |
 
 The MCP endpoint is stateless (a fresh MCP server per request), so it scales horizontally.

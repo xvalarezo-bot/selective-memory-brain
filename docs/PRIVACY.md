@@ -12,6 +12,8 @@ cued, and easy to take with you or delete.
 | Cues and their embeddings (384 numbers each, for matching by meaning) | Tokens in readable form. Only a SHA-256 hash of each token is kept |
 | Meeting room turns, until the room closes | Anything from other accounts |
 | Connected apps and personal tokens (name, access level, last used) | |
+| Your username, your friends, the nicknames you gave them, who you blocked, requests and codes | Your email shown to anyone: friends find you by username; a request by email never says whether you have an account |
+| Shared memories: a copy of the text from when it was sent, and on yours, who shared it and when | QR codes and share links in readable form. Only a hash of each is kept |
 
 ## Who can see it
 
@@ -24,6 +26,13 @@ cued, and easy to take with you or delete.
 - **Connected AI apps** see what the tools return for your account: woken memories, recall results,
   room turns, your to-do list and your project boards. A read-only connection can't save or
   archive anything, add or complete a to-do, or open, change or close a project.
+- **Friends** see your @username (and their own nickname for you), never your email. Before they
+  accept something you shared, they see only that it is from you, what kind it is and when it runs
+  out. They see a memory's text only if you send it to them, and once they accept it, the copy is
+  theirs: you can't take it back. Nobody sees how many memories you have or what you've been doing.
+  Their apps never get to read your brain: search, recall, sweep, the review inbox and export reach
+  only the account they belong to, and the end-to-end tests try each one from a friend's account
+  and from an unrelated third one.
 - **Whoever runs the server and the Supabase project** can see the database, as with any hosted
   service. If that's you, nobody else can. If you use someone else's server, they can.
 
@@ -49,6 +58,13 @@ terms.
   it: Review shows both, and you choose whether yours replaces it.
 - **Standing rules** come back at every wake only once you approve them. A rule an app saves stays
   an ordinary memory, recalled by its cues, until you approve it.
+- **Friends**: accept a friend request only in the web app, after a warning about strangers. Remove
+  or block anyone at any time; that ends every request and share waiting between you, both ways.
+  Turn on "requests only through my QR" so typing your username or email can't reach you. Turn off
+  a QR code or every share link at once.
+- **Shared memories** wait until you read and accept one at a time, and an app can accept one only
+  after you say yes; the next time an app wakes it says which app added it, so you can undo it.
+  With review on, a share you send waits for you, and one an app accepts waits too.
 - **Archive, restore, delete** any memory.
 - **Export** everything as JSON, and **import** it into another server. Export includes to-dos,
   project boards, links between memories and dreams; import brings back memories, the links between
@@ -56,7 +72,8 @@ terms.
 - **Dreams** are guesses about which memories belong together. They stay in your review inbox
   until you approve or reject them, and no app can approve one.
 - **Delete account**: removes your account and, through database cascades, every memory, cue,
-  session, room, token and setting.
+  session, room, token and setting, and your friendships, requests and shares. Copies a friend
+  already accepted stay theirs, marked as from a deleted account.
 
 ## Security details
 

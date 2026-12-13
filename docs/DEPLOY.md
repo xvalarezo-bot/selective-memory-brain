@@ -55,6 +55,7 @@ Set these environment variables on your host (see `.env.example` for all of them
 | `PORT` | usually set by the host; defaults to 3000 |
 | `TRUST_PROXY` | `1` on Render, Fly.io, Cloud Run, Railway and other hosts that put a proxy in front of your container. Leave it unset (0) only if people reach the server directly |
 | `EMBED_PROVIDER` | `local` (default) or `openai` with `OPENAI_API_KEY` |
+| `MEMORY_SHARING` | leave unset (off) to keep shared memories off; `on` lets friends send each other memories. Usernames, friends and QR codes work either way |
 
 Give the container at least **1 GB of memory** with `EMBED_PROVIDER=local`; the model needs it.
 With `openai`, 512 MB is enough, and you can build with `--build-arg WARM_MODEL=0`.
@@ -101,7 +102,22 @@ unencrypted. Once it is https, the server also tells browsers to always use http
 Pull the latest code, run `npx supabase db push --remote` if there are new files in `supabase/migrations/`,
 then redeploy the container and run `npm run check:deploy` again.
 Always apply the migrations first: each one only adds to the database, so the server that is
-still running keeps working while the new one deploys.
+still running keeps working while the new one deploys. On Cloud Run that order is:
+
+```
+npx --yes supabase db push --remote
+gcloud run deploy <service> --source . --region <region>
+npm run check:deploy -- https://your-server
+```
+
+Shared memories stay off until you set `MEMORY_SHARING=on` and redeploy; turn it on only after
+friends, the wake notices and accepting have been tried on the deployed server.
+
+**Reserved usernames.** Nobody can pick a username that contains a reserved word (the app's name,
+well-known AI apps, `xv`, `admin` and the like, see [ARCHITECTURE.md](ARCHITECTURE.md#friends-and-shared-memories)).
+As the operator you can still give an account one, in the Supabase SQL editor:
+`insert into public.profiles (owner_id, username) values ('<account id>', '<name>')`. The folded
+uniqueness rule still applies.
 
 ## Limits for a shared server
 
