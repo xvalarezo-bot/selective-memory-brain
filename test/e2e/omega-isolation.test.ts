@@ -7,13 +7,13 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { mcp, personalToken, signUp, startServer, web, withUsername, type Harness, type User } from "./harness.js";
 
-let h: Harness; let ana: User; let ben: User; let cal: User;
+let h: Harness; let ana: User; let ben: User; let cal: User; let anaName: string; let benName: string;
 const SECRET = { ana: "zebrafinch lighthouse plan", ben: "quokka harbour recipe", cal: "narwhal orchard ledger" };
 
 before(async () => {
-  h = await startServer();
+  h = await startServer({ sharing: true });
   [ana, ben, cal] = await Promise.all([signUp(), signUp(), signUp()]);
-  await Promise.all([withUsername(h, ana), withUsername(h, ben), withUsername(h, cal)]);
+  [anaName, benName] = await Promise.all([withUsername(h, ana), withUsername(h, ben), withUsername(h, cal)]);
   for (const [u, words] of [[ana, SECRET.ana], [ben, SECRET.ben], [cal, SECRET.cal]] as const) {
     const r = await web(h, u, "/memories", { body: { summary: `Synthetic note about ${words}`, cues: [words] } });
     assert.equal(r.status, 201, JSON.stringify(r.body));
@@ -99,4 +99,58 @@ test("Omega's tables and functions are closed to the public key and to signed-in
       assert.ok(r.status === 401 || r.status === 403 || r.status === 404, `${who} can't call ${fn} (got ${r.status} ${JSON.stringify(r.body)})`);
     }
   }
+});
+
+test("friends with a share waiting, and after it is accepted, still read nothing else of each other's", async () => {
+  // Ana and Ben become friends. Ana keeps one memory to herself and shares another.
+  assert.equal((await web(h, ana, "/friends/requests", { body: { username: benName } })).status, 202);
+  const req = (await web(h, ben, "/friends")).body.incoming[0];
+  assert.equal((await web(h, ben, `/friends/requests/${req.id}/accept`, { body: {} })).status, 200);
+  const KEPT = "pangolin teacup sonnet", SENT = "axolotl lantern cipher";
+  await web(h, ana, "/memories", { body: { summary: `Synthetic note about ${KEPT}`, cues: [KEPT] } });
+  const sent = await web(h, ana, "/memories", { body: { summary: `Synthetic note about ${SENT}`, cues: [SENT] } });
+  const s = await web(h, ana, "/shares", { body: { friend: benName, memory_id: sent.body.id } });
+  assert.equal(s.status, 201, JSON.stringify(s.body));
+
+  /** Everything an account can read about memories, by web and by MCP. */
+  const everything = async (u: User, words: string[]) => {
+    const c = await mcp(h, (await personalToken(h, u)).token);
+    const wake = (await c.call("brain_wake", {})).text;
+    const session = /session_id: (\S+)/.exec(wake)![1];
+    const out = [
+      wake,
+      (await c.call("brain_shares_list")).text,
+      (await c.call("brain_friends_list")).text,
+      ...await Promise.all(words.map(async w => (await c.call("brain_sweep", { message: w, session_id: session })).text)),
+      ...await Promise.all(words.map(async w => (await c.call("brain_recall", { query: w })).text)),
+    ];
+    await c.close();
+    for (const path of ["/memories", "/memories?status=staged", "/memories?status=archived", "/dreams", "/shares", "/friends", "/export", "/me"])
+      out.push(JSON.stringify((await web(h, u, path)).body));
+    for (const w of words) {
+      out.push(JSON.stringify((await web(h, u, `/search?q=${encodeURIComponent(w)}`)).body));
+      out.push(JSON.stringify((await web(h, u, "/sweep", { body: { message: w } })).body));
+    }
+    return out.join("\n");
+  };
+
+  // Before Ben accepts, the waiting share shows him who and what kind, never its words.
+  let ben1 = await everything(ben, [KEPT, SENT, SECRET.ana, SECRET.cal]);
+  for (const w of [KEPT, SENT, SECRET.ana, SECRET.cal]) assert.ok(!ben1.includes(w), `Ben can't read "${w}" before accepting`);
+  // Cal, unrelated, can't see, preview or accept it.
+  const sid = s.body.id as string;
+  assert.ok([403, 404].includes((await web(h, cal, `/shares/${sid}/preview`)).status));
+  assert.ok([403, 404].includes((await web(h, cal, `/shares/${sid}/accept`, { body: {} })).status));
+  const cal1 = await everything(cal, [KEPT, SENT, SECRET.ana, SECRET.ben]);
+  for (const w of [KEPT, SENT, SECRET.ana, SECRET.ben]) assert.ok(!cal1.includes(w), `Cal never reads "${w}"`);
+
+  // Once Ben accepts, the one shared memory is his copy; nothing else of Ana's comes with it.
+  assert.equal((await web(h, ben, `/shares/${sid}/accept`, { body: {} })).status, 200);
+  ben1 = await everything(ben, [KEPT, SENT, SECRET.ana]);
+  assert.ok(ben1.includes(SENT), "Ben has his copy");
+  for (const w of [KEPT, SECRET.ana]) assert.ok(!ben1.includes(w), `Ben still can't read "${w}"`);
+  const ana1 = await everything(ana, [SECRET.ben, SECRET.cal]);
+  for (const w of [SECRET.ben, SECRET.cal]) assert.ok(!ana1.includes(w), `Ana can't read "${w}"`);
+  const cal2 = await everything(cal, [KEPT, SENT, SECRET.ana, SECRET.ben]);
+  for (const w of [KEPT, SENT, SECRET.ana, SECRET.ben]) assert.ok(!cal2.includes(w), `Cal still never reads "${w}"`);
 });

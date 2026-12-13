@@ -3,7 +3,7 @@
 // the MCP tools and wake in omega-share-tools.test.ts.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { admin, signUp, startServer, web, withUsername, type Harness, type User } from "./harness.js";
+import { admin, mcp, personalToken, signUp, startServer, web, withUsername, type Harness, type User } from "./harness.js";
 import { SHARE_NOT_FOUND, SHARE_SALIENCE_CAP, SHARES_PER_DAY, SHARING_OFF } from "../../src/shares.js";
 
 let h: Harness;
@@ -45,6 +45,16 @@ test("sharing is off unless the server turns it on", async () => {
     assert.equal(r.status, 404);
     assert.deepEqual(r.body, { error: SHARING_OFF });
     assert.equal((await web(off, u, "/shares", { body: { friend: "x", memory_id: "y" } })).status, 404);
+    // Wake still says a friend request waits, and nothing about shares.
+    const name = await withUsername(off, u);
+    const asker = await signUp();
+    const askerName = await withUsername(off, asker);
+    assert.equal((await web(off, asker, "/friends/requests", { body: { username: name } })).status, 202);
+    const c = await mcp(off, (await personalToken(off, u, "write", "Claude")).token);
+    const wake = (await c.call("brain_wake")).text;
+    assert.match(wake, new RegExp(`friend request from "@${askerName}"`));
+    assert.ok(!/shared memor|brain_share/.test(wake), wake);
+    await c.close();
   } finally { await off.stop(); }
 });
 

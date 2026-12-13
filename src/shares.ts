@@ -51,6 +51,10 @@ export interface OutgoingShare {
 export interface AcceptedShare {
   id: string; from: SharePerson; summary: string; memory_id: string | null; accepted_by: string | null; decided_at: string | null;
 }
+/** A share an AI app accepted for the owner, not yet told to them. */
+export interface AppAccepted { id: string; from: SharePerson; accepted_by: string | null; accepted_at: string | null }
+/** Items one wake lists in each notice, before it gives a count. */
+export const WAKE_ITEMS = 3;
 /** Where a memory came from, when a friend shared it. shared_by is null for a deleted account. */
 export interface Provenance { shared_by: Person | null; shared_at: string; accepted_at: string; accepted_by: string }
 /** Who is acting: the web app (the owner) or an AI app. */
@@ -170,6 +174,31 @@ export class Shares {
       const status: OutgoingStatus = r.status === "accepted" ? "accepted" : live ? (r.status === "held" ? "held" : "waiting") : "not accepted";
       return { id: r.id, to: who.get(r.recipient_id)!, summary: r.summary, status, memory_id: r.source_memory_id, created_at: r.created_at, expires_at: r.expires_at };
     });
+  }
+
+  /** Shares an AI app accepted straight away that the owner hasn't been told
+   *  about yet, oldest first. With mark, they count as told from now on; a
+   *  read-only wake leaves them for the next one. */
+  async announcements(mark: boolean): Promise<{ items: AppAccepted[]; more: number }> {
+    const { data, error } = await this.db.from("memory_shares")
+      .select("id, sender_id, decided_by, decided_at")
+      .eq("recipient_id", this.ownerId).eq("status", "accepted").is("announced_at", null)
+      .order("decided_at", { ascending: true }).limit(WAKE_ITEMS);
+    fail("read app-accepted shares", error);
+    const rows = data ?? [];
+    if (mark && rows.length) {
+      const { error: markErr } = await this.db.from("memory_shares").update({ announced_at: new Date().toISOString() })
+        .eq("recipient_id", this.ownerId).in("id", rows.map(r => r.id)).is("announced_at", null);
+      fail("mark shares announced", markErr);
+    }
+    const who = await this.who(rows.map(r => r.sender_id));
+    // After marking, what is still unmarked is exactly what wasn't shown.
+    const total = (await this.db.from("memory_shares").select("id", { count: "exact", head: true })
+      .eq("recipient_id", this.ownerId).eq("status", "accepted").is("announced_at", null)).count ?? 0;
+    return {
+      items: rows.map(r => ({ id: r.id, from: who.get(r.sender_id)!, accepted_by: r.decided_by, accepted_at: r.decided_at })),
+      more: mark ? total : Math.max(0, total - rows.length),
+    };
   }
 
   /** Shares this account accepted in the last 30 days, which it can undo. */
