@@ -188,6 +188,40 @@ test("no field quietly loses its value: a plain cue with reminder times, and a r
   assert.deepEqual(p.memories[0].cues.map(c => c.text), ["foghorn schedule"]);
 });
 
+test("the file can't sneak a field past the check, and the manifest and export count are checked too", () => {
+  // JSON can name a field after an inherited property; it is still unknown.
+  const f = fixture(d => { d.memories[0].constructor = "x"; d.memories[1].toString = "y"; d.todos[0].hasOwnProperty = "z"; });
+  const file = f.file.replace('"source_id":"node-c3"', '"source_id":"node-c3","__proto__":{"strength":1}');
+  const problems = problemsOf({ file, manifest: f.manifest });
+  for (const w of [/node-a1: has a field the import does not know \(constructor\)/, /node-b2: has a field the import does not know \(toString\)/,
+    /todo-1: has a field the import does not know \(hasOwnProperty\)/, /node-c3: has a field the import does not know \(__proto__\)/])
+    assert.ok(problems.some(p => w.test(p)), `${w} in ${JSON.stringify(problems)}`);
+  const top = problemsOf(fixture(d => { d.count = d.memories.length + 1; }, m => { m.note = "extra"; m.entries[0].why = "extra"; }));
+  for (const w of [/the export says it holds \d+ memories, but the file has \d+/, /the manifest has a field the import does not know \(note\)/,
+    /manifest entry node-a1: has a field the import does not know \(why\)/])
+    assert.ok(top.some(p => w.test(p)), `${w} in ${JSON.stringify(top)}`);
+  const fine = fixture(d => { d.count = d.memories.length; });
+  assert.equal(parseImport(fine.file, fine.manifest, REV).memories.length, parseImport(fixture().file, fixture().manifest, REV).memories.length);
+});
+
+test("nothing falls back or changes quietly: names, cue ids, summary cues with times, link notes, offsets", () => {
+  const problems = problemsOf(fixture(d => {
+    d.memories[0].source_id = 42; d.memories[0].id = "node-a1";
+    d.todos[0].source_id = ""; d.todos[0].id = "todo-1";
+    d.memories[1].cues = [{ kind: "semantic", cue_text: d.memories[1].summary, auto: true, fires_after: "2027-06-01T09:00:00Z" }];
+    d.links[0].note = "two  spaces";
+    d.memories[3].created_at = "2025-03-01T10:00:00+14:59";
+  }));
+  for (const w of [/memory #1: source_id must be text/, /to-do #1: source_id must be 1 to 200 characters/,
+    /node-b2: a plain \(semantic\) cue can't carry fires_after/, /link 1: note must be one line with no hidden characters or extra spaces; the import does not change it/,
+    /node-d4: created_at must be the original date and time/])
+    assert.ok(problems.some(p => w.test(p)), `${w} in ${JSON.stringify(problems)}`);
+  const f = fixture(d => { d.memories[0].cues = [{ id: "cue-1", kind: "semantic", cue_text: "foghorn schedule" }]; d.memories[3].created_at = "2025-03-01T10:00:00+14:00"; });
+  const p = parseImport(f.file, f.manifest, REV);
+  assert.deepEqual(p.not_carried.find(n => n.what.startsWith("cue ids")), { what: "cue ids (a cue gets a new id)", count: 1 });
+  assert.equal(p.memories.find(m => m.source_id === "node-d4")!.created_at, "2025-03-01T10:00:00+14:00");
+});
+
 test("links: the same link twice, either way round for a link with no direction, or to itself, is refused", () => {
   const problems = problemsOf(fixture(d => {
     d.links.push({ from_node: "node-c3", to_node: "node-a1" });                  // related, the other way round
@@ -278,7 +312,7 @@ test("the reverse manifest sees every kind of change, and a new memory carries a
     mem("m3"), mem("m4"), mem("m5", { memory_cues: [...mem("m5").memory_cues, rem("2027-01-01T09:00:00Z")] }), mem("m6"),
     mem("m7", { evidence_count: 1 }),
     mem("m8", { status: "archived", archive_reason: "RETIRED", archived_at: "2026-10-01T00:00:00Z" }),
-    mem("m9", { status: "staged", staged_supersedes: "m3", staged_reason: "a newer fact" }),
+    mem("m9", { status: "staged", staged_supersedes: ["m3"], staged_reason: "a newer fact" }),
   ], {
     memory_links: [{ from_id: "m3", to_id: "m4", type: "related", note: "old note", status: "active" }],
     project_log: [{ id: "l1", text: "Synthetic step" }], dream_proposals: [{ id: "d1", reason: "synthetic", status: "pending" }],
@@ -293,13 +327,18 @@ test("the reverse manifest sees every kind of change, and a new memory carries a
     mem("m7", { evidence_count: 5 }),
     // Restored and archived again between the exports: same status and reason, a new time.
     mem("m8", { status: "archived", archive_reason: "RETIRED", archived_at: "2026-12-05T00:00:00Z" }),
-    mem("m9", { status: "staged", staged_supersedes: "m4", staged_reason: "a newer fact, corrected" }),
+    mem("m9", { status: "staged", staged_supersedes: ["m4"], staged_reason: "a newer fact, corrected" }),
+    // A new AI write that would replace a migrated memory: unsupported, and says which one.
+    mem("s1", { status: "staged", staged_supersedes: ["m1"], staged_reason: "SUPERSEDED" }),
+    // A new active memory the owner approved, with a reminder and more evidence: a checkpoint alone can't carry those.
+    mem("n2", { owner_approved: true, evidence_count: 3, memory_cues: [...mem("n2").memory_cues, rem("2027-04-01T09:00:00Z")] }),
     mem("n1", { status: "archived", archive_reason: "RETIRED", archived_at: "2026-12-01T00:00:00Z", actor: "claude", owner_approved: true,
       evidence_count: 2, superseded_by: null,
       memory_cues: [...Array.from({ length: 9 }, (_, i) => ({ kind: "semantic", cue_text: `new cue ${i}`, auto: false })), rem("2027-03-01T09:00:00Z")] }),
   ], {
     memory_links: [{ from_id: "m3", to_id: "m4", type: "related", note: "new note", status: "active" }],
     project_log: [{ id: "l1", text: "Synthetic step, applied" }], dream_proposals: [{ id: "d1", reason: "synthetic", status: "rejected" }],
+    shared: [{ memory_id: "m3", shared_by: "a friend's brain", shared_at: "2026-12-01T00:00:00Z" }],
   });
   const r = buildReverseManifest(baseline, current, map);
   const by = (kind: string) => r.changes.filter(c => c.kind === kind);
@@ -308,7 +347,20 @@ test("the reverse manifest sees every kind of change, and a new memory carries a
   assert.deepEqual(by("archived_at_changed").map(c => [c.source_id, c.class, c.detail]),
     [["old-8", "decision", { from: "2026-10-01T00:00:00Z", to: "2026-12-05T00:00:00Z" }]]);
   assert.deepEqual(by("staged_changed").map(c => [c.source_id, c.class, c.detail]),
-    [["old-9", "unsupported", { staged_supersedes_source: "old-4", staged_reason: "a newer fact, corrected" }]]);
+    [["old-9", "unsupported", { staged_supersedes_sources: ["old-4"], staged_reason: "a newer fact, corrected" }]]);
+  // The same targets in the same order is no change, though the arrays are new objects.
+  assert.deepEqual(buildReverseManifest(exp([mem("m9", { status: "staged", staged_supersedes: ["m3"] })]),
+    exp([mem("m9", { status: "staged", staged_supersedes: ["m3"] })]), map).changes, []);
+  assert.deepEqual(by("staged_memory").map(c => [c.class, c.detail]),
+    [["unsupported", { summary: "Synthetic memory s1", staged_supersedes_sources: ["old-1"], staged_reason: "SUPERSEDED" }]]);
+  const n2 = by("new_memory").find(c => c.memory_id === "n2")!;
+  assert.equal(n2.class, "translation");
+  assert.match(n2.action, /then mark it approved by the owner; add its reminders; carry its evidence count$/);
+  // A to-do, project log, dream proposal or shared-by change shows what it was and what it is.
+  assert.deepEqual(by("dream_proposal_changed")[0].detail, { id: "d1", reason: "synthetic",
+    before: { id: "d1", reason: "synthetic", status: "pending" }, after: { id: "d1", reason: "synthetic", status: "rejected" } });
+  assert.deepEqual(by("share_added").map(c => [c.class, (c.detail as any).after]),
+    [["decision", { memory_id: "m3", shared_by: "a friend's brain", shared_at: "2026-12-01T00:00:00Z" }]]);
   assert.deepEqual(by("supersession_changed").map(c => [c.source_id, c.class, c.detail]), [["old-2", "translation", { from_source: "old-3", to_source: "old-4" }]]);
   assert.deepEqual(by("approval_changed").map(c => [c.source_id, c.class]), [["old-3", "decision"]]);
   assert.deepEqual(by("link_changed").map(c => [c.class, (c.detail as any).note]), [["translation", "new note"]]);

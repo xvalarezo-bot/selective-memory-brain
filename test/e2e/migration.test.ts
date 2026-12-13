@@ -317,6 +317,59 @@ test("cleanup refuses while a memory or project outside the run points at a migr
   assert.equal((await cleanupRun(db, u.id, report.migration_id)).outcome, "removed");
 });
 
+test("cleanup refuses for each kind of row outside the run that points at it, one at a time", async () => {
+  const u = await signUp();
+  const friend = await signUp();
+  const report = await importInto(u);
+  const mems = await rows("memories", u.id);
+  const c3 = mems.find(m => m.summary === "Water the greenhouse basil before nine")!.id;
+  const own = (await brainOf(u).write("owner", [{ summary: "Synthetic own note about the tide table", cues: ["tide table"] }]))[0];
+  const cases: [string, () => PromiseLike<any>, () => PromiseLike<unknown>][] = [
+    ["staged writes that would replace one of its memories: 1",
+      () => admin.rpc("memory_insert_capped", { p_owner: u.id, p_max: 0, p_actor: "claude", p_owner_approved: false, p_type: "semantic",
+        p_summary: "Synthetic staged basil correction", p_summary_norm: "synthetic staged basil correction", p_body: null, p_salience: 0.5,
+        p_strength: 0.6, p_valence: 0, p_claim_kind: null, p_status: "staged", p_staged_supersedes: [c3], p_staged_reason: "SUPERSEDED" }),
+      () => admin.from("memories").delete().eq("owner_id", u.id).eq("status", "staged")],
+    ["links between its memories and memories outside it: 1",
+      () => admin.rpc("memory_link_add", { p_owner: u.id, p_from: c3 < own.id ? c3 : own.id, p_to: c3 < own.id ? own.id : c3, p_type: "related",
+        p_note: null, p_actor: "owner", p_staged: false, p_max_per_memory: 50, p_max_per_account: 0 }),
+      () => admin.from("memory_links").delete().eq("owner_id", u.id).eq("created_by", "owner")],
+    ["meeting room summaries that are its memories: 1",
+      () => admin.from("rooms").insert({ owner_id: u.id, topic: "Synthetic garden room", state: "closed", opened_by: "owner",
+        closed_by: "owner", closed_at: new Date().toISOString(), summary_memory_id: c3 }),
+      () => admin.from("rooms").delete().eq("owner_id", u.id)],
+    ["shares of its memories: 1",
+      () => admin.from("memory_shares").insert({ sender_id: u.id, recipient_id: friend.id, source_memory_id: c3, type: "semantic",
+        summary: "Water the greenhouse basil before nine", sent_by: "owner" }),
+      () => admin.from("memory_shares").delete().eq("sender_id", u.id)],
+  ];
+  for (const [label, apply, undo] of cases) {
+    const r = await apply();
+    assert.equal(r?.error ?? null, null, `${label}: ${JSON.stringify(r?.error)}`);
+    const mid = await everything(u.id);
+    await assert.rejects(cleanupRun(db, u.id, report.migration_id),
+      (e: unknown) => e instanceof MigrationError && e.problems.length === 1 && e.problems[0] === label, label);
+    assert.deepEqual(await everything(u.id), mid, `${label}: a refused cleanup removes nothing`);
+    await undo();
+  }
+  assert.equal((await cleanupRun(db, u.id, report.migration_id)).outcome, "removed");
+});
+
+test("a finished run is checked again: a memory or to-do deleted since makes it not ok", async () => {
+  const u = await signUp();
+  const report = await importInto(u);
+  assert.equal(report.ok, true);
+  assert.deepEqual(await importInto(u), report, "the same input again returns the finished report");
+  const t = (await rows("migration_todos", u.id)).find(r => r.source_id === "todo-1")!;
+  await admin.from("todos").delete().eq("id", t.todo_id);
+  await assert.rejects(importInto(u), (e: unknown) => e instanceof MigrationError
+    && /the run finished, but 1 source records are not accounted for/.test(e.message) && /todo todo-1: it was deleted after it was imported/.test(e.message));
+  const a1 = (await rows("migration_map", u.id)).find(r => r.source_id === "node-a1")!;
+  await admin.from("memories").delete().eq("id", a1.memory_id);
+  await assert.rejects(importInto(u), (e: unknown) => e instanceof MigrationError
+    && /the run finished, but 2 source records/.test(e.message) && /memory node-a1: its memory was deleted after it was imported/.test(e.message));
+});
+
 test("cleanup refuses while the owner's own work is on the migrated memories, and lets use go with them", async () => {
   const u = await signUp();
   const report = await importInto(u);
@@ -516,7 +569,9 @@ test("the reverse converter reads two exports and the map into a classified reve
   assert.deepEqual(kinds, [
     ["edited_memory", "translation", "node-a1"],
     ["archived_memory", "restorable", "node-e5"],
-    ["new_memory", "restorable", fresh.id],
+    // The owner wrote it, so it is approved: a checkpoint can't set that on its own.
+    ["new_memory", "translation", fresh.id],
   ]);
+  assert.match(r.changes[2].action, /then mark it approved by the owner/);
   assert.deepEqual(r.batches, [[1, 2, 3]]);
 });

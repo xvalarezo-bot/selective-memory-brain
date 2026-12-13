@@ -390,14 +390,19 @@ file from the old brain (phase 2) and the cutover are not part of it.
   The run also records the embedder that made its cue vectors, and a resume with another embedder is
   refused, so one run never mixes two vector spaces. The script needs `EMBED_PROVIDER` set to
   `local` or `openai` (the server's); a typo or `hash` is refused rather than falling back. The caps
-  are read as the server reads them, so a bad value is refused rather than meaning "no limit".
+  are read as the server reads them, whole numbers in plain digits, so a bad value (" 5 ", 1.5, 1e3)
+  is refused rather than meaning "no limit" or something else.
 - **Preflight before any save.** The whole file is checked first and every problem is listed at
   once: summary one line, 1 to 500 characters and not only common words; body up to 20000; at most 12
   cues besides the summary, each one line, up to 200 characters, not only common words and not a
   repeat; at most 12 temporal cues, each one line, with `fires_until` after `fires_after` and no
   `fired_at` before it; actor 1 to 64; salience 0 to 1; valence -1 to 1; evidence count a whole
   number from 1; a known type, claim kind, status and archive reason; dates and times with their
-  offset on a real day (2025-02-30 is refused, not moved to March); no `[FACT]`-style claim tag or
+  offset on a real day and an offset no further than ±14:00 (2025-02-30 is refused, not moved to
+  March); a memory's or to-do's `source_id` text, never falling back to `id`; no field in the
+  manifest or its entries beyond `format`, `source_revision`, `entries`, `source_id` and `outcome`;
+  an export's `count` equal to its memories; a link note kept as written, so one that is not one
+  line is refused rather than changed; no `[FACT]`-style claim tag or
   `[ARCHIVED_AS:...]` left in the text; no field or section the import does not know; no memory or
   to-do with both `source_id` and a different `id`; no plain cue with reminder times; a summary cue
   (`auto`) only when it is the summary; one cue list and one link list, not two; no link listed twice
@@ -422,7 +427,7 @@ file from the old brain (phase 2) and the cutover are not part of it.
   semantic and temporal cues, `superseded_by`, the records merged into it, links and to-dos.
 - **What is not carried, and said so.** Strength (it starts at 0.4 + 0.4 × salience, as for any new
   memory), fire count and last fired time (use starts again), `updated_at`, `origin_body` (set to the
-  imported body), `staged_supersedes` and `staged_reason`, a link's author and dates (a link is saved
+  imported body), `staged_supersedes` and `staged_reason`, cue ids, a link's author and dates (a link is saved
   as the migration's own), and an export's projects, project log, dream proposals and shared-by
   records. Each is counted in the report's `not_carried` list when the file holds it. Summary cues
   are made again from the summary and counted. A staged memory is refused, not skipped: the
@@ -442,8 +447,11 @@ file from the old brain (phase 2) and the cutover are not part of it.
 - **The report.** Moved, merged, excluded, archived, to-dos, links and supersessions; which record
   was merged into which; every row not saved as itself with its reason; what was not carried; and
   `unexplained`: every manifest id without its map row, and every memory or to-do the run saved that
-  is gone since (deleted after it was imported). The map is read again at the end, and the run is
-  marked done only when `unexplained` is empty; otherwise the import stops and says to clean up.
+  is gone since (deleted after it was imported), and every map or to-do row the input does not list.
+  Counts come from the manifest, so only accounted-for rows count. The map is read again at the end,
+  and the run is marked done only when `unexplained` is empty and the update finds the run still
+  running; otherwise the import stops and says to clean up. Importing the same input into a finished
+  run checks it again the same way: a memory or to-do deleted since the run finished makes it not ok.
 - **Cleanup by run.** `migration_cleanup` removes what one run made: its memories with the cues and
   links it made, its to-dos, its map rows and the run. It first locks the run's memories and to-dos
   `FOR UPDATE`, so a writer that would point a new row at one of them (a share, a project outcome, a
@@ -455,9 +463,12 @@ file from the old brain (phase 2) and the cutover are not part of it.
   shared-by record, a share, a memory outside the run that it supersedes, a staged write that would
   replace one, a link to a memory outside the run, a project outcome or a room summary. Use is not
   the owner's work: the recall log of the run's memories goes with them and is counted in the
-  result, as do their strength and fire counts. A staged write's `staged_supersedes` is a plain list
-  of ids; one that names a memory a cleanup removed later only finds nothing to archive when it is
-  approved.
+  result, as do their strength and fire counts. A staged write's `staged_supersedes` is a list of
+  ids with no foreign key, so the trigger `memories_staged_targets` does a foreign key's work on every
+  write path (insert, a merge into a staged memory, any update): it locks the memories it names
+  `FOR KEY SHARE` and keeps only ids that are memories of the same account and exist, once each. A
+  staged write that names a run memory while a cleanup holds it waits, then drops the removed id; one
+  that commits first is counted as a blocker.
 - **Lock order.** The account's advisory locks (migration, memories, memory_links, todos) always
   come before a row lock on a run, in the import functions and in cleanup alike, so the two can't
   deadlock.
@@ -465,13 +476,15 @@ file from the old brain (phase 2) and the cutover are not part of it.
   the first export after the migration, an export now and the map, and writes a reverse manifest:
   each change since that backup classed as restorable (a new active memory with up to six cues as a
   checkpoint, an archive of the source node, added cues), needing translation (an edit as a
-  correction that supersedes the source node; a new archived memory or one with more cues than the
-  old brain's six; a new supersession target; a changed evidence count; added reminders; links and
+  correction that supersedes the source node; a new memory that is archived, has more cues than the
+  old brain's six, is superseded, is approved by the owner, has reminders or more evidence, since a
+  checkpoint saves only content and cues; a new supersession target; a changed evidence count; added reminders; links and
   link notes), the owner's decision (deletions, restores, a changed archive reason, archive time or
   owner approval, removed cues and
-  reminders, to-dos, projects and their log, dream proposals, shared-by records, anything with no
-  source node) or unsupported (staged AI writes, a changed staged proposal and staged links stay
-  waiting). A new memory's detail
+  reminders, to-dos, projects and their log, dream proposals, shared-by records, each with its
+  record before and after, anything with no source node) or unsupported (staged AI writes, with the
+  source ids they would replace, a changed staged proposal and staged links stay waiting). A new
+  memory's detail
   has everything the old brain needs: content, status and archive fields, author, date, approval,
   evidence, cues and reminders. Use (strength, fire counts, a reminder firing) is not a change. The
   first two classes go in batches of 25. It only reads.
