@@ -306,6 +306,38 @@ begin
 end;
 $$;
 
+-- ------------------------------------------------- staged write targets
+-- A staged write may only propose replacing memories of its own account that
+-- exist. The named memories are locked FOR KEY SHARE, as a foreign key would
+-- lock them, so a cleanup holding them FOR UPDATE makes the write wait; then
+-- any id that no longer exists (or is not this account's, or is the write
+-- itself, or a repeat) is dropped, so staged_supersedes never points at nothing. Approving
+-- a staged write already ignored ids that were gone; this makes the array say
+-- so too. It runs on every write path: insert, merge into a staged memory and
+-- any direct update.
+create or replace function public.memories_staged_targets() returns trigger
+language plpgsql security invoker set search_path = public, pg_temp as $$
+begin
+  perform 1 from public.memories
+    where owner_id = new.owner_id and id = any (new.staged_supersedes) and id <> new.id
+    order by id for key share;
+  select coalesce(array_agg(k.id order by k.ord), '{}') into new.staged_supersedes
+    from (select distinct on (u.id) u.id, u.ord
+            from unnest(new.staged_supersedes) with ordinality as u(id, ord)
+           where u.id <> new.id
+             and exists (select 1 from public.memories m where m.owner_id = new.owner_id and m.id = u.id)
+           order by u.id, u.ord) k;
+  return new;
+end;
+$$;
+
+create trigger memories_staged_targets_insert before insert on public.memories
+  for each row when (cardinality(new.staged_supersedes) > 0)
+  execute function public.memories_staged_targets();
+create trigger memories_staged_targets_update before update of staged_supersedes on public.memories
+  for each row when (cardinality(new.staged_supersedes) > 0 and new.staged_supersedes is distinct from old.staged_supersedes)
+  execute function public.memories_staged_targets();
+
 -- --------------------------------------------------------------- cleanup
 -- Removes what one run created, or refuses and says what is in the way.
 -- Returns {outcome: removed | blocked | not_found, ...counts}.
@@ -315,8 +347,11 @@ $$;
 -- project outcome, a room summary, a dream proposal, a recall, provenance)
 -- takes a key-share lock on that memory for its foreign key, so it waits for
 -- this transaction and then fails, instead of landing between the check and
--- the delete. Links and staged writes take the account's advisory locks,
--- which this takes too.
+-- the delete. A staged write's staged_supersedes is an array with no foreign
+-- key, so memories_staged_targets (below) locks the memories it names the same
+-- way: a staged write that names a run memory either waits for this cleanup
+-- and then drops the deleted id, or commits first and is counted as a
+-- blocker. Links take the account's links advisory lock, which this takes too.
 create or replace function public.migration_cleanup(p_owner uuid, p_run uuid) returns jsonb
 language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
@@ -403,6 +438,7 @@ revoke execute on function public.migration_cleanup(uuid, uuid) from public, ano
 revoke execute on function public.migration_import_link(uuid, uuid, uuid, uuid, text, text, integer, integer) from public, anon, authenticated;
 revoke execute on function public.migration_memory_fingerprint(public.memories) from public, anon, authenticated;
 revoke execute on function public.migration_todo_fingerprint(public.todos) from public, anon, authenticated;
+revoke execute on function public.memories_staged_targets() from public, anon, authenticated;
 grant execute on function public.migration_run_open(uuid, text, text, text, text) to service_role;
 grant execute on function public.migration_import_memory(uuid, uuid, text, text, text, timestamptz, text, text, text, text, real, real, text, text, timestamptz, text, boolean, integer, jsonb, jsonb, integer) to service_role;
 grant execute on function public.migration_import_todo(uuid, uuid, text, text, date, text, text, text, timestamptz, timestamptz) to service_role;
