@@ -147,7 +147,7 @@ function realDay(y: number, mo: number, d: number) {
 /** A date and time with its offset (Z or +hh:mm), on a real day and time.
  *  Returns the text as written, so no precision is lost; null when empty;
  *  undefined when it is not one. */
-function isoOrNull(v: unknown): string | null | undefined {
+export function isoOrNull(v: unknown): string | null | undefined {
   if (v === undefined || v === null || v === "") return null;
   if (typeof v !== "string") return undefined;
   const m = ISO_TIME.exec(v);

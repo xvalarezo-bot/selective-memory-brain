@@ -498,6 +498,72 @@ file from the old brain (phase 2) and the cutover are not part of it.
 server code. The running server never calls these functions, so the migration is safe under the
 old code; the importer script needs it.
 
+## Conversion from XV Brain (phase 2)
+
+[src/conversion.ts](../src/conversion.ts) turns XV Brain's data tree at one pinned commit into the
+files the phase 1 importer reads. It is run by hand (`npm run convert -- --repo <clone> --revision
+<40-character commit> --principal <owner's id> --out <private folder> [--decisions <file>]`, see
+[scripts/convert-xv-brain.ts](../scripts/convert-xv-brain.ts)). It reads the tree with `git
+cat-file` (with replace refs off, so only the pinned commit's own objects count) and never checks
+anything out, writes nothing to either brain, and has no MCP tool or web route. Anything in the tree
+it does not understand stops the run: a file under `nodes/` that is not a node, a cue shard without
+a whole-number index or a `content_sha256`, two shards with one index or path, or a file in
+`cue-index/` the index does not list.
+
+- **Selection.** Memories owned by the given principal, and ones with no owner of their own, move
+  when the old brain calls them final. Every other family member's memory is listed in the import's
+  excluded list by id only, with no text. Every node gets one manifest entry: moved, merged or
+  excluded, and the counts must reconcile.
+- **Text.** Leading claim and archive tags on the body or summary, in any order or case, are taken
+  off: a claim tag becomes `claim_kind` and `[ARCHIVED_AS:X]` on an archived memory becomes
+  `archive_reason`. Two different claim tags wait for the owner's choice. An archive tag with an
+  unknown reason, two different ones, or one on an active memory leaves the reason empty and is
+  listed. A refused tag left anywhere else in the text is a problem until the decisions file gives
+  that memory a new body or summary. The self-model moves as a procedural memory without the old
+  engine's first metadata comment. Salience is the old strength; `archived_at` is carried when the
+  old node has one the importer can read; nothing is marked owner-approved. Old fields that are not
+  carried are counted by name from a fixed list, and anything else as "other fields", so the
+  redacted report never holds a name the old tree made up.
+- **Cues.** Expired reminders (over in every time zone, whatever their date format), live reminders
+  whose dates lack an offset or run backwards, cues of only
+  common words, cues over 200 characters, cues of an unknown kind and cues that repeat the summary
+  or another cue are dropped; the 12 strongest semantic cues and the 12 strongest reminders stay.
+  Each dropped cue is listed under the memory it came from, also when that memory was merged. The
+  old vectors are never read past the index, so they are not carried.
+- **Duplicates.** Active memories whose summaries collide after `normalizeText` are grouped, with
+  the fields that differ (summary, body, claim, valence, salience, cues, links, authors, dates,
+  supersessions). Nothing is merged or reworded by the conversion: the owner's decisions file names
+  each rewording, each shorter summary for one over 500 characters, each merge (only inside a
+  group) and each TODO-tagged memory's choice to copy it to the to-do list or skip it, merged ones
+  included. A merge is refused when its memories are superseded differently or one supersedes
+  another. A merged memory's own summary and body are not imported, so they need no decision; only a
+  merged TODO's summary can be given, as the text of its to-do. A merged
+  memory's cues are pooled with its host's, it keeps the highest numeric salience of the memories folded
+  together (each one's own stays in the private map as `original_salience`), its original author,
+  date and summary go in `merged_from`, and links that a merge would turn into a self link are
+  listed. A copied to-do takes the owner's wording from `todo_texts` when given (one line, 1 to 500
+  characters, only for a copied TODO); the memory itself keeps its summary.
+- **Links.** Non-speculative links whose two ends both move become one `related` link per pair,
+  with the old strength (several old links on one pair become a note with their strengths, shortened
+  to their range when it would pass 300 characters; the report lists every folded pair with its old
+  links by id, marked where a merge caused it). A memory keeps its 50 strongest links; the
+  rest are listed.
+- **Preflight.** The import file is checked by `parseImport` itself, so the importer's rules
+  (summary collisions, lengths, cues, actor, salience and valence ranges, type) are the gate.
+  Until every problem is settled the import and manifest are written as `.draft.json` and the
+  command exits with code 2. A field the import only keeps for the record (an original or merged
+  summary, author or date, an excluded memory's summary, author or date) that is empty, over the
+  importer's limit or a date without an offset is left out of the import, kept in the private planned
+  map and listed by id with the reason.
+- **Privacy.** The outputs hold real memory text. `--out` must name a new folder whose parent
+  exists and is outside any git repository, a work tree or a bare one; the folder is made readable by its owner only and each
+  file is created fresh (never through a link, never over an existing file) with owner-only
+  access. `report.redacted.json` holds
+  counts, source ids and field names, never text, and is the one file to show reviewers. Tests use
+  synthetic data only.
+- **Determinism.** The same commit and decisions file give byte-identical files; `SHA256SUMS`
+  lists each one.
+
 ## Code layout
 
 ```
@@ -525,10 +591,12 @@ src/
   warmup.ts       downloads the local model ahead of time
   migration.ts    migration importer: preflight, runs, the map, resume, cleanup (phase 1)
   reverse.ts      reverse manifest for rollback path B
+  conversion.ts   conversion from XV Brain's data tree to the import files (phase 2)
 web/src/          React web app (Vite)
 supabase/         local config and the database migration
 test/unit/        fast tests, no services
-scripts/          setup, deploy check, recall and dream calibration (dream-cases.ts), migrate.ts
+scripts/          setup, deploy check, recall and dream calibration (dream-cases.ts), migrate.ts,
+                  convert-xv-brain.ts
 test/e2e/         real server + real local Supabase, including the web pages
 ```
 

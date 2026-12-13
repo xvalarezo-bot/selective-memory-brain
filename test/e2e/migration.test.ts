@@ -9,6 +9,7 @@ import { Brain } from "../../src/brain.js";
 import { createEmbedder, type Embedder } from "../../src/embeddings.js";
 import { MigrationError, cleanupRun, currentRun, parseImport, runImport, sha256, IMPORT_FORMAT, MANIFEST_FORMAT } from "../../src/migration.js";
 import { buildReverseManifest, type MapRow } from "../../src/reverse.js";
+import { convert, NO_DECISIONS } from "../../src/conversion.js";
 import { REV, fixture } from "../unit/migration-fixture.js";
 
 const admin = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false } });
@@ -574,4 +575,47 @@ test("the reverse converter reads two exports and the map into a classified reve
   ]);
   assert.match(r.changes[2].action, /then mark it approved by the owner/);
   assert.deepEqual(r.batches, [[1, 2, 3]]);
+});
+
+test("a converted synthetic tree imports: merges, archive reasons, cues, links and to-dos land as planned", async () => {
+  const rev = "3".repeat(40);
+  const n = (id: string, over: Record<string, any> = {}) => ({
+    id, summary: `Synthetic converted ${id}`, body: `[FACT] Synthetic body ${id}.`, type: "semantic", strength: 0.6, valence: 0,
+    actor: "claude", evidence_count: 1, status: "active", created_at: "2025-04-01T09:00:00.000Z",
+    owner_principal_id: "owner-1", review_state: "FINAL", supersedes_node_ids: [], ...over,
+  });
+  const nodes = [
+    n("cv-1", { summary: "Synthetic twin summary", body: "[DECISION] Same synthetic body." }),
+    n("cv-2", { summary: "Synthetic twin summary", body: "[DECISION] Same synthetic body.", created_at: "2025-04-02T09:00:00.000Z" }),
+    n("cv-3", { status: "archived", body: "[ARCHIVED_AS:REFUTED]\n[INFERENCE] Synthetic refuted body." }),
+    n("cv-4", { type: "self", body: "<!-- XV_BRAIN_META {} -->\nSynthetic way of working." }),
+    n("cv-5", { summary: "Synthetic chore", body: "[TODO] Synthetic chore body." }),
+    n("cv-kid", { owner_principal_id: "kid-2" }),
+  ];
+  const cue = (node_id: string, cue_text: string, weight = 1) => ({ id: cue_text, node_id, cue_kind: "semantic", cue_text, weight, fires_after: null, fires_until: null });
+  const result = convert({ revision: rev, tree: "4".repeat(40), committed_at: "2026-06-01T00:00:00Z", nodes,
+    cues: [cue("cv-1", "synthetic lantern"), cue("cv-2", "synthetic harbor"), cue("cv-3", "synthetic tide")],
+    links: [{ from_node: "cv-1", to_node: "cv-3", link_strength: 0.5, speculative: false, confirmed_count: 0 },
+      { from_node: "cv-2", to_node: "cv-kid", link_strength: 0.5, speculative: false, confirmed_count: 0 }] },
+  { principal: "owner-1", decisions: { ...NO_DECISIONS, merges: [{ into: "cv-1", from: ["cv-2"] }], todos: { "cv-5": "copy" } } });
+  assert.equal(result.ready, true, result.report.problems.join("; "));
+  const file = result.files.find(f => f.name === "import.json")!.bytes;
+  const manifest = result.files.find(f => f.name === "manifest.json")!.bytes;
+  const u = await signUp();
+  const report = await runImport(db, hash, u.id, parseImport(file, manifest, rev));
+  assert.equal(report.ok, true);
+  assert.deepEqual({ moved: report.moved, merged: report.merged, excluded: report.excluded, archived: report.archived, todos: report.todos, links: report.links },
+    { moved: 4, merged: 1, excluded: 1, archived: 1, todos: 1, links: 1 });
+  const mems = await rows("memories", u.id);
+  const twin = mems.find(m => m.summary === "Synthetic twin summary")!;
+  assert.equal(twin.claim_kind, "DECISION");
+  const cues = (await rows("memory_cues", u.id)).filter(c => c.memory_id === twin.id && !c.auto).map(c => c.cue_text).sort();
+  assert.deepEqual(cues, ["synthetic harbor", "synthetic lantern"]);
+  const refuted = mems.find(m => m.summary === "Synthetic converted cv-3")!;
+  assert.deepEqual([refuted.status, refuted.archive_reason, refuted.claim_kind, refuted.body], ["archived", "REFUTED", "INFERENCE", "Synthetic refuted body."]);
+  const self = mems.find(m => m.summary === "Synthetic converted cv-4")!;
+  assert.deepEqual([self.type, self.body, self.owner_approved], ["procedural", "Synthetic way of working.", false]);
+  assert.equal(mems.some(m => m.summary === "Synthetic converted cv-kid"), false);
+  const todos = await rows("todos", u.id, "text, status");
+  assert.deepEqual(todos, [{ text: "Synthetic chore", status: "open" }]);
 });
