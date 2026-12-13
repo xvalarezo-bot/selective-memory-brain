@@ -86,7 +86,7 @@ export function FriendsPage({ onChange }: { me: Me; onChange: () => void }) {
   );
 }
 
-const handleOf = (p: Person, deleted: string) => p.username ? `@${p.username}` : deleted;
+const handleOf = (p: { username: string | null }, deleted: string) => p.username ? `@${p.username}` : deleted;
 
 /** Waiting requests. Accepting asks again, with the stranger warning in view. */
 function Requests({ list, act }: { list: FriendListing; act: (f: () => Promise<unknown>) => Promise<void> }) {

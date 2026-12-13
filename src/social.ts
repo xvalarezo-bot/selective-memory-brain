@@ -70,9 +70,12 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export interface Person { id: string; username: string | null; previous_username: string | null }
 export interface Friend extends Person { nickname: string | null; since: string }
 export interface IncomingRequest { id: string; from: Person; via: "username" | "email" | "link"; created_at: string; expires_at: string }
-/** A request this account sent by username or link. Declined and dropped
- *  requests read as pending until they expire: a decline is silent. */
-export interface OutgoingRequest { id: string; to: Person; via: "username" | "link"; status: "pending"; created_at: string; expires_at: string }
+/** A row of this account's own list of what it sent: the username as it was
+ *  typed, or a share link's owner. It reads as waiting until it expires, is
+ *  cancelled, or the two become friends, whatever happened to it: whether the
+ *  name exists, declined or blocked is never shown. Requests by email get no
+ *  row. */
+export interface OutgoingRequest { id: string; to: { username: string | null }; via: "username" | "link"; status: "pending"; created_at: string; expires_at: string }
 
 export interface Profile {
   username: string | null;
@@ -92,17 +95,24 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 export class Social {
   constructor(private db: SupabaseClient, readonly ownerId: string, private opts: { requestFloorMs?: number } = {}) {}
-  /** Each account's current handle, and the one before it while friends still see "formerly". */
+  /** Each account's current handle, and, for this account's friends only,
+   *  the one before it while it is still held ("formerly @x"). Someone who
+   *  isn't a friend never learns an old handle. */
   async people(ids: string[]): Promise<Map<string, Person>> {
     const out = new Map<string, Person>(ids.map(id => [id, { id, username: null, previous_username: null }]));
     if (!ids.length) return out;
-    const { data, error } = await this.db.from("profiles").select("owner_id, username, previous_username, previous_until")
-      .in("owner_id", [...new Set(ids)]);
+    const unique = [...new Set(ids)];
+    const [{ data, error }, { data: fr, error: frErr }] = await Promise.all([
+      this.db.from("profiles").select("owner_id, username, previous_username, previous_until").in("owner_id", unique),
+      this.db.from("friendships").select("friend_id").eq("owner_id", this.ownerId).in("friend_id", unique),
+    ]);
     fail("read usernames", error);
+    fail("read friends", frErr);
+    const friends = new Set((fr ?? []).map(r => r.friend_id as string));
     const now = new Date();
     for (const p of data ?? []) out.set(p.owner_id, {
       id: p.owner_id, username: p.username,
-      previous_username: p.previous_until && new Date(p.previous_until) > now ? p.previous_username : null,
+      previous_username: friends.has(p.owner_id) && p.previous_until && new Date(p.previous_until) > now ? p.previous_username : null,
     });
     return out;
   }
@@ -204,14 +214,20 @@ export class Social {
     return (data ?? []).map(r => ({ id: r.id, from: who.get(r.sender_id)!, via: r.via, created_at: r.created_at, expires_at: r.expires_at }));
   }
 
+  /** This account's own list of what it sent. Built from friend_sent, never
+   *  from the real requests, so nothing here depends on what became of them;
+   *  a row leaves the list only when it expires, is cancelled, or the two are
+   *  friends now (which the friends list shows anyway). */
   async outgoing(): Promise<OutgoingRequest[]> {
-    const { data, error } = await this.db.from("friend_requests").select("id, recipient_id, via, created_at, expires_at")
-      .eq("sender_id", this.ownerId).neq("via", "email").in("status", ["pending", "declined", "closed"])
-      .gt("expires_at", new Date().toISOString()).order("created_at", { ascending: false }).limit(100);
+    const { data, error } = await this.db.from("friend_sent").select("id, via, target, target_id, created_at, expires_at")
+      .eq("sender_id", this.ownerId).is("cancelled_at", null).gt("expires_at", new Date().toISOString())
+      .order("created_at", { ascending: false }).limit(100);
     fail("read sent requests", error);
-    const who = await this.people((data ?? []).map(r => r.recipient_id));
-    return (data ?? []).map(r => ({
-      id: r.id, to: who.get(r.recipient_id)!, via: r.via, status: "pending" as const, created_at: r.created_at, expires_at: r.expires_at,
+    const friends = new Set((await this.friends()).map(f => f.id));
+    const links = await this.people((data ?? []).filter(r => r.via === "link" && r.target_id).map(r => r.target_id as string));
+    return (data ?? []).filter(r => !(r.target_id && friends.has(r.target_id))).map(r => ({
+      id: r.id, via: r.via, status: "pending" as const, created_at: r.created_at, expires_at: r.expires_at,
+      to: { username: r.via === "username" ? r.target : (r.target_id ? links.get(r.target_id)?.username ?? null : null) },
     }));
   }
 
@@ -266,15 +282,17 @@ export class Social {
     return data === true;
   }
 
-  /** Blocks a friend by account id, or whoever sent or got a request by its id. */
+  /** Blocks a friend by account id, or whoever sent this account a request,
+   *  by the request's id. Never a row of this account's own sent list: that
+   *  would tell the sender whether the name they typed exists. */
   async block(ref: { friendId?: string; requestId?: string }): Promise<void> {
     let target: string | null = null;
     if (ref.friendId && isUuid(ref.friendId)) target = (await this.friend(ref.friendId))?.id ?? null;
     if (ref.requestId && isUuid(ref.requestId)) {
-      const { data, error } = await this.db.from("friend_requests").select("sender_id, recipient_id")
-        .eq("id", ref.requestId).or(`sender_id.eq.${this.ownerId},recipient_id.eq.${this.ownerId}`).maybeSingle();
+      const { data, error } = await this.db.from("friend_requests").select("sender_id")
+        .eq("id", ref.requestId).eq("recipient_id", this.ownerId).maybeSingle();
       fail("read friend request", error);
-      if (data) target = data.sender_id === this.ownerId ? data.recipient_id : data.sender_id;
+      if (data) target = data.sender_id;
     }
     if (!target) throw new BrainError("nobody to block there", 404);
     const { error } = await this.db.rpc("friend_block", { p_owner: this.ownerId, p_target: target });

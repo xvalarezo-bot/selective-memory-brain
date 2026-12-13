@@ -61,8 +61,8 @@ test("a hostile nickname is stored as one short, plain line", async () => {
 test("requests by email give one identical answer whether the account exists, is blocked, pending or QR-only, and never show", async () => {
   const [ana, ben, cal, dee, eve] = await Promise.all([named(), named(), named(), named(), named()]);
   // cal blocks ana; dee takes requests only through her QR code; eve already has ana's request.
-  assert.equal((await ask(cal.u, { username: ana.name })).status, 202);
-  const calReq = (await lists(cal.u)).outgoing[0];
+  assert.equal((await ask(ana.u, { username: cal.name })).status, 202);
+  const calReq = (await lists(cal.u)).incoming[0];
   assert.equal((await web(h, cal.u, `/friends/requests/${calReq.id}/block`, { body: {} })).status, 204);
   assert.equal((await web(h, dee.u, "/profile", { method: "PATCH", body: { requests_qr_only: true } })).status, 200);
   assert.equal((await ask(ana.u, { username: eve.name })).status, 202);
@@ -87,12 +87,68 @@ test("requests by email give one identical answer whether the account exists, is
     assert.ok(a.ms < REQUEST_FLOOR_MS + 600, `${what} took ${a.ms} ms, close to the floor`);
   }
   // Only the real, reachable account got a request, and the sender's own
-  // list never shows a request sent by email.
+  // list never shows a request sent by email: only the two by username.
   assert.equal((await lists(ben.u)).incoming.length, 1);
   assert.equal((await lists(cal.u)).incoming.length, 0);
   assert.equal((await lists(dee.u)).incoming.length, 0);
   assert.equal((await lists(eve.u)).incoming.length, 1, "still the one request, not two");
-  assert.deepEqual((await lists(ana.u)).outgoing.map(o => o.to.username), [eve.name]);
+  assert.deepEqual((await lists(ana.u)).outgoing.map(o => o.to.username).sort(), [cal.name, eve.name].sort());
+});
+
+test("the sender's list shows exactly one waiting row per person asked, whatever happened on the other side", async () => {
+  const [ana, ben, cal, dee, eve] = await Promise.all([named(), named(), named(), named(), named()]);
+  // ben: still waiting. cal: declined. dee: blocked ana. eve: takes requests only by QR. ghost: no such account.
+  const ghost = `ghost${Date.now().toString(36)}`;
+  assert.equal((await web(h, eve.u, "/profile", { method: "PATCH", body: { requests_qr_only: true } })).status, 200);
+  for (const who of [ben, cal, dee, eve]) assert.equal((await ask(ana.u, { username: who.name })).status, 202);
+  const calReq = (await lists(cal.u)).incoming[0];
+  assert.equal((await web(h, cal.u, `/friends/requests/${calReq.id}/decline`, { body: {} })).status, 204);
+  const deeReq = (await lists(dee.u)).incoming[0];
+  assert.equal((await web(h, dee.u, `/friends/requests/${deeReq.id}/block`, { body: {} })).status, 204);
+  // Ask everyone again, twice, plus the made-up name.
+  for (let round = 0; round < 2; round++)
+    for (const name of [ben.name, cal.name, dee.name, eve.name, ghost])
+      assert.equal((await ask(ana.u, { username: name })).status, 202, name);
+  const out = (await lists(ana.u)).outgoing;
+  assert.deepEqual(out.map(o => o.to.username).sort(), [ben.name, cal.name, dee.name, eve.name, ghost].sort(), "one row each");
+  assert.ok(out.every(o => o.status === "pending"), JSON.stringify(out));
+  // Nothing the sender can read counts differently: the rows behind the list are one per name too.
+  const { data: rows } = await admin().from("friend_sent").select("target").eq("sender_id", ana.u.id);
+  assert.equal(rows!.length, 5, JSON.stringify(rows));
+  assert.ok(!JSON.stringify(out).includes(dee.u.id) && !JSON.stringify(out).includes(ben.u.id), "never an account id");
+  // And only ben has anything waiting from ana.
+  assert.equal((await lists(ben.u)).incoming.length, 1);
+  for (const who of [cal, dee, eve]) assert.equal((await lists(who.u)).incoming.length, 0, who.name);
+});
+
+test("an email request first can't be told apart from none: a later username request shows exactly one row", async () => {
+  const [ana, fay, gus] = await Promise.all([named(), named(), named()]);
+  // fay's real address first, then her username; gus: a made-up address, then his username.
+  assert.equal((await ask(ana.u, { email: fay.u.email })).status, 202);
+  assert.equal((await ask(ana.u, { email: `nobody-${Date.now()}@example.com` })).status, 202);
+  assert.equal((await ask(ana.u, { username: fay.name })).status, 202);
+  assert.equal((await ask(ana.u, { username: gus.name })).status, 202);
+  const out = (await lists(ana.u)).outgoing;
+  assert.deepEqual(out.map(o => o.to.username).sort(), [fay.name, gus.name].sort());
+  assert.ok(out.every(o => o.status === "pending"));
+  assert.equal((await lists(fay.u)).incoming.length, 1, "fay still has the one request");
+});
+
+test("taking a request back removes its row and ends what was waiting", async () => {
+  const [ana, ben] = await Promise.all([named(), named()]);
+  await ask(ana.u, { username: ben.name });
+  const row = (await lists(ana.u)).outgoing[0];
+  assert.equal((await web(h, ana.u, `/friends/requests/${row.id}/cancel`, { body: {} })).status, 204);
+  assert.equal((await lists(ana.u)).outgoing.length, 0);
+  assert.equal((await lists(ben.u)).incoming.length, 0);
+  // A request isn't the sender's to block: only the person it reached can.
+  await ask(ana.u, { username: ben.name });
+  const again = (await lists(ana.u)).outgoing[0];
+  assert.equal((await web(h, ana.u, `/friends/requests/${again.id}/block`, { body: {} })).status, 404);
+
+  // Removing someone who isn't a friend changes nothing, a waiting request included.
+  assert.equal((await web(h, ben.u, `/friends/${ana.u.id}`, { method: "DELETE" })).status, 404);
+  assert.equal((await lists(ben.u)).incoming.length, 1);
 });
 
 test("a decline is silent, and the same sender can't ask again for 90 days", async () => {
@@ -141,7 +197,8 @@ test(`at most ${FRIEND_PENDING_CAP} requests waiting by username or link`, async
     if (error) throw error;
     ids.push(data.user.id);
   }
-  const { error } = await db.from("friend_requests").insert(ids.map(id => ({ sender_id: ana.u.id, recipient_id: id, via: "username" })));
+  // The cap counts what the sender sees waiting, whatever happened on the other side.
+  const { error } = await db.from("friend_sent").insert(ids.map((id, i) => ({ sender_id: ana.u.id, via: "username", target: `cap${i}`, target_id: id })));
   assert.equal(error, null);
   const r = await ask(ana.u, { username: (await named()).name });
   assert.equal(r.status, 429);

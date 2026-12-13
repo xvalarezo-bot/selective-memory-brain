@@ -17,8 +17,16 @@
 -- parallel calls can't get past them: 20 friend attempts a day per sender
 -- (by username, email, share link or QR code, whether or not the account
 -- exists) and 50 waiting requests per sender sent by username or link.
--- Requests sent by email are never shown to their sender, because showing
--- them would tell the sender the email has an account.
+--
+-- What the sender sees is kept apart from what happened. friend_requests is
+-- the real request, which only the recipient's side ever reads.
+-- friend_sent is the sender's own list: one row per name they typed (or
+-- share link they used), made the same way whatever the name turned out to
+-- be, so counting rows, sending twice, or sending by email and then by
+-- username can't tell a sender whether an account exists, declined, blocked
+-- them or already had a request waiting. Requests sent by email get no row
+-- at all, and so no place in the waiting cap (the daily attempt limit still
+-- counts them): any row would tell the sender something about the address.
 --
 -- Every step that touches two accounts takes a lock on the pair first, so a
 -- block and an acceptance (or, from part 4, a share) can't cross.
@@ -65,6 +73,22 @@ create unique index friend_requests_one_pending_idx on public.friend_requests
 create index friend_requests_recipient_idx on public.friend_requests (recipient_id, status, created_at desc);
 create index friend_requests_sender_idx on public.friend_requests (sender_id, status, created_at desc);
 
+-- The sender's own view of what they sent: the name as they typed it, or the
+-- owner of a share link they used. target_id is who it reached, if anyone;
+-- it is never shown to the sender. A row reads as waiting until it expires,
+-- the sender cancels it, or the two become friends.
+create table public.friend_sent (
+  id           uuid primary key default gen_random_uuid(),
+  sender_id    uuid not null references auth.users(id) on delete cascade,
+  via          text not null check (via in ('username', 'link')),
+  target       text not null check (char_length(target) between 1 and 64),
+  target_id    uuid references auth.users(id) on delete set null,
+  created_at   timestamptz not null default now(),
+  expires_at   timestamptz not null default now() + interval '30 days',
+  cancelled_at timestamptz
+);
+create index friend_sent_sender_idx on public.friend_sent (sender_id, created_at desc);
+
 -- Every friend attempt, kept only to count against the daily limit.
 create table public.social_attempts (
   id       bigint generated always as identity primary key,
@@ -78,10 +102,12 @@ alter table public.friendships enable row level security;
 alter table public.blocks enable row level security;
 alter table public.friend_requests enable row level security;
 alter table public.social_attempts enable row level security;
-revoke all on public.friendships, public.blocks, public.friend_requests, public.social_attempts
+alter table public.friend_sent enable row level security;
+revoke all on public.friendships, public.blocks, public.friend_requests, public.social_attempts, public.friend_sent
   from public, anon, authenticated;
-grant select, insert, update, delete on public.friendships, public.blocks, public.friend_requests, public.social_attempts
-  to service_role;
+revoke all on sequence public.social_attempts_id_seq from public, anon, authenticated;
+grant select, insert, update, delete on public.friendships, public.blocks, public.friend_requests, public.social_attempts,
+  public.friend_sent to service_role;
 
 -- ------------------------------------------------------------------ helpers
 create or replace function public.social_pair_lock(p_a uuid, p_b uuid) returns void
@@ -143,35 +169,53 @@ $$;
 -- 'username' or 'email' (p_target is what was typed) or 'link' (p_target is
 -- the owner id from a share link, part 3). Returns:
 --   rate_limited  the sender's daily friend attempts are used up
---   pending_cap   the sender has too many waiting requests (by username or link)
+--   pending_cap   the sender has too many waiting rows (by username or link)
 --   self          the target is the sender
 --   sent          a request is waiting for the target
 --   quiet         nothing the sender may learn about: no such account, a
 --                 block either way, the QR-only setting, the wait after a
 --                 decline, already friends, or a request already waiting.
--- The server answers sent and quiet alike, so a sender can't tell them apart.
+-- The server answers sent and quiet alike, and the sender's own list
+-- (friend_sent) changes the same way for both, so a sender can't tell them
+-- apart.
 create or replace function public.friend_request_send(
   p_sender uuid, p_via text, p_target text, p_daily int, p_pending_cap int
 ) returns text
 language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
   v_target uuid;
+  v_key text;
+  v_sent uuid;
   v_status text := 'pending';
 begin
   if p_via not in ('username', 'email', 'link') then raise exception 'unknown via %', p_via; end if;
+  -- Takes the sender's lock for the rest of the transaction.
   if not public.social_attempt(p_sender, 'friend', p_daily) then return 'rate_limited'; end if;
-  if p_via <> 'email' and p_pending_cap > 0 and (select count(*) from public.friend_requests
-      where sender_id = p_sender and via <> 'email' and status in ('pending', 'declined', 'closed')
-        and expires_at > now()) >= p_pending_cap then
-    return 'pending_cap';
-  end if;
 
   v_target := case p_via
     when 'username' then (select owner_id from public.profiles where username = lower(p_target))
     when 'email' then public.social_account_by_email(p_target)
     else p_target::uuid end;   -- from the link's own row, so the account exists
-  if v_target is null then return 'quiet'; end if;
   if v_target = p_sender then return 'self'; end if;
+
+  -- The sender's own row, one per person asked whichever way they asked:
+  -- found by the account when the name or link resolved to one, else by the
+  -- name typed. Email never makes one, so it can't be told apart from none.
+  if p_via <> 'email' then
+    v_key := case p_via when 'username' then lower(p_target) else p_target end;
+    select id into v_sent from public.friend_sent
+      where sender_id = p_sender and cancelled_at is null and expires_at > now()
+        and ((v_target is not null and target_id = v_target) or (via = p_via and target = v_key))
+      limit 1;
+    if v_sent is null then
+      if p_pending_cap > 0 and (select count(*) from public.friend_sent
+          where sender_id = p_sender and cancelled_at is null and expires_at > now()) >= p_pending_cap then
+        return 'pending_cap';
+      end if;
+      insert into public.friend_sent (sender_id, via, target, target_id) values (p_sender, p_via, v_key, v_target);
+    end if;
+  end if;
+  if v_target is null then return 'quiet'; end if;
 
   perform public.social_pair_lock(p_sender, v_target);
   update public.friend_requests set status = 'expired'
@@ -224,21 +268,31 @@ begin
 end;
 $$;
 
--- The recipient declines (silently) or the sender cancels. True when a
--- waiting request changed.
+-- The recipient declines a request (silently), or the sender cancels a row
+-- of their own list (p_request is then a friend_sent id), which also ends
+-- whatever real request it reached. True when something waiting changed.
 create or replace function public.friend_request_end(p_owner uuid, p_request uuid, p_as text) returns boolean
 language plpgsql security invoker set search_path = public, pg_temp as $$
+declare
+  v_sent public.friend_sent%rowtype;
 begin
   if p_as = 'recipient' then
     update public.friend_requests set status = 'declined', decided_at = now()
       where id = p_request and recipient_id = p_owner and status = 'pending';
+    return found;
   elsif p_as = 'sender' then
-    update public.friend_requests set status = 'cancelled', decided_at = now()
-      where id = p_request and sender_id = p_owner and status in ('pending', 'declined', 'closed');
-  else
-    raise exception 'unknown side %', p_as;
+    update public.friend_sent set cancelled_at = now()
+      where id = p_request and sender_id = p_owner and cancelled_at is null and expires_at > now()
+      returning * into v_sent;
+    if v_sent.id is null then return false; end if;
+    if v_sent.target_id is not null then
+      perform public.social_pair_lock(p_owner, v_sent.target_id);
+      update public.friend_requests set status = 'cancelled', decided_at = now()
+        where sender_id = p_owner and recipient_id = v_sent.target_id and status in ('pending', 'declined', 'closed');
+    end if;
+    return true;
   end if;
-  return found;
+  raise exception 'unknown side %', p_as;
 end;
 $$;
 
@@ -254,7 +308,9 @@ begin
   delete from public.friendships
     where (owner_id = p_owner and friend_id = p_friend) or (owner_id = p_friend and friend_id = p_owner);
   get diagnostics v_n = row_count;
-  perform public.social_close_pair(p_owner, p_friend);
+  -- Only a real friendship ends anything else: an id that isn't a friend
+  -- changes nothing, waiting requests included.
+  if v_n > 0 then perform public.social_close_pair(p_owner, p_friend); end if;
   return v_n > 0;
 end;
 $$;

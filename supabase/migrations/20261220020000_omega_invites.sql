@@ -11,7 +11,11 @@
 --    through their QR code.
 -- Making a new code of a kind revokes the owner's live ones of that kind, and
 -- the owner can revoke any code at once. A code that doesn't work (unknown,
--- revoked, expired, already used, or the pair is blocked) gets one answer.
+-- revoked, expired, already used, or an in-person code between a blocked
+-- pair) gets one answer. A share link between a blocked pair looks and acts
+-- like any other: it shows its owner and "sends" a request that is dropped,
+-- because a link that stopped working for one person would tell them they
+-- were blocked.
 -- Using a code counts as a friend attempt for whoever uses it; looking at a
 -- code's owner before using it, and making codes, count in their own bucket.
 --
@@ -70,8 +74,9 @@ language sql stable security invoker set search_path = public, pg_temp as $$
 $$;
 
 -- Whose code is this, before using it? Returns the owner's id, or null for a
--- code that doesn't work or a blocked pair. Counts in the 'invite' bucket;
--- returns null once that is used up.
+-- code that doesn't work (an in-person code between a blocked pair included;
+-- a share link shows its owner whatever, like redeem). Counts in the 'invite'
+-- bucket; returns null once that is used up.
 create or replace function public.friend_invite_peek(p_user uuid, p_token_hash text, p_daily int) returns uuid
 language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
@@ -79,7 +84,8 @@ declare
 begin
   if not public.social_attempt(p_user, 'invite', p_daily) then return null; end if;
   v_inv := public.friend_invite_live(p_token_hash);
-  if v_inv.id is null or public.social_blocked(p_user, v_inv.owner_id) then return null; end if;
+  if v_inv.id is null then return null; end if;
+  if v_inv.kind = 'in_person' and public.social_blocked(p_user, v_inv.owner_id) then return null; end if;
   return v_inv.owner_id;
 end;
 $$;
@@ -108,6 +114,12 @@ begin
   if v_inv.owner_id = p_user then return 'self'; end if;
 
   if v_inv.kind = 'link' then
+    -- Again under the code's row lock: it may have been revoked meanwhile.
+    select * into v_inv from public.friend_invites where id = v_inv.id for share;
+    if v_inv.revoked_at is not null or v_inv.expires_at <= now() then
+      if not public.social_attempt(p_user, 'friend', p_daily) then return 'rate_limited'; end if;
+      return 'invalid';
+    end if;
     v_out := public.friend_request_send(p_user, 'link', v_inv.owner_id::text, p_daily, p_pending_cap);
     return case v_out when 'sent' then 'requested' when 'quiet' then 'requested' else v_out end;
   end if;

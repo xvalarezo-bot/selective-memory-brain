@@ -108,6 +108,23 @@ test("a link still reaches an owner who takes requests only through their codes"
   assert.equal((await lists(ana.u)).incoming.length, 1);
 });
 
+test("a share link looks and acts the same to someone the owner blocked", async () => {
+  const [ana, ben, cal] = await Promise.all([named(), named(), named()]);
+  // ana blocks ben (from his request); cal is a stranger.
+  assert.equal((await web(h, ben.u, "/friends/requests", { body: { username: ana.name } })).status, 202);
+  const req = (await web(h, ana.u, "/friends")).body.incoming[0];
+  assert.equal((await web(h, ana.u, `/friends/requests/${req.id}/block`, { body: {} })).status, 204);
+  const link = (await make(ana.u, "link")).body;
+  const [pb, pc] = [await peek(ben.u, link.token), await peek(cal.u, link.token)];
+  assert.deepEqual({ status: pb.status, body: pb.body }, { status: pc.status, body: pc.body }, "the same preview");
+  const [rb, rc] = [await redeem(ben.u, link.token), await redeem(cal.u, link.token)];
+  assert.deepEqual({ status: rb.status, body: rb.body }, { status: rc.status, body: rc.body }, "the same answer");
+  assert.equal(rb.body.result, "requested");
+  // Ben's own list shows his one row either way; only cal's request reaches ana.
+  assert.equal((await web(h, ben.u, "/friends")).body.outgoing.length, 1);
+  assert.deepEqual((await lists(ana.u)).incoming.map(r => r.from.username), [cal.name]);
+});
+
 test("making a new code retires the last one of that kind, and both kinds can be revoked at once", async () => {
   const [ana, ben] = await Promise.all([named(), named()]);
   const first = (await make(ana.u, "in_person")).body;
