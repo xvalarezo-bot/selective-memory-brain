@@ -193,6 +193,8 @@ const LINK_NOT_CARRIED: Record<string, string> = {
   created_at: "link created_at times (a link is dated when it is saved)", approved_at: "link approved_at times",
 };
 const MANIFEST_KEYS = new Set(["format", "source_revision", "entries"]);
+/** The import file's migration header binds it to one source revision and one manifest, and holds nothing else. */
+const HEADER_KEYS = new Set(["source_revision", "manifest_sha256"]);
 const MANIFEST_ENTRY_KEYS = new Set(["source_id", "outcome"]);
 const TODO_KEYS = new Set(["source_id", "id", "text", "due_on", "status", "added_by", "completed_by", "created_at", "completed_at"]);
 
@@ -226,7 +228,10 @@ export function parseImport(fileBytes: string | Uint8Array, manifestBytes: strin
   if (file.format !== IMPORT_FORMAT && file.format !== EXPORT_FORMAT)
     problems.push(`the import file's format must be ${IMPORT_FORMAT} (or an export, ${EXPORT_FORMAT})`);
   if (manifest.format !== MANIFEST_FORMAT) problems.push(`the manifest's format must be ${MANIFEST_FORMAT}`);
+  if (!isObj(file.migration)) problems.push("the import file needs a migration header (an object with source_revision and manifest_sha256)");
   const head = isObj(file.migration) ? file.migration : {};
+  for (const k of Object.keys(head)) if (!HEADER_KEYS.has(k))
+    problems.push(`the import file's migration header has a field the import does not know (${k.slice(0, 40)})`);
   if (head.source_revision !== sourceRevision) problems.push("the import file was made from another source revision");
   if (manifest.source_revision !== sourceRevision) problems.push("the manifest was made from another source revision");
   if (head.manifest_sha256 !== manifest_sha256) problems.push("the import file was made for another manifest (its manifest_sha256 does not match)");
