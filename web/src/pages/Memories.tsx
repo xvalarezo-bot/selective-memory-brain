@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { api, LINK_TYPES, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type TimelineRow } from "../api";
+import { api, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type TimelineRow } from "../api";
 import { CueEditor, Empty, ErrorNote, Loading } from "../ui";
 import { useT } from "../i18n";
 import { MemoriesGraph } from "../MemoriesGraph";
+import { day, useHandle } from "./Friends";
 
 type View = "list" | "graph" | "timeline";
 const VIEWS: View[] = ["list", "graph", "timeline"];
@@ -17,7 +18,7 @@ type Draft = {
 };
 const blank: Draft = { summary: "", body: "", type: "semantic", salience: 0.5, cues: [] };
 
-export function MemoriesPage({ onChange }: { onChange: () => void }) {
+export function MemoriesPage({ onChange, sharing = false }: { onChange: () => void; sharing?: boolean }) {
   const { t } = useT();
   const [view, setViewState] = useState<View>(savedView);
   const setView = (v: View) => { setViewState(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* this visit only */ } };
@@ -177,15 +178,15 @@ export function MemoriesPage({ onChange }: { onChange: () => void }) {
       )}
       {view === "timeline" && !hits && <Timeline onOpen={id => void open(id)} reloads={reloads} />}
 
-      {draft && <Editor key={draft.id ?? "new"} draft={draft} onClose={() => setDraft(null)} onSave={save}
+      {draft && <Editor key={draft.id ?? "new"} sharing={sharing} draft={draft} onClose={() => setDraft(null)} onSave={save}
         onArchive={id => setMemoryStatus(id, "archived")} onRestore={id => setMemoryStatus(id, "active")} onDelete={remove}
         onOpen={id => void open(id)} onRuleChange={() => { reload(); onChange(); }} />}
     </section>
   );
 }
 
-function Editor({ draft, onClose, onSave, onArchive, onRestore, onDelete, onOpen, onRuleChange }: {
-  draft: Draft; onClose: () => void; onSave: (d: Draft) => Promise<void>; onRuleChange: () => void;
+function Editor({ draft, sharing, onClose, onSave, onArchive, onRestore, onDelete, onOpen, onRuleChange }: {
+  draft: Draft; sharing: boolean; onClose: () => void; onSave: (d: Draft) => Promise<void>; onRuleChange: () => void;
   onArchive: (id: string) => void; onRestore: (id: string) => void; onDelete: (id: string) => void; onOpen: (id: string) => void;
 }) {
   const { t } = useT();
@@ -243,8 +244,10 @@ function Editor({ draft, onClose, onSave, onArchive, onRestore, onDelete, onOpen
             </button>
           </div>
         )}
+        {d.id && <SharedBy id={d.id} />}
         {d.deep && <About m={d.deep} />}
         {d.id && <LinksSection key={d.id} id={d.id} staged={d.status === "staged"} onOpen={onOpen} />}
+        {sharing && d.id && draft.status === "active" && <ShareSection id={d.id} />}
         <ErrorNote error={error} />
         <div className="actions">
           <button className="btn primary" disabled={busy} type="submit">{t.editor.save}</button>
@@ -256,6 +259,57 @@ function Editor({ draft, onClose, onSave, onArchive, onRestore, onDelete, onOpen
         </div>
       </form>
     </div>
+  );
+}
+
+/** Where a memory came from, when a friend shared it. */
+function SharedBy({ id }: { id: string }) {
+  const { t, lang } = useT();
+  const [p, setP] = useState<Provenance | null>(null);
+  useEffect(() => { api<{ provenance: Provenance | null }>(`/memories/${id}/provenance`).then(r => setP(r.provenance)).catch(() => setP(null)); }, [id]);
+  if (!p) return null;
+  const who = p.shared_by?.username ? `@${p.shared_by.username}` : t.share.deleted;
+  return <p className="pill" data-testid="shared-by">{t.share.sharedBy(who, day(p.shared_at, lang))}</p>;
+}
+
+/** Sends this memory to one friend, with the warning in view before the button. */
+function ShareSection({ id }: { id: string }) {
+  const { t } = useT();
+  const show = useHandle();
+  const [open, setOpen] = useState(false);
+  const [friends, setFriends] = useState<Friend[] | null>(null);
+  const [to, setTo] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open || friends) return;
+    api<{ friends: Friend[] }>("/friends").then(r => setFriends(r.friends)).catch(e => setError(e.message));
+  }, [open, friends]);
+  async function send() {
+    setBusy(true); setError(null);
+    try {
+      const r = await api<{ to: Friend }>("/shares", { body: { friend: to, memory_id: id } });
+      setNote(t.share.sent(show(r.to, r.to.nickname))); setTo("");
+    } catch (e: any) { setError(e.message); } finally { setBusy(false); }
+  }
+  return (
+    <details className="stack share-section" open={open} onToggle={e => setOpen((e.target as HTMLDetailsElement).open)} data-testid="share-section">
+      <summary>{t.share.title}</summary>
+      {friends && friends.length === 0 && <p className="muted">{t.share.noFriends}</p>}
+      {friends && friends.length > 0 && <>
+        <label>{t.share.friend}
+          <select value={to} onChange={e => setTo(e.target.value)} data-testid="share-to">
+            <option value="">{t.share.choose}</option>
+            {friends.filter(f => f.username).map(f => <option key={f.id} value={f.username!}>{show(f, f.nickname)}</option>)}
+          </select>
+        </label>
+        <p className="notice warn" role="note" data-testid="share-warning">{t.share.warning}</p>
+        <div className="actions"><button className="btn primary" type="button" disabled={busy || !to} onClick={send} data-testid="share-send">{t.share.send}</button></div>
+      </>}
+      {note && <p className="ok" role="status">{note}</p>}
+      <ErrorNote error={error} />
+    </details>
   );
 }
 

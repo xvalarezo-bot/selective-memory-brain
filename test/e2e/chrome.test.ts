@@ -275,7 +275,7 @@ test("a sign-in link opened in another browser says what to do, in English and S
 test("the main pages fit a phone screen without sideways scrolling", { skip }, async () => {
   await page.setViewportSize({ width: 375, height: 740 });
   const tooWide: string[] = [];
-  for (const path of ["/memories", "/todos", "/projects", "/review", "/status", "/recall", "/rooms", "/connect-apps", "/privacy"]) {
+  for (const path of ["/memories", "/todos", "/projects", "/friends", "/shared", "/review", "/status", "/recall", "/rooms", "/connect-apps", "/privacy"]) {
     await page.goto(`${h.base}${path}`);
     await page.waitForLoadState("networkidle");
     const r = await page.evaluate(() => {
@@ -506,6 +506,16 @@ test("a friend's QR code opened signed out waits through sign-up, then makes fri
   assert.equal((await web(h, ana, "/friends")).body.friends.length, 1);
   const wide = await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   assert.equal(wide, false, "fits a phone");
+
+  // The Friends screen lists the new friend and draws an in-person code under the CSP.
+  await p.goto(`${h.base}/friends`);
+  await p.getByTestId("friend-name").first().waitFor({ timeout: 10_000 });
+  assert.equal(await p.getByTestId("friend-name").first().textContent(), `@${anaName}`);
+  await p.getByTestId("show-code").click();
+  await p.locator('[data-testid="qr"] path').first().waitFor({ timeout: 10_000 });
+  const qr = await p.getByTestId("qr").boundingBox();
+  assert.ok(qr && qr.width >= 160 && qr.width <= 390, "the code is big enough to scan and fits the screen");
+  assert.equal(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, "Friends fits a phone");
   await ctx.close();
   assert.deepEqual(problems, []);
 });

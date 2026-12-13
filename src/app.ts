@@ -167,6 +167,10 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
       project_active_count: await projects.activeCount(), project_staged_count: await projects.stagedCount(),
       link_staged_count: await links.stagedCount(),
       dream_pending_count: await brain.dreamsPending(),
+      // Omega: what waits on the Friends and Shared screens, and whether sharing is on.
+      sharing: !!cfg.sharing,
+      friend_request_count: (await socialFor(req.ownerId!).incoming()).length,
+      share_waiting_count: cfg.sharing ? (await sharesFor(req.ownerId!).incoming()).length : 0,
     });
   }));
   api.patch("/settings", h(async (req, res) => {
