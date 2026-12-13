@@ -1,0 +1,201 @@
+// Reverse converter for rollback path B: what changed in this brain since the
+// first backup after the migration, sorted by how it could go back to the old
+// brain. It only reads two exports and the migration map, and writes nothing.
+//
+// Each change is one of:
+//   restorable   the old brain has a direct way to take it (a new memory as a
+//                checkpoint, an archive of the source node, added cues)
+//   translation  it needs reshaping first (an edit becomes a correction that
+//                supersedes the old node; more cues than the old brain keeps;
+//                links, which are reconciled on their own)
+//   decision     the owner decides (deletions, restores from archive, removed
+//                cues, to-dos, projects, and anything with no source node)
+//   unsupported  it does not go back (staged AI writes stay waiting here)
+// Restorable and translation changes are put in batches of 25.
+
+import { createHash } from "node:crypto";
+
+export const REVERSE_FORMAT = "selective-memory-brain/reverse-manifest/v1";
+export const REVERSE_BATCH = 25;
+/** The old brain keeps at most this many cues per memory. */
+export const OLD_BRAIN_MAX_CUES = 6;
+
+export type ChangeClass = "restorable" | "translation" | "decision" | "unsupported";
+
+export interface MapRow { source_id: string; memory_id: string | null; outcome: "moved" | "merged" | "excluded" }
+
+export interface ReverseChange {
+  n: number;
+  class: ChangeClass;
+  kind: string;
+  memory_id?: string;
+  /** The old brain's node this change goes back to, when there is one. */
+  source_id?: string | null;
+  /** Other source records folded into the same memory by the migration. */
+  merged_source_ids?: string[];
+  action: string;
+  detail?: Record<string, unknown>;
+}
+
+export interface ReverseManifest {
+  format: typeof REVERSE_FORMAT;
+  baseline_sha256: string;
+  current_sha256: string;
+  map_sha256: string;
+  counts: Record<ChangeClass, number>;
+  changes: ReverseChange[];
+  /** Change numbers, 25 at a time, restorable and translation only. */
+  batches: number[][];
+  sha256: string;
+}
+
+/** JSON with keys in a fixed order, so the same input always hashes the same. */
+export function canonicalJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (v && typeof v === "object")
+    return `{${Object.keys(v as object).sort().filter(k => (v as any)[k] !== undefined)
+      .map(k => `${JSON.stringify(k)}:${canonicalJson((v as any)[k])}`).join(",")}}`;
+  return JSON.stringify(v ?? null);
+}
+const hash = (v: unknown) => createHash("sha256").update(canonicalJson(v)).digest("hex");
+
+interface ExportMemory {
+  id: string; summary: string; body: string | null; type: string; salience: number; valence: number;
+  claim_kind: string | null; status: string; archive_reason: string | null; superseded_by: string | null;
+  created_at: string; owner_approved?: boolean;
+  memory_cues?: { kind: string; cue_text: string; auto: boolean }[];
+}
+
+const memoriesOf = (e: any): ExportMemory[] => (Array.isArray(e?.memories) ? e.memories : []);
+const cueSet = (m: ExportMemory) =>
+  new Set((m.memory_cues ?? []).filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text));
+const linkKey = (l: any) => `${l.from_id}|${l.to_id}|${l.type}`;
+const EDIT_FIELDS = ["summary", "body", "type", "claim_kind", "valence", "salience"] as const;
+
+/** Builds the reverse manifest. `baseline` is the first export after the
+ *  migration, `current` is an export now, `map` is the run's migration map. */
+export function buildReverseManifest(baseline: unknown, current: unknown, map: MapRow[]): ReverseManifest {
+  for (const [name, e] of [["baseline", baseline], ["current", current]] as const)
+    if ((e as any)?.format !== "selective-memory-brain/v2") throw new Error(`the ${name} export is not a selective-memory-brain/v2 export`);
+
+  // memory id -> the source node it came from (moved), and the merged ones.
+  const sourceOf = new Map<string, string>();
+  const mergedOf = new Map<string, string[]>();
+  for (const r of map) {
+    if (!r.memory_id) continue;
+    if (r.outcome === "moved") sourceOf.set(r.memory_id, r.source_id);
+    else if (r.outcome === "merged") mergedOf.set(r.memory_id, [...(mergedOf.get(r.memory_id) ?? []), r.source_id].sort());
+  }
+  const before = new Map(memoriesOf(baseline).map(m => [m.id, m]));
+  const after = new Map(memoriesOf(current).map(m => [m.id, m]));
+  const out: Omit<ReverseChange, "n">[] = [];
+  const src = (id: string) => ({
+    memory_id: id, source_id: sourceOf.get(id) ?? null,
+    ...(mergedOf.get(id)?.length ? { merged_source_ids: mergedOf.get(id) } : {}),
+  });
+  const noSource = (id: string, kind: string, action: string) =>
+    out.push({ class: "decision", kind, ...src(id), action: `${action}; it has no source node, so the owner decides` });
+
+  const ordered = [...new Set([...before.keys(), ...after.keys()])].sort((a, b) => {
+    const x = after.get(a) ?? before.get(a)!, y = after.get(b) ?? before.get(b)!;
+    return x.created_at < y.created_at ? -1 : x.created_at > y.created_at ? 1 : a < b ? -1 : a > b ? 1 : 0;
+  });
+  for (const id of ordered) {
+    const was = before.get(id), now = after.get(id);
+    if (!was && now) {
+      if (now.status === "staged") {
+        out.push({ class: "unsupported", kind: "staged_memory", ...src(id), action: "an AI write waiting for review; it stays waiting here" });
+        continue;
+      }
+      out.push({
+        class: "restorable", kind: "new_memory", memory_id: id, source_id: id,
+        action: "checkpoint into the old brain with private review, source_id = this memory's id",
+        detail: {
+          summary: now.summary, body: now.body, type: now.type, claim_kind: now.claim_kind, valence: now.valence,
+          salience: now.salience, status: now.status, cues: [...cueSet(now)].sort(),
+        },
+      });
+      continue;
+    }
+    if (was && !now) {
+      out.push({ class: "decision", kind: "deleted_memory", ...src(id), action: "deleted here since the backup; the owner decides" });
+      continue;
+    }
+    if (!was || !now) continue;
+    const hasSource = sourceOf.has(id);
+
+    const edited = EDIT_FIELDS.filter(f => (was as any)[f] !== (now as any)[f]);
+    if (edited.length) {
+      if (!hasSource) noSource(id, "edited_memory", `edited (${edited.join(", ")})`);
+      else out.push({
+        class: "translation", kind: "edited_memory", ...src(id),
+        action: "write a correction that supersedes the source node",
+        detail: { changed: edited, ...Object.fromEntries(edited.map(f => [f, (now as any)[f]])) },
+      });
+    }
+    if (was.status !== now.status) {
+      if (was.status === "active" && now.status === "archived") {
+        if (!hasSource) noSource(id, "archived_memory", "archived");
+        else out.push({
+          class: "restorable", kind: "archived_memory", ...src(id), action: "archive the source node",
+          detail: {
+            archive_reason: now.archive_reason,
+            superseded_by_source: now.superseded_by ? (sourceOf.get(now.superseded_by) ?? now.superseded_by) : null,
+          },
+        });
+      } else {
+        out.push({ class: "decision", kind: "status_changed", ...src(id), action: `status went from ${was.status} to ${now.status}; the owner decides` });
+      }
+    }
+    const a = cueSet(was), b = cueSet(now);
+    const added = [...b].filter(c => !a.has(c)).sort(), removed = [...a].filter(c => !b.has(c)).sort();
+    if (added.length) {
+      if (!hasSource) noSource(id, "cues_added", "cues added");
+      else if (b.size > OLD_BRAIN_MAX_CUES)
+        out.push({ class: "translation", kind: "cues_added", ...src(id),
+          action: `add cues to the source node, choosing at most ${OLD_BRAIN_MAX_CUES} in all`, detail: { added, total: b.size } });
+      else out.push({ class: "restorable", kind: "cues_added", ...src(id), action: "add cues to the source node", detail: { added } });
+    }
+    if (removed.length)
+      out.push({ class: "decision", kind: "cues_removed", ...src(id), action: "cues removed here; the owner decides", detail: { removed } });
+  }
+
+  // Links are reconciled on their own pass.
+  const la = new Map((Array.isArray((baseline as any).memory_links) ? (baseline as any).memory_links : []).map((l: any) => [linkKey(l), l]));
+  const lb = new Map((Array.isArray((current as any).memory_links) ? (current as any).memory_links : []).map((l: any) => [linkKey(l), l]));
+  for (const k of [...new Set([...la.keys(), ...lb.keys()])].sort()) {
+    if (la.has(k) && lb.has(k)) continue;
+    const l: any = lb.get(k) ?? la.get(k);
+    out.push({
+      class: "translation", kind: lb.has(k) ? "link_added" : "link_removed",
+      action: "reconcile with the old brain's links in their own pass",
+      detail: { type: l.type, from_source: sourceOf.get(l.from_id) ?? l.from_id, to_source: sourceOf.get(l.to_id) ?? l.to_id },
+    });
+  }
+
+  // To-dos and projects: the owner decides.
+  for (const [kind, key, label] of [["todos", "text", "to-do"], ["projects", "title", "project"]] as const) {
+    const was = new Map((Array.isArray((baseline as any)[kind]) ? (baseline as any)[kind] : []).map((r: any) => [r.id, r]));
+    const now = new Map((Array.isArray((current as any)[kind]) ? (current as any)[kind] : []).map((r: any) => [r.id, r]));
+    for (const id of [...new Set([...was.keys(), ...now.keys()])].sort() as string[]) {
+      const x: any = was.get(id), y: any = now.get(id);
+      if (x && y && canonicalJson(x) === canonicalJson(y)) continue;
+      out.push({
+        class: "decision", kind: `${label.replace("-", "")}_${!x ? "added" : !y ? "removed" : "changed"}`,
+        action: `a ${label} changed here; the owner decides`, detail: { id, [key]: (y ?? x)[key] },
+      });
+    }
+  }
+
+  const changes: ReverseChange[] = out.map((c, i) => ({ n: i + 1, ...c }));
+  const counts = { restorable: 0, translation: 0, decision: 0, unsupported: 0 };
+  for (const c of changes) counts[c.class]++;
+  const batchable = changes.filter(c => c.class === "restorable" || c.class === "translation").map(c => c.n);
+  const batches: number[][] = [];
+  for (let i = 0; i < batchable.length; i += REVERSE_BATCH) batches.push(batchable.slice(i, i + REVERSE_BATCH));
+  const body = {
+    format: REVERSE_FORMAT, baseline_sha256: hash(baseline), current_sha256: hash(current), map_sha256: hash(map),
+    counts, changes, batches,
+  } as const;
+  return { ...body, sha256: hash(body) };
+}
