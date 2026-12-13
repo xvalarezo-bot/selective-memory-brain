@@ -63,8 +63,12 @@ terms.
   Turn on "requests only through my QR" so typing your username or email can't reach you. Turn off
   a QR code or every share link at once.
 - **Shared memories** wait until you read and accept one at a time, and an app can accept one only
-  after you say yes; the next time an app wakes it says which app added it, so you can undo it.
-  With review on, a share you send waits for you, and one an app accepts waits too.
+  after you say yes; the next time an app wakes it says which app added it, even if it removed it
+  again, so you can undo it within 7 days, while you haven't changed or approved it. Once you change
+  it, it no longer says it was shared by your friend, only that it started from their share.
+  With review on, a share you send waits for you, showing all of it, and one an app accepts waits
+  too; apps can't decline, undo or send friend requests for you. When you decline, the sender is
+  never told: it looks to them like it is still waiting, until it runs out.
 - **Archive, restore, delete** any memory.
 - **Export** everything as JSON, and **import** it into another server. Export includes to-dos,
   project boards, links between memories and dreams; import brings back memories, the links between

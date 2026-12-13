@@ -290,8 +290,13 @@ beside it.
 
 **Friend requests.** A request lasts 30 days. One may wait per pair; a decline is silent (the
 sender sees it waiting until it runs out) and starts a 90-day wait before the same sender may ask
-again. A sender may make 20 attempts a day and have 50 waiting; the database counts both under a
-lock. There is no message field. A request by email gives the same answer, after the same minimum
+again. The sender's list comes from its own table, `friend_sent`: one row per person asked by
+username or link, whichever way they asked, made the same way whether the name exists, blocked
+them, declined, takes only QR requests or is already asked, so neither the list nor how it grows
+tells the sender anything. A request by email makes no row there at all. A sender may make 20
+attempts a day and have 50 rows waiting; the database counts both under a lock. Requests by email
+count toward the 20 a day but not the 50, because counting them would show which addresses found
+an account. Taking a row back ends the real request behind it. There is no message field. A request by email gives the same answer, after the same minimum
 time, whether the account exists, blocked the sender, is already asked or only takes QR requests,
 so nobody can learn who uses the service. "Requests only through my QR" turns off requests by
 username and email. Requests are accepted only in the web app, after a warning about accepting
@@ -304,13 +309,17 @@ accepts. The token travels in the address's `#` part, which browsers never send 
 the landing page removes it from the address before anything loads. Redeeming is a POST with a
 session; opening a link changes nothing. Someone without an account signs up and the code waits;
 it is checked again after sign-up. A wrong, used, turned-off or expired code all look the same.
-The owner can turn off one code or all links at once.
+The owner can turn off one code or all links at once. A share link behaves the same for someone
+the owner blocked: the same preview, the same "request sent", and nothing reaches the owner.
 
 **Sharing a memory** (only with `MEMORY_SHARING=on`). Sending needs a friendship and the owner's
 yes: an app passes `user_confirmed` and one memory id per call, a read-only connection can't send,
 and with review on the share waits in the owner's web app before it goes. 20 shares a day and 50
 waiting per sender. The memory's text is copied into the share when it is sent, so later edits
-don't change what the friend gets. Until the friend accepts, wake and the lists show only who sent
+don't change what the friend gets. A share the friend declines stays "waiting" to its sender, with
+the same answers to sending again and taking back, until it would have run out. With review on, a
+share an app sends is held, and the owner sees its whole text, cues and which app sent it before
+letting it go; nothing goes while memory is paused. Until the friend accepts, wake and the lists show only who sent
 it (their @handle and the recipient's own nickname), what kind it is and when it runs out, at most
 three items and then a count: never the summary, cues, details, or how many memories anyone has.
 The text shows only in a separate preview, fenced between `<<<shared memory>>>` markers.
@@ -321,14 +330,21 @@ with importance capped at 0.5, cues checked again and hidden characters stripped
 row records the sender's account id and when; if the sender deletes their account, that column
 becomes empty and the copy stays, shown as from a deleted account. Accepting twice makes one copy.
 An app can accept only one share id after the user's yes; when an app accepts, the next wake says
-so loudly ("@x added via ChatGPT, undo?") until the app shows it, and with review on the copy waits
-for the owner's approval. Removing or blocking a friend ends every waiting request and share both
+so loudly ("@x added via ChatGPT, undo?") and counts it as told only after that text is built.
+An accept the app then undid is still told ("added, then removed"). With review on the copy waits
+for the owner's approval, and an app can't decline, undo or send a friend request either.
+Undo works for 7 days after accepting and only while the copy is unchanged and not approved; after
+that it is an ordinary memory of the owner's. The copy is "shared by @x" only while it is still
+what the friend sent: once its text, kind or claim changes (an edit, an import, an app merging the
+same summary into it), another app adds evidence to it, or its importance passes the 0.5 cap, a
+trigger marks the provenance changed and the app shows "started as a memory @x shared, changed
+since". Two shares with the same summary accepted at once give one copy and a 409. Removing or blocking a friend ends every waiting request and share both
 ways; copies already accepted stay with their new owner. A block committed first makes a share
 accept fail, because `share_accept` checks it in the same transaction that makes the copy. Import
 never treats "shared by" in a file as verified.
 
 **Tables.** `profiles`, `username_holds`, `friend_requests`, `friendships` (with each side's
-nickname), `blocks`, `social_attempts`, `friend_invites`, `memory_shares` and `memory_provenance` have row-level security on and
+nickname), `blocks`, `social_attempts`, `friend_sent`, `friend_invites`, `memory_shares` and `memory_provenance` have row-level security on and
 no policies, and `anon` and `authenticated` can't touch them or run their functions: only the
 server's service role can. Each row that points at a memory does so on (owner, id), like the rest
 of the schema.
