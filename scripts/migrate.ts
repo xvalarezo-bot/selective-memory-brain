@@ -19,7 +19,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { createClient } from "@supabase/supabase-js";
 import { createEmbedder } from "../src/embeddings.js";
-import { accountCaps } from "../src/config.js";
+import { accountCaps, migrationEmbedProvider } from "../src/config.js";
 import { MigrationError, cleanupRun, currentRun, parseImport, runImport } from "../src/migration.js";
 import { buildReverseManifest, type MapRow } from "../src/reverse.js";
 
@@ -47,11 +47,7 @@ function env(name: string): string {
 /** The embedder, named outright: a typo must not fall back to another one,
  *  since a run's vectors all come from one embedder. */
 function embedProvider(): "local" | "openai" {
-  const v = (process.env.EMBED_PROVIDER ?? "").trim();
-  if (v === "hash") throw new MigrationError("EMBED_PROVIDER=hash is for tests; set local or openai, the one the server uses");
-  if (v !== "local" && v !== "openai") throw new MigrationError("EMBED_PROVIDER must be set to local or openai, the one the server uses");
-  if (v === "openai" && !process.env.OPENAI_API_KEY) throw new MigrationError("EMBED_PROVIDER=openai needs OPENAI_API_KEY");
-  return v;
+  try { return migrationEmbedProvider(); } catch (e) { throw new MigrationError((e as Error).message); }
 }
 
 async function main() {

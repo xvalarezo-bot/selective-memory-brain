@@ -46,14 +46,35 @@ function num(name: string, fallback: number, min: number, max: number): number {
   return n;
 }
 
+/** A whole number from the environment, written as plain digits: " 5 ", "1.5"
+ *  and "1e3" are refused rather than read as something else. */
+function count(name: string, fallback: number, min: number, max: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(n) || n < min || n > max) throw new Error(`${name} must be a whole number between ${min} and ${max}, in plain digits`);
+  return n;
+}
+
 /** The account caps the server enforces on memories and links. The migration
  *  script reads them the same way, so an import obeys the same limits and a
  *  bad value is refused instead of meaning "no limit". */
 export function accountCaps(): { maxMemories: number; maxLinks: number } {
   return {
-    maxMemories: num("MAX_MEMORIES_PER_ACCOUNT", 0, 0, 10_000_000),
-    maxLinks: num("MAX_LINKS_PER_ACCOUNT", 5000, 0, 1_000_000),
+    maxMemories: count("MAX_MEMORIES_PER_ACCOUNT", 0, 0, 10_000_000),
+    maxLinks: count("MAX_LINKS_PER_ACCOUNT", 5000, 0, 1_000_000),
   };
+}
+
+/** The embedder the migration script uses: it must be the server's, named
+ *  outright. A typo or the test-only hash embedder is refused rather than
+ *  falling back, so imported cues are never made in another vector space. */
+export function migrationEmbedProvider(env: NodeJS.ProcessEnv = process.env): "local" | "openai" {
+  const v = (env.EMBED_PROVIDER ?? "").trim();
+  if (v === "hash") throw new Error("EMBED_PROVIDER=hash is for tests; set local or openai, the one the server uses");
+  if (v !== "local" && v !== "openai") throw new Error("EMBED_PROVIDER must be set to local or openai, the one the server uses");
+  if (v === "openai" && !env.OPENAI_API_KEY) throw new Error("EMBED_PROVIDER=openai needs OPENAI_API_KEY");
+  return v;
 }
 
 /** Default meaning threshold per embedder. local (all-MiniLM-L6-v2) was set from
