@@ -564,6 +564,42 @@ a whole-number index or a `content_sha256`, two shards with one index or path, o
 - **Determinism.** The same commit and decisions file give byte-identical files; `SHA256SUMS`
   lists each one.
 
+## Rehearsal checks (phase 3)
+
+[src/rehearsal.ts](../src/rehearsal.ts) reads one account after an import and runs the migration
+plan's acceptance checks, in the rehearsal on a local copy and again at cutover. It is run by hand
+(`npm run rehearsal -- checks ...`, see [scripts/rehearsal.ts](../scripts/rehearsal.ts)), has no MCP
+tool or web route, and only reads: recall goes through the same dry-run sweep as the web app's
+`POST /api/sweep`, which changes no strength, fire count or reminder.
+
+- **Evaluation set.** A private file (`selective-memory-brain/rehearsal-eval/v1`) written from the
+  owner's memories: one paraphrase for every active ERROR memory (the guardrails), plain-language
+  questions for sampled active memories, and off-topic messages. It is refused unless every target is
+  an active memory of the import, each is listed once, every ERROR memory has its paraphrase and
+  every text is 1 to 8,000 characters. A refusal names ids and positions, never the set's text. Its
+  sha256 is recorded before the first import and goes in every report.
+- **The checks.** Import file (the run's three sha256s and revision, and the run is done); record
+  integrity (one map row per manifest id, with its outcome and memory); field by field through the
+  map (summary, body, type, salience, valence, claim, status, archive reason and time, author, date,
+  owner approval, evidence, supersession, the map's originals, merged records, cues, link ends and
+  notes, to-dos); summary collisions among active memories; exact-cue recall (every active memory
+  wakes on one of its own cues); guardrails (every ERROR memory wakes on its cues and on its
+  paraphrase); paraphrase recall (at least 95% of at least 200); off-topic messages (measured in the
+  rehearsal, where the owner accepts the level; at cutover, with `--baseline`, each message may wake no
+  more than it did then, with the same set and recall settings); archived memories in recall; embedding
+  errors (none in the sweeps, a vector on every semantic cue); links (as many as the file gives, less
+  those a merge made impossible); sharing (no shares, friends, requests, invites or shared copies);
+  writers (no memory, link or to-do outside the run). A measuring check passes as `null` and does not
+  fail the report.
+- **The report** holds counts, source ids, sha256s, the recall settings and the off-topic levels,
+  never memory or set text, so it can go to another model for review.
+- **The digest.** The account's state as the run left it, named by source id and without what
+  changes between imports (new ids, `updated_at`, cue ids), and its sha256. An import killed halfway
+  and resumed must give the same sha256 as one that ran straight through. The digest file holds real
+  text and stays private; only its sha256 is reported.
+- `npm run rehearsal -- account` makes a throwaway account and refuses anything but a local Supabase;
+  `empty` counts what an account holds, to show a cleanup left it empty.
+
 ## Code layout
 
 ```
@@ -591,12 +627,13 @@ src/
   warmup.ts       downloads the local model ahead of time
   migration.ts    migration importer: preflight, runs, the map, resume, cleanup (phase 1)
   reverse.ts      reverse manifest for rollback path B
+  rehearsal.ts    phase 3 acceptance checks and the account digest
   conversion.ts   conversion from XV Brain's data tree to the import files (phase 2)
 web/src/          React web app (Vite)
 supabase/         local config and the database migration
 test/unit/        fast tests, no services
 scripts/          setup, deploy check, recall and dream calibration (dream-cases.ts), migrate.ts,
-                  convert-xv-brain.ts
+                  convert-xv-brain.ts, rehearsal.ts
 test/e2e/         real server + real local Supabase, including the web pages
 ```
 
