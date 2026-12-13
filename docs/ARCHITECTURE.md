@@ -538,11 +538,15 @@ a whole-number index or a `content_sha256`, two shards with one index or path, o
   included. A merge is refused when its memories are superseded differently or one supersedes
   another. A merged memory's own summary and body are not imported, so they need no decision; only a
   merged TODO's summary can be given, as the text of its to-do. A merged
-  memory's cues are pooled with its host's, its original author, date and summary go in
-  `merged_from`, and links that a merge would turn into a self link are listed.
+  memory's cues are pooled with its host's, it keeps the highest salience of the memories folded
+  together (each one's own stays in the private map as `original_salience`), its original author,
+  date and summary go in `merged_from`, and links that a merge would turn into a self link are
+  listed. A copied to-do takes the owner's wording from `todo_texts` when given (one line, 1 to 500
+  characters, only for a copied TODO); the memory itself keeps its summary.
 - **Links.** Non-speculative links whose two ends both move become one `related` link per pair,
   with the old strength (several old links on one pair become a note with their strengths, shortened
-  to their range when it would pass 300 characters). A memory keeps its 50 strongest links; the
+  to their range when it would pass 300 characters; the report lists every folded pair with its old
+  links by id, marked where a merge caused it). A memory keeps its 50 strongest links; the
   rest are listed.
 - **Preflight.** The import file is checked by `parseImport` itself, so the importer's rules
   (summary collisions, lengths, cues, actor, salience and valence ranges, type) are the gate.

@@ -779,3 +779,57 @@ test("probe (round 2): --out refuses a parent inside a bare repository", () => {
     assert.equal(checkOut(join(base, "fresh"), []), join(realpathSync(base), "fresh"));
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
+
+test("owner decisions: a copied to-do can take the owner's wording; the memory keeps its summary", () => {
+  const s = snap([
+    node("w-1", { summary: "Synthetic chore one", body: "[TODO] Synthetic." }),
+    node("w-2", { summary: "Synthetic chore two", body: "[TODO] Synthetic." }),
+    node("w-plain", { summary: "Synthetic plain memory" }),
+  ]);
+  const r = run(s, decisions({ todos: { "w-1": "copy" }, todo_texts: { "w-1": "Check whether synthetic chore one is done." }, todo_default: "skip" }));
+  assert.equal(r.ready, true, r.report.problems.concat(r.report.preflight.problems).join("; "));
+  assert.deepEqual(fileOf(r, "import").todos.map((t: any) => [t.source_id, t.text]), [["todo-from-w-1", "Check whether synthetic chore one is done."]]);
+  assert.equal(memoryOf(r, "w-1").summary, "Synthetic chore one", "the memory itself keeps its summary");
+  const bad = (texts: Record<string, string>, re: RegExp) => {
+    const x = run(s, decisions({ todos: { "w-1": "copy" }, todo_texts: texts, todo_default: "skip" }));
+    assert.ok(x.report.problems.some((p: string) => re.test(p)), x.report.problems.join("; "));
+    assert.equal(x.ready, false);
+  };
+  bad({ "w-2": "Synthetic" }, /to-do text for w-2, which is not copied/);
+  bad({ "w-plain": "Synthetic" }, /to-do text for w-plain, which is not a TODO-tagged active memory/);
+  bad({ "w-1": "x".repeat(501) }, /to-do text given for w-1 must be one line of 1 to 500/);
+  bad({ "w-1": "Synthetic\nsecond line" }, /to-do text given for w-1 must be one line/);
+  assert.throws(() => parseDecisions(JSON.stringify({ format: DECISIONS_FORMAT, todo_texts: { "w-1": "" } })), MigrationError);
+});
+
+test("owner decisions: a merged memory keeps the highest salience; each one's own stays in the private map", () => {
+  const s = snap([
+    node("m-host", { summary: "Synthetic same note", strength: 0.3 }),
+    node("m-guest", { summary: "Synthetic same note", strength: 0.8 }),
+  ]);
+  const r = run(s, decisions({ merges: [{ into: "m-host", from: ["m-guest"] }] }));
+  assert.equal(r.ready, true, r.report.problems.concat(r.report.preflight.problems).join("; "));
+  assert.equal(memoryOf(r, "m-host").salience, 0.8);
+  const rows = fileOf(r, "planned-map").rows;
+  assert.deepEqual(rows.map((x: any) => [x.source_id, x.outcome, x.destination, x.original_salience]),
+    [["m-guest", "merged", "m-host", 0.8], ["m-host", "moved", "m-host", 0.3]]);
+  // Unmerged memories keep their own salience.
+  assert.equal(memoryOf(run(s, decisions({ summaries: { "m-guest": "Synthetic same note, second copy" } })), "m-host").salience, 0.3);
+});
+
+test("owner decisions: every old link folded into one pair is listed, marked when a merge caused it", () => {
+  const s = snap([
+    node("f-host", { summary: "Synthetic same note" }),
+    node("f-guest", { summary: "Synthetic same note" }),
+    node("f-x", { summary: "Synthetic neighbor x" }),
+    node("f-y", { summary: "Synthetic neighbor y" }),
+  ], [], [link("f-host", "f-x", { link_strength: 0.2 }), link("f-x", "f-guest", { link_strength: 0.6 }), link("f-y", "f-x"), link("f-x", "f-y")]);
+  const r = run(s, decisions({ merges: [{ into: "f-host", from: ["f-guest"] }] }));
+  assert.equal(r.ready, true, r.report.problems.concat(r.report.preflight.problems).join("; "));
+  assert.deepEqual(r.report.links_folded, [
+    { pair: ["f-host", "f-x"], old_links: [{ from: "f-host", to: "f-x" }, { from: "f-x", to: "f-guest" }], by_merge: true },
+    { pair: ["f-x", "f-y"], old_links: [{ from: "f-x", to: "f-y" }, { from: "f-y", to: "f-x" }], by_merge: false },
+  ]);
+  assert.deepEqual(r.redacted.links_folded, { pairs: 2, by_merge: 1 });
+  assert.equal(fileOf(r, "import").links.length, 2);
+});

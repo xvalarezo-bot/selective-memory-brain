@@ -94,13 +94,16 @@ export interface Decisions {
   merges: { into: string; from: string[] }[];
   /** Copy a TODO-tagged memory to the to-do list, or not. */
   todos: Record<string, "copy" | "skip">;
+  /** The owner's own wording for a copied to-do, in place of the memory's
+   *  summary. The memory keeps its summary. */
+  todo_texts: Record<string, string>;
   /** What to do with TODO-tagged memories the todos list does not name. */
   todo_default: "copy" | "skip" | null;
   /** The claim kind for a memory whose text carries two different claim tags. */
   claim_kinds: Record<string, string | null>;
 }
 
-export const NO_DECISIONS: Decisions = { summaries: {}, bodies: {}, merges: [], todos: {}, todo_default: null, claim_kinds: {} };
+export const NO_DECISIONS: Decisions = { summaries: {}, bodies: {}, merges: [], todos: {}, todo_texts: {}, todo_default: null, claim_kinds: {} };
 
 export interface ConvertOptions {
   /** The old brain's principal id for the owner, such as the one whose memories move. */
@@ -127,7 +130,7 @@ export function parseDecisions(bytes: string | Uint8Array): Decisions {
   try { d = JSON.parse(Buffer.from(bytes).toString("utf8")); } catch { throw new MigrationError("the decisions file is not JSON"); }
   const problems: string[] = [];
   if (!isObj(d)) throw new MigrationError("the decisions file must be a JSON object");
-  const known = new Set(["format", "summaries", "bodies", "merges", "todos", "todo_default", "claim_kinds"]);
+  const known = new Set(["format", "summaries", "bodies", "merges", "todos", "todo_texts", "todo_default", "claim_kinds"]);
   for (const k of Object.keys(d)) if (!known.has(k)) problems.push(`the decisions file has a field the conversion does not know (${k.slice(0, 40)})`);
   if (d.format !== DECISIONS_FORMAT) problems.push(`the decisions file's format must be ${DECISIONS_FORMAT}`);
   const entries = (k: string, ok: (v: unknown) => boolean, what: string) => {
@@ -139,6 +142,7 @@ export function parseDecisions(bytes: string | Uint8Array): Decisions {
   const summaries = entries("summaries", v => typeof v === "string" && v.length > 0, "text");
   const bodies = entries("bodies", v => typeof v === "string" && v.length > 0, "text");
   const todos = entries("todos", v => v === "copy" || v === "skip", "copy or skip");
+  const todo_texts = entries("todo_texts", v => typeof v === "string" && v.length > 0, "text");
   const claim_kinds = entries("claim_kinds", v => v === null || CLAIM_KINDS.includes(v as never), `one of ${CLAIM_KINDS.join(", ")} or null`);
   const td = d.todo_default ?? null;
   if (td !== null && td !== "copy" && td !== "skip") problems.push("todo_default must be copy, skip or null");
@@ -150,7 +154,7 @@ export function parseDecisions(bytes: string | Uint8Array): Decisions {
     merges.push({ into: m.into, from: [...m.from] });
   }
   if (problems.length) throw new MigrationError("the decisions file was refused", problems);
-  return { summaries, bodies, merges, todos, todo_default: td, claim_kinds } as Decisions;
+  return { summaries, bodies, merges, todos, todo_texts, todo_default: td, claim_kinds } as Decisions;
 }
 
 // ---------------------------------------------------------- reading a tree
@@ -555,6 +559,13 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
   const typeCounts: Record<string, number> = record();
 
   let painful = 0, selfModels = 0;
+  // A merged memory keeps the highest salience of the memories folded together;
+  // each one's own value stays in the private map.
+  const clampSalience = (v: unknown) => (typeof v === "number" ? Math.min(1, Math.max(0, v)) : v);
+  const mergedSalience = (host: Prepared, merged: Prepared[]) => {
+    const all = [host, ...merged].map(x => x.node.strength);
+    return all.every(v => typeof v === "number") ? clampSalience(Math.max(...(all as number[]))) : clampSalience(host.node.strength);
+  };
   for (const p of moving) {
     if (hostOf.has(p.id)) continue;
     const merged = (mergedInto.get(p.id) ?? []).map(id => movingIds.get(id)!);
@@ -575,7 +586,7 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
       summary: p.summary,
       body: p.body,
       type,
-      salience: typeof n.strength === "number" ? Math.min(1, Math.max(0, n.strength)) : n.strength,
+      salience: mergedSalience(p, merged),
       valence: n.valence,
       claim_kind: p.claim_kind,
       evidence_count: n.evidence_count ?? 1,
@@ -597,7 +608,7 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
 
   // ----------------------------------------------------------------- links
   const linkCounts: Record<string, number> = record([["in_tree", snap.links.length]]);
-  const pairs = new Map<string, { a: string; b: string; strengths: number[]; sources: number }>();
+  const pairs = new Map<string, { a: string; b: string; strengths: number[]; sources: number; old: { from: string; to: string }[] }>();
   const brokenByMerge: { from: string; to: string }[] = [];
   const notMoved: { from: string; to: string; reason: string }[] = [];
   for (const l of snap.links) {
@@ -612,9 +623,10 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     if (a0 === b0) { brokenByMerge.push({ from: l.from_node, to: l.to_node }); tally(linkCounts, "dropped: both ends merged into one memory"); continue; }
     const [a, b] = byText(a0, b0) <= 0 ? [a0, b0] : [b0, a0];
     const key = JSON.stringify([a, b]);
-    if (!pairs.has(key)) pairs.set(key, { a, b, strengths: [], sources: 0 });
+    if (!pairs.has(key)) pairs.set(key, { a, b, strengths: [], sources: 0, old: [] });
     const pr = pairs.get(key)!;
     pr.sources++;
+    pr.old.push({ from: l.from_node, to: l.to_node });
     if (l.link_strength !== null) pr.strengths.push(l.link_strength);
   }
   const allPairs = [...pairs.values()].sort((x, y) => byText(x.a, y.a) || byText(x.b, y.b)).map(pr => {
@@ -638,6 +650,11 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     keptLinks.add(link);
   }
   const links = allPairs.map(x => x.link).filter(l => keptLinks.has(l));
+  // Every old link that was folded into one pair, whether by a merge or because
+  // the old brain held the same pair twice, is listed by id.
+  const folded = [...pairs.values()].filter(pr => pr.sources > 1).sort((x, y) => byText(x.a, y.a) || byText(x.b, y.b))
+    .map(pr => ({ pair: [pr.a, pr.b], old_links: pr.old.sort((x, y) => byText(x.from, y.from) || byText(x.to, y.to)),
+      by_merge: pr.old.some(o => hostOf.has(o.from) || hostOf.has(o.to)) }));
   if (overCap.length) tally(linkCounts, `dropped: over ${LINKS_PER_MEMORY} links on a memory; weaker than the ones kept`, overCap.length);
   linkCounts.pairs = links.length;
 
@@ -645,6 +662,10 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
   // A merged memory's TODO is listed too, so a merge never drops a to-do choice.
   const todoTagged = moving.filter(p => p.status === "active" && p.claim_kind === "TODO");
   const todoIds = new Set(todoTagged.map(p => p.id));
+  for (const id of Object.keys(d.todo_texts)) {
+    if (!todoIds.has(id)) problems.push(`the decisions file gives to-do text for ${id}, which is not a TODO-tagged active memory that moves`);
+    else if ((get(d.todos, id) ?? d.todo_default) !== "copy") problems.push(`the decisions file gives to-do text for ${id}, which is not copied to the to-do list`);
+  }
   for (const id of Object.keys(d.todos)) if (!todoIds.has(id)) problems.push(`the decisions file has a to-do choice for ${id}, which is not a TODO-tagged active memory that moves`);
   const todos: Record<string, any>[] = [];
   const todoChoices: { source_id: string; choice: string | null }[] = [];
@@ -652,8 +673,11 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     const choice = get(d.todos, p.id) ?? d.todo_default;
     todoChoices.push({ source_id: p.id, choice });
     if (choice === "copy") {
-      if (!p.summary || p.summary.length > 500) problems.push(`the to-do copied from ${p.id} needs text of 1 to 500 characters; give its summary in the decisions file`);
-      todos.push({ source_id: `todo-from-${p.id}`, text: p.summary, status: "open", added_by: p.node.actor, created_at: p.node.created_at });
+      const given = get(d.todo_texts, p.id);
+      const text = given ?? p.summary;
+      if (given !== undefined && (given.length > 500 || oneLine(given) !== given)) problems.push(`the to-do text given for ${p.id} must be one line of 1 to 500 characters`);
+      else if (!text || text.length > 500) problems.push(`the to-do copied from ${p.id} needs text of 1 to 500 characters; give it in todo_texts or its summary in the decisions file`);
+      todos.push({ source_id: `todo-from-${p.id}`, text, status: "open", added_by: p.node.actor, created_at: p.node.created_at });
     }
   }
   const undecidedTodos = todoChoices.filter(t => t.choice === null).length;
@@ -776,6 +800,7 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     return {
       source_id, outcome: o, destination: hostOf.get(source_id) ?? source_id, reason: null,
       original_actor: str(p.node.actor), original_created_at: str(p.node.created_at), original_summary: p.rawSummary,
+      original_salience: typeof p.node.strength === "number" ? p.node.strength : null,
       summary: hostOf.has(source_id) ? null : p.summary, claim_kind: p.claim_kind, status: p.status, archive_reason: p.archive_reason,
       cues_dropped: dropped.get(source_id) ?? [],
     };
@@ -800,6 +825,7 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     links_not_carried: notMoved.sort((a, b) => byText(a.from, b.from) || byText(a.to, b.to)),
     links_broken_by_merge: brokenByMerge.sort((a, b) => byText(a.from, b.from) || byText(a.to, b.to)),
     links_over_cap: overCap.sort((a, b) => byText(a.from, b.from) || byText(a.to, b.to)),
+    links_folded: folded,
     archive_tags_left_empty: moving.filter(p => p.archiveTagDropped !== null).map(p => ({ source_id: p.id, why: p.archiveTagDropped })),
     text_kept_in_map_only: mapOnly.sort((a, b) => byText(a.source_id, b.source_id) || byText(a.field, b.field)),
   };
@@ -818,6 +844,7 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     links_not_carried: report.links_not_carried.length,
     links_broken_by_merge: report.links_broken_by_merge.length,
     links_over_cap: report.links_over_cap.length,
+    links_folded: { pairs: folded.length, by_merge: folded.filter(f => f.by_merge).length },
     archive_tags_left_empty: report.archive_tags_left_empty,
     text_kept_in_map_only: report.text_kept_in_map_only,
   };
