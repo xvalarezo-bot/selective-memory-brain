@@ -16,6 +16,7 @@
   "include": [
     "src/**/*.ts",
     "test/**/*.ts",
-    "scripts/**/*.ts"
+    "scripts/**/*.ts",
+    ".claude/skills/golive-check/scanner/**/*.ts"
   ]
 }

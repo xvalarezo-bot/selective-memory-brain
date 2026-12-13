@@ -1,0 +1,35 @@
+{
+  "status": "DRAFT, waiting on lawyer review [LAWYER]. Not wired into the app.",
+  "screens": {
+    "signin": {
+      "en": {
+        "text": "Selective Memory is in beta. The AI apps you connect can make mistakes, and the service comes with no guarantees, so use it at your own risk and keep your own copy of anything important. Please read the Privacy Policy and Terms.",
+        "links": { "privacy": "/legal/privacy", "terms": "/legal/terms" }
+      },
+      "es": {
+        "text": "Selective Memory está en beta. Las apps de IA que conectes pueden cometer errores y el servicio no ofrece garantías, así que úsalo bajo tu propia responsabilidad y guarda tu propia copia de lo importante. Lee la Política de privacidad y los Términos.",
+        "links": { "privacy": "/legal/privacy", "terms": "/legal/terms" }
+      }
+    },
+    "mcp_consent": {
+      "en": {
+        "text": "This is a beta service with no guarantees, and you use it at your own risk. The AI app you approve can make mistakes and can reach your memories as shown above; you can disconnect it at any time. See the Privacy Policy and Terms.",
+        "links": { "privacy": "/legal/privacy", "terms": "/legal/terms" }
+      },
+      "es": {
+        "text": "Este es un servicio en beta, sin garantías, que usas bajo tu propia responsabilidad. La app de IA que apruebes puede cometer errores y acceder a tus recuerdos como se indica arriba; puedes desconectarla cuando quieras. Consulta la Política de privacidad y los Términos.",
+        "links": { "privacy": "/legal/privacy", "terms": "/legal/terms" }
+      }
+    },
+    "main": {
+      "en": {
+        "text": "Beta: AI apps can make mistakes, and Selective Memory comes with no guarantees. Use it at your own risk, and export your memories now and then to keep a copy. Privacy Policy · Terms",
+        "links": { "privacy": "/legal/privacy", "terms": "/legal/terms" }
+      },
+      "es": {
+        "text": "Beta: las apps de IA pueden cometer errores y Selective Memory no ofrece garantías. Úsalo bajo tu propia responsabilidad y exporta tus recuerdos de vez en cuando para guardar una copia. Política de privacidad · Términos",
+        "links": { "privacy": "/legal/privacy", "terms": "/legal/terms" }
+      }
+    }
+  }
+}
