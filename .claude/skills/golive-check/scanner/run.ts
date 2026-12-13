@@ -92,11 +92,16 @@ export async function runScan(o: ScanOptions): Promise<{ findings: Finding[]; in
       }
       const chrome = o.chromePath === null ? undefined : o.chromePath ?? (await import("./browser-checks.js")).findChrome();
       if (chrome) {
-        const { browserChecks } = await import("./browser-checks.js");
-        Object.assign(results, await browserChecks({ target: o.target, chromePath: chrome, allowOrigins: allow, notice, signIn: account?.signIn }));
-        ran.push("browser checks (headless Chrome, fresh profiles)");
-        if (!account) for (const id of ["4.3", "5.2"]) results[id] = { status: "not_run", summary: "Needs a signed-in synthetic account (--account local).", evidence: [] };
+        try {
+          const { browserChecks } = await import("./browser-checks.js");
+          Object.assign(results, await browserChecks({ target: o.target, chromePath: chrome, allowOrigins: allow, notice, signIn: account?.signIn }));
+          ran.push("browser checks (headless Chrome, fresh profiles)");
+          if (!account) for (const id of ["4.3", "5.2"]) results[id] = { status: "not_run", summary: "Needs a signed-in synthetic account (--account local).", evidence: [] };
+        } catch (e) {
+          notes.push(`The browser checks stopped early: ${(e as Error).message.split("\n")[0]}`);
+        }
       } else notRun("browser", "No Chrome found here: set CHROME_PATH or --chrome.");
+      // Deletion always runs last, even when a browser check stopped early.
       if (account) results["11.3"] = await account.deleteLeavesNothing();
     } catch (e) {
       notes.push(`A live check stopped early: ${(e as Error).message}`);

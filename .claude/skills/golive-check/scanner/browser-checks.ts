@@ -229,7 +229,15 @@ async function run(browser: Browser, o: BrowserOptions): Promise<Record<string, 
   if (o.signIn) {
     const sCtx = await fresh();
     const sPage = await sCtx.newPage();
-    await o.signIn(sPage);
+    try {
+      await o.signIn(sPage);
+    } catch (e) {
+      // A sign-in the scanner couldn't drive says nothing about the app: report it as not run.
+      const why = { status: "not_run" as const, summary: "The scanner couldn't sign the synthetic account in through the web app.", evidence: [String((e as Error).message).split("\n")[0].slice(0, 200), `stopped at ${sPage.url()}`] };
+      out["4.3"] = why; out["5.2"] = why;
+      await sCtx.close();
+      return out;
+    }
     await settle(sPage);
     const sText = await sPage.evaluate(() => document.body.innerText).catch(() => "");
     const sBeta = sentenceWith(sText, /\bbeta\b/i);

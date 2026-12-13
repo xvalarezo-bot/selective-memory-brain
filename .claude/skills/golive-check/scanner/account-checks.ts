@@ -97,7 +97,8 @@ export class SyntheticAccount {
       if (!ok(r.status)) throw new Error(`${what} failed: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
       return r.body;
     };
-    await step("review off", api(c, "/settings", { method: "PATCH", body: { review_writes: false } }));
+    // Onboarded, so a browser sign-in lands on the main screen and not the welcome tour.
+    await step("review off, onboarded", api(c, "/settings", { method: "PATCH", body: { review_writes: false, onboarded: true } }));
     const made = [
       { summary: "Synthetic go-live memory about zephyr lanterns", cues: ["zephyr lantern golive"] },
       { summary: "Synthetic go-live note on copper kettle repairs", cues: ["copper kettle golive"] },
