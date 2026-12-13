@@ -1,0 +1,35 @@
+{
+  "status": "DRAFT, waiting on lawyer review [LAWYER]. Not wired into the app.",
+  "screens": {
+    "signin": {
+      "en": {
+        "text": "Selective Memory is in beta. It may change, and things can go wrong, so keep your own copy of anything important. Please read the Privacy Policy and Terms before you create an account.",
+        "links": { "privacy": "/legal/privacy", "terms": "/legal/terms" }
+      },
+      "es": {
+        "text": "Selective Memory está en beta. Puede cambiar y algo puede fallar, así que guarda tu propia copia de lo importante. Lee la Política de privacidad y los Términos antes de crear una cuenta.",
+        "links": { "privacy": "/legal/privacy", "terms": "/legal/terms" }
+      }
+    },
+    "mcp_consent": {
+      "en": {
+        "text": "This is a beta service. The app you approve can reach your memories as shown above, and you can disconnect it at any time. See the Privacy Policy and Terms.",
+        "links": { "privacy": "/legal/privacy", "terms": "/legal/terms" }
+      },
+      "es": {
+        "text": "Este es un servicio en beta. La app que apruebes podrá acceder a tus recuerdos como se indica arriba, y puedes desconectarla cuando quieras. Consulta la Política de privacidad y los Términos.",
+        "links": { "privacy": "/legal/privacy", "terms": "/legal/terms" }
+      }
+    },
+    "main": {
+      "en": {
+        "text": "Beta: Selective Memory is still being tested. Export your memories now and then to keep a copy. Privacy Policy · Terms",
+        "links": { "privacy": "/legal/privacy", "terms": "/legal/terms" }
+      },
+      "es": {
+        "text": "Beta: Selective Memory todavía está en pruebas. Exporta tus recuerdos de vez en cuando para guardar una copia. Política de privacidad · Términos",
+        "links": { "privacy": "/legal/privacy", "terms": "/legal/terms" }
+      }
+    }
+  }
+}

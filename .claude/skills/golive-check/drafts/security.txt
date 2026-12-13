@@ -1,0 +1,6 @@
+# DRAFT for /.well-known/security.txt (RFC 9116). Not served yet: a separate PR adds it.
+# XV picks the contact address; replace both placeholders and keep Expires under a year away.
+Contact: mailto:{SECURITY_CONTACT}
+Expires: {DATE_UNDER_ONE_YEAR_AHEAD, e.g. 2027-06-13T00:00:00.000Z}
+Preferred-Languages: en, es
+Canonical: https://{HOST}/.well-known/security.txt

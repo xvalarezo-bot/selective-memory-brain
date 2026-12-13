@@ -24,7 +24,8 @@
     "calibrate:dreams": "tsx scripts/calibrate-dreams.ts",
     "check:deploy": "tsx scripts/check-deploy.ts",
     "migrate": "tsx scripts/migrate.ts",
-    "convert": "tsx scripts/convert-xv-brain.ts"
+    "convert": "tsx scripts/convert-xv-brain.ts",
+    "golive": "tsx .claude/skills/golive-check/scanner/run.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -39,6 +40,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "axe-core": "4.14.1",
     "concurrently": "^9.1.0",
     "happy-dom": "^21.0.4",
     "playwright-core": "^1.66.0",
