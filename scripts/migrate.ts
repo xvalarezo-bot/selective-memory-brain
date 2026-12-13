@@ -7,16 +7,19 @@
 //   npm run migrate -- cleanup --owner <account id> --run <migration id>
 //   npm run migrate -- reverse --owner <account id> --baseline <export.json> --current <export.json> --out <reverse.json>
 //
-// Reads SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, EMBED_PROVIDER (local,
-// openai or hash; the same one the server uses), and MAX_MEMORIES_PER_ACCOUNT
-// and MAX_LINKS_PER_ACCOUNT when set. Running import again with the same
-// three inputs resumes a run that stopped; a changed input is refused until
-// the run is cleaned up.
+// Reads SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY; EMBED_PROVIDER, which
+// must be set to local or openai, the same one the server uses (hash is for
+// tests and is refused here); and MAX_MEMORIES_PER_ACCOUNT and
+// MAX_LINKS_PER_ACCOUNT, read as the server reads them, so a bad value is
+// refused and an unset one means the server's default. Running import again
+// with the same three inputs and the same embedder resumes a run that
+// stopped; a changed input or embedder is refused until the run is cleaned up.
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { createClient } from "@supabase/supabase-js";
 import { createEmbedder } from "../src/embeddings.js";
+import { accountCaps } from "../src/config.js";
 import { MigrationError, cleanupRun, currentRun, parseImport, runImport } from "../src/migration.js";
 import { buildReverseManifest, type MapRow } from "../src/reverse.js";
 
@@ -41,18 +44,25 @@ function env(name: string): string {
   return v;
 }
 
-const num = (name: string) => Math.max(0, Number(process.env[name] ?? 0) || 0);
+/** The embedder, named outright: a typo must not fall back to another one,
+ *  since a run's vectors all come from one embedder. */
+function embedProvider(): "local" | "openai" {
+  const v = (process.env.EMBED_PROVIDER ?? "").trim();
+  if (v === "hash") throw new MigrationError("EMBED_PROVIDER=hash is for tests; set local or openai, the one the server uses");
+  if (v !== "local" && v !== "openai") throw new MigrationError("EMBED_PROVIDER must be set to local or openai, the one the server uses");
+  if (v === "openai" && !process.env.OPENAI_API_KEY) throw new MigrationError("EMBED_PROVIDER=openai needs OPENAI_API_KEY");
+  return v;
+}
 
 async function main() {
   const command = positionals[0];
   const owner = need("owner");
   const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
   if (command === "import") {
+    const caps = accountCaps();
+    const embedder = createEmbedder(embedProvider());
     const parsed = parseImport(readFileSync(need("file")), readFileSync(need("manifest")), need("source-revision"));
-    const embedder = createEmbedder((process.env.EMBED_PROVIDER ?? "local") as "local" | "openai" | "hash");
-    const report = await runImport(db, embedder, owner, parsed, {
-      maxMemories: num("MAX_MEMORIES_PER_ACCOUNT"), maxLinks: num("MAX_LINKS_PER_ACCOUNT"),
-    });
+    const report = await runImport(db, embedder, owner, parsed, caps);
     console.log(JSON.stringify(report, null, 2));
   } else if (command === "status") {
     console.log(JSON.stringify(await currentRun(db, owner), null, 2));
