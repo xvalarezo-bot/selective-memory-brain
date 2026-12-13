@@ -70,6 +70,7 @@ interface ExportMemory {
   id: string; summary: string; body: string | null; type: string; salience: number; valence: number;
   claim_kind: string | null; status: string; archive_reason: string | null; archived_at?: string | null;
   superseded_by: string | null; created_at: string; owner_approved?: boolean; actor?: string; evidence_count?: number;
+  staged_supersedes?: string | null; staged_reason?: string | null;
   memory_cues?: { kind: string; cue_text: string; auto: boolean; fires_after?: string | null; fires_until?: string | null }[];
 }
 
@@ -168,7 +169,26 @@ export function buildReverseManifest(baseline: unknown, current: unknown, map: M
     }
     if (was.status === now.status && now.status === "archived" && (was.archive_reason ?? null) !== (now.archive_reason ?? null))
       out.push({ class: "decision", kind: "archive_reason_changed", ...src(id), action: "the archive reason changed here; the owner decides",
-        detail: { from: was.archive_reason ?? null, to: now.archive_reason ?? null } });
+        detail: { from: was.archive_reason ?? null, to: now.archive_reason ?? null, archived_at: now.archived_at ?? null } });
+    else if (was.status === now.status && now.status === "archived" && (was.archived_at ?? null) !== (now.archived_at ?? null))
+      // Restored and archived again between the two exports: same status and
+      // reason, a new archive time. The old brain's archive time is the owner's call.
+      out.push({ class: "decision", kind: "archived_at_changed", ...src(id), action: "it was archived again here at another time; the owner decides",
+        detail: { from: was.archived_at ?? null, to: now.archived_at ?? null } });
+    if ((was.evidence_count ?? 1) !== (now.evidence_count ?? 1)) {
+      if (!hasSource) noSource(id, "evidence_count_changed", "its evidence count changed");
+      else out.push({ class: "translation", kind: "evidence_count_changed", ...src(id),
+        action: "carry the new evidence count to the source node",
+        detail: { from: was.evidence_count ?? 1, to: now.evidence_count ?? 1 } });
+    }
+    if (was.status === "staged" && now.status === "staged" &&
+        ((was.staged_supersedes ?? null) !== (now.staged_supersedes ?? null) || (was.staged_reason ?? null) !== (now.staged_reason ?? null)))
+      out.push({ class: "unsupported", kind: "staged_changed", ...src(id),
+        action: "an AI write still waiting for review whose proposal changed; it stays waiting here",
+        detail: {
+          staged_supersedes_source: now.staged_supersedes ? (sourceOf.get(now.staged_supersedes) ?? now.staged_supersedes) : null,
+          staged_reason: now.staged_reason ?? null,
+        } });
     if ((was.superseded_by ?? null) !== (now.superseded_by ?? null) && !(was.status === "active" && now.status === "archived")) {
       const to = now.superseded_by ? (sourceOf.get(now.superseded_by) ?? now.superseded_by) : null;
       if (!hasSource) noSource(id, "supersession_changed", "what replaces it changed");
