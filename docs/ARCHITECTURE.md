@@ -504,36 +504,55 @@ old code; the importer script needs it.
 files the phase 1 importer reads. It is run by hand (`npm run convert -- --repo <clone> --revision
 <40-character commit> --principal <owner's id> --out <private folder> [--decisions <file>]`, see
 [scripts/convert-xv-brain.ts](../scripts/convert-xv-brain.ts)). It reads the tree with `git
-cat-file` and never checks anything out, writes nothing to either brain, and has no MCP tool or web
-route.
+cat-file` (with replace refs off, so only the pinned commit's own objects count) and never checks
+anything out, writes nothing to either brain, and has no MCP tool or web route. Anything in the tree
+it does not understand stops the run: a file under `nodes/` that is not a node, a cue shard without
+a whole-number index or a `content_sha256`, two shards with one index or path, or a file in
+`cue-index/` the index does not list.
 
 - **Selection.** Memories owned by the given principal, and ones with no owner of their own, move
   when the old brain calls them final. Every other family member's memory is listed in the import's
   excluded list by id only, with no text. Every node gets one manifest entry: moved, merged or
   excluded, and the counts must reconcile.
-- **Text.** A leading claim tag (or a run of the same tag) on the body or summary becomes
-  `claim_kind`; a leading `[ARCHIVED_AS:X]` becomes `archive_reason`. Other bracketed text stays.
-  Two different claim tags wait for the owner's choice. The self-model moves as a procedural memory
-  without the old engine's metadata comment. Salience is the old strength; `archived_at` is empty,
-  since the old brain records none; nothing is marked owner-approved.
-- **Cues.** Expired reminders, cues of only common words, cues over 200 characters and cues that
-  repeat the summary or another cue are dropped; the 12 strongest semantic cues stay. The old
-  vectors are never read past the index, so they are not carried.
+- **Text.** Leading claim and archive tags on the body or summary, in any order or case, are taken
+  off: a claim tag becomes `claim_kind` and `[ARCHIVED_AS:X]` on an archived memory becomes
+  `archive_reason`. Two different claim tags wait for the owner's choice. An archive tag with an
+  unknown reason, two different ones, or one on an active memory leaves the reason empty and is
+  listed. A refused tag left anywhere else in the text is a problem until the decisions file gives
+  that memory a new body or summary. The self-model moves as a procedural memory without the old
+  engine's first metadata comment. Salience is the old strength; `archived_at` is carried when the
+  old node has one the importer can read; nothing is marked owner-approved. Old fields that are not
+  carried are counted by name from a fixed list, and anything else as "other fields", so the
+  redacted report never holds a name the old tree made up.
+- **Cues.** Expired reminders (over in every time zone, whatever their date format), live reminders
+  whose dates lack an offset or run backwards, cues of only
+  common words, cues over 200 characters, cues of an unknown kind and cues that repeat the summary
+  or another cue are dropped; the 12 strongest semantic cues and the 12 strongest reminders stay.
+  Each dropped cue is listed under the memory it came from, also when that memory was merged. The
+  old vectors are never read past the index, so they are not carried.
 - **Duplicates.** Active memories whose summaries collide after `normalizeText` are grouped, with
   the fields that differ (summary, body, claim, valence, salience, cues, links, authors, dates,
   supersessions). Nothing is merged or reworded by the conversion: the owner's decisions file names
   each rewording, each shorter summary for one over 500 characters, each merge (only inside a
-  group) and each TODO-tagged memory's choice to copy it to the to-do list or skip it. A merged
+  group) and each TODO-tagged memory's choice to copy it to the to-do list or skip it, merged ones
+  included. A merge is refused when its memories are superseded differently or one supersedes
+  another. A merged
   memory's cues are pooled with its host's, its original author, date and summary go in
   `merged_from`, and links that a merge would turn into a self link are listed.
 - **Links.** Non-speculative links whose two ends both move become one `related` link per pair,
-  with the old strength (several old links on one pair become a note with their strengths).
+  with the old strength (several old links on one pair become a note with their strengths, shortened
+  to their range when it would pass 300 characters). A memory keeps its 50 strongest links; the
+  rest are listed.
 - **Preflight.** The import file is checked by `parseImport` itself, so the importer's rules
   (summary collisions, lengths, cues, actor, salience and valence ranges, type) are the gate.
   Until every problem is settled the import and manifest are written as `.draft.json` and the
-  command exits with code 2.
-- **Privacy.** The outputs hold real memory text. The command refuses an output folder inside any
-  git repository and writes the files readable by their owner only. `report.redacted.json` holds
+  command exits with code 2. Text in fields the import only keeps for the record (an original or
+  merged summary, an excluded memory's summary or actor) that would pass the importer's limits stays
+  in the private planned map only and is listed by id.
+- **Privacy.** The outputs hold real memory text. `--out` must name a new folder whose parent
+  exists and is outside any git repository; the folder is made readable by its owner only and each
+  file is created fresh (never through a link, never over an existing file) with owner-only
+  access. `report.redacted.json` holds
   counts, source ids and field names, never text, and is the one file to show reviewers. Tests use
   synthetic data only.
 - **Determinism.** The same commit and decisions file give byte-identical files; `SHA256SUMS`

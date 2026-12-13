@@ -35,7 +35,7 @@ import { execFileSync } from "node:child_process";
 import { cueProblem, normalizeText, oneLine } from "./text.js";
 import { ARCHIVE_REASONS, CLAIM_KINDS } from "./maintenance.js";
 import { LINKS_PER_MEMORY } from "./neighbors.js";
-import { IMPORT_FORMAT, MANIFEST_FORMAT, MigrationError, parseImport, sha256 } from "./migration.js";
+import { IMPORT_FORMAT, MANIFEST_FORMAT, MigrationError, isoOrNull, parseImport, sha256 } from "./migration.js";
 
 export const DECISIONS_FORMAT = "xv-brain-conversion/decisions/v1";
 export const MAP_FORMAT = "xv-brain-conversion/planned-map/v1";
@@ -43,18 +43,29 @@ export const REPORT_FORMAT = "xv-brain-conversion/report/v1";
 export const REDACTED_FORMAT = "xv-brain-conversion/report-redacted/v1";
 
 const MAX_CUES = 12;
+const MAX_REMINDERS = 12;
 const MEMORY_TYPES = new Set(["episodic", "semantic", "procedural"]);
-const CLAIM_RUN = new RegExp(`^\\s*\\[(${CLAIM_KINDS.join("|")})\\][ \\t]*(?:\\r?\\n)*`);
-const ARCHIVED_LEAD = /^\[ARCHIVED_AS:([A-Z]+)\]\r?\n?/;
-/** The old brain's engine metadata envelope, kept at the top of the self-model. */
-const SELF_META = /^\s*<!-- XV_BRAIN_META .+ -->\r?\n?/;
+/** A leading claim tag, read as the importer reads one: any case, after
+ *  leading space. */
+const CLAIM_LEAD = new RegExp(`^\\s*\\[(${CLAIM_KINDS.join("|")})\\][ \\t]*(?:\\r?\\n)*`, "i");
+const ARCHIVED_LEAD = /^\s*\[ARCHIVED_AS:([^\]\r\n]*)\][ \t]*(?:\r?\n)*/i;
+/** What the importer refuses, so a draft can say which memory needs a decision. */
+const CLAIM_ANYWHERE_LEAD = new RegExp(`^\\s*\\[(?:${CLAIM_KINDS.join("|")})\\]`, "i");
+const ARCHIVED_ANYWHERE = /\[ARCHIVED_AS:/i;
+/** The old brain's engine metadata envelope at the top of the self-model: one
+ *  comment, ended by the first -->. */
+const SELF_META = /^\s*<!-- XV_BRAIN_META (?:(?!-->)[^\n])*-->[ \t]*\r?\n?/;
 const PAINFUL = -0.5;
+/** Old node fields the report may name; any other field is counted under
+ *  "(other fields)", so a field name can't carry text into the redacted report. */
+const OLD_FIELDS = ["archived_at", "audience_principal_ids", "confidence", "fire_count", "last_fired", "linked_candidate_node_ids",
+  "node_id", "omega_policy", "origin_body", "review_state", "schema_version", "visibility", "volatility_days"];
 
 // ------------------------------------------------------------------ input
 
 /** One cue row from the old brain's cue index, in index order. */
 export interface OldCue {
-  id: string; node_id: string; cue_kind: string; cue_text: string; weight: number;
+  id: string; node_id: string; cue_kind: string | null; cue_text: string; weight: number;
   fires_after: string | null; fires_until: string | null;
 }
 
@@ -76,6 +87,9 @@ export interface Decisions {
   /** An approved summary for a memory: a rewording in a duplicate group, or a
    *  shorter summary for one over 500 characters. */
   summaries: Record<string, string>;
+  /** An approved body, only for a memory whose body still carries a tag the
+   *  importer refuses after the conversion's own tag moves. */
+  bodies: Record<string, string>;
   /** Approved merges: each `from` memory is folded into `into`. */
   merges: { into: string; from: string[] }[];
   /** Copy a TODO-tagged memory to the to-do list, or not. */
@@ -86,7 +100,7 @@ export interface Decisions {
   claim_kinds: Record<string, string | null>;
 }
 
-export const NO_DECISIONS: Decisions = { summaries: {}, merges: [], todos: {}, todo_default: null, claim_kinds: {} };
+export const NO_DECISIONS: Decisions = { summaries: {}, bodies: {}, merges: [], todos: {}, todo_default: null, claim_kinds: {} };
 
 export interface ConvertOptions {
   /** The old brain's principal id for the owner, such as the one whose memories move. */
@@ -100,6 +114,11 @@ const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === "obj
 const str = (v: unknown) => (typeof v === "string" ? v : null);
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const json = (v: unknown) => JSON.stringify(v, null, 2) + "\n";
+/** Own keys only: a source id like toString or __proto__ is just an id. */
+const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+const get = <T>(o: Record<string, T>, k: string): T | undefined => (has(o, k) ? o[k] : undefined);
+/** A plain record with no prototype, so any id is safe as a key. */
+const record = <T>(entries: [string, T][] = []): Record<string, T> => Object.assign(Object.create(null), Object.fromEntries(entries));
 
 /** Reads a decisions file. Unknown fields are refused, so a typo can't be
  *  ignored quietly. */
@@ -108,18 +127,19 @@ export function parseDecisions(bytes: string | Uint8Array): Decisions {
   try { d = JSON.parse(Buffer.from(bytes).toString("utf8")); } catch { throw new MigrationError("the decisions file is not JSON"); }
   const problems: string[] = [];
   if (!isObj(d)) throw new MigrationError("the decisions file must be a JSON object");
-  const known = new Set(["format", "summaries", "merges", "todos", "todo_default", "claim_kinds"]);
+  const known = new Set(["format", "summaries", "bodies", "merges", "todos", "todo_default", "claim_kinds"]);
   for (const k of Object.keys(d)) if (!known.has(k)) problems.push(`the decisions file has a field the conversion does not know (${k.slice(0, 40)})`);
   if (d.format !== DECISIONS_FORMAT) problems.push(`the decisions file's format must be ${DECISIONS_FORMAT}`);
-  const record = (k: string, ok: (v: unknown) => boolean, what: string) => {
-    const v = d[k] ?? {};
-    if (!isObj(v)) { problems.push(`${k} must be an object of source id to ${what}`); return {}; }
+  const entries = (k: string, ok: (v: unknown) => boolean, what: string) => {
+    const v = has(d, k) ? d[k] : {};
+    if (!isObj(v)) { problems.push(`${k} must be an object of source id to ${what}`); return record(); }
     for (const [id, x] of Object.entries(v)) if (!ok(x)) problems.push(`${k}.${id.slice(0, 60)} must be ${what}`);
-    return v;
+    return record(Object.entries(v));
   };
-  const summaries = record("summaries", v => typeof v === "string" && v.length > 0, "text");
-  const todos = record("todos", v => v === "copy" || v === "skip", "copy or skip");
-  const claim_kinds = record("claim_kinds", v => v === null || CLAIM_KINDS.includes(v as never), `one of ${CLAIM_KINDS.join(", ")} or null`);
+  const summaries = entries("summaries", v => typeof v === "string" && v.length > 0, "text");
+  const bodies = entries("bodies", v => typeof v === "string" && v.length > 0, "text");
+  const todos = entries("todos", v => v === "copy" || v === "skip", "copy or skip");
+  const claim_kinds = entries("claim_kinds", v => v === null || CLAIM_KINDS.includes(v as never), `one of ${CLAIM_KINDS.join(", ")} or null`);
   const td = d.todo_default ?? null;
   if (td !== null && td !== "copy" && td !== "skip") problems.push("todo_default must be copy, skip or null");
   const merges: { into: string; from: string[] }[] = [];
@@ -130,7 +150,7 @@ export function parseDecisions(bytes: string | Uint8Array): Decisions {
     merges.push({ into: m.into, from: [...m.from] });
   }
   if (problems.length) throw new MigrationError("the decisions file was refused", problems);
-  return { summaries, merges, todos, todo_default: td, claim_kinds } as Decisions;
+  return { summaries, bodies, merges, todos, todo_default: td, claim_kinds } as Decisions;
 }
 
 // ---------------------------------------------------------- reading a tree
@@ -139,7 +159,12 @@ export function parseDecisions(bytes: string | Uint8Array): Decisions {
  *  without checking anything out or changing the repository. */
 export function readTree(repo: string, revision: string): Snapshot {
   if (!/^[0-9a-f]{40}$/.test(revision)) throw new MigrationError("the revision must be a full 40-character commit id, so the pin can't move");
-  const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { maxBuffer: 1 << 30 });
+  // Replace refs and grafts could swap one object for another under the same
+  // id, so they are turned off; git's own environment can't point elsewhere.
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("GIT_")) env[k] = v;
+  env.GIT_NO_REPLACE_OBJECTS = "1";
+  const git = (...args: string[]) => execFileSync("git", ["--no-replace-objects", "-C", repo, ...args], { maxBuffer: 1 << 30, env });
   const text = (...args: string[]) => git(...args).toString("utf8").trim();
   let kind: string;
   try { kind = text("cat-file", "-t", revision); } catch { throw new MigrationError(`commit ${revision} is not in the repository at ${repo}`); }
@@ -149,11 +174,12 @@ export function readTree(repo: string, revision: string): Snapshot {
   // the git version (some print +00:00, others Z).
   const committed_at = new Date(Number(text("show", "-s", "--format=%ct", revision)) * 1000).toISOString();
   const blobs = new Map<string, string>();
+  const blobModes = new Map<string, string>();
   for (const entry of git("ls-tree", "-r", "-z", "--full-tree", revision).toString("utf8").split("\0")) {
     if (!entry) continue;
     const tab = entry.indexOf("\t");
-    const [, type, sha] = entry.slice(0, tab).split(" ");
-    if (type === "blob") blobs.set(entry.slice(tab + 1), sha);
+    const [mode, type, sha] = entry.slice(0, tab).split(" ");
+    if (type === "blob") { blobs.set(entry.slice(tab + 1), sha); blobModes.set(entry.slice(tab + 1), mode); }
   }
   const blob = (path: string) => {
     const sha = blobs.get(path);
@@ -168,6 +194,10 @@ export function readTree(repo: string, revision: string): Snapshot {
   };
 
   const nodes: Record<string, any>[] = [];
+  const odd = [...blobs.keys()].filter(p => p.startsWith("nodes/") && !/^nodes\/[^/]+\.json$/.test(p));
+  if (odd.length) throw new MigrationError(`nodes/ holds ${odd.length} ${odd.length === 1 ? "file that is" : "files that are"} not a node file (nodes/<id>.json): ${odd.slice(0, 5).join(", ")}`);
+  for (const [path, mode] of blobModes) if (path.startsWith("nodes/") && mode !== "100644" && mode !== "100755")
+    throw new MigrationError(`${path} is not a plain file`);
   for (const path of [...blobs.keys()].filter(p => /^nodes\/[^/]+\.json$/.test(p)).sort(byText)) {
     const n = parse(path);
     if (!isObj(n) || typeof n.id !== "string" || path !== `nodes/${n.id}.json`)
@@ -180,11 +210,22 @@ export function readTree(repo: string, revision: string): Snapshot {
   const manifest = parse("cue-index/manifest.json");
   if (!isObj(manifest) || !Array.isArray(manifest.shards)) throw new MigrationError("cue-index/manifest.json has no shards list");
   const cues: OldCue[] = [];
-  const shards = [...manifest.shards].sort((a: any, b: any) => (a?.index ?? 0) - (b?.index ?? 0));
-  for (const s of shards) {
+  const paths = new Set<string>(), indexes = new Set<number>();
+  for (const s of manifest.shards) {
     if (!isObj(s) || typeof s.path !== "string") throw new MigrationError("cue-index/manifest.json lists a shard without a path");
+    if (!Number.isSafeInteger(s.index) || s.index < 0) throw new MigrationError(`cue-index/manifest.json: shard ${s.path} needs a whole-number index`);
+    if (typeof s.content_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(s.content_sha256))
+      throw new MigrationError(`cue-index/manifest.json: shard ${s.path} needs its content_sha256`);
+    if (paths.has(s.path)) throw new MigrationError(`cue-index/manifest.json lists ${s.path} twice`);
+    if (indexes.has(s.index)) throw new MigrationError(`cue-index/manifest.json gives index ${s.index} to two shards`);
+    paths.add(s.path); indexes.add(s.index);
+  }
+  const unlisted = [...blobs.keys()].filter(p => p.startsWith("cue-index/") && p !== "cue-index/manifest.json" && !paths.has(p));
+  if (unlisted.length) throw new MigrationError(`cue-index/ holds files its manifest does not list: ${unlisted.slice(0, 5).join(", ")}`);
+  const shards = [...manifest.shards].sort((a: any, b: any) => a.index - b.index);
+  for (const s of shards) {
     const bytes = blob(s.path);
-    if (typeof s.content_sha256 === "string" && sha256(bytes) !== s.content_sha256)
+    if (sha256(bytes) !== s.content_sha256)
       throw new MigrationError(`${s.path} does not match the sha256 in cue-index/manifest.json`);
     let rows: unknown;
     try { rows = JSON.parse(bytes.toString("utf8")); } catch { throw new MigrationError(`${s.path} is not JSON`); }
@@ -194,7 +235,7 @@ export function readTree(repo: string, revision: string): Snapshot {
         throw new MigrationError(`${s.path} holds a cue without node_id or cue_text`);
       // Only what the conversion reads is kept; the old vectors are left behind.
       cues.push({
-        id: str(r.id) ?? "", node_id: r.node_id, cue_kind: str(r.cue_kind) ?? "semantic", cue_text: r.cue_text,
+        id: str(r.id) ?? "", node_id: r.node_id, cue_kind: str(r.cue_kind), cue_text: r.cue_text,
         weight: typeof r.weight === "number" && Number.isFinite(r.weight) ? r.weight : 1,
         fires_after: str(r.fires_after), fires_until: str(r.fires_until),
       });
@@ -232,9 +273,12 @@ interface Prepared {
   summaryTagStripped: boolean;
   bodyTagRun: number;
   summaryTidied: boolean;
+  /** Tag moves that need noting: an archive tag the new brain does not know, or one on an active memory. */
+  archiveTagDropped: string | null;
+  bodyNeedsDecision: boolean;
 }
 
-interface CueChoice { text: string; weight: number; order: number; kind: "semantic" | "temporal"; fires_after: string | null; fires_until: string | null }
+interface CueChoice { text: string; weight: number; order: number; kind: "semantic" | "temporal"; fires_after: string | null; fires_until: string | null; from: string }
 interface DroppedCue { text: string; reason: string }
 
 export interface ConversionResult {
@@ -244,8 +288,25 @@ export interface ConversionResult {
   redacted: Record<string, any>;
 }
 
-const tally = (m: Record<string, number>, k: string, n = 1) => { m[k] = (m[k] ?? 0) + n; };
+const tally = (m: Record<string, number>, k: string, n = 1) => { m[k] = (has(m, k) ? m[k] : 0) + n; };
 const sortedCounts = (m: Record<string, number>) => Object.fromEntries(Object.entries(m).sort(([a], [b]) => byText(a, b)));
+
+const KNOWN_REVIEW_STATES = new Set(["FINAL", "PENDING_REVIEW", "PROPOSED", "STAGED", "REJECTED", "DRAFT"]);
+/** An archive time the importer can read, or none. */
+/** The last moment a reminder date can mean in any time zone, or null when
+ *  it is not a date: a plain day ends at noon UTC the next day (UTC-12). */
+const PLAIN_DAY = /^\d{4}-\d{2}-\d{2}$/;
+function latestEnd(v: unknown): number | null {
+  if (typeof v !== "string") return null;
+  if (PLAIN_DAY.test(v)) { const t = Date.parse(`${v}T00:00:00Z`); return Number.isNaN(t) ? null : t + 36 * 3600_000; }
+  const iso = isoOrNull(v);
+  return iso ? Date.parse(iso) : null;
+}
+
+function archivedAt(n: Record<string, any>): string | null {
+  const v = isoOrNull(n.archived_at);
+  return typeof v === "string" ? v : null;
+}
 
 /** Owner and review state, read as the old brain reads them: the node's own
  *  field first, then its Omega policy. */
@@ -258,12 +319,17 @@ function reviewOf(n: Record<string, any>): string | null {
   return isObj(n.omega_policy) && typeof n.omega_policy.review_state === "string" ? n.omega_policy.review_state : null;
 }
 
-/** Takes a run of leading claim tags off a text. */
-function takeClaims(text: string): { rest: string; kinds: string[] } {
-  const kinds: string[] = [];
-  let rest = text, m: RegExpExecArray | null;
-  while ((m = CLAIM_RUN.exec(rest))) { kinds.push(m[1]); rest = rest.slice(m[0].length); }
-  return { rest, kinds };
+/** Takes leading claim and archive tags off a text, in any order and case. */
+function takeTags(text: string): { rest: string; kinds: string[]; archives: string[] } {
+  const kinds: string[] = [], archives: string[] = [];
+  let rest = text;
+  for (;;) {
+    const a = ARCHIVED_LEAD.exec(rest);
+    if (a) { archives.push(a[1].trim().toUpperCase()); rest = rest.slice(a[0].length); continue; }
+    const c = CLAIM_LEAD.exec(rest);
+    if (c) { kinds.push(c[1].toUpperCase()); rest = rest.slice(c[0].length); continue; }
+    return { rest, kinds, archives };
+  }
 }
 
 /** Converts one snapshot. Pure: the same snapshot and decisions give the same
@@ -271,7 +337,6 @@ function takeClaims(text: string): { rest: string; kinds: string[] } {
 export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult {
   const d = opts.decisions ?? NO_DECISIONS;
   const problems: string[] = [];
-  const counts: Record<string, any> = {};
   const byId = new Map<string, Record<string, any>>();
   for (const n of snap.nodes) {
     if (byId.has(n.id)) problems.push(`node ${n.id} appears twice in the tree`);
@@ -280,8 +345,16 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
 
   // -------------------------------------------------------------- selection
   const moving: Prepared[] = [];
+  // Text longer than the importer keeps in a map field stays only in the
+  // private planned map.
+  const MAP_TEXT = 20000;
+  const mapOnly: { source_id: string; field: string }[] = [];
+  const fitMap = (id: string, field: string, text: string | null, limit = MAP_TEXT) => {
+    if (text !== null && text.length > limit) { mapOnly.push({ source_id: id, field }); return null; }
+    return text;
+  };
   const excluded: { source_id: string; reason: string; actor: string | null; created_at: string | null; summary: string | null }[] = [];
-  const exclusions: Record<string, number> = {};
+  const exclusions: Record<string, number> = record();
   let unowned = 0;
   for (const n of [...snap.nodes].sort((a, b) => byText(a.id, b.id))) {
     const owner = ownerOf(n);
@@ -295,8 +368,10 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     }
     const review = reviewOf(n);
     if (review !== "FINAL") {
-      excluded.push({ source_id: n.id, reason: `not final in the old brain (review state ${review ?? "none"}); it stays there until reviewed`,
-        actor: str(n.actor), created_at: str(n.created_at), summary: str(n.summary) });
+      const state = review === null ? "none" : KNOWN_REVIEW_STATES.has(review) ? review : "another";
+      excluded.push({ source_id: n.id, reason: `not final in the old brain (review state ${state}); it stays there until reviewed`,
+        actor: fitMap(n.id, "excluded actor", str(n.actor), 64), created_at: isoOrNull(n.created_at) ?? null,
+        summary: fitMap(n.id, "excluded summary", str(n.summary)) });
       tally(exclusions, "the owner's, not final");
       continue;
     }
@@ -306,6 +381,20 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
 
   // ------------------------------------------------- duplicates and merges
   // Groups of active memories whose summaries collide before any decision.
+  // Decisions on claim kinds are only for memories whose text carries two.
+  for (const id of Object.keys(d.claim_kinds)) {
+    const p = movingIds.get(id);
+    const choice = d.claim_kinds[id];
+    if (!p) problems.push(`the decisions file chooses a claim kind for ${id}, which does not move`);
+    else if (p.claims.length < 2) problems.push(`the decisions file chooses a claim kind for ${id}, whose text carries ${p.claims.length ? "one claim tag" : "none"}; there is nothing to choose`);
+    else if (choice !== null && !p.claims.includes(choice)) problems.push(`the decisions file chooses ${choice} for ${id}, which carries ${p.claims.join(" and ")}; choose one of those or null`);
+  }
+  for (const id of Object.keys(d.bodies)) {
+    const p = movingIds.get(id);
+    if (!p) problems.push(`the decisions file gives a body for ${id}, which does not move`);
+    else if (!p.bodyNeedsDecision) problems.push(`the decisions file gives a body for ${id}, whose body needs none; bodies are replaced only where a tag the importer refuses is left`);
+  }
+
   const groupsByKey = new Map<string, Prepared[]>();
   for (const p of moving) if (p.status === "active") {
     const k = normalizeText(p.baseSummary);
@@ -338,7 +427,7 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
 
   // ------------------------------------------------------------- supersession
   const supersededBy = new Map<string, string>();
-  const supersession: Record<string, number> = {};
+  const supersession: Record<string, number> = record();
   for (const n of [...snap.nodes].sort((a, b) => byText(a.id, b.id))) {
     for (const old of Array.isArray(n.supersedes_node_ids) ? n.supersedes_node_ids : []) {
       if (typeof old !== "string") continue;
@@ -350,10 +439,20 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
       tally(supersession, movingIds.has(n.id) ? "carried" : "carried; the replacing memory does not move, so the importer lists it");
     }
   }
+  // After a merge a supersession points at the memory its replacer folded into.
+  const finalOf = (id: string) => hostOf.get(id) ?? id;
+  const supersessorOf = (id: string) => { const s = supersededBy.get(id); return s === undefined ? null : finalOf(s); };
+  for (const [host, guests] of [...mergedInto].sort(([a], [b]) => byText(a, b))) {
+    const members = [host, ...guests];
+    for (const id of members) if (supersessorOf(id) !== null && members.includes(finalOf(supersededBy.get(id)!)))
+      problems.push(`merge into ${host}: ${id} is superseded by ${supersededBy.get(id)}, a memory in the same merge; the merged memory would supersede itself`);
+    const by = new Set(members.map(supersessorOf));
+    if (by.size > 1) problems.push(`merge into ${host}: its memories are superseded differently (${members.map(id => `${id} by ${supersededBy.get(id) ?? "none"}`).join(", ")}); merge only memories superseded the same way`);
+  }
 
   // ------------------------------------------------------------------- cues
   const cuesOf = new Map<string, OldCue[]>();
-  const cueCounts: Record<string, number> = { in_index: snap.cues.length };
+  const cueCounts: Record<string, number> = record([["in_index", snap.cues.length]]);
   snap.cues.forEach(c => {
     if (!byId.has(c.node_id)) { tally(cueCounts, "for a node not in the tree"); return; }
     if (!movingIds.has(c.node_id)) { tally(cueCounts, "for a memory that does not move"); return; }
@@ -362,44 +461,53 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
   });
   const committed = Date.parse(snap.committed_at);
   const dropped = new Map<string, DroppedCue[]>();
+  const dropFor = (id: string, text: string, reason: string) => {
+    if (!dropped.has(id)) dropped.set(id, []);
+    dropped.get(id)!.push({ text, reason });
+    tally(cueCounts, `dropped: ${reason}`);
+  };
   const candidates = (p: Prepared): CueChoice[] => {
     const out: CueChoice[] = [];
-    const drop = (text: string, reason: string) => {
-      if (!dropped.has(p.id)) dropped.set(p.id, []);
-      dropped.get(p.id)!.push({ text, reason });
-      tally(cueCounts, `dropped: ${reason}`);
-    };
     (cuesOf.get(p.id) ?? []).forEach((c, order) => {
       if (c.cue_kind === "temporal") {
-        const end = Date.parse(c.fires_until ?? c.fires_after ?? "");
-        if (!Number.isNaN(end) && end < committed) { drop(c.cue_text, "expired reminder"); return; }
-        out.push({ text: oneLine(c.cue_text), weight: c.weight, order, kind: "temporal", fires_after: c.fires_after, fires_until: c.fires_until });
+        // Read as the importer reads a reminder: dates with their offset, so
+        // no machine's time zone changes what is kept.
+        // A reminder that is over in every time zone is expired, whatever its
+        // date format; only a live one must have dates the importer reads.
+        const end = latestEnd(c.fires_until ?? c.fires_after);
+        if (end !== null && end < committed) { dropFor(p.id, c.cue_text, "expired reminder"); return; }
+        const fa = isoOrNull(c.fires_after), fu = isoOrNull(c.fires_until);
+        const text = oneLine(c.cue_text);
+        if (!fa || fu === undefined || (fu && Date.parse(fu) <= Date.parse(fa)) || !text || text.length > 200) {
+          dropFor(p.id, c.cue_text, "a reminder whose dates or text the new brain can't read"); return;
+        }
+        if (text !== c.cue_text) tally(cueCounts, "made one line");
+        out.push({ text, weight: c.weight, order, kind: "temporal", fires_after: fa, fires_until: fu, from: p.id });
         return;
       }
+      if (c.cue_kind !== "semantic") { dropFor(p.id, c.cue_text, "a cue kind that is not semantic or temporal"); return; }
       const text = oneLine(c.cue_text);
       if (text !== c.cue_text) tally(cueCounts, "made one line");
-      if (cueProblem(text)) { drop(c.cue_text, "only common words"); return; }
-      if (text.length > 200) { drop(c.cue_text, "longer than 200 characters"); return; }
-      out.push({ text, weight: c.weight, order, kind: "semantic", fires_after: null, fires_until: null });
+      if (cueProblem(text)) { dropFor(p.id, c.cue_text, "only common words"); return; }
+      if (text.length > 200) { dropFor(p.id, c.cue_text, "longer than 200 characters"); return; }
+      out.push({ text, weight: c.weight, order, kind: "semantic", fires_after: null, fires_until: null, from: p.id });
     });
     return out;
   };
   const chooseCues = (host: Prepared, pool: CueChoice[]) => {
     // Strongest first; ties keep index order. The host's own cues come before
-    // a merged memory's at the same weight.
+    // a merged memory's at the same weight. A dropped cue is listed under the
+    // memory it came from.
     const ranked = pool.map((c, i) => ({ c, i })).sort((a, b) => b.c.weight - a.c.weight || a.i - b.i).map(x => x.c);
     const seen = new Set([normalizeText(host.summary)]);
     const keep: CueChoice[] = [];
     const reminders = new Set<string>();
     for (const c of ranked) {
-      const drop = (reason: string) => {
-        if (!dropped.has(host.id)) dropped.set(host.id, []);
-        dropped.get(host.id)!.push({ text: c.text, reason });
-        tally(cueCounts, `dropped: ${reason}`);
-      };
+      const drop = (reason: string) => dropFor(c.from, c.text, reason);
       if (c.kind === "temporal") {
-        const key = `${c.fires_after}|${c.text}`;
+        const key = JSON.stringify([Date.parse(c.fires_after!), c.text]);
         if (reminders.has(key)) { drop("the same reminder twice"); continue; }
+        if (reminders.size >= MAX_REMINDERS) { drop(`over ${MAX_REMINDERS} reminders; weaker than the ones kept`); continue; }
         reminders.add(key);
         keep.push(c);
         continue;
@@ -416,9 +524,10 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
 
   // --------------------------------------------------------------- memories
   const memories: Record<string, any>[] = [];
-  const claimCounts: Record<string, Record<string, number>> = { active: {}, archived: {} };
-  const archiveCounts: Record<string, number> = {};
-  const typeCounts: Record<string, number> = {};
+  const claimCounts: Record<string, Record<string, number>> = { active: record(), archived: record() };
+  const archiveCounts: Record<string, number> = record();
+  const typeCounts: Record<string, number> = record();
+
   let painful = 0, selfModels = 0;
   for (const p of moving) {
     if (hostOf.has(p.id)) continue;
@@ -429,18 +538,14 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     const n = p.node;
     let type = n.type;
     if (type === "self") { type = "procedural"; selfModels++; }
-    tally(typeCounts, String(type));
+    tally(typeCounts, MEMORY_TYPES.has(type) ? type : "(not a memory type)");
     tally(claimCounts[p.status === "archived" ? "archived" : "active"] ?? (claimCounts.other ??= {}), p.claim_kind ?? "(untagged)");
     if (p.status === "archived") tally(archiveCounts, p.archive_reason ?? "(none recorded)");
     if (p.status === "active" && typeof n.valence === "number" && n.valence <= PAINFUL) painful++;
-    const superseded_by = supersededBy.get(p.id) ?? null;
-    for (const g of merged) {
-      const s = supersededBy.get(g.id) ?? null;
-      if (s && s !== superseded_by) problems.push(`memory ${g.id} is superseded by ${s}, which its merge into ${p.id} would lose`);
-    }
+    const superseded_by = supersessorOf(p.id);
     memories.push({
       source_id: p.id,
-      original_summary: p.rawSummary,
+      original_summary: fitMap(p.id, "original_summary", p.rawSummary),
       summary: p.summary,
       body: p.body,
       type,
@@ -450,7 +555,7 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
       evidence_count: n.evidence_count ?? 1,
       status: p.status,
       archive_reason: p.status === "archived" ? p.archive_reason : null,
-      archived_at: null,
+      archived_at: p.status === "archived" ? archivedAt(n) : null,
       actor: n.actor,
       created_at: n.created_at,
       owner_approved: false,
@@ -458,13 +563,13 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
         ? { kind: "temporal", cue_text: c.text, fires_after: c.fires_after, fires_until: c.fires_until }
         : { kind: "semantic", cue_text: c.text }),
       superseded_by,
-      merged_from: merged.map(g => ({ source_id: g.id, actor: str(g.node.actor), created_at: str(g.node.created_at), summary: g.rawSummary })),
+      merged_from: merged.map(g => ({ source_id: g.id, actor: str(g.node.actor), created_at: str(g.node.created_at), summary: fitMap(g.id, "merged summary", g.rawSummary) })),
     });
   }
   memories.sort((a, b) => byText(String(a.created_at), String(b.created_at)) || byText(a.source_id, b.source_id));
 
   // ----------------------------------------------------------------- links
-  const linkCounts: Record<string, number> = { in_tree: snap.links.length };
+  const linkCounts: Record<string, number> = record([["in_tree", snap.links.length]]);
   const pairs = new Map<string, { a: string; b: string; strengths: number[]; sources: number }>();
   const brokenByMerge: { from: string; to: string }[] = [];
   const notMoved: { from: string; to: string; reason: string }[] = [];
@@ -475,35 +580,49 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     if (missing.length) { notMoved.push({ from: l.from_node, to: l.to_node, reason: "an end is not in the tree" }); tally(linkCounts, "dropped: an end is not in the tree"); continue; }
     const stays = [l.from_node, l.to_node].filter(id => !movingIds.has(id));
     if (stays.length) { notMoved.push({ from: l.from_node, to: l.to_node, reason: "an end does not move" }); tally(linkCounts, "dropped: an end does not move"); continue; }
+    if (l.from_node === l.to_node) { notMoved.push({ from: l.from_node, to: l.to_node, reason: "links a memory to itself" }); tally(linkCounts, "dropped: links a memory to itself"); continue; }
     const a0 = hostOf.get(l.from_node) ?? l.from_node, b0 = hostOf.get(l.to_node) ?? l.to_node;
     if (a0 === b0) { brokenByMerge.push({ from: l.from_node, to: l.to_node }); tally(linkCounts, "dropped: both ends merged into one memory"); continue; }
     const [a, b] = byText(a0, b0) <= 0 ? [a0, b0] : [b0, a0];
-    const key = `${a}|${b}`;
+    const key = JSON.stringify([a, b]);
     if (!pairs.has(key)) pairs.set(key, { a, b, strengths: [], sources: 0 });
     const pr = pairs.get(key)!;
     pr.sources++;
     if (l.link_strength !== null) pr.strengths.push(l.link_strength);
   }
-  const links = [...pairs.values()].sort((x, y) => byText(x.a, y.a) || byText(x.b, y.b)).map(pr => {
-    if (pr.sources === 1) return pr.strengths.length ? { from_node: pr.a, to_node: pr.b, type: "related", strength: pr.strengths[0] } : { from_node: pr.a, to_node: pr.b, type: "related" };
+  const allPairs = [...pairs.values()].sort((x, y) => byText(x.a, y.a) || byText(x.b, y.b)).map(pr => {
+    const top = pr.strengths.length ? Math.max(...pr.strengths) : -Infinity;
+    if (pr.sources === 1) return { top, link: pr.strengths.length ? { from_node: pr.a, to_node: pr.b, type: "related", strength: pr.strengths[0] } : { from_node: pr.a, to_node: pr.b, type: "related" } };
     tally(linkCounts, "old links folded into another pair", pr.sources - 1);
     const s = [...new Set(pr.strengths)].sort((x, y) => x - y);
-    return s.length ? { from_node: pr.a, to_node: pr.b, type: "related", note: `old strengths ${s.join(", ")}` } : { from_node: pr.a, to_node: pr.b, type: "related" };
+    let note = `old strengths ${s.join(", ")}`;
+    if (note.length > 300) note = `old strengths ${s[0]} to ${s[s.length - 1]} across ${pr.sources} links`;
+    return { top, link: s.length ? { from_node: pr.a, to_node: pr.b, type: "related", note } : { from_node: pr.a, to_node: pr.b, type: "related" } };
   });
-  linkCounts.pairs = links.length;
+  // This brain keeps at most LINKS_PER_MEMORY links on a memory. Where the old
+  // brain had more, the strongest stay and the rest are listed.
   const perMemory = new Map<string, number>();
-  for (const l of links) for (const e of [l.from_node, l.to_node]) perMemory.set(e, (perMemory.get(e) ?? 0) + 1);
-  for (const [id, k] of [...perMemory].sort(([a], [b]) => byText(a, b)))
-    if (k > LINKS_PER_MEMORY) problems.push(`memory ${id} would have ${k} links; this brain keeps at most ${LINKS_PER_MEMORY} per memory`);
+  const overCap: { from: string; to: string }[] = [];
+  const keptLinks = new Set<object>();
+  for (const { link } of [...allPairs].sort((x, y) => y.top - x.top || byText(x.link.from_node, y.link.from_node) || byText(x.link.to_node, y.link.to_node))) {
+    const [a, b] = [link.from_node, link.to_node];
+    if ((perMemory.get(a) ?? 0) >= LINKS_PER_MEMORY || (perMemory.get(b) ?? 0) >= LINKS_PER_MEMORY) { overCap.push({ from: a, to: b }); continue; }
+    perMemory.set(a, (perMemory.get(a) ?? 0) + 1); perMemory.set(b, (perMemory.get(b) ?? 0) + 1);
+    keptLinks.add(link);
+  }
+  const links = allPairs.map(x => x.link).filter(l => keptLinks.has(l));
+  if (overCap.length) tally(linkCounts, `dropped: over ${LINKS_PER_MEMORY} links on a memory; weaker than the ones kept`, overCap.length);
+  linkCounts.pairs = links.length;
 
   // ------------------------------------------------------------------ to-dos
-  const todoTagged = moving.filter(p => p.status === "active" && p.claim_kind === "TODO" && !hostOf.has(p.id));
+  // A merged memory's TODO is listed too, so a merge never drops a to-do choice.
+  const todoTagged = moving.filter(p => p.status === "active" && p.claim_kind === "TODO");
   const todoIds = new Set(todoTagged.map(p => p.id));
   for (const id of Object.keys(d.todos)) if (!todoIds.has(id)) problems.push(`the decisions file has a to-do choice for ${id}, which is not a TODO-tagged active memory that moves`);
   const todos: Record<string, any>[] = [];
   const todoChoices: { source_id: string; choice: string | null }[] = [];
   for (const p of todoTagged.sort((a, b) => byText(a.id, b.id))) {
-    const choice = d.todos[p.id] ?? d.todo_default;
+    const choice = get(d.todos, p.id) ?? d.todo_default;
     todoChoices.push({ source_id: p.id, choice });
     if (choice === "copy") todos.push({ source_id: `todo-from-${p.id}`, text: p.summary, status: "open", added_by: p.node.actor, created_at: p.node.created_at });
   }
@@ -521,7 +640,7 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
   for (const ids of openGroups) problems.push(`active memories ${ids.join(", ")} still share a summary; reword or merge them in the decisions file`);
   const longSummaries = memories.filter(m => m.summary.length > 500).map(m => m.source_id);
   for (const id of longSummaries) problems.push(`memory ${id}'s summary is over 500 characters; give it a shorter one in the decisions file`);
-  for (const p of moving) if (p.claims.length > 1 && !(p.id in d.claim_kinds))
+  for (const p of moving) if (p.claims.length > 1 && !has(d.claim_kinds, p.id))
     problems.push(`memory ${p.id} carries claim tags ${p.claims.join(" and ")}; choose one in the decisions file`);
 
   // ---------------------------------------------------------- the files
@@ -556,14 +675,21 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
   if (moved + mergedCount + excluded.length !== total || outcome.size !== byId.size)
     problems.push(`the counts do not reconcile: ${moved} moved, ${mergedCount} merged and ${excluded.length} excluded, from ${total} nodes`);
 
-  const notCarriedFields: Record<string, number> = {};
+  // Old fields with no place in this brain, counted. The owner, review state
+  // and supersessions are read (selection, superseded_by), not stored; the
+  // Omega policy is counted, since its sharing settings do not move.
+  const notCarriedFields: Record<string, number> = record();
   const CARRIED = new Set(["id", "summary", "body", "type", "strength", "valence", "actor", "evidence_count", "status", "created_at",
-    "owner_principal_id", "review_state", "supersedes_node_ids", "omega_policy"]);
-  for (const p of moving) for (const [k, v] of Object.entries(p.node))
-    if (!CARRIED.has(k) && v !== null && v !== undefined && !(Array.isArray(v) && !v.length)) tally(notCarriedFields, k);
+    "owner_principal_id", "review_state", "supersedes_node_ids"]);
+  for (const p of moving) for (const [k, v] of Object.entries(p.node)) {
+    if (CARRIED.has(k) || v === null || v === undefined || (Array.isArray(v) && !v.length)) continue;
+    if (k === "archived_at" && p.status === "archived" && archivedAt(p.node) !== null) continue;
+    tally(notCarriedFields, OLD_FIELDS.includes(k) ? k : "(other fields)");
+  }
 
   const groupReport = groups.map((g, i) => {
-    const identical = g.every(p => p.body === g[0].body && p.rawSummary === g[0].rawSummary);
+    // Identical means the old text itself, tags included.
+    const identical = g.every(p => p.node.body === g[0].node.body && p.rawSummary === g[0].rawSummary);
     const fields = compareGroup(g, { supersededBy, cuesOf, snap });
     const status = g.every(p => hostOf.has(p.id) || mergedInto.has(p.id)) ? "merged"
       : openGroups.some(ids => ids.some(id => g.some(p => p.id === id))) ? "open" : "reworded";
@@ -602,6 +728,9 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     todos_copied: todos.length,
     todos_undecided: undecidedTodos,
     old_fields_not_carried: sortedCounts(notCarriedFields),
+    archive_tags_left_empty: moving.filter(p => p.archiveTagDropped !== null).length,
+    bodies_given_by_decision: moving.filter(p => p.bodyNeedsDecision && has(d.bodies, p.id)).length,
+    text_kept_in_map_only: mapOnly.length,
   };
 
   const mapRows = [...outcome].sort(([a], [b]) => byText(a, b)).map(([source_id, o]) => {
@@ -636,6 +765,9 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     },
     links_not_carried: notMoved.sort((a, b) => byText(a.from, b.from) || byText(a.to, b.to)),
     links_broken_by_merge: brokenByMerge.sort((a, b) => byText(a.from, b.from) || byText(a.to, b.to)),
+    links_over_cap: overCap.sort((a, b) => byText(a.from, b.from) || byText(a.to, b.to)),
+    archive_tags_left_empty: moving.filter(p => p.archiveTagDropped !== null).map(p => ({ source_id: p.id, why: p.archiveTagDropped })),
+    text_kept_in_map_only: mapOnly.sort((a, b) => byText(a.source_id, b.source_id) || byText(a.field, b.field)),
   };
   // The redacted report: counts, source ids and field names, never text.
   const redacted = {
@@ -651,6 +783,9 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
     claim_conflicts: report.approvals.claim_conflicts,
     links_not_carried: report.links_not_carried.length,
     links_broken_by_merge: report.links_broken_by_merge.length,
+    links_over_cap: report.links_over_cap.length,
+    archive_tags_left_empty: report.archive_tags_left_empty,
+    text_kept_in_map_only: report.text_kept_in_map_only,
   };
 
   const suffix = report.ready ? "" : ".draft";
@@ -670,35 +805,48 @@ function prepare(n: Record<string, any>, d: Decisions, problems: string[]): Prep
   const id: string = n.id;
   const status = n.status;
   if (status !== "active" && status !== "archived") problems.push(`memory ${id}'s status is ${String(status)}, not active or archived`);
-  if (!MEMORY_TYPES.has(n.type) && n.type !== "self") problems.push(`memory ${id}'s type is ${String(n.type)}`);
+  if (!MEMORY_TYPES.has(n.type) && n.type !== "self") problems.push(`memory ${id}'s type is not one this brain has`);
   const rawSummary = typeof n.summary === "string" ? n.summary : "";
   if (!rawSummary) problems.push(`memory ${id} has no summary`);
+  if (n.body !== undefined && n.body !== null && typeof n.body !== "string") problems.push(`memory ${id}'s body is not text`);
 
   let body = typeof n.body === "string" ? n.body : "";
-  const metaStripped = SELF_META.test(body);
-  body = body.replace(SELF_META, "");
-  let archive_reason: string | null = null;
-  const a = ARCHIVED_LEAD.exec(body);
-  if (a) {
-    body = body.slice(a[0].length);
-    if (!ARCHIVE_REASONS.includes(a[1] as never)) problems.push(`memory ${id} has archive tag ${a[1]}, which this brain does not know`);
-    else if (status !== "archived") problems.push(`memory ${id} is ${String(status)} but carries an archive tag`);
-    else archive_reason = a[1];
-  }
-  const fromBody = takeClaims(body);
+  // Only the self-model carries the engine's metadata comment.
+  const metaStripped = n.type === "self" && SELF_META.test(body);
+  if (metaStripped) body = body.replace(SELF_META, "");
+  const fromBody = takeTags(body);
   body = fromBody.rest;
-  const fromSummary = takeClaims(rawSummary);
+  const fromSummary = takeTags(rawSummary);
   const claims = [...new Set([...fromSummary.kinds, ...fromBody.kinds])];
   let claim_kind: string | null = claims.length === 1 ? claims[0] : null;
-  if (id in d.claim_kinds) claim_kind = d.claim_kinds[id];
+  const chosen = get(d.claim_kinds, id);
+  if (chosen !== undefined && claims.length > 1 && (chosen === null || claims.includes(chosen))) claim_kind = chosen;
+
+  // Archive tags: one known reason on an archived memory is its reason. Any
+  // other is moved out of the text, left empty and listed in the report.
+  let archive_reason: string | null = null, archiveTagDropped: string | null = null;
+  const archives = [...new Set([...fromSummary.archives, ...fromBody.archives])];
+  if (archives.length) {
+    if (archives.length > 1) archiveTagDropped = "two different archive tags";
+    else if (!ARCHIVE_REASONS.includes(archives[0] as never)) archiveTagDropped = "an archive tag this brain does not know";
+    else if (status !== "archived") archiveTagDropped = "an archive tag on an active memory";
+    else archive_reason = archives[0];
+  }
 
   const baseSummary = oneLine(fromSummary.rest);
   const summaryTidied = baseSummary !== fromSummary.rest;
-  const summary = d.summaries[id] ?? baseSummary;
+  const summary = get(d.summaries, id) ?? baseSummary;
+  // A tag the importer would still refuse: the owner gives the text instead.
+  const bodyNeedsDecision = CLAIM_ANYWHERE_LEAD.test(body) || ARCHIVED_ANYWHERE.test(body);
+  const approvedBody = get(d.bodies, id);
+  if (bodyNeedsDecision && approvedBody === undefined) problems.push(`memory ${id}'s body still carries a tag the importer refuses; give its body in the decisions file`);
+  if (approvedBody !== undefined) body = approvedBody;
+  if ((CLAIM_ANYWHERE_LEAD.test(summary) || ARCHIVED_ANYWHERE.test(summary)) && get(d.summaries, id) === undefined)
+    problems.push(`memory ${id}'s summary still carries a tag the importer refuses; give its summary in the decisions file`);
   return {
     node: n, id, status, rawSummary, baseSummary, summary, body: body === "" ? null : body,
-    claims, claim_kind, archive_reason, metaStripped, summaryTagStripped: fromSummary.kinds.length > 0,
-    bodyTagRun: fromBody.kinds.length, summaryTidied,
+    claims, claim_kind, archive_reason, metaStripped, summaryTagStripped: fromSummary.kinds.length + fromSummary.archives.length > 0,
+    bodyTagRun: fromBody.kinds.length, summaryTidied, archiveTagDropped, bodyNeedsDecision,
   };
 }
 
