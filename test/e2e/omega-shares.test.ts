@@ -362,3 +362,63 @@ test("shares are limited per day, and forgetting the original doesn't take a sha
   const m2 = await remember(ana.u);
   assert.equal((await share(ana.u, ben.name, m2.id)).status, 429);
 });
+
+test("changing a copy's cues counts as changing the copy: no more \"shared by\", no undo", async () => {
+  const [ana, ben] = await pair();
+  const copyOf = async () => {
+    const m = await remember(ana.u);
+    const sid = (await share(ana.u, ben.name, m.id)).body.id as string;
+    const copy = (await web(h, ben.u, `/shares/${sid}/accept`, { body: {} })).body.memory_id as string;
+    assert.equal((await web(h, ben.u, `/memories/${copy}/provenance`)).body.provenance.changed, false);
+    return { m, sid, copy };
+  };
+  const added = await copyOf();
+  assert.equal((await web(h, ben.u, `/memories/${added.copy}/cues`, { body: { cues: [`${added.m.word} extra cue`] } })).status, 200);
+  const replaced = await copyOf();
+  assert.equal((await web(h, ben.u, `/memories/${replaced.copy}`, { method: "PATCH", body: { cues: [`${replaced.m.word} only cue`] } })).status, 200);
+  const removed = await copyOf();
+  const { error } = await admin().from("memory_cues").delete().eq("memory_id", removed.copy).eq("cue_text", `${removed.m.word} notes`);
+  assert.ifError(error);
+  // A reminder firing isn't a change.
+  const fired = await copyOf();
+  await admin().from("memory_cues").update({ fired_at: new Date().toISOString() }).eq("memory_id", fired.copy);
+
+  const accepted = (await web(h, ben.u, "/shares")).body.accepted as { id: string; can_undo: boolean }[];
+  for (const x of [added, replaced, removed]) {
+    assert.equal((await web(h, ben.u, `/memories/${x.copy}/provenance`)).body.provenance.changed, true, x.m.word);
+    assert.equal(accepted.find(a => a.id === x.sid)!.can_undo, false, x.m.word);
+    assert.equal((await web(h, ben.u, `/shares/${x.sid}/undo`, { body: {} })).status, 404, x.m.word);
+    assert.equal((await web(h, ben.u, `/memories/${x.copy}`)).status, 200, "the copy stays");
+  }
+  assert.equal(accepted.find(a => a.id === fired.sid)!.can_undo, true);
+  assert.equal((await web(h, ben.u, `/memories/${fired.copy}/provenance`)).body.provenance.changed, false);
+});
+
+test("undo leaves a copy alone once it's archived, replaced or linked", async () => {
+  const [ana, ben] = await pair();
+  const copyOf = async () => {
+    const m = await remember(ana.u);
+    const sid = (await share(ana.u, ben.name, m.id)).body.id as string;
+    const copy = (await web(h, ben.u, `/shares/${sid}/accept`, { body: {} })).body.memory_id as string;
+    return { m, sid, copy };
+  };
+  const archived = await copyOf();
+  assert.equal((await web(h, ben.u, `/memories/${archived.copy}`, { method: "PATCH", body: { status: "archived" } })).status, 200);
+  const replaced = await copyOf();
+  const b = await mcp(h, (await personalToken(h, ben.u, "write", "Claude")).token);
+  const w = await b.call("brain_write", { memories: [{ summary: `Synthetic ${replaced.m.word} corrected plan`, cues: [`${replaced.m.word} fix`], supersedes: [replaced.copy] }] });
+  assert.equal(w.isError, false, w.text);
+  await b.close();
+  const linked = await copyOf();
+  const mine = await remember(ben.u);
+  const l = await web(h, ben.u, "/links", { body: { from: linked.copy, to: mine.id, type: "supports" } });
+  assert.equal(l.status, 201, JSON.stringify(l.body));
+
+  const accepted = (await web(h, ben.u, "/shares")).body.accepted as { id: string; can_undo: boolean }[];
+  for (const [what, x] of Object.entries({ archived, replaced, linked })) {
+    assert.equal(accepted.find(a => a.id === x.sid)!.can_undo, false, what);
+    assert.equal((await web(h, ben.u, `/shares/${x.sid}/undo`, { body: {} })).status, 404, what);
+    const { data } = await admin().from("memories").select("id").eq("id", x.copy);
+    assert.equal(data!.length, 1, `${what}: the copy is kept`);
+  }
+});

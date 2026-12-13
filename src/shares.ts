@@ -57,7 +57,8 @@ export interface OutgoingShare {
 /** A share this account accepted, which it can undo. */
 export interface AcceptedShare {
   id: string; from: SharePerson; summary: string; memory_id: string | null; accepted_by: string | null; decided_at: string | null;
-  /** Whether undo still applies: within UNDO_DAYS, copy unchanged and not approved. */
+  /** Whether undo still applies: within UNDO_DAYS, the copy still active,
+   *  unchanged (text and cues), not approved and not linked. */
   can_undo: boolean;
 }
 /** A share an AI app accepted for the owner, not yet told to them. */
@@ -244,11 +245,17 @@ export class Shares {
       const { data: prov, error: pErr } = await this.db.from("memory_provenance").select("memory_id")
         .eq("owner_id", this.ownerId).in("memory_id", copies).not("changed_at", "is", null);
       fail("read changed copies", pErr);
-      const { data: mem, error: mErr } = await this.db.from("memories").select("id")
-        .eq("owner_id", this.ownerId).in("id", copies).eq("owner_approved", true);
-      fail("read approved copies", mErr);
+      // Only an active, unapproved copy can be undone.
+      const { data: mem, error: mErr } = await this.db.from("memories").select("id, status, owner_approved")
+        .eq("owner_id", this.ownerId).in("id", copies);
+      fail("read copies", mErr);
+      const list = copies.join(",");
+      const { data: links, error: lErr } = await this.db.from("memory_links").select("from_id, to_id")
+        .eq("owner_id", this.ownerId).or(`from_id.in.(${list}),to_id.in.(${list})`);
+      fail("read copies' links", lErr);
       for (const r of prov ?? []) settled.add(r.memory_id);
-      for (const r of mem ?? []) settled.add(r.id);
+      for (const r of mem ?? []) if (r.owner_approved || r.status !== "active") settled.add(r.id);
+      for (const r of links ?? []) { settled.add(r.from_id); settled.add(r.to_id); }
     }
     const undoSince = Date.now() - UNDO_DAYS * 86_400_000;
     return (data ?? []).map(r => ({

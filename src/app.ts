@@ -255,7 +255,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   api.post("/shares/:id/release", sharing, h(async (req, res) => { await sharesFor(req.ownerId!).release(String(req.params.id)); res.status(204).end(); }));
   api.post("/shares/:id/undo", sharing, h(async (req, res) => {
     if (!(await sharesFor(req.ownerId!).undo(String(req.params.id))))
-      throw new BrainError(`This share can't be undone any more: undo works for ${UNDO_DAYS} days after accepting, while the memory is unchanged and not approved. You can still delete the memory itself.`, 404);
+      throw new BrainError(`This share can't be undone any more: undo works for ${UNDO_DAYS} days after accepting, while the memory is still active, unchanged, not approved and not linked. You can still delete the memory itself.`, 404);
     res.status(204).end();
   }));
   api.get("/memories/:id/provenance", h(async (req, res) => {

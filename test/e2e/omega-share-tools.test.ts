@@ -161,6 +161,11 @@ test("an app accepting with review off makes a new, unapproved memory, and can u
   const [copy] = await copies(ben.u, m.summary);
   assert.equal(copy.id, copyId);
   assert.equal(copy.owner_approved, false);
+  // The list says which accepted copies undo still works on.
+  const listed = (await b.call("brain_shares_list")).text;
+  assert.match(listed, /accepted in the last 30 days: 1 \(brain_share_undo works only on one marked "can undo"\)/);
+  assert.ok(listed.split("\n").some(l => l.includes(`[${sid}]`) || l.endsWith(", can undo")), listed);
+  assert.ok(listed.includes(", can undo"), listed);
   const undo = await b.call("brain_share_undo", { id: sid, user_confirmed: true });
   assert.equal(undo.isError, false, undo.text);
   assert.equal((await copies(ben.u, m.summary)).length, 0);

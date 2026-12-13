@@ -575,7 +575,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
     server.registerTool("brain_shares_list", {
       title: "List shared memories",
-      description: "Read-only. Memories friends sent the user that wait for an answer (who sent each, what kind it is, when it runs out: never its text), memories the user sent and where each stands, and ones accepted in the last 30 days, which brain_share_undo removes. Use brain_share_preview to read one.",
+      description: "Read-only. Memories friends sent the user that wait for an answer (who sent each, what kind it is, when it runs out: never its text), memories the user sent and where each stands, and ones accepted in the last 30 days, each marked whether brain_share_undo can still remove it. Use brain_share_preview to read one.",
       inputSchema: { actor: actorField },
     }, guard(async () => {
       await awake();
@@ -632,12 +632,12 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
     if (canWrite) server.registerTool("brain_share_undo", {
       title: "Undo an accepted share",
-      description: `Delete the user's copy of a memory they accepted from a friend, by the share's id, when the user asks to undo it. Only within ${UNDO_DAYS} days of accepting, and only while the copy is unchanged and not approved by the owner; after that it is an ordinary memory of theirs. The friend's memory is not touched. While the owner has review on, they undo it in the web app.`,
+      description: `Delete the user's copy of a memory they accepted from a friend, by the share's id, when the user asks to undo it. Only within ${UNDO_DAYS} days of accepting, and only while the copy is still active, unchanged (text and cues), not approved by the owner and not linked; after that it is an ordinary memory of theirs. The friend's memory is not touched. While the owner has review on, they undo it in the web app.`,
       inputSchema: { id: idField, user_confirmed: confirmed, actor: actorField },
     }, guard(async ({ id }) => {
       await awake();
       await notUnderReview("undo accepted shares: deleting a memory is the owner's decision", "undo it on the Shared with you screen");
-      if (!(await shares.undo(id))) throw new BrainError(`No accepted share with that id that can still be undone: undo works within ${UNDO_DAYS} days, while the copy is unchanged and not approved.`, 404);
+      if (!(await shares.undo(id))) throw new BrainError(`No accepted share with that id that can still be undone: undo works within ${UNDO_DAYS} days, while the copy is active, unchanged, unapproved and unlinked.`, 404);
       return `undone [${id}]: the copy was deleted.`;
     }));
   }
@@ -737,9 +737,10 @@ function formatShares(incoming: IncomingShare[], outgoing: OutgoingShare[], acce
     for (const o of live) lines.push(`- [${o.id}] to ${personLabel(o.to)}${o.status === "held" ? ", held for the owner in the web app" : ""}`);
   }
   if (accepted.length) {
-    lines.push(`accepted in the last 30 days (brain_share_undo removes one): ${accepted.length}`);
+    lines.push(`accepted in the last 30 days: ${accepted.length} (brain_share_undo works only on one marked "can undo")`);
     for (const a of accepted.slice(0, 10))
-      lines.push(`- [${a.id}] from ${personLabel(a.from)}, memory [${a.memory_id ?? "removed"}], via "${safeLine(cleanActor(a.accepted_by, "the web app"))}"`);
+      lines.push(`- [${a.id}] from ${personLabel(a.from)}, memory [${a.memory_id ?? "removed"}], via "${safeLine(cleanActor(a.accepted_by, "the web app"))}", ` +
+        (a.can_undo ? "can undo" : "now an ordinary memory of the user's, no undo"));
   }
   return lines.join("\n");
 }

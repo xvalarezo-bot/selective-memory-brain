@@ -110,6 +110,32 @@ create trigger memories_mark_provenance_changed
   after update of summary, body, type, claim_kind, evidence_count, salience on public.memories
   for each row execute function public.memory_provenance_mark_changed();
 
+-- A copy's cues are part of what the friend sent too: adding, changing,
+-- removing or moving one marks the copy changed. A reminder firing (fired_at)
+-- is not a change. Accepting inserts the cues before the provenance row
+-- exists, so the copy starts unchanged. Deleting an account removes cues as
+-- Supabase's auth role, which has no rights on memory_provenance, so this
+-- trigger function runs as its owner. It can only run as a trigger.
+create or replace function public.memory_cues_mark_provenance_changed() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if tg_op in ('UPDATE', 'DELETE') then
+    update public.memory_provenance set changed_at = now()
+      where owner_id = old.owner_id and memory_id = old.memory_id and changed_at is null;
+  end if;
+  if tg_op in ('INSERT', 'UPDATE') then
+    update public.memory_provenance set changed_at = now()
+      where owner_id = new.owner_id and memory_id = new.memory_id and changed_at is null;
+  end if;
+  return null;
+end;
+$$;
+revoke execute on function public.memory_cues_mark_provenance_changed() from public, anon, authenticated;
+
+create trigger memory_cues_mark_provenance_changed
+  after insert or delete or update of cue_text, cue_norm, kind, auto, memory_id, fires_after, fires_until on public.memory_cues
+  for each row execute function public.memory_cues_mark_provenance_changed();
+
 -- ------------------------------------------------ what ends with a friendship
 -- Replaces part 2's version: removing or blocking a friend now also ends every
 -- share still waiting between them, both ways. Accepted copies stay.
@@ -296,21 +322,29 @@ $$;
 -- The recipient undoes an accepted share: their copy is deleted. Only the
 -- recipient's own copy; the sender's memory is never touched. Only within
 -- 7 days of accepting, and only while the copy is still just what the friend
--- sent (not changed, not approved by the owner). After that it is an ordinary
--- memory of theirs, deleted the ordinary way.
+-- sent: active, not changed (text or cues), not approved by the owner, and
+-- not linked to or from another memory. After that it is an ordinary memory
+-- of theirs, archived or deleted the ordinary way. The copy and its
+-- provenance row are locked before these checks, so an edit, approval or link
+-- committed at the same moment either lands first (and undo refuses) or waits
+-- and finds the copy gone.
 create or replace function public.share_undo(p_owner uuid, p_share uuid) returns boolean
 language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
   v_s public.memory_shares;
+  v_m public.memories;
+  v_p public.memory_provenance;
 begin
   select * into v_s from public.memory_shares where id = p_share and recipient_id = p_owner and status = 'accepted' for update;
   if v_s.id is null then return false; end if;
   if v_s.decided_at < now() - interval '7 days' then return false; end if;
   if v_s.copy_memory_id is not null then
-    if exists (select 1 from public.memory_provenance
-               where owner_id = p_owner and memory_id = v_s.copy_memory_id and changed_at is not null)
-       or exists (select 1 from public.memories
-               where owner_id = p_owner and id = v_s.copy_memory_id and owner_approved) then
+    select * into v_m from public.memories where owner_id = p_owner and id = v_s.copy_memory_id for update;
+    select * into v_p from public.memory_provenance where owner_id = p_owner and memory_id = v_s.copy_memory_id for update;
+    if v_m.id is null or v_m.status <> 'active' or v_m.owner_approved
+       or v_p.memory_id is null or v_p.changed_at is not null
+       or exists (select 1 from public.memory_links
+                  where owner_id = p_owner and (from_id = v_m.id or to_id = v_m.id)) then
       return false;
     end if;
     delete from public.memories where owner_id = p_owner and id = v_s.copy_memory_id;
