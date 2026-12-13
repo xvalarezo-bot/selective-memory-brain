@@ -563,8 +563,10 @@ export function convert(snap: Snapshot, opts: ConvertOptions): ConversionResult 
   // each one's own value stays in the private map.
   const clampSalience = (v: unknown) => (typeof v === "number" ? Math.min(1, Math.max(0, v)) : v);
   const mergedSalience = (host: Prepared, merged: Prepared[]) => {
-    const all = [host, ...merged].map(x => x.node.strength);
-    return all.every(v => typeof v === "number") ? clampSalience(Math.max(...(all as number[]))) : clampSalience(host.node.strength);
+    // Only finite numbers count; with none, the host's own value goes through
+    // and preflight refuses it as before.
+    const known = [host, ...merged].map(x => x.node.strength).filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+    return known.length ? clampSalience(Math.max(...known)) : clampSalience(host.node.strength);
   };
   for (const p of moving) {
     if (hostOf.has(p.id)) continue;

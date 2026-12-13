@@ -538,7 +538,7 @@ a whole-number index or a `content_sha256`, two shards with one index or path, o
   included. A merge is refused when its memories are superseded differently or one supersedes
   another. A merged memory's own summary and body are not imported, so they need no decision; only a
   merged TODO's summary can be given, as the text of its to-do. A merged
-  memory's cues are pooled with its host's, it keeps the highest salience of the memories folded
+  memory's cues are pooled with its host's, it keeps the highest numeric salience of the memories folded
   together (each one's own stays in the private map as `original_salience`), its original author,
   date and summary go in `merged_from`, and links that a merge would turn into a self link are
   listed. A copied to-do takes the owner's wording from `todo_texts` when given (one line, 1 to 500

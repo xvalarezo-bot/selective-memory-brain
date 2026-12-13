@@ -833,3 +833,24 @@ test("owner decisions: every old link folded into one pair is listed, marked whe
   assert.deepEqual(r.redacted.links_folded, { pairs: 2, by_merge: 1 });
   assert.equal(fileOf(r, "import").links.length, 2);
 });
+
+test("probe (round 3): a merged memory takes the highest finite salience; a missing or broken one never wins or blocks", () => {
+  const pair = (host: unknown, guest: unknown) => run(snap([
+    node("s-host", { summary: "Synthetic same note", strength: host }),
+    node("s-guest", { summary: "Synthetic same note", strength: guest }),
+  ]), decisions({ merges: [{ into: "s-host", from: ["s-guest"] }] }));
+  for (const missing of [undefined, null, "high"]) {
+    const r = pair(missing, 0.9);
+    assert.equal(r.ready, true, `host ${String(missing)}: ` + r.report.problems.concat(r.report.preflight.problems).join("; "));
+    assert.equal(memoryOf(r, "s-host").salience, 0.9);
+  }
+  for (const broken of [Infinity, -Infinity, NaN, "high", null]) {
+    const r = pair(0.4, broken);
+    assert.equal(r.ready, true, `guest ${String(broken)}: ` + r.report.problems.concat(r.report.preflight.problems).join("; "));
+    assert.equal(memoryOf(r, "s-host").salience, 0.4);
+  }
+  // With no number on either side, preflight still refuses, as for any memory.
+  const none = pair("high", null);
+  assert.equal(none.ready, false);
+  assert.ok(none.report.preflight.problems.some((p: string) => /salience/.test(p)), none.report.preflight.problems.join("; "));
+});
