@@ -398,7 +398,8 @@ file from the old brain (phase 2) and the cutover are not part of it.
   `fired_at` before it; actor 1 to 64; salience 0 to 1; valence -1 to 1; evidence count a whole
   number from 1; a known type, claim kind, status and archive reason; dates and times with their
   offset on a real day (2025-02-30 is refused, not moved to March); no `[FACT]`-style claim tag or
-  `[ARCHIVED_AS:...]` left in the text; no field or section the import does not know; a summary cue
+  `[ARCHIVED_AS:...]` left in the text; no field or section the import does not know; no memory or
+  to-do with both `source_id` and a different `id`; no plain cue with reminder times; a summary cue
   (`auto`) only when it is the summary; one cue list and one link list, not two; no link listed twice
   (either way round for related, supports and contradicts) or to itself; no supersession of a memory
   by itself or in a circle, also through a merged record;
@@ -465,10 +466,12 @@ file from the old brain (phase 2) and the cutover are not part of it.
   each change since that backup classed as restorable (a new active memory with up to six cues as a
   checkpoint, an archive of the source node, added cues), needing translation (an edit as a
   correction that supersedes the source node; a new archived memory or one with more cues than the
-  old brain's six; a new supersession target; added reminders; links and link notes), the owner's
-  decision (deletions, restores, a changed archive reason or owner approval, removed cues and
+  old brain's six; a new supersession target; a changed evidence count; added reminders; links and
+  link notes), the owner's decision (deletions, restores, a changed archive reason, archive time or
+  owner approval, removed cues and
   reminders, to-dos, projects and their log, dream proposals, shared-by records, anything with no
-  source node) or unsupported (staged AI writes and staged links stay waiting). A new memory's detail
+  source node) or unsupported (staged AI writes, a changed staged proposal and staged links stay
+  waiting). A new memory's detail
   has everything the old brain needs: content, status and archive fields, author, date, approval,
   evidence, cues and reminders. Use (strength, fire counts, a reminder firing) is not a change. The
   first two classes go in batches of 25. It only reads.

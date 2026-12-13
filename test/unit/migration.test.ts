@@ -168,6 +168,26 @@ test("nothing in the file is dropped without a word: unknown fields are refused,
   ]);
 });
 
+test("no field quietly loses its value: a plain cue with reminder times, and a record with two names, are refused", () => {
+  const problems = problemsOf(fixture(d => {
+    d.memories[0].cues = [{ kind: "semantic", cue_text: "foghorn schedule", fires_after: "2027-06-01T09:00:00Z" }];
+    d.memories[1].cues = [{ kind: "semantic", cue_text: "harbour tides", fired_at: "2027-06-01T09:00:00Z" }];
+    d.memories[2].id = "node-other";
+    d.todos[0].id = "todo-other";
+  }));
+  for (const w of [/node-a1: a plain \(semantic\) cue can't carry fires_after, fires_until or fired_at/,
+    /node-b2: a plain \(semantic\) cue can't carry/, /node-c3: has both source_id and a different id/,
+    /to-do todo-1: has both source_id and a different id/])
+    assert.ok(problems.some(p => w.test(p)), `${w} in ${JSON.stringify(problems)}`);
+  // Empty reminder fields on a plain cue, as an export writes them, and the same name twice, are fine.
+  const f = fixture(d => {
+    d.memories[0].cues = [{ kind: "semantic", cue_text: "foghorn schedule", fires_after: null, fires_until: null, fired_at: null }];
+    d.memories[2].id = d.memories[2].source_id; d.todos[0].id = "todo-1";
+  });
+  const p = parseImport(f.file, f.manifest, REV);
+  assert.deepEqual(p.memories[0].cues.map(c => c.text), ["foghorn schedule"]);
+});
+
 test("links: the same link twice, either way round for a link with no direction, or to itself, is refused", () => {
   const problems = problemsOf(fixture(d => {
     d.links.push({ from_node: "node-c3", to_node: "node-a1" });                  // related, the other way round
@@ -251,11 +271,14 @@ test("the reverse converter sorts each change by how it can go back", () => {
 });
 
 test("the reverse manifest sees every kind of change, and a new memory carries all it needs", () => {
-  const map: MapRow[] = ["1", "2", "3", "4", "5", "6"].map(n => ({ source_id: `old-${n}`, memory_id: `m${n}`, outcome: "moved" as const }));
+  const map: MapRow[] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"].map(n => ({ source_id: `old-${n}`, memory_id: `m${n}`, outcome: "moved" as const }));
   const rem = (at: string) => ({ kind: "temporal", cue_text: `reminder at ${at}`, auto: false, fires_after: at, fires_until: null, fired_at: null });
   const baseline = exp([
     mem("m1", { status: "archived", archive_reason: null }), mem("m2", { status: "archived", archive_reason: "SUPERSEDED", superseded_by: "m3" }),
     mem("m3"), mem("m4"), mem("m5", { memory_cues: [...mem("m5").memory_cues, rem("2027-01-01T09:00:00Z")] }), mem("m6"),
+    mem("m7", { evidence_count: 1 }),
+    mem("m8", { status: "archived", archive_reason: "RETIRED", archived_at: "2026-10-01T00:00:00Z" }),
+    mem("m9", { status: "staged", staged_supersedes: "m3", staged_reason: "a newer fact" }),
   ], {
     memory_links: [{ from_id: "m3", to_id: "m4", type: "related", note: "old note", status: "active" }],
     project_log: [{ id: "l1", text: "Synthetic step" }], dream_proposals: [{ id: "d1", reason: "synthetic", status: "pending" }],
@@ -267,6 +290,10 @@ test("the reverse manifest sees every kind of change, and a new memory carries a
     // The reminder fired: that is use, not a change. A new reminder is one.
     mem("m5", { memory_cues: [...mem("m5").memory_cues, { ...rem("2027-01-01T09:00:00Z"), fired_at: "2027-01-01T09:00:05Z" }, rem("2027-02-01T09:00:00Z")] }),
     mem("m6", { memory_cues: mem("m6").memory_cues.filter(c => c.auto) }),
+    mem("m7", { evidence_count: 5 }),
+    // Restored and archived again between the exports: same status and reason, a new time.
+    mem("m8", { status: "archived", archive_reason: "RETIRED", archived_at: "2026-12-05T00:00:00Z" }),
+    mem("m9", { status: "staged", staged_supersedes: "m4", staged_reason: "a newer fact, corrected" }),
     mem("n1", { status: "archived", archive_reason: "RETIRED", archived_at: "2026-12-01T00:00:00Z", actor: "claude", owner_approved: true,
       evidence_count: 2, superseded_by: null,
       memory_cues: [...Array.from({ length: 9 }, (_, i) => ({ kind: "semantic", cue_text: `new cue ${i}`, auto: false })), rem("2027-03-01T09:00:00Z")] }),
@@ -276,7 +303,12 @@ test("the reverse manifest sees every kind of change, and a new memory carries a
   });
   const r = buildReverseManifest(baseline, current, map);
   const by = (kind: string) => r.changes.filter(c => c.kind === kind);
-  assert.deepEqual(by("archive_reason_changed").map(c => [c.source_id, c.class, c.detail]), [["old-1", "decision", { from: null, to: "RETIRED" }]]);
+  assert.deepEqual(by("archive_reason_changed").map(c => [c.source_id, c.class, c.detail]), [["old-1", "decision", { from: null, to: "RETIRED", archived_at: null }]]);
+  assert.deepEqual(by("evidence_count_changed").map(c => [c.source_id, c.class, c.detail]), [["old-7", "translation", { from: 1, to: 5 }]]);
+  assert.deepEqual(by("archived_at_changed").map(c => [c.source_id, c.class, c.detail]),
+    [["old-8", "decision", { from: "2026-10-01T00:00:00Z", to: "2026-12-05T00:00:00Z" }]]);
+  assert.deepEqual(by("staged_changed").map(c => [c.source_id, c.class, c.detail]),
+    [["old-9", "unsupported", { staged_supersedes_source: "old-4", staged_reason: "a newer fact, corrected" }]]);
   assert.deepEqual(by("supersession_changed").map(c => [c.source_id, c.class, c.detail]), [["old-2", "translation", { from_source: "old-3", to_source: "old-4" }]]);
   assert.deepEqual(by("approval_changed").map(c => [c.source_id, c.class]), [["old-3", "decision"]]);
   assert.deepEqual(by("link_changed").map(c => [c.class, (c.detail as any).note]), [["translation", "new note"]]);
@@ -297,6 +329,11 @@ test("the reverse manifest sees every kind of change, and a new memory carries a
   assert.deepEqual((n1.detail as any).reminders, [{ text: "reminder at 2027-03-01T09:00:00Z", fires_after: "2027-03-01T09:00:00Z", fires_until: null }]);
   // Nothing changed means no change.
   assert.deepEqual(buildReverseManifest(baseline, baseline, map).changes, []);
+  // Only the evidence count and the archive time differ: both are seen.
+  const one = (over: Record<string, unknown>) => exp([mem("m1", { status: "archived", archive_reason: "RETIRED", ...over })]);
+  const only = buildReverseManifest(one({ evidence_count: 1, archived_at: "2026-10-01T00:00:00Z" }),
+    one({ evidence_count: 5, archived_at: "2026-12-05T00:00:00Z" }), map);
+  assert.deepEqual(only.changes.map(c => c.kind).sort(), ["archived_at_changed", "evidence_count_changed"]);
 });
 
 test("the reverse manifest batches 25 at a time and needs two exports", () => {
