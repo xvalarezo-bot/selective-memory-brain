@@ -17,6 +17,7 @@
 // SEMANTIC_THRESHOLD and SWEEP_LIMIT as the server reads them, so recall is
 // tested with the server's own settings.
 
+import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { createClient } from "@supabase/supabase-js";
@@ -70,7 +71,8 @@ async function main() {
   if (command === "account") {
     if (!LOCAL_HOSTS.has(new URL(url).hostname)) throw new MigrationError("account makes throwaway accounts on a local Supabase only");
     const { data, error } = await db.auth.admin.createUser({
-      email: need("email"), password: `${crypto.randomUUID()}-${crypto.randomUUID()}`, email_confirm: true,
+      // Never used to sign in; Supabase Auth takes at most 72 characters.
+      email: need("email"), password: randomBytes(32).toString("base64url"), email_confirm: true,
     });
     if (error) throw new MigrationError(`create the account: ${error.message}`);
     console.log(JSON.stringify({ owner: data.user!.id }));
