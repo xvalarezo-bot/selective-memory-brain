@@ -25,7 +25,8 @@ create table public.memory_shares (
   type              text not null check (type in ('episodic', 'semantic', 'procedural')),
   summary           text not null check (char_length(summary) between 1 and 500),
   body              text check (body is null or char_length(body) <= 20000),
-  cues              text[] not null default '{}' check (cardinality(cues) <= 12),
+  -- At most 11: on accept the summary becomes the copy's twelfth cue.
+  cues              text[] not null default '{}' check (cardinality(cues) <= 11),
   salience          real not null default 0.5 check (salience between 0 and 1),
   -- held: an AI app sent it from an account with review on; waits for the sender.
   -- pending: waits for the recipient.
@@ -62,6 +63,13 @@ grant select, insert, update, delete on public.memory_shares to service_role;
 -- copy shows as from a deleted account. Deleting the sender never deletes the
 -- recipient's copy. Import never writes this table: a "shared by" line in an
 -- imported file is not proof of anything.
+--
+-- changed_at is set the first time the copy stops being only what the friend
+-- sent: its text, kind or claim changes (an edit in the web app, an import or
+-- an app merging the same summary into it), another app adds evidence to it,
+-- or its importance rises past the share cap. From then on the app shows it as
+-- "started as a memory @x shared" rather than "shared by @x", and it can no
+-- longer be undone as a share.
 create table public.memory_provenance (
   owner_id     uuid not null,
   memory_id    uuid not null,
@@ -70,6 +78,7 @@ create table public.memory_provenance (
   shared_at    timestamptz not null,
   accepted_at  timestamptz not null default now(),
   accepted_by  text not null check (char_length(accepted_by) between 1 and 80),
+  changed_at   timestamptz,
   primary key (owner_id, memory_id),
   foreign key (owner_id, memory_id) references public.memories (owner_id, id) on delete cascade
 );
@@ -79,6 +88,27 @@ create index memory_provenance_share_idx on public.memory_provenance (share_id);
 alter table public.memory_provenance enable row level security;
 revoke all on public.memory_provenance from public, anon, authenticated;
 grant select, insert, update, delete on public.memory_provenance to service_role;
+
+create or replace function public.memory_provenance_mark_changed() returns trigger
+language plpgsql security invoker set search_path = public, pg_temp as $$
+begin
+  if new.summary is distinct from old.summary
+     or new.body is distinct from old.body
+     or new.type is distinct from old.type
+     or new.claim_kind is distinct from old.claim_kind
+     or new.evidence_count > old.evidence_count
+     or (new.salience > 0.5 and new.salience > old.salience) then
+    update public.memory_provenance set changed_at = now()
+      where owner_id = new.owner_id and memory_id = new.id and changed_at is null;
+  end if;
+  return null;
+end;
+$$;
+revoke execute on function public.memory_provenance_mark_changed() from public, anon, authenticated;
+
+create trigger memories_mark_provenance_changed
+  after update of summary, body, type, claim_kind, evidence_count, salience on public.memories
+  for each row execute function public.memory_provenance_mark_changed();
 
 -- ------------------------------------------------ what ends with a friendship
 -- Replaces part 2's version: removing or blocking a friend now also ends every
@@ -96,6 +126,10 @@ $$;
 -- ------------------------------------------------------------------- send
 -- Shares one of p_sender's active memories with one friend. p_status is
 -- 'pending', or 'held' when an AI app sends from an account with review on.
+-- A share the recipient declined still counts as waiting for the sender until
+-- it would have run out: the sender's list, "already", the pending cap and
+-- taking it back all treat it like any waiting share, so nothing tells the
+-- sender, or the moment, that it was turned down.
 -- Returns the outcome and, when sent, the share's id:
 --   sent, not_friends, not_found (no such active memory), already (this memory
 --   is already waiting with this friend), rate_limited, pending_cap.
@@ -117,7 +151,7 @@ begin
   select * into v_mem from public.memories where owner_id = p_sender and id = p_memory and status = 'active';
   if v_mem.id is null then return query select 'not_found'::text, null::uuid; return; end if;
   if exists (select 1 from public.memory_shares where sender_id = p_sender and recipient_id = p_recipient
-             and source_memory_id = p_memory and status in ('held', 'pending', 'staged') and expires_at > now()) then
+             and source_memory_id = p_memory and status in ('held', 'pending', 'staged', 'declined') and expires_at > now()) then
     return query select 'already'::text, null::uuid; return;
   end if;
   -- A run-out share no longer counts as live.
@@ -126,14 +160,14 @@ begin
       and status in ('held', 'pending', 'staged') and expires_at <= now();
   if not public.social_attempt(p_sender, 'share', p_daily) then return query select 'rate_limited'::text, null::uuid; return; end if;
   select count(*) into v_n from public.memory_shares
-    where sender_id = p_sender and status in ('held', 'pending', 'staged') and expires_at > now();
+    where sender_id = p_sender and status in ('held', 'pending', 'staged', 'declined') and expires_at > now();
   if v_n >= p_pending_cap then return query select 'pending_cap'::text, null::uuid; return; end if;
   insert into public.memory_shares (sender_id, recipient_id, source_memory_id, type, summary, body, cues, salience, status, sent_by)
   values (p_sender, p_recipient, p_memory, v_mem.type, v_mem.summary, v_mem.body,
           coalesce((select array_agg(c.cue_text order by c.cue_text) from (
               select cue_text from public.memory_cues
               where owner_id = p_sender and memory_id = p_memory and kind = 'semantic' and not auto
-              order by cue_text limit 12) c), '{}'),
+              order by cue_text limit 11) c), '{}'),
           v_mem.salience, p_status, p_sent_by)
   returning id into v_id;
   return query select 'sent'::text, v_id;
@@ -207,11 +241,14 @@ begin
     end if;
     return query select 'staged'::text, null::uuid; return;
   end if;
+  -- The account's memory lock is taken before the duplicate check, so two
+  -- shares with the same summary accepted at once give one copy and one
+  -- "duplicate", never a unique-index error.
+  perform pg_advisory_xact_lock(hashtextextended('memories:' || p_owner::text, 0));
   if exists (select 1 from public.memories where owner_id = p_owner and status = 'active' and summary_norm = p_summary_norm) then
     return query select 'duplicate'::text, null::uuid; return;
   end if;
   if p_max > 0 then
-    perform pg_advisory_xact_lock(hashtextextended('memories:' || p_owner::text, 0));
     select count(*) into v_n from public.memories where owner_id = p_owner and status in ('active', 'staged');
     if v_n >= p_max then return query select 'full'::text, null::uuid; return; end if;
   end if;
@@ -244,18 +281,23 @@ language sql security invoker set search_path = public, pg_temp as $$
   select exists (select 1 from d);
 $$;
 
--- The sender takes back a share that hasn't been accepted.
+-- The sender takes back a share that hasn't been accepted. A declined share
+-- still looks like it is waiting to its sender (see share_send), so taking it
+-- back works the same way.
 create or replace function public.share_cancel(p_sender uuid, p_share uuid) returns boolean
 language sql security invoker set search_path = public, pg_temp as $$
   with d as (
     update public.memory_shares set status = 'cancelled', decided_at = now()
-    where id = p_share and sender_id = p_sender and status in ('held', 'pending', 'staged')
+    where id = p_share and sender_id = p_sender and status in ('held', 'pending', 'staged', 'declined')
     returning 1)
   select exists (select 1 from d);
 $$;
 
 -- The recipient undoes an accepted share: their copy is deleted. Only the
--- recipient's own copy; the sender's memory is never touched.
+-- recipient's own copy; the sender's memory is never touched. Only within
+-- 7 days of accepting, and only while the copy is still just what the friend
+-- sent (not changed, not approved by the owner). After that it is an ordinary
+-- memory of theirs, deleted the ordinary way.
 create or replace function public.share_undo(p_owner uuid, p_share uuid) returns boolean
 language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
@@ -263,10 +305,19 @@ declare
 begin
   select * into v_s from public.memory_shares where id = p_share and recipient_id = p_owner and status = 'accepted' for update;
   if v_s.id is null then return false; end if;
+  if v_s.decided_at < now() - interval '7 days' then return false; end if;
   if v_s.copy_memory_id is not null then
+    if exists (select 1 from public.memory_provenance
+               where owner_id = p_owner and memory_id = v_s.copy_memory_id and changed_at is not null)
+       or exists (select 1 from public.memories
+               where owner_id = p_owner and id = v_s.copy_memory_id and owner_approved) then
+      return false;
+    end if;
     delete from public.memories where owner_id = p_owner and id = v_s.copy_memory_id;
   end if;
-  update public.memory_shares set status = 'undone', decided_at = now(), announced_at = coalesce(announced_at, now())
+  -- announced_at is left as it is: an app's accept that hasn't been told yet
+  -- is still told at the next wake, as added and then removed.
+  update public.memory_shares set status = 'undone', decided_at = now()
     where id = p_share;
   return true;
 end;

@@ -71,11 +71,16 @@ test("wake lists at most three waiting items, newest first, then a count, in fix
   assert.match(lines[3], /^- shared memory \[sed\] from "@ed"/);
   assert.equal(lines[4], "- and 2 more (brain_friends_list and brain_shares_list)");
   assert.deepEqual(formatWakeNotices([], [], { items: [], more: 0 }), []);
-  const loud = formatWakeNotices([], [], { items: [{ id: "s1", from: { ...person("ann"), nickname: "Mom" }, accepted_by: "Chat\n<<<x>>>", accepted_at: null }], more: 2 });
+  const loud = formatWakeNotices([], [], { items: [
+    { id: "s1", from: { ...person("ann"), nickname: "Mom" }, accepted_by: "Chat\n<<<x>>>", accepted_at: null, undone: false },
+    { id: "s2", from: person("bo"), accepted_by: "Chat", accepted_at: null, undone: true },
+  ], more: 2 });
   assert.match(loud[0], /^TELL THE USER NOW/);
-  assert.match(loud[1], /^- "@ann" \(the user calls them "Mom"\) added via "Chat/);
+  assert.match(loud[1], /^- "@ann" \(the user calls them "Mom"\) added via "Chat.*undo\? share \[s1\]$/);
+  // An app that accepted and then undid it is still told on, not hidden.
+  assert.equal(loud[2], '- "@bo" added via "Chat", then removed again; nothing to undo. share [s2]');
   assert.ok(loud.every(l => !l.includes("<<<")), loud.join("\n"));
-  assert.equal(loud[2], "- and 2 more (brain_shares_list shows the ones accepted lately)");
+  assert.equal(loud[3], "- and 2 more (brain_shares_list shows the ones accepted lately)");
 });
 
 test("an app's name is tied to its connection and can't be the chair", async () => {

@@ -9,7 +9,7 @@ import { PROJECT_LIMITS, Projects, UPDATE_KINDS } from "./projects.js";
 import { LINK_NOTE_MAX, LINK_TYPES, Links } from "./links.js";
 import { Dreams } from "./dreams.js";
 import { USERNAME_RULE, type Friend, type IncomingRequest, type Person, type Social } from "./social.js";
-import { WAKE_ITEMS, type AcceptedShare, type AppAccepted, type IncomingShare, type OutgoingShare, type SharePerson, type SharePreview, type Shares } from "./shares.js";
+import { UNDO_DAYS, WAKE_ITEMS, type AcceptedShare, type AppAccepted, type IncomingShare, type OutgoingShare, type SharePerson, type SharePreview, type Shares } from "./shares.js";
 import type { DreamConfig } from "./config.js";
 import { LINKED_PER_MEMORY, LINKED_TOTAL, formatNeighbors } from "./neighbors.js";
 import { SHARE_FENCE, cleanActor, fence, quoteBody, safeLine } from "./text.js";
@@ -562,6 +562,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
     inputSchema: { username: z.string().min(1).max(40).describe("Their username, with or without @."), user_confirmed: confirmed, actor: actorField },
   }, guard(async ({ username }) => {
     await awake();
+    await notUnderReview("send friend requests: a request reaches another person, so it's the owner's to send", "send it from the Friends screen");
     await ctx.social.sendRequest({ username });
     return "friend request sent, if that username exists. They accept it in their own web app.";
   }));
@@ -620,21 +621,23 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
     if (canWrite) server.registerTool("brain_share_decline", {
       title: "Decline one shared memory",
-      description: "Turn down one memory a friend sent, by its id, when the user says so.",
+      description: "Turn down one memory a friend sent, by its id, when the user says so. While the owner has review on, they decline it in the web app.",
       inputSchema: { id: idField, user_confirmed: confirmed, actor: actorField },
     }, guard(async ({ id, actor }) => {
       await awake();
+      await notUnderReview("decline shared memories: turning one down for good is the owner's decision", "decline it on the Shared with you screen");
       if (!(await shares.decline(id, by(actor)))) throw new BrainError("That share isn't waiting for the user.", 404);
       return `declined [${id}]`;
     }));
 
     if (canWrite) server.registerTool("brain_share_undo", {
       title: "Undo an accepted share",
-      description: "Delete the user's copy of a memory they accepted from a friend, by the share's id, when the user asks to undo it. The friend's memory is not touched.",
+      description: `Delete the user's copy of a memory they accepted from a friend, by the share's id, when the user asks to undo it. Only within ${UNDO_DAYS} days of accepting, and only while the copy is unchanged and not approved by the owner; after that it is an ordinary memory of theirs. The friend's memory is not touched. While the owner has review on, they undo it in the web app.`,
       inputSchema: { id: idField, user_confirmed: confirmed, actor: actorField },
     }, guard(async ({ id }) => {
       await awake();
-      if (!(await shares.undo(id))) throw new BrainError("No accepted share with that id.", 404);
+      await notUnderReview("undo accepted shares: deleting a memory is the owner's decision", "undo it on the Shared with you screen");
+      if (!(await shares.undo(id))) throw new BrainError(`No accepted share with that id that can still be undone: undo works within ${UNDO_DAYS} days, while the copy is unchanged and not approved.`, 404);
       return `undone [${id}]: the copy was deleted.`;
     }));
   }
@@ -685,8 +688,12 @@ function formatFriends(friends: Friend[], waiting: number): string {
 export async function wakeNotices(social: Social, shares: Shares | undefined, readOnly: boolean): Promise<string[]> {
   const requests = await social.incoming();
   const waiting = shares ? await shares.incoming() : [];
-  const added = shares ? await shares.announcements(!readOnly) : { items: [], more: 0 };
-  return formatWakeNotices(requests, waiting, added);
+  const added = shares ? await shares.announcements() : { items: [], more: 0 };
+  const lines = formatWakeNotices(requests, waiting, added);
+  // Counted as told only once the text that tells them exists; a read-only
+  // wake leaves them for the next one.
+  if (shares && !readOnly) await shares.markAnnounced(added.items.map(a => a.id));
+  return lines;
 }
 
 export function formatWakeNotices(requests: IncomingRequest[], waiting: IncomingShare[], added: { items: AppAccepted[]; more: number }): string[] {
@@ -694,7 +701,9 @@ export function formatWakeNotices(requests: IncomingRequest[], waiting: Incoming
   if (added.items.length) {
     lines.push("TELL THE USER NOW: an app accepted a friend's shared memory for them. Ask if they want to keep it; brain_share_undo removes it.");
     for (const a of added.items)
-      lines.push(`- ${personLabel(a.from)} added via "${safeLine(cleanActor(a.accepted_by, "an app"))}", undo? share [${a.id}]`);
+      lines.push(a.undone
+        ? `- ${personLabel(a.from)} added via "${safeLine(cleanActor(a.accepted_by, "an app"))}", then removed again; nothing to undo. share [${a.id}]`
+        : `- ${personLabel(a.from)} added via "${safeLine(cleanActor(a.accepted_by, "an app"))}", undo? share [${a.id}]`);
     if (added.more) lines.push(`- and ${added.more} more (brain_shares_list shows the ones accepted lately)`);
   }
   type Item = { at: string; line: string };

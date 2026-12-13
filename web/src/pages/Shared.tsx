@@ -47,7 +47,12 @@ export function SharedPage({ me, onChange }: { me: Me; onChange: () => void }) {
             {[...sent, ...done].map(o => <article key={o.id} className="row static" data-testid="share-sent">
               <span className="row-title">{o.summary}</span>
               <span className="row-meta">{t.shared.to(show(o.to, o.to.nickname))} · <span className={o.status === "held" ? "pill warn" : "pill"}>{t.shared.status[o.status]}</span></span>
-              {o.status === "held" && <p className="notice warn">{t.shared.heldNote}</p>}
+              {o.held && <>
+                <span className="row-meta" data-testid="held-sent-by">{t.shared.heldBy(o.held.sent_by)}</span>
+                {o.held.body && <pre className="block shared-body" data-testid="held-body">{o.held.body}</pre>}
+                {o.held.cues.length > 0 && <div className="chips" aria-label={t.shared.cues}>{o.held.cues.map(c => <span className="chip" key={c}>{c}</span>)}</div>}
+                <p className="notice warn">{t.shared.heldNote}</p>
+              </>}
               {(o.status === "held" || o.status === "waiting") && <div className="actions">
                 {o.status === "held" && <button className="btn small primary" data-testid="share-release"
                   onClick={() => act(() => api(`/shares/${o.id}/release`, { body: {} }))}>{t.shared.release}</button>}
@@ -65,8 +70,8 @@ export function SharedPage({ me, onChange }: { me: Me; onChange: () => void }) {
                 <span className="row-title">{a.summary}</span>
                 <span className="row-meta">{t.shared.from(show(a.from, a.from.nickname))}{a.decided_at && <> · {day(a.decided_at, lang)}</>}{a.accepted_by && <> · {t.shared.via(a.accepted_by)}</>}</span>
               </div>
-              <button className="btn small ghost" data-testid="share-undo"
-                onClick={() => confirm(t.shared.undoConfirm) && act(() => api(`/shares/${a.id}/undo`, { body: {} }))}>{t.shared.undo}</button>
+              {a.can_undo && <button className="btn small ghost" data-testid="share-undo"
+                onClick={() => confirm(t.shared.undoConfirm) && act(() => api(`/shares/${a.id}/undo`, { body: {} }))}>{t.shared.undo}</button>}
             </article>)}
           </div>
         </>}

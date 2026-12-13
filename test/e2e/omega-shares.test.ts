@@ -221,8 +221,99 @@ test("decline, take back and undo", async () => {
   assert.equal((await web(h, ben.u, `/memories/${copy}`)).status, 404, "the copy is gone");
   assert.equal((await web(h, ana.u, `/memories/${m3.id}`)).body.status, "active", "the sender's memory is untouched");
   const out = (await lists(ana.u)).outgoing;
-  assert.equal(out.find(o => o.id === s1)!.status, "not accepted", "a decline reads like running out");
   assert.ok(!out.some(o => o.id === s2), "a taken-back share leaves the list");
+  // A decline tells the sender nothing, not even when: it waits like any share
+  // until it would have run out, and sending it again or taking it back act the same.
+  assert.equal(out.find(o => o.id === s1)!.status, "waiting");
+  assert.equal((await share(ana.u, ben.name, m1.id)).status, 409, "already waiting, as far as Ana can tell");
+  const { error } = await admin().from("memory_shares")
+    .update({ created_at: new Date(Date.now() - 31 * 86_400_000).toISOString(), expires_at: new Date(Date.now() - 1000).toISOString() }).eq("id", s1);
+  assert.ifError(error);
+  assert.equal((await lists(ana.u)).outgoing.find(o => o.id === s1)!.status, "not accepted", "then reads like running out");
+});
+
+test("a declined share and a waiting one look the same to the sender, taking back included", async () => {
+  const [ana, ben] = await pair();
+  const [m1, m2] = [await remember(ana.u), await remember(ana.u)];
+  const declined = (await share(ana.u, ben.name, m1.id)).body.id;
+  const waiting = (await share(ana.u, ben.name, m2.id)).body.id;
+  assert.equal((await web(h, ben.u, `/shares/${declined}/decline`, { body: {} })).status, 204);
+  const view = (id: string) => lists(ana.u).then(l => { const o = l.outgoing.find(x => x.id === id)!; return { status: o.status, keys: Object.keys(o).sort() }; });
+  assert.deepEqual(await view(declined), await view(waiting));
+  assert.equal((await web(h, ana.u, `/shares/${declined}/cancel`, { body: {} })).status, 204);
+  assert.equal((await web(h, ana.u, `/shares/${waiting}/cancel`, { body: {} })).status, 204);
+});
+
+test("\"shared by\" stops being claimed once the copy changes: web edit, app merge, import merge", async () => {
+  const [ana, ben] = await pair();
+  const copyOf = async () => {
+    const m = await remember(ana.u);
+    const sid = (await share(ana.u, ben.name, m.id)).body.id;
+    const copy = (await web(h, ben.u, `/shares/${sid}/accept`, { body: {} })).body.memory_id as string;
+    const p = (await web(h, ben.u, `/memories/${copy}/provenance`)).body.provenance;
+    assert.equal(p.changed, false);
+    assert.equal(p.shared_by.username, ana.name);
+    return { m, copy };
+  };
+  const changed = async (copy: string) => (await web(h, ben.u, `/memories/${copy}/provenance`)).body.provenance;
+
+  const edited = await copyOf();
+  assert.equal((await web(h, ben.u, `/memories/${edited.copy}`, { method: "PATCH", body: { summary: `${edited.m.summary} revised` } })).status, 200);
+  const pe = await changed(edited.copy);
+  assert.equal(pe.changed, true);
+  assert.equal(pe.shared_by.username, ana.name, "who it started from is still known");
+
+  // An app saying the same summary again merges into the copy: new body, more importance.
+  const merged = await copyOf();
+  const b = await mcp(h, (await personalToken(h, ben.u, "write", "ChatGPT")).token);
+  const w = await b.call("brain_write", { memories: [{ summary: merged.m.summary, body: "Text Ana never sent", cues: [`${merged.m.word} plan`], salience: 0.9 }] });
+  assert.equal(w.isError, false, w.text);
+  await b.close();
+  const [mm] = await copiesOf(ben.u, merged.m.summary);
+  assert.equal(mm.body, "Text Ana never sent");
+  assert.equal((await changed(merged.copy)).changed, true);
+
+  const imported = await copyOf();
+  const r = await web(h, ben.u, "/import", { body: { memories: [{ summary: imported.m.summary, body: "From a file", cues: [`${imported.m.word} plan`] }] } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal((await changed(imported.copy)).changed, true);
+
+  // Waking it, or approving cues, isn't a change to what was said.
+  const quiet = await copyOf();
+  await web(h, ben.u, "/sweep", { body: { message: `${quiet.m.word} plan` } });
+  assert.equal((await changed(quiet.copy)).changed, false);
+  // The export says so too.
+  const exp = (await web(h, ben.u, "/export")).body.shared as { memory_id: string; changed_since: boolean }[];
+  assert.equal(exp.find(x => x.memory_id === edited.copy)!.changed_since, true);
+  assert.equal(exp.find(x => x.memory_id === quiet.copy)!.changed_since, false);
+});
+
+test("two shares with the same summary accepted at once give one copy and a plain 409", async () => {
+  const [ana, ben] = await pair();
+  const cal = await named();
+  await befriend(cal, ben);
+  const summary = `Synthetic heron${Date.now()} same plan`;
+  const ma = (await web(h, ana.u, "/memories", { body: { summary, cues: ["heron same plan"] } })).body.id;
+  const mc = (await web(h, cal.u, "/memories", { body: { summary, cues: ["heron same plan"] } })).body.id;
+  const sa = (await share(ana.u, ben.name, ma)).body.id;
+  const sc = (await share(cal.u, ben.name, mc)).body.id;
+  const rs = await Promise.all([sa, sc].map(id => web(h, ben.u, `/shares/${id}/accept`, { body: {} })));
+  assert.deepEqual(rs.map(r => r.status).sort(), [200, 409], JSON.stringify(rs.map(r => r.body)));
+  assert.equal((await copiesOf(ben.u, summary)).length, 1);
+});
+
+test("a copy holds at most 12 cues, the summary's own included", async () => {
+  const [ana, ben] = await pair();
+  const word = `wren${Date.now().toString(36)}`;
+  const cues = Array.from({ length: 12 }, (_, i) => `${word} cue${String.fromCharCode(97 + i)}`);
+  const m = (await web(h, ana.u, "/memories", { body: { summary: `Synthetic ${word} long plan`, cues } }));
+  assert.equal(m.status, 201, JSON.stringify(m.body));
+  const sid = (await share(ana.u, ben.name, m.body.id)).body.id;
+  const { data: snap } = await admin().from("memory_shares").select("cues").eq("id", sid).single();
+  assert.ok(snap!.cues.length <= 11, `snapshot holds ${snap!.cues.length}`);
+  const copy = (await web(h, ben.u, `/shares/${sid}/accept`, { body: {} })).body.memory_id;
+  const { data: got } = await admin().from("memory_cues").select("id").eq("memory_id", copy);
+  assert.ok(got!.length <= 12, `copy holds ${got!.length} cues`);
 });
 
 test("nobody else can see, preview, accept or decline a share, and nothing leaks before acceptance", async () => {

@@ -269,7 +269,10 @@ function SharedBy({ id }: { id: string }) {
   useEffect(() => { api<{ provenance: Provenance | null }>(`/memories/${id}/provenance`).then(r => setP(r.provenance)).catch(() => setP(null)); }, [id]);
   if (!p) return null;
   const who = p.shared_by?.username ? `@${p.shared_by.username}` : t.share.deleted;
-  return <p className="pill" data-testid="shared-by">{t.share.sharedBy(who, day(p.shared_at, lang))}</p>;
+  // Once changed here, the text is no longer only the friend's words.
+  return <p className="pill" data-testid="shared-by" data-changed={p.changed ? "yes" : "no"}>
+    {(p.changed ? t.share.startedFrom : t.share.sharedBy)(who, day(p.shared_at, lang))}
+  </p>;
 }
 
 /** Sends this memory to one friend, with the warning in view before the button. */

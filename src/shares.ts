@@ -23,8 +23,12 @@ export const SHARES_PER_DAY = 20;
 export const SHARE_PENDING_CAP = 50;
 /** A shared memory never arrives more important than this. */
 export const SHARE_SALIENCE_CAP = 0.5;
+/** A memory holds at most this many cues, the summary's own cue included. */
 const MAX_CUES = 12;
+/** Days after accepting during which a share can be undone (share_undo in SQL holds the same number). */
+export const UNDO_DAYS = 7;
 /** What every share that isn't waiting for this account answers. */
+const DUPLICATE = "You already have a memory with this summary. Nothing was merged or changed; decline the share, or change your memory first.";
 export const SHARE_NOT_FOUND = "That share isn't waiting for you. It may have run out, or been taken back.";
 export const SHARING_OFF = "Sharing memories isn't turned on on this server yet.";
 
@@ -46,17 +50,27 @@ export type OutgoingStatus = "held" | "waiting" | "accepted" | "not accepted";
 export interface OutgoingShare {
   id: string; to: SharePerson; summary: string; status: OutgoingStatus; memory_id: string | null;
   created_at: string; expires_at: string;
+  /** Only while held: exactly what would go, and which app sent it, so the
+   *  owner sees the whole share before letting it go. */
+  held?: { body: string | null; cues: string[]; sent_by: string };
 }
 /** A share this account accepted, which it can undo. */
 export interface AcceptedShare {
   id: string; from: SharePerson; summary: string; memory_id: string | null; accepted_by: string | null; decided_at: string | null;
+  /** Whether undo still applies: within UNDO_DAYS, copy unchanged and not approved. */
+  can_undo: boolean;
 }
 /** A share an AI app accepted for the owner, not yet told to them. */
-export interface AppAccepted { id: string; from: SharePerson; accepted_by: string | null; accepted_at: string | null }
+export interface AppAccepted { id: string; from: SharePerson; accepted_by: string | null; accepted_at: string | null; undone: boolean }
 /** Items one wake lists in each notice, before it gives a count. */
 export const WAKE_ITEMS = 3;
 /** Where a memory came from, when a friend shared it. shared_by is null for a deleted account. */
-export interface Provenance { shared_by: Person | null; shared_at: string; accepted_at: string; accepted_by: string }
+/**
+ * Who shared a memory. `changed` is true once the copy is no longer only what
+ * the friend sent (edited, merged into, or made more important here): it then
+ * reads as having started from their share, not as their words.
+ */
+export interface Provenance { shared_by: Person | null; shared_at: string; accepted_at: string; accepted_by: string; changed: boolean }
 /** Who is acting: the web app (the owner) or an AI app. */
 export interface Actor { actor: string; fromApp: boolean }
 
@@ -130,6 +144,8 @@ export class Shares {
 
   /** The owner lets a held share go to their friend. Web app only. */
   async release(id: string): Promise<void> {
+    // Paused means nothing leaves this brain, the owner's own clicks included.
+    await this.live({ actor: "web", fromApp: false });
     if (!isUuid(id)) throw new BrainError(SHARE_NOT_FOUND, 404);
     const { data, error } = await this.db.rpc("share_release", { p_sender: this.ownerId, p_share: id });
     fail("send held share", error);
@@ -163,42 +179,54 @@ export class Shares {
   /** Shares this account sent, newest first. The text shown is its own. */
   async outgoing(): Promise<OutgoingShare[]> {
     const { data, error } = await this.db.from("memory_shares")
-      .select("id, recipient_id, summary, status, source_memory_id, created_at, expires_at")
+      .select("id, recipient_id, summary, body, cues, sent_by, status, source_memory_id, created_at, expires_at")
       .eq("sender_id", this.ownerId).neq("status", "cancelled").order("created_at", { ascending: false }).limit(200);
     fail("read sent shares", error);
     const who = await this.who((data ?? []).map(r => r.recipient_id));
     const now = Date.now();
     return (data ?? []).map(r => {
-      const live = ["held", "pending", "staged"].includes(r.status) && Date.parse(r.expires_at) > now;
-      // A decline reads the same as running out or a closed friendship.
+      // A decline stays "waiting" until the share would have run out, and then
+      // reads the same as running out or a closed friendship: neither the
+      // answer nor its timing reaches the sender.
+      const live = ["held", "pending", "staged", "declined"].includes(r.status) && Date.parse(r.expires_at) > now;
       const status: OutgoingStatus = r.status === "accepted" ? "accepted" : live ? (r.status === "held" ? "held" : "waiting") : "not accepted";
-      return { id: r.id, to: who.get(r.recipient_id)!, summary: r.summary, status, memory_id: r.source_memory_id, created_at: r.created_at, expires_at: r.expires_at };
+      return {
+        id: r.id, to: who.get(r.recipient_id)!, summary: r.summary, status, memory_id: r.source_memory_id, created_at: r.created_at, expires_at: r.expires_at,
+        ...(status === "held" ? { held: {
+          body: cleanBody(r.body), cues: (r.cues ?? []).map((c: string) => oneLine(c)).filter(Boolean), sent_by: oneLine(r.sent_by).slice(0, 80),
+        } } : {}),
+      };
     });
   }
 
   /** Shares an AI app accepted straight away that the owner hasn't been told
-   *  about yet, oldest first. With mark, they count as told from now on; a
-   *  read-only wake leaves them for the next one. */
-  async announcements(mark: boolean): Promise<{ items: AppAccepted[]; more: number }> {
+   *  about yet, oldest first, including any an app then undid: an accept
+   *  followed by an undo is still told, so an app can't hide it. Nothing is
+   *  marked here; the wake marks the ones it showed with markAnnounced, after
+   *  its text is built. */
+  async announcements(): Promise<{ items: AppAccepted[]; more: number }> {
     const { data, error } = await this.db.from("memory_shares")
-      .select("id, sender_id, decided_by, decided_at")
-      .eq("recipient_id", this.ownerId).eq("status", "accepted").is("announced_at", null)
+      .select("id, sender_id, status, decided_by, decided_at")
+      .eq("recipient_id", this.ownerId).in("status", ["accepted", "undone"]).is("announced_at", null)
       .order("decided_at", { ascending: true }).limit(WAKE_ITEMS);
     fail("read app-accepted shares", error);
     const rows = data ?? [];
-    if (mark && rows.length) {
-      const { error: markErr } = await this.db.from("memory_shares").update({ announced_at: new Date().toISOString() })
-        .eq("recipient_id", this.ownerId).in("id", rows.map(r => r.id)).is("announced_at", null);
-      fail("mark shares announced", markErr);
-    }
     const who = await this.who(rows.map(r => r.sender_id));
-    // After marking, what is still unmarked is exactly what wasn't shown.
-    const total = (await this.db.from("memory_shares").select("id", { count: "exact", head: true })
-      .eq("recipient_id", this.ownerId).eq("status", "accepted").is("announced_at", null)).count ?? 0;
+    const { count, error: cErr } = await this.db.from("memory_shares").select("id", { count: "exact", head: true })
+      .eq("recipient_id", this.ownerId).in("status", ["accepted", "undone"]).is("announced_at", null);
+    fail("count app-accepted shares", cErr);
     return {
-      items: rows.map(r => ({ id: r.id, from: who.get(r.sender_id)!, accepted_by: r.decided_by, accepted_at: r.decided_at })),
-      more: mark ? total : Math.max(0, total - rows.length),
+      items: rows.map(r => ({ id: r.id, from: who.get(r.sender_id)!, accepted_by: r.decided_by, accepted_at: r.decided_at, undone: r.status === "undone" })),
+      more: Math.max(0, (count ?? 0) - rows.length),
     };
+  }
+
+  /** These app-accepted shares have now been told to the owner. */
+  async markAnnounced(ids: string[]): Promise<void> {
+    if (!ids.length) return;
+    const { error } = await this.db.from("memory_shares").update({ announced_at: new Date().toISOString() })
+      .eq("recipient_id", this.ownerId).in("id", ids).is("announced_at", null);
+    fail("mark shares announced", error);
   }
 
   /** Shares this account accepted in the last 30 days, which it can undo. */
@@ -210,8 +238,22 @@ export class Shares {
       .order("decided_at", { ascending: false }).limit(100);
     fail("read accepted shares", error);
     const who = await this.who((data ?? []).map(r => r.sender_id));
+    const copies = (data ?? []).map(r => r.copy_memory_id).filter(Boolean) as string[];
+    const settled = new Set<string>();
+    if (copies.length) {
+      const { data: prov, error: pErr } = await this.db.from("memory_provenance").select("memory_id")
+        .eq("owner_id", this.ownerId).in("memory_id", copies).not("changed_at", "is", null);
+      fail("read changed copies", pErr);
+      const { data: mem, error: mErr } = await this.db.from("memories").select("id")
+        .eq("owner_id", this.ownerId).in("id", copies).eq("owner_approved", true);
+      fail("read approved copies", mErr);
+      for (const r of prov ?? []) settled.add(r.memory_id);
+      for (const r of mem ?? []) settled.add(r.id);
+    }
+    const undoSince = Date.now() - UNDO_DAYS * 86_400_000;
     return (data ?? []).map(r => ({
       id: r.id, from: who.get(r.sender_id)!, summary: r.summary, memory_id: r.copy_memory_id, accepted_by: r.decided_by, decided_at: r.decided_at,
+      can_undo: !!r.decided_at && Date.parse(r.decided_at) > undoSince && !(r.copy_memory_id && settled.has(r.copy_memory_id)),
     }));
   }
 
@@ -261,7 +303,7 @@ export class Shares {
       for (const raw of row.cues ?? []) {
         const c = oneLine(raw).slice(0, 200);
         const n = normalizeText(c);
-        if (!c || cueProblem(c) || seen.has(n) || texts.length > MAX_CUES) continue;
+        if (!c || cueProblem(c) || seen.has(n) || texts.length >= MAX_CUES) continue;
         seen.add(n); texts.push({ text: c, auto: false });
       }
       const vectors = await this.embedder.embedMany(texts.map(t => t.text));
@@ -273,12 +315,15 @@ export class Shares {
       p_summary: summary, p_summary_norm: summaryNorm, p_body: body, p_salience: Math.min(Number(row.salience), SHARE_SALIENCE_CAP),
       p_cues: cues, p_max: this.opts.maxMemories ?? 0,
     });
+    // A plain memory written with the same summary at the same moment can still
+    // meet the unique index first; that is the same answer as a duplicate.
+    if (accErr && (accErr as { code?: string }).code === "23505") throw new BrainError(DUPLICATE, 409);
     fail("accept share", accErr);
     const out = (data as { outcome: string; copy_id: string | null }[])[0];
     switch (out?.outcome) {
       case "accepted": return { result: "accepted", memory_id: out.copy_id! };
       case "staged": return { result: "staged" };
-      case "duplicate": throw new BrainError("You already have a memory with this summary. Nothing was merged or changed; decline the share, or change your memory first.", 409);
+      case "duplicate": throw new BrainError(DUPLICATE, 409);
       case "full": throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories; archive some first`, 403);
       case "not_found": throw new BrainError(SHARE_NOT_FOUND, 404);
       default: throw new Error(`accept share: unexpected outcome ${out?.outcome}`);
@@ -293,7 +338,11 @@ export class Shares {
     return !!data;
   }
 
-  /** Undoes an accepted share: this account's copy is deleted. */
+  /**
+   * Undoes an accepted share: this account's copy is deleted. Only within
+   * UNDO_DAYS of accepting, and only while the copy is unchanged and not
+   * approved by the owner; otherwise nothing happens and this returns false.
+   */
   async undo(id: string): Promise<boolean> {
     if (!isUuid(id)) return false;
     const { data, error } = await this.db.rpc("share_undo", { p_owner: this.ownerId, p_share: id });
@@ -304,11 +353,11 @@ export class Shares {
   /** Who shared this memory with this account, if a friend did. */
   async provenance(memoryId: string): Promise<Provenance | null> {
     if (!isUuid(memoryId)) return null;
-    const { data, error } = await this.db.from("memory_provenance").select("sender_id, shared_at, accepted_at, accepted_by")
+    const { data, error } = await this.db.from("memory_provenance").select("sender_id, shared_at, accepted_at, accepted_by, changed_at")
       .eq("owner_id", this.ownerId).eq("memory_id", memoryId).maybeSingle();
     fail("read provenance", error);
     if (!data) return null;
     const sender = data.sender_id ? (await this.social.people([data.sender_id])).get(data.sender_id)! : null;
-    return { shared_by: sender, shared_at: data.shared_at, accepted_at: data.accepted_at, accepted_by: data.accepted_by };
+    return { shared_by: sender, shared_at: data.shared_at, accepted_at: data.accepted_at, accepted_by: data.accepted_by, changed: !!data.changed_at };
   }
 }

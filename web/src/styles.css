@@ -440,5 +440,9 @@ label.inline input, label.inline select { width: auto; }
 label.check { display: flex; gap: .6rem; align-items: flex-start; font-weight: 400; }
 label.check > input { margin-top: .25rem; flex: none; }
 .shared-body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow-y: auto; }
+/* A friend's summary or cue can be one long unbroken word; it wraps rather than widening a phone screen. */
+[data-testid="share-preview"] *, [data-testid="shares-sent"] .row-title,
+[data-testid="shares-accepted"] .row-title, .chips .chip { overflow-wrap: anywhere; min-width: 0; }
+.chips .chip { max-width: 100%; }
 .share-section > summary { cursor: pointer; font-weight: 650; min-height: var(--tap); display: flex; align-items: center; }
 details > summary { cursor: pointer; }

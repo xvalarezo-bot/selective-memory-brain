@@ -15,7 +15,7 @@ import { Projects } from "./projects.js";
 import { Links } from "./links.js";
 import { Dreams } from "./dreams.js";
 import { Social } from "./social.js";
-import { Shares, SHARING_OFF } from "./shares.js";
+import { Shares, SHARING_OFF, UNDO_DAYS } from "./shares.js";
 import { createMcpServer, SERVER_VERSION } from "./mcp.js";
 import { URL_TOKEN_MAX_DAYS, actorFromLabel, bearerFrom, hashToken, newToken, resolveBrainToken, resolveSupabaseUser } from "./auth.js";
 import { checkClientName } from "./names.js";
@@ -254,7 +254,9 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   }));
   api.post("/shares/:id/release", sharing, h(async (req, res) => { await sharesFor(req.ownerId!).release(String(req.params.id)); res.status(204).end(); }));
   api.post("/shares/:id/undo", sharing, h(async (req, res) => {
-    res.status((await sharesFor(req.ownerId!).undo(String(req.params.id))) ? 204 : 404).end();
+    if (!(await sharesFor(req.ownerId!).undo(String(req.params.id))))
+      throw new BrainError(`This share can't be undone any more: undo works for ${UNDO_DAYS} days after accepting, while the memory is unchanged and not approved. You can still delete the memory itself.`, 404);
+    res.status(204).end();
   }));
   api.get("/memories/:id/provenance", h(async (req, res) => {
     res.json({ provenance: await sharesFor(req.ownerId!).provenance(String(req.params.id)) });

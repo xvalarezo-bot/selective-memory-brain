@@ -1023,7 +1023,7 @@ export class Brain {
     // Which memories a friend shared, and who. Import ignores this: a file
     // can claim anything, so "shared by" is never restored as if verified.
     const { data: prov, error: provErr } = await this.db.from("memory_provenance")
-      .select("memory_id, sender_id, shared_at, accepted_at").eq("owner_id", this.ownerId).order("accepted_at", { ascending: true }).limit(100_000);
+      .select("memory_id, sender_id, shared_at, accepted_at, changed_at").eq("owner_id", this.ownerId).order("accepted_at", { ascending: true }).limit(100_000);
     fail("export provenance", provErr);
     const senders = [...new Set((prov ?? []).map(r => r.sender_id).filter(Boolean))] as string[];
     const { data: names, error: nameErr } = senders.length
@@ -1032,7 +1032,7 @@ export class Brain {
     const handle = new Map((names ?? []).map(n => [n.owner_id as string, n.username as string]));
     const shared = (prov ?? []).map(r => ({
       memory_id: r.memory_id, shared_by: r.sender_id && handle.get(r.sender_id) ? `@${handle.get(r.sender_id)}` : "deleted account",
-      shared_at: r.shared_at, accepted_at: r.accepted_at,
+      shared_at: r.shared_at, accepted_at: r.accepted_at, changed_since: !!r.changed_at,
     }));
     return { exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories, todos, projects, project_log, memory_links, dream_proposals, shared };
   }

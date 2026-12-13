@@ -88,7 +88,14 @@ test("an app on an account with review on can't send or accept on its own: both 
   await a.close();
   const out = (await web(h, ana.u, "/shares")).body.outgoing[0];
   assert.equal(out.status, "held");
+  // The owner sees all of what would go, and which app sent it, before letting it go.
+  assert.deepEqual(out.held, { body: null, cues: [`${m.word} idea`], sent_by: "ChatGPT" });
+  // While paused, nothing leaves: not even the owner's own release.
+  await web(h, ana.u, "/settings", { method: "PATCH", body: { paused: true } });
+  assert.equal((await web(h, ana.u, `/shares/${out.id}/release`, { body: {} })).status, 423);
+  await web(h, ana.u, "/settings", { method: "PATCH", body: { paused: false } });
   assert.equal((await web(h, ana.u, `/shares/${out.id}/release`, { body: {} })).status, 204);
+  assert.equal((await web(h, ana.u, "/shares")).body.outgoing[0].held, undefined, "once sent, the list no longer carries the text");
 
   const b = await app(ben.u);
   const id = (await web(h, ben.u, "/shares")).body.incoming[0].id;
@@ -96,11 +103,50 @@ test("an app on an account with review on can't send or accept on its own: both 
   assert.match(staged.text, /staged for the owner/);
   assert.equal((await copies(ben.u, m.summary)).length, 0, "no copy until the owner approves");
   assert.equal((await web(h, ben.u, "/shares")).body.incoming[0].status, "staged");
+  // Under review the app can't throw a staged share away either, or send a
+  // friend request: those are the owner's.
+  assert.match(await refused(b.call("brain_share_decline", { id, user_confirmed: true })), /review/);
+  assert.equal((await web(h, ben.u, "/shares")).body.incoming[0].status, "staged", "still waiting for the owner");
+  const cal = await named();
+  assert.match(await refused(b.call("brain_friend_request", { username: cal.name, user_confirmed: true })), /review/);
+  assert.equal((await web(h, cal.u, "/friends")).body.incoming.length, 0);
   await b.close();
   const approved = await web(h, ben.u, `/shares/${id}/accept`, { body: {} });
   assert.equal(approved.status, 200);
   const [copy] = await copies(ben.u, m.summary);
   assert.equal(copy.owner_approved, false);
+  // Nor can it undo the copy the owner accepted.
+  const b2 = await app(ben.u);
+  assert.match(await refused(b2.call("brain_share_undo", { id, user_confirmed: true })), /review/);
+  await b2.close();
+  assert.equal((await copies(ben.u, m.summary)).length, 1);
+});
+
+test("an app's undo is bounded: not once the copy changed, was approved, or after the undo window", async () => {
+  const [ana, ben] = await Promise.all([named(), named()]);
+  await befriend(ana, ben);
+  const send = async () => {
+    const m = await remember(ana.u);
+    const sid = (await web(h, ana.u, "/shares", { body: { friend: ben.name, memory_id: m.id } })).body.id as string;
+    const copy = (await web(h, ben.u, `/shares/${sid}/accept`, { body: {} })).body.memory_id as string;
+    return { m, sid, copy };
+  };
+  const edited = await send(), approved = await send(), old = await send();
+  assert.equal((await web(h, ben.u, `/memories/${edited.copy}`, { method: "PATCH", body: { body: "Ben's own note" } })).status, 200);
+  await admin().from("memories").update({ owner_approved: true }).eq("id", approved.copy);
+  await admin().from("memory_shares").update({ decided_at: new Date(Date.now() - 8 * 86_400_000).toISOString() }).eq("id", old.sid);
+  const b = await app(ben.u);
+  for (const x of [edited, approved, old]) {
+    assert.match(await refused(b.call("brain_share_undo", { id: x.sid, user_confirmed: true })), /can still be undone/);
+    assert.equal((await copies(ben.u, x.m.summary)).length, 1, "the copy stays");
+  }
+  await b.close();
+  // The web app doesn't offer it either, and says why if asked.
+  const accepted = (await web(h, ben.u, "/shares")).body.accepted as { id: string; can_undo: boolean }[];
+  for (const x of [edited, approved, old]) assert.equal(accepted.find(a => a.id === x.sid)!.can_undo, false);
+  const r = await web(h, ben.u, `/shares/${edited.sid}/undo`, { body: {} });
+  assert.equal(r.status, 404);
+  assert.match(r.body.error, /delete the memory itself/);
 });
 
 test("an app accepting with review off makes a new, unapproved memory, and can undo it", async () => {
@@ -204,6 +250,23 @@ test("an app's accept is announced loudly once on the next wake, with its undo; 
   const list = (await c.call("brain_shares_list")).text;
   assert.match(list, new RegExp(`- \\[${s1}\\] from "@${ana.name}", memory \\[[0-9a-f-]{36}\\], via "ChatGPT"`));
   assert.ok(!list.includes(m1.word));
+  await c.close();
+});
+
+test("an app that accepts and then undoes before the next wake is still told on", async () => {
+  const [ana, ben] = await Promise.all([named(), named()]);
+  await befriend(ana, ben);
+  const m = await remember(ana.u);
+  const sid = (await web(h, ana.u, "/shares", { body: { friend: ben.name, memory_id: m.id } })).body.id as string;
+  const b = await app(ben.u);
+  assert.equal((await b.call("brain_share_accept", { id: sid, user_confirmed: true })).isError, false);
+  assert.equal((await b.call("brain_share_undo", { id: sid, user_confirmed: true })).isError, false);
+  await b.close();
+  const c = await app(ben.u);
+  const wake = (await c.call("brain_wake")).text;
+  assert.match(wake, /TELL THE USER NOW/);
+  assert.ok(wake.includes(`- "@${ana.name}" added via "ChatGPT", then removed again; nothing to undo. share [${sid}]`), wake);
+  assert.ok(!/TELL THE USER NOW/.test((await c.call("brain_wake")).text), "said once");
   await c.close();
 });
 
