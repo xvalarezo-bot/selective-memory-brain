@@ -86,7 +86,24 @@ export interface Me {
   project_active_count: number; project_staged_count: number;
   link_staged_count: number;
   dream_pending_count?: number;
+  sharing?: boolean; friend_request_count?: number; share_waiting_count?: number;
 }
+export interface Person { id: string; username: string | null; previous_username: string | null }
+/** Someone this account knows: their handle, and the name this account gave them. */
+export interface Friend extends Person { nickname: string | null; since: string }
+export interface IncomingRequest { id: string; from: Person; via: "username" | "email" | "link"; created_at: string; expires_at: string }
+export interface OutgoingRequest { id: string; to: { username: string | null }; via: "username" | "link"; status: "pending"; created_at: string; expires_at: string }
+export interface FriendListing { friends: Friend[]; incoming: IncomingRequest[]; outgoing: OutgoingRequest[] }
+export type InviteKind = "in_person" | "link";
+export interface Invite { id: string; kind: InviteKind; created_at: string; expires_at: string; used_at: string | null }
+export interface SharePerson extends Person { nickname: string | null }
+export interface IncomingShare { id: string; from: SharePerson; type: MemoryType; status: "pending" | "staged"; accepted_by: string | null; created_at: string; expires_at: string }
+export interface OutgoingShare { id: string; to: SharePerson; summary: string; status: "held" | "waiting" | "accepted" | "not accepted"; memory_id: string | null; created_at: string; expires_at: string; held?: { body: string | null; cues: string[]; sent_by: string } }
+export interface AcceptedShare { id: string; from: SharePerson; summary: string; memory_id: string | null; accepted_by: string | null; decided_at: string | null; can_undo: boolean }
+export interface ShareListing { incoming: IncomingShare[]; outgoing: OutgoingShare[]; accepted: AcceptedShare[] }
+export interface SharePreview { id: string; from: SharePerson; type: MemoryType; summary: string; body: string | null; cues: string[]; created_at: string; expires_at: string }
+export interface Provenance { shared_by: Person | null; shared_at: string; accepted_at: string; accepted_by: string; changed: boolean }
+export interface Profile { username: string | null; previous_username: string | null; previous_until: string | null; can_rename_at: string | null; requests_qr_only: boolean }
 export interface Todo {
   id: string; text: string; due_on: string | null; status: "open" | "done" | "staged";
   added_by: string; completed_by: string | null; created_at: string; completed_at: string | null;

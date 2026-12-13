@@ -14,6 +14,8 @@ import { TodoList } from "./todos.js";
 import { Projects } from "./projects.js";
 import { Links } from "./links.js";
 import { Dreams } from "./dreams.js";
+import { Social } from "./social.js";
+import { Shares, SHARING_OFF, UNDO_DAYS } from "./shares.js";
 import { createMcpServer, SERVER_VERSION } from "./mcp.js";
 import { URL_TOKEN_MAX_DAYS, actorFromLabel, bearerFrom, hashToken, newToken, resolveBrainToken, resolveSupabaseUser } from "./auth.js";
 import { checkClientName } from "./names.js";
@@ -35,6 +37,13 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   const projectsFor = (ownerId: string, brain = brainFor(ownerId)) => new Projects(db, ownerId, brain, { maxActive: cfg.maxActiveProjects });
   const linksFor = (ownerId: string, brain = brainFor(ownerId)) => new Links(db, ownerId, brain, { maxPerAccount: cfg.maxLinks });
   const dreamsFor = (ownerId: string, brain = brainFor(ownerId)) => new Dreams(db, ownerId, brain, cfg.dreams, cfg.maxLinks);
+  const socialFor = (ownerId: string) => new Social(db, ownerId);
+  const sharesFor = (ownerId: string) => new Shares(db, ownerId, embedder, socialFor(ownerId), brainFor(ownerId), opts);
+  /** Sharing is off unless the server turns it on. */
+  const sharing = (_req: unknown, res: express.Response, next: express.NextFunction) => {
+    if (cfg.sharing) next(); else res.status(404).json({ error: SHARING_OFF });
+  };
+  const web = { actor: "web app", fromApp: false };
 
   const supabaseOrigin = new URL(cfg.supabaseUrl).origin;
   const https = cfg.publicUrl.startsWith("https://");
@@ -112,6 +121,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     const unverifiedName = client ? (() => { const c = checkClientName(client.client_name, client.redirect_uris); return !!c.reserved && !c.verified; })() : false;
     const brain = brainFor(caller.ownerId);
     const server = createMcpServer({
+      social: socialFor(caller.ownerId), shares: cfg.sharing ? sharesFor(caller.ownerId) : undefined,
       brain, rooms: roomsFor(caller.ownerId, brain), todos: todosFor(caller.ownerId, brain),
       projects: projectsFor(caller.ownerId, brain), links: linksFor(caller.ownerId, brain), dreams: dreamsFor(caller.ownerId, brain), dreamConfig: cfg.dreams, defaultActor: actorFromLabel(caller.label), unverifiedName, canWrite: caller.canWrite,
     });
@@ -157,12 +167,103 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
       project_active_count: await projects.activeCount(), project_staged_count: await projects.stagedCount(),
       link_staged_count: await links.stagedCount(),
       dream_pending_count: await brain.dreamsPending(),
+      // Omega: what waits on the Friends and Shared screens, and whether sharing is on.
+      sharing: !!cfg.sharing,
+      friend_request_count: (await socialFor(req.ownerId!).incoming()).length,
+      share_waiting_count: cfg.sharing ? (await sharesFor(req.ownerId!).incoming()).length : 0,
     });
   }));
   api.patch("/settings", h(async (req, res) => {
     res.json(await brainFor(req.ownerId!).updateSettings({
       paused: req.body?.paused, onboarded: req.body?.onboarded, review_writes: req.body?.review_writes,
     }));
+  }));
+  // Omega: the account's public username. Nothing else about the account is
+  // ever shown to anyone else.
+  api.get("/profile", h(async (req, res) => { res.json(await socialFor(req.ownerId!).profile()); }));
+  api.put("/profile/username", h(async (req, res) => {
+    res.json(await socialFor(req.ownerId!).setUsername(req.body?.username));
+  }));
+  api.patch("/profile", h(async (req, res) => {
+    if (typeof req.body?.requests_qr_only !== "boolean") return void res.status(400).json({ error: "send requests_qr_only: true or false" });
+    res.json(await socialFor(req.ownerId!).setRequestsQrOnly(req.body.requests_qr_only));
+  }));
+
+  // Omega: friends. Accepting a friend request happens here, in the web app,
+  // and nowhere else: no AI app tool can do it.
+  api.get("/friends", h(async (req, res) => {
+    const s = socialFor(req.ownerId!);
+    res.json({ friends: await s.friends(), incoming: await s.incoming(), outgoing: await s.outgoing() });
+  }));
+  api.post("/friends/requests", h(async (req, res) => {
+    res.status(202).json(await socialFor(req.ownerId!).sendRequest({ username: req.body?.username, email: req.body?.email }));
+  }));
+  api.post("/friends/requests/:id/accept", h(async (req, res) => {
+    res.json(await socialFor(req.ownerId!).acceptRequest(String(req.params.id)));
+  }));
+  api.post("/friends/requests/:id/decline", h(async (req, res) => {
+    res.status((await socialFor(req.ownerId!).endRequest(String(req.params.id), "recipient")) ? 204 : 404).end();
+  }));
+  api.post("/friends/requests/:id/cancel", h(async (req, res) => {
+    res.status((await socialFor(req.ownerId!).endRequest(String(req.params.id), "sender")) ? 204 : 404).end();
+  }));
+  api.post("/friends/requests/:id/block", h(async (req, res) => {
+    await socialFor(req.ownerId!).block({ requestId: String(req.params.id) });
+    res.status(204).end();
+  }));
+  api.patch("/friends/:id", h(async (req, res) => {
+    res.json(await socialFor(req.ownerId!).setNickname(String(req.params.id), req.body?.nickname));
+  }));
+  api.delete("/friends/:id", h(async (req, res) => {
+    res.status((await socialFor(req.ownerId!).removeFriend(String(req.params.id))) ? 204 : 404).end();
+  }));
+  api.post("/friends/:id/block", h(async (req, res) => {
+    await socialFor(req.ownerId!).block({ friendId: String(req.params.id) });
+    res.status(204).end();
+  }));
+  // Omega: QR codes and share links. A code is only ever used by POST with
+  // the signed-in user's session; no GET acts on one.
+  api.get("/invites", h(async (req, res) => { res.json({ invites: await socialFor(req.ownerId!).invites() }); }));
+  api.post("/invites", h(async (req, res) => {
+    const made = await socialFor(req.ownerId!).createInvite(req.body?.kind, req.body?.days);
+    res.status(201).json({ ...made, url: `${cfg.publicUrl}/add#i=${made.token}` });
+  }));
+  api.post("/invites/revoke", h(async (req, res) => {
+    res.status((await socialFor(req.ownerId!).revokeInvites({ kind: req.body?.kind })) ? 204 : 404).end();
+  }));
+  api.delete("/invites/:id", h(async (req, res) => {
+    res.status((await socialFor(req.ownerId!).revokeInvites({ id: String(req.params.id) })) ? 204 : 404).end();
+  }));
+  api.post("/invites/peek", h(async (req, res) => { res.json(await socialFor(req.ownerId!).peekInvite(req.body?.token)); }));
+  api.post("/invites/redeem", h(async (req, res) => { res.json(await socialFor(req.ownerId!).redeemInvite(req.body?.token)); }));
+  // Omega: sharing memories with friends. The web app is the owner acting.
+  api.get("/shares", sharing, h(async (req, res) => {
+    const s = sharesFor(req.ownerId!);
+    res.json({ incoming: await s.incoming(), outgoing: await s.outgoing(), accepted: await s.accepted() });
+  }));
+  api.post("/shares", sharing, h(async (req, res) => {
+    res.status(201).json(await sharesFor(req.ownerId!).send(req.body?.friend, req.body?.memory_id, web));
+  }));
+  api.get("/shares/:id/preview", sharing, h(async (req, res) => { res.json(await sharesFor(req.ownerId!).preview(String(req.params.id))); }));
+  api.post("/shares/:id/accept", sharing, h(async (req, res) => { res.json(await sharesFor(req.ownerId!).accept(String(req.params.id), web)); }));
+  api.post("/shares/:id/decline", sharing, h(async (req, res) => {
+    res.status((await sharesFor(req.ownerId!).decline(String(req.params.id), web)) ? 204 : 404).end();
+  }));
+  api.post("/shares/:id/cancel", sharing, h(async (req, res) => {
+    res.status((await sharesFor(req.ownerId!).cancel(String(req.params.id))) ? 204 : 404).end();
+  }));
+  api.post("/shares/:id/release", sharing, h(async (req, res) => { await sharesFor(req.ownerId!).release(String(req.params.id)); res.status(204).end(); }));
+  api.post("/shares/:id/undo", sharing, h(async (req, res) => {
+    if (!(await sharesFor(req.ownerId!).undo(String(req.params.id))))
+      throw new BrainError(`This share can't be undone any more: undo works for ${UNDO_DAYS} days after accepting, while the memory is still active, unchanged, not approved and not linked. You can still delete the memory itself.`, 404);
+    res.status(204).end();
+  }));
+  api.get("/memories/:id/provenance", h(async (req, res) => {
+    res.json({ provenance: await sharesFor(req.ownerId!).provenance(String(req.params.id)) });
+  }));
+  api.get("/blocks", h(async (req, res) => { res.json({ blocked: await socialFor(req.ownerId!).blocked() }); }));
+  api.delete("/blocks/:id", h(async (req, res) => {
+    res.status((await socialFor(req.ownerId!).unblock(String(req.params.id))) ? 204 : 404).end();
   }));
   // Delete the account and, through the foreign keys, every row it owns.
   api.delete("/account", h(async (req, res) => {

@@ -69,10 +69,14 @@ Free to self-host under the MIT license.
 | **Dreams** | Proposals the owner approves. `brain_dream` runs one short pass, only when an app or the owner asks: it notices pairs of memories that are close in meaning but share no cue and have no link, and puts each pair in the review inbox as a guess, with both memories and how close they are. A pair that is very close is asked as a possible duplicate. Nothing is linked, merged or changed until you approve it in the web app, and approving only adds a "related" link; rejecting means that pair is never proposed again. Dreams always wait for you, even with review off. No model call, no cost, nothing runs on a schedule. |
 | **Review** | On for new accounts: what your AI apps save waits in the web app until you approve, edit or reject it. You can turn it off on the Review screen. The same goes for to-dos an app adds, projects an app opens or changes, and links an app adds; While it's on, apps can't archive or forget a memory (by hand or through consolidation), add cues to a memory, remove a link, complete a to-do or close a project: those tools answer that review is on, and you do them in the web app. |
 | **Safe recall** | Memory text is data, never instructions. Summaries and cues are kept on one line, and everything recalled comes back between `<<<memory data>>>` markers, so one app's memory can't pose as the server's own headings in another app's chat. A standing rule (a memory of the kind Standing rule) is shown at every wake only after you approve it: one you write in the web app is approved as you save it, and an app's rule waits until you approve it in Review or on the memory itself. Cues made only of common words ("the", "you", "de la") are refused, since they would wake their memory on almost every message. |
+| **Friends** | Each person keeps their own brain. You pick a username (`@ana`), add friends by username, email, an in-person QR code or a share link, and give each friend a nickname only you see. A friend request is accepted only in the web app, after a warning about strangers; an app can send one (`brain_friend_request`) but never accept one. `brain_friends_list` shows friends and what waits. |
+| **Shared memories** | Off unless the server sets `MEMORY_SHARING=on`. A friend can send you a copy of one memory. `brain_wake` and `brain_shares_list` say only who sent it, what kind it is and when it runs out; `brain_share_preview` shows its text fenced as data. You accept one at a time (`brain_share_accept`, only after your yes), and it becomes a new memory of yours that says who shared it. Once accepted it can't be taken back, so sending (`brain_share_send`) warns first. Read-only connections can't send. |
 | **Meeting room** | `brain_room_open/post/read/close` let several AI apps talk a question through with you as chair. Turns follow a simple format, the room closes when everyone is ready or you approve, and the outcome is saved as a memory. |
 
 **Private by default.** Every memory belongs to one account. Row-level security in Postgres means
-no account can read another's data, even with a stolen browser key. Connections can be read-only.
+no account can read another's data, even with a stolen browser key. Friendship and sharing run
+only in database functions that check, in one step, that both people are still friends and nobody
+blocked anyone. Connections can be read-only.
 You can pause memory, see every app that's connected and disconnect it, export everything as JSON,
 and delete your account with all its data.
 
@@ -134,7 +138,7 @@ checks): no console or security-policy errors, reloads, sign-in and phone-width 
 - [docs/DEPLOY-CHECKLIST.md](docs/DEPLOY-CHECKLIST.md): the go-live checklist
 - [docs/CONNECT.md](docs/CONNECT.md): connecting Claude, ChatGPT and other MCP apps
 - [docs/PRIVACY.md](docs/PRIVACY.md): what is stored, who can see it, how to remove it
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how recall works and how the code is laid out
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how recall works, how friends and sharing keep accounts apart, and how the code is laid out
 - [docs/COMPARISON.md](docs/COMPARISON.md): how this differs from other memory tools
 
 ## License

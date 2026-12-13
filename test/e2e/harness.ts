@@ -97,3 +97,19 @@ export async function mcp(h: Harness, token: string) {
 }
 
 export const idsIn = (text: string) => [...text.matchAll(/\[([0-9a-f-]{36})\]/g)].map(m => m[1]);
+
+/** A random username that passes the rules: letters with no vowels after the
+ *  first, so it never holds a reserved word, and long enough not to collide. */
+export function handle(prefix = "u"): string {
+  const abc = "bcdfhjkmnpqrswyz";
+  let s = prefix;
+  while (s.length < 14) s += abc[Math.floor(Math.random() * abc.length)];
+  return s;
+}
+
+/** Gives the user a username through the web API, and returns it. */
+export async function withUsername(h: Harness, user: User, name = handle()): Promise<string> {
+  const r = await web(h, user, "/profile/username", { method: "PUT", body: { username: name } });
+  if (r.status !== 200) throw new Error(`username: ${JSON.stringify(r.body)}`);
+  return name;
+}
