@@ -64,7 +64,7 @@ async function rest(key: string, path: string, init: { method?: string; body?: u
   return { status: res.status, body: text ? JSON.parse(text) : null };
 }
 
-const OMEGA_TABLES = ["profiles", "username_holds", "friendships", "blocks", "friend_requests", "social_attempts", "friend_invites", "memory_shares", "memory_provenance"];
+const OMEGA_TABLES = ["profiles", "username_holds", "friendships", "blocks", "friend_requests", "friend_sent", "social_attempts", "friend_invites", "memory_shares", "memory_provenance"];
 const OMEGA_RPCS: [string, Record<string, unknown>][] = [
   ["share_send", { p_sender: "00000000-0000-0000-0000-000000000000", p_recipient: "00000000-0000-0000-0000-000000000000", p_memory: "00000000-0000-0000-0000-000000000000", p_status: "pending", p_sent_by: "x", p_daily: 1, p_pending_cap: 1 }],
   ["share_release", { p_sender: "00000000-0000-0000-0000-000000000000", p_share: "00000000-0000-0000-0000-000000000000" }],

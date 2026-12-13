@@ -133,6 +133,7 @@ begin
   update public.friend_invites set used_at = now(), used_by = p_user where id = v_inv.id;
   insert into public.friendships (owner_id, friend_id) values (p_user, v_inv.owner_id), (v_inv.owner_id, p_user)
     on conflict do nothing;
+  perform public.social_sent_done(p_user, v_inv.owner_id);
   update public.friend_requests set status = 'accepted', decided_at = now()
     where status = 'pending'
       and ((sender_id = p_user and recipient_id = v_inv.owner_id) or (sender_id = v_inv.owner_id and recipient_id = p_user));

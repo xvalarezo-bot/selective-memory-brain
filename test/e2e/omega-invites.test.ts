@@ -2,7 +2,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { admin, signUp, startServer, web, withUsername, type Harness, type User } from "./harness.js";
-import { INVITE_INVALID } from "../../src/social.js";
+import { INVITE_INVALID, REQUEST_FLOOR_MS } from "../../src/social.js";
 
 let h: Harness;
 before(async () => { h = await startServer(); });
@@ -185,4 +185,37 @@ test("scans count toward the friend-request limit", async () => {
   assert.equal((await lists(ana.u)).friends.length, 0);
   // Made-up codes count too, so guessing is slow.
   assert.equal((await redeem(ben.u, "B".repeat(43))).status, 429);
+});
+
+test("a link row shows the owner's name as it was when used, and joins a row for that same name", async () => {
+  const ana = await named();
+  const ghost = `ghost${Date.now().toString(36)}`;
+  assert.equal((await web(h, ana.u, "/friends/requests", { body: { username: ghost } })).status, 202);
+  const ben = { u: await signUp(), name: "" };
+  ben.name = await withUsername(h, ben.u, ghost);
+  const link = (await make(ben.u, "link")).body;
+  assert.equal((await redeem(ana.u, link.token)).body.result, "requested");
+  const out = () => web(h, ana.u, "/friends").then(r => r.body.outgoing as { to: { username: string } }[]);
+  assert.deepEqual((await out()).map(o => o.to.username), [ghost], "one row for one name");
+  // ben renames: ana's row keeps the name she knew.
+  await admin().from("profiles").update({ username_changed_at: new Date(Date.now() - 31 * 86_400_000).toISOString() }).eq("owner_id", ben.u.id);
+  await withUsername(h, ben.u);
+  assert.deepEqual((await out()).map(o => o.to.username), [ghost]);
+  assert.equal((await lists(ben.u)).incoming.length, 1);
+});
+
+test(`looking at or using a code takes at least ${REQUEST_FLOOR_MS} ms, good code or not`, async () => {
+  const [ana, ben] = await Promise.all([named(), named()]);
+  const link = (await make(ana.u, "link")).body;
+  for (const [what, f] of [
+    ["peek good", () => peek(ben.u, link.token)],
+    ["peek bad", () => peek(ben.u, "B".repeat(43))],
+    ["redeem good", () => redeem(ben.u, link.token)],
+    ["redeem bad", () => redeem(ben.u, "B".repeat(43))],
+  ] as const) {
+    const t0 = Date.now();
+    await f();
+    const ms = Date.now() - t0;
+    assert.ok(ms >= REQUEST_FLOOR_MS - 5, `${what} took ${ms} ms`);
+  }
 });

@@ -198,15 +198,27 @@ begin
     else p_target::uuid end;   -- from the link's own row, so the account exists
   if v_target = p_sender then return 'self'; end if;
 
-  -- The sender's own row, one per person asked whichever way they asked:
-  -- found by the account when the name or link resolved to one, else by the
-  -- name typed. Email never makes one, so it can't be told apart from none.
+  -- The sender's own row, one per name: the username typed, or for a link the
+  -- owner's username as it was when the link was used. Rows are found and
+  -- shown by that name only, never by the account behind it, so a rename, a
+  -- name that only exists later, or a link to someone already asked never
+  -- shows the sender that two names are one person. Email never makes one,
+  -- so it can't be told apart from none.
   if p_via <> 'email' then
-    v_key := case p_via when 'username' then lower(p_target) else p_target end;
+    v_key := case p_via when 'username' then lower(p_target)
+      else coalesce((select username from public.profiles where owner_id = v_target), '-') end;  -- '-' is never a username
     select id into v_sent from public.friend_sent
-      where sender_id = p_sender and cancelled_at is null and expires_at > now()
-        and ((v_target is not null and target_id = v_target) or (via = p_via and target = v_key))
+      where sender_id = p_sender and cancelled_at is null and expires_at > now() and target = v_key
       limit 1;
+    if v_sent is not null then
+      -- Asking the same name again restarts the row's 30 days, the same way
+      -- whatever happened on the other side. If the name now leads to an
+      -- account (it was registered since), remember it, unseen, so taking the
+      -- row back ends that request.
+      update public.friend_sent
+        set expires_at = now() + interval '30 days', target_id = coalesce(target_id, v_target)
+        where id = v_sent;
+    end if;
     if v_sent is null then
       if p_pending_cap > 0 and (select count(*) from public.friend_sent
           where sender_id = p_sender and cancelled_at is null and expires_at > now()) >= p_pending_cap then
@@ -247,6 +259,16 @@ $$;
 -- The recipient accepts, in the web app only (the server never offers this
 -- to AI apps). Returns ok, or not_found for anything else, including a
 -- block that landed first.
+-- Two people became friends: each one's list of requests sent to the other
+-- is done, so it can't come back as "waiting" if they later part.
+create or replace function public.social_sent_done(p_a uuid, p_b uuid) returns void
+language sql security invoker set search_path = public, pg_temp as $$
+  update public.friend_sent f set cancelled_at = now()
+  where f.cancelled_at is null
+    and ((f.sender_id = p_a and (f.target_id = p_b or f.target = (select username from public.profiles where owner_id = p_b)))
+      or (f.sender_id = p_b and (f.target_id = p_a or f.target = (select username from public.profiles where owner_id = p_a))));
+$$;
+
 create or replace function public.friend_request_accept(p_owner uuid, p_request uuid) returns text
 language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
@@ -264,6 +286,7 @@ begin
   insert into public.friendships (owner_id, friend_id) values (p_owner, v_req.sender_id), (v_req.sender_id, p_owner)
     on conflict do nothing;
   update public.friend_requests set status = 'accepted', decided_at = now() where id = p_request;
+  perform public.social_sent_done(p_owner, v_req.sender_id);
   return 'ok';
 end;
 $$;
@@ -285,10 +308,13 @@ begin
       where id = p_request and sender_id = p_owner and cancelled_at is null and expires_at > now()
       returning * into v_sent;
     if v_sent.id is null then return false; end if;
+    -- Only a request still waiting ends. A decline (and its 90-day wait) or a
+    -- quietly dropped request stays as it is, so taking the row back and
+    -- asking again never reaches someone who said no.
     if v_sent.target_id is not null then
       perform public.social_pair_lock(p_owner, v_sent.target_id);
       update public.friend_requests set status = 'cancelled', decided_at = now()
-        where sender_id = p_owner and recipient_id = v_sent.target_id and status in ('pending', 'declined', 'closed');
+        where sender_id = p_owner and recipient_id = v_sent.target_id and status = 'pending';
     end if;
     return true;
   end if;
@@ -341,7 +367,7 @@ begin
     'public.social_pair_lock(uuid, uuid)', 'public.social_are_friends(uuid, uuid)', 'public.social_blocked(uuid, uuid)',
     'public.social_close_pair(uuid, uuid)', 'public.social_account_by_email(text)', 'public.social_attempt(uuid, text, int)',
     'public.friend_request_send(uuid, text, text, int, int)', 'public.friend_request_accept(uuid, uuid)',
-    'public.friend_request_end(uuid, uuid, text)', 'public.friend_remove(uuid, uuid)', 'public.friend_block(uuid, uuid)'
+    'public.friend_request_end(uuid, uuid, text)', 'public.social_sent_done(uuid, uuid)', 'public.friend_remove(uuid, uuid)', 'public.friend_block(uuid, uuid)'
   ] loop
     execute format('revoke execute on function %s from public, anon, authenticated', f);
     execute format('grant execute on function %s to service_role', f);

@@ -181,15 +181,22 @@ export class Social {
     if (byEmail ? target.length > 254 || !EMAIL_RE.test(target) : !USERNAME_RE.test(target))
       throw new BrainError(byEmail ? "That doesn't look like an email address." : USERNAME_RULE);
     await this.requireUsername();
-    const started = Date.now();
-    try {
+    return this.atLeastFloor(async () => {
       const { data, error } = await this.db.rpc("friend_request_send", {
         p_sender: this.ownerId, p_via: byEmail ? "email" : "username", p_target: target,
         p_daily: FRIEND_ATTEMPTS_PER_DAY, p_pending_cap: FRIEND_PENDING_CAP,
       });
       fail("send friend request", error);
       return this.requestOutcome(data as string);
-    } finally {
+    });
+  }
+
+  /** Runs f and answers no sooner than REQUEST_FLOOR_MS after it started,
+   *  whether it succeeds or throws, so how long the database took (one
+   *  outcome or another) can't be read from the answer's timing. */
+  private async atLeastFloor<T>(f: () => Promise<T>): Promise<T> {
+    const started = Date.now();
+    try { return await f(); } finally {
       const wait = (this.opts.requestFloorMs ?? REQUEST_FLOOR_MS) - (Date.now() - started);
       if (wait > 0) await sleep(wait);
     }
@@ -219,15 +226,16 @@ export class Social {
    *  a row leaves the list only when it expires, is cancelled, or the two are
    *  friends now (which the friends list shows anyway). */
   async outgoing(): Promise<OutgoingRequest[]> {
-    const { data, error } = await this.db.from("friend_sent").select("id, via, target, target_id, created_at, expires_at")
+    const { data, error } = await this.db.from("friend_sent").select("id, via, target, created_at, expires_at")
       .eq("sender_id", this.ownerId).is("cancelled_at", null).gt("expires_at", new Date().toISOString())
       .order("created_at", { ascending: false }).limit(100);
     fail("read sent requests", error);
-    const friends = new Set((await this.friends()).map(f => f.id));
-    const links = await this.people((data ?? []).filter(r => r.via === "link" && r.target_id).map(r => r.target_id as string));
-    return (data ?? []).filter(r => !(r.target_id && friends.has(r.target_id))).map(r => ({
+    // Shown by the name the row holds (typed, or the link owner's name when the
+    // link was used), never looked up through the account: a lookup would
+    // tell the sender that an old and a new name are one person.
+    return (data ?? []).map(r => ({
       id: r.id, via: r.via, status: "pending" as const, created_at: r.created_at, expires_at: r.expires_at,
-      to: { username: r.via === "username" ? r.target : (r.target_id ? links.get(r.target_id)?.username ?? null : null) },
+      to: { username: r.target === "-" ? null : r.target },
     }));
   }
 
@@ -360,6 +368,9 @@ export class Social {
 
   /** Whose code is this, and what would using it do? Changes nothing. */
   async peekInvite(token: unknown): Promise<{ kind: InviteKind; owner: Person }> {
+    return this.atLeastFloor(() => this.peekNow(token));
+  }
+  private async peekNow(token: unknown): Promise<{ kind: InviteKind; owner: Person }> {
     const hash = tokenHash(token);
     if (!hash) throw new BrainError(INVITE_INVALID, 404);
     const { data, error } = await this.db.rpc("friend_invite_peek", { p_user: this.ownerId, p_token_hash: hash, p_daily: INVITE_ATTEMPTS_PER_DAY });
@@ -375,6 +386,9 @@ export class Social {
    *  whatever reason, gets the same answer. */
   async redeemInvite(token: unknown): Promise<RedeemResult> {
     await this.requireUsername();
+    return this.atLeastFloor(() => this.redeemNow(token));
+  }
+  private async redeemNow(token: unknown): Promise<RedeemResult> {
     const hash = tokenHash(token);
     if (!hash) throw new BrainError(INVITE_INVALID, 404);
     const { data: inv } = await this.db.from("friend_invites").select("owner_id").eq("token_hash", hash).maybeSingle();

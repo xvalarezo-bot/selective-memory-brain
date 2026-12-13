@@ -245,3 +245,71 @@ test("removing a friend ends it for both, and asking needs a username first", as
   assert.equal(r.status, 409);
   assert.match(r.body.error, /username first/);
 });
+
+test("taking a request back after a decline keeps the 90-day wait, by username and by email", async () => {
+  const [ana, ben, cal] = await Promise.all([named(), named(), named()]);
+  for (const [who, again] of [[ben, { username: ben.name }], [cal, { email: cal.u.email }]] as const) {
+    await ask(ana.u, { username: who.name });
+    const req = (await lists(who.u)).incoming[0];
+    assert.equal((await web(h, who.u, `/friends/requests/${req.id}/decline`, { body: {} })).status, 204);
+    const row = (await lists(ana.u)).outgoing.find(o => o.to.username === who.name)!;
+    assert.equal((await web(h, ana.u, `/friends/requests/${row.id}/cancel`, { body: {} })).status, 204);
+    assert.equal((await ask(ana.u, again)).status, 202);
+    assert.equal((await lists(who.u)).incoming.length, 0, `${who.name}: the decline still holds`);
+  }
+  const { data } = await admin().from("friend_requests").select("status").eq("sender_id", ana.u.id).eq("recipient_id", ben.u.id).eq("status", "declined");
+  assert.equal(data!.length, 1, "the decline itself is kept");
+});
+
+test("a renamed account asked by both names shows two rows, each under the name typed", async () => {
+  const [ana, ben] = await Promise.all([named(), named()]);
+  const oldName = ben.name;
+  await ask(ana.u, { username: oldName });
+  // Past the 30-day rename wait, ben takes a new name.
+  await admin().from("profiles").update({ username_changed_at: new Date(Date.now() - 31 * 86_400_000).toISOString() }).eq("owner_id", ben.u.id);
+  const newName = await withUsername(h, ben.u);
+  assert.equal((await ask(ana.u, { username: newName })).status, 202);
+  const out = (await lists(ana.u)).outgoing;
+  assert.deepEqual(out.map(o => o.to.username).sort(), [newName, oldName].sort(), "nothing joins the two names");
+  assert.equal((await lists(ben.u)).incoming.length, 1, "ben still has one request");
+});
+
+test("a name asked before it existed, asked again once it does, is one row that taking back ends", async () => {
+  const ana = await named();
+  const ghost = `ghost${Date.now().toString(36)}`;
+  assert.equal((await ask(ana.u, { username: ghost })).status, 202);
+  const ben = { u: await signUp(), name: "" };
+  ben.name = await withUsername(h, ben.u, ghost);
+  assert.equal((await ask(ana.u, { username: ghost })).status, 202);
+  const out = (await lists(ana.u)).outgoing;
+  assert.deepEqual(out.map(o => o.to.username), [ghost]);
+  assert.equal((await lists(ben.u)).incoming.length, 1);
+  assert.equal((await web(h, ana.u, `/friends/requests/${out[0].id}/cancel`, { body: {} })).status, 204);
+  assert.equal((await lists(ben.u)).incoming.length, 0, "taking the row back ended the real request");
+  assert.equal((await lists(ana.u)).outgoing.length, 0);
+});
+
+test("once a request is accepted the sender's row is gone, and unfriending doesn't bring it back", async () => {
+  const [ana, ben] = await Promise.all([named(), named()]);
+  await befriend(ana, ben);
+  assert.equal((await lists(ana.u)).outgoing.length, 0);
+  assert.equal((await web(h, ben.u, `/friends/${ana.u.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await lists(ana.u)).outgoing.length, 0);
+  assert.equal((await lists(ben.u)).outgoing.length, 0);
+});
+
+test("asking the same name again restarts its row's 30 days, whatever happened on the other side", async () => {
+  const [ana, ben, cal] = await Promise.all([named(), named(), named()]);
+  const ghost = `ghost${Date.now().toString(36)}`;
+  for (const name of [ben.name, cal.name, ghost]) await ask(ana.u, { username: name });
+  const calReq = (await lists(cal.u)).incoming[0];
+  await web(h, cal.u, `/friends/requests/${calReq.id}/decline`, { body: {} });
+  const old = new Date(Date.now() - 10 * 86_400_000).toISOString();
+  await admin().from("friend_sent").update({ created_at: old, expires_at: new Date(Date.now() + 20 * 86_400_000).toISOString() }).eq("sender_id", ana.u.id);
+  for (const name of [ben.name, cal.name, ghost]) await ask(ana.u, { username: name });
+  const { data } = await admin().from("friend_sent").select("target, expires_at").eq("sender_id", ana.u.id);
+  for (const r of data!) {
+    const days = (Date.parse(r.expires_at) - Date.now()) / 86_400_000;
+    assert.ok(days > 29.9 && days <= 30, `${r.target}: ${days}`);
+  }
+});
