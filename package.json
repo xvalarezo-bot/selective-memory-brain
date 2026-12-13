@@ -22,7 +22,8 @@
     "db:push": "supabase db push",
     "calibrate:recall": "tsx scripts/calibrate-recall.ts",
     "calibrate:dreams": "tsx scripts/calibrate-dreams.ts",
-    "check:deploy": "tsx scripts/check-deploy.ts"
+    "check:deploy": "tsx scripts/check-deploy.ts",
+    "migrate": "tsx scripts/migrate.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
