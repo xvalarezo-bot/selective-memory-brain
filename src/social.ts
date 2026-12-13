@@ -92,9 +92,8 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 export class Social {
   constructor(private db: SupabaseClient, readonly ownerId: string, private opts: { requestFloorMs?: number } = {}) {}
-
-  /** Usernames (and "formerly" handles) of these accounts. */
-  private async people(ids: string[]): Promise<Map<string, Person>> {
+  /** Each account's current handle, and the one before it while friends still see "formerly". */
+  async people(ids: string[]): Promise<Map<string, Person>> {
     const out = new Map<string, Person>(ids.map(id => [id, { id, username: null, previous_username: null }]));
     if (!ids.length) return out;
     const { data, error } = await this.db.from("profiles").select("owner_id, username, previous_username, previous_until")

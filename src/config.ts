@@ -18,6 +18,8 @@ export interface AppConfig {
   dreams: DreamConfig;
   webDir: string | null;        // built frontend to serve, if present
   trustProxy: number;           // proxy hops in front of the server (0 = reached directly)
+  /** Memory sharing between friends (MEMORY_SHARING=on). Off unless turned on. */
+  sharing?: boolean;
 }
 
 /** How a dream pass judges and bounds itself. See src/dreams.ts. */
@@ -103,5 +105,6 @@ export function loadConfig(): AppConfig {
     },
     webDir: process.env.WEB_DIR ?? null,
     trustProxy: num("TRUST_PROXY", 0, 0, 10),
+    sharing: process.env.MEMORY_SHARING === "on",
   };
 }

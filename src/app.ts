@@ -15,6 +15,7 @@ import { Projects } from "./projects.js";
 import { Links } from "./links.js";
 import { Dreams } from "./dreams.js";
 import { Social } from "./social.js";
+import { Shares, SHARING_OFF } from "./shares.js";
 import { createMcpServer, SERVER_VERSION } from "./mcp.js";
 import { URL_TOKEN_MAX_DAYS, actorFromLabel, bearerFrom, hashToken, newToken, resolveBrainToken, resolveSupabaseUser } from "./auth.js";
 import { checkClientName } from "./names.js";
@@ -37,6 +38,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   const linksFor = (ownerId: string, brain = brainFor(ownerId)) => new Links(db, ownerId, brain, { maxPerAccount: cfg.maxLinks });
   const dreamsFor = (ownerId: string, brain = brainFor(ownerId)) => new Dreams(db, ownerId, brain, cfg.dreams, cfg.maxLinks);
   const socialFor = (ownerId: string) => new Social(db, ownerId);
+  const sharesFor = (ownerId: string) => new Shares(db, ownerId, embedder, socialFor(ownerId), brainFor(ownerId), opts);
+  /** Sharing is off unless the server turns it on. */
+  const sharing = (_req: unknown, res: express.Response, next: express.NextFunction) => {
+    if (cfg.sharing) next(); else res.status(404).json({ error: SHARING_OFF });
+  };
+  const web = { actor: "web app", fromApp: false };
 
   const supabaseOrigin = new URL(cfg.supabaseUrl).origin;
   const https = cfg.publicUrl.startsWith("https://");
@@ -224,6 +231,29 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   }));
   api.post("/invites/peek", h(async (req, res) => { res.json(await socialFor(req.ownerId!).peekInvite(req.body?.token)); }));
   api.post("/invites/redeem", h(async (req, res) => { res.json(await socialFor(req.ownerId!).redeemInvite(req.body?.token)); }));
+  // Omega: sharing memories with friends. The web app is the owner acting.
+  api.get("/shares", sharing, h(async (req, res) => {
+    const s = sharesFor(req.ownerId!);
+    res.json({ incoming: await s.incoming(), outgoing: await s.outgoing(), accepted: await s.accepted() });
+  }));
+  api.post("/shares", sharing, h(async (req, res) => {
+    res.status(201).json(await sharesFor(req.ownerId!).send(req.body?.friend, req.body?.memory_id, web));
+  }));
+  api.get("/shares/:id/preview", sharing, h(async (req, res) => { res.json(await sharesFor(req.ownerId!).preview(String(req.params.id))); }));
+  api.post("/shares/:id/accept", sharing, h(async (req, res) => { res.json(await sharesFor(req.ownerId!).accept(String(req.params.id), web)); }));
+  api.post("/shares/:id/decline", sharing, h(async (req, res) => {
+    res.status((await sharesFor(req.ownerId!).decline(String(req.params.id), web)) ? 204 : 404).end();
+  }));
+  api.post("/shares/:id/cancel", sharing, h(async (req, res) => {
+    res.status((await sharesFor(req.ownerId!).cancel(String(req.params.id))) ? 204 : 404).end();
+  }));
+  api.post("/shares/:id/release", sharing, h(async (req, res) => { await sharesFor(req.ownerId!).release(String(req.params.id)); res.status(204).end(); }));
+  api.post("/shares/:id/undo", sharing, h(async (req, res) => {
+    res.status((await sharesFor(req.ownerId!).undo(String(req.params.id))) ? 204 : 404).end();
+  }));
+  api.get("/memories/:id/provenance", h(async (req, res) => {
+    res.json({ provenance: await sharesFor(req.ownerId!).provenance(String(req.params.id)) });
+  }));
   api.get("/blocks", h(async (req, res) => { res.json({ blocked: await socialFor(req.ownerId!).blocked() }); }));
   api.delete("/blocks/:id", h(async (req, res) => {
     res.status((await socialFor(req.ownerId!).unblock(String(req.params.id))) ? 204 : 404).end();
