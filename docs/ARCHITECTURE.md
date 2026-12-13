@@ -376,6 +376,71 @@ of the schema.
   point into another account, whatever the server code does. Clearing a nullable link when its
   parent is deleted clears only that column, never the owner.
 
+## Migration importer (phase 1)
+
+A one-time path for moving memories in from another brain, built and tested with synthetic data
+only. It is run by hand with the service role (`npm run migrate -- import ...`, see
+[scripts/migrate.ts](../scripts/migrate.ts)); it has no MCP tool and no web route. Making the import
+file from the old brain (phase 2) and the cutover are not part of it.
+
+- **A run is bound to its input.** Each import is a run (`migration_runs`) bound to the source
+  revision, the sha256 of the manifest and the sha256 of the import file; the file's own header
+  names the revision and the manifest's sha256 too. An account has one run at a time. Running the
+  same three inputs again resumes the run; any changed input is refused until that run is cleaned up.
+- **Preflight before any save.** The whole file is checked first and every problem is listed at
+  once: summary one line, 1 to 500 characters and not only common words; body up to 20000; at most 12
+  cues besides the summary, each one line, up to 200 characters, not only common words and not a
+  repeat; actor 1 to 64; salience 0 to 1; valence -1 to 1; a known type, claim kind, status and
+  archive reason; real dates; no `[FACT]`-style claim tag or `[ARCHIVED_AS:...]` left in the text;
+  every source id once; the manifest and the file listing exactly the same ids with the same outcome;
+  no two active memories with the same summary; no active summary already taken in the account; the
+  account's memory cap. A refused file leaves nothing behind, not even a run.
+- **The migration map.** `migration_map` has one row per source record: `moved` (it became a
+  memory), `merged` (the conversion folded it into another record's memory, so several source ids
+  can point at one memory) or `excluded` (no memory, with the reason). Each row keeps the source's
+  original author, date and summary. It is separate from `memory_provenance`, which is only for
+  memories accepted from a friend. `migration_todos` records the to-dos a run made.
+- **All or nothing per memory, never a merge.** A memory's cues are embedded first; then
+  `migration_import_memory` saves the memory, its cues and its map rows in one transaction. A
+  failure leaves no memory without its cues, and a resumed run skips every source id already mapped.
+  The import never merges into an existing memory: a taken active summary is refused, and an
+  archived memory with a live memory's summary is saved as its own memory.
+- **What is carried.** Summary, body (also as `origin_body`), type, salience, valence, claim kind,
+  status, `archived_at` and `archive_reason` (empty when the source recorded none), the original
+  author and `created_at`, the owner-approved flag, semantic and temporal cues. Strength starts at
+  0.4 + 0.4 × salience, as for any new memory.
+- **Archived memories get embedded cues.** They are never woken while archived (recall only
+  matches active memories), but restoring one brings its recall back at once. The cost is the
+  embedding of a few more cues during the import.
+- **Second pass.** `superseded_by` and links are set through the map once every memory is in. The
+  old format's links (`from_node`, `to_node`, a strength and no type) become `related` links whose
+  note says `old strength X`. A reference to a record that did not move (excluded, or not in the
+  file), a link past a cap, or one whose two ends were merged into one memory is listed in the
+  report with its reason, never dropped silently.
+- **The report.** Moved, merged, excluded, archived, to-dos, links and supersessions, every row not
+  saved as itself with its reason, and every manifest id without a map row. The run is marked done
+  only when that last list is empty.
+- **Cleanup by run.** `migration_cleanup` removes exactly what one run made: its memories (their
+  cues, links between them, dream proposals and recalls go with them), its to-dos, its map rows and
+  the run. It never changes a row the run did not make: when such a row still points at one of the
+  run's memories (a memory it supersedes, a waiting replacement, a link from outside the run, a
+  project outcome, a room summary, a share), cleanup refuses, says what, and removes nothing.
+- **Rollback path B.** [src/reverse.ts](../src/reverse.ts) (`npm run migrate -- reverse ...`) reads
+  the first export after the migration, an export now and the map, and writes a reverse manifest:
+  each change since that backup classed as restorable (a new memory as a checkpoint, an archive of
+  the source node, added cues), needing translation (an edit as a correction that supersedes the
+  source node, more cues than the old brain's six, links), the owner's decision (deletions, restores,
+  removed cues, to-dos, projects, anything with no source node) or unsupported (staged AI writes stay
+  waiting). The first two go in batches of 25. It only reads.
+- **Isolation.** The three tables have row-level security on and no policies; `anon` and
+  `authenticated` can't touch them or run their functions. Every map and to-do row points at its run
+  and its memory or to-do on (owner, id), so a row can't cross accounts, and each function checks
+  that the run belongs to the account it is given.
+
+**Deploy order.** Apply the migration (`20261221000000_migration_importer.sql`) before the new
+server code. The running server never calls these functions, so the migration is safe under the
+old code; the importer script needs it.
+
 ## Code layout
 
 ```
@@ -401,10 +466,12 @@ src/
   embeddings.ts   local / openai / hash embedders
   text.ts         normalization and cue helpers
   warmup.ts       downloads the local model ahead of time
+  migration.ts    migration importer: preflight, runs, the map, resume, cleanup (phase 1)
+  reverse.ts      reverse manifest for rollback path B
 web/src/          React web app (Vite)
 supabase/         local config and the database migration
 test/unit/        fast tests, no services
-scripts/          setup, deploy check, recall and dream calibration (dream-cases.ts)
+scripts/          setup, deploy check, recall and dream calibration (dream-cases.ts), migrate.ts
 test/e2e/         real server + real local Supabase, including the web pages
 ```
 
