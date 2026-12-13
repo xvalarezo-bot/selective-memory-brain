@@ -70,7 +70,7 @@ interface ExportMemory {
   id: string; summary: string; body: string | null; type: string; salience: number; valence: number;
   claim_kind: string | null; status: string; archive_reason: string | null; archived_at?: string | null;
   superseded_by: string | null; created_at: string; owner_approved?: boolean; actor?: string; evidence_count?: number;
-  staged_supersedes?: string | null; staged_reason?: string | null;
+  staged_supersedes?: string[] | null; staged_reason?: string | null;
   memory_cues?: { kind: string; cue_text: string; auto: boolean; fires_after?: string | null; fires_until?: string | null }[];
 }
 
@@ -80,6 +80,9 @@ const cueSet = (m: ExportMemory) =>
 /** A reminder, by when it fires and its text; fired_at is use, not a change. */
 const reminderSet = (m: ExportMemory) => new Map((m.memory_cues ?? []).filter(c => c.kind === "temporal")
   .map(c => [`${c.fires_after}|${c.fires_until ?? ""}|${c.cue_text}`, { text: c.cue_text, fires_after: c.fires_after ?? null, fires_until: c.fires_until ?? null }]));
+/** What a staged write would replace, as source ids where they moved. */
+const stagedTargets = (m: ExportMemory, sourceOf: Map<string, string>) =>
+  [...(m.staged_supersedes ?? [])].map(id => sourceOf.get(id) ?? id).sort();
 const linkKey = (l: any) => `${l.from_id}|${l.to_id}|${l.type}`;
 const EDIT_FIELDS = ["summary", "body", "type", "claim_kind", "valence", "salience"] as const;
 
@@ -115,7 +118,8 @@ export function buildReverseManifest(baseline: unknown, current: unknown, map: M
     const was = before.get(id), now = after.get(id);
     if (!was && now) {
       if (now.status === "staged") {
-        out.push({ class: "unsupported", kind: "staged_memory", ...src(id), action: "an AI write waiting for review; it stays waiting here" });
+        out.push({ class: "unsupported", kind: "staged_memory", ...src(id), action: "an AI write waiting for review; it stays waiting here",
+          detail: { summary: now.summary, staged_supersedes_sources: stagedTargets(now, sourceOf), staged_reason: now.staged_reason ?? null } });
         continue;
       }
       const cues = [...cueSet(now)].sort();
@@ -123,6 +127,10 @@ export function buildReverseManifest(baseline: unknown, current: unknown, map: M
       if (now.status === "archived") reshape.push("archive it after the checkpoint");
       if (cues.length > OLD_BRAIN_MAX_CUES) reshape.push(`choose at most ${OLD_BRAIN_MAX_CUES} of its ${cues.length} cues`);
       if (now.superseded_by) reshape.push("point it at the memory that replaced it once that one is back");
+      // A checkpoint saves content and cues; these need their own step.
+      if (now.owner_approved === true) reshape.push("mark it approved by the owner");
+      if (reminderSet(now).size) reshape.push("add its reminders");
+      if ((now.evidence_count ?? 1) > 1) reshape.push("carry its evidence count");
       out.push({
         class: reshape.length ? "translation" : "restorable", kind: "new_memory", memory_id: id, source_id: id,
         action: `checkpoint into the old brain with private review, source_id = this memory's id${reshape.length ? `; then ${reshape.join("; ")}` : ""}`,
@@ -182,13 +190,10 @@ export function buildReverseManifest(baseline: unknown, current: unknown, map: M
         detail: { from: was.evidence_count ?? 1, to: now.evidence_count ?? 1 } });
     }
     if (was.status === "staged" && now.status === "staged" &&
-        ((was.staged_supersedes ?? null) !== (now.staged_supersedes ?? null) || (was.staged_reason ?? null) !== (now.staged_reason ?? null)))
+        (stagedTargets(was, sourceOf).join("|") !== stagedTargets(now, sourceOf).join("|") || (was.staged_reason ?? null) !== (now.staged_reason ?? null)))
       out.push({ class: "unsupported", kind: "staged_changed", ...src(id),
         action: "an AI write still waiting for review whose proposal changed; it stays waiting here",
-        detail: {
-          staged_supersedes_source: now.staged_supersedes ? (sourceOf.get(now.staged_supersedes) ?? now.staged_supersedes) : null,
-          staged_reason: now.staged_reason ?? null,
-        } });
+        detail: { staged_supersedes_sources: stagedTargets(now, sourceOf), staged_reason: now.staged_reason ?? null } });
     if ((was.superseded_by ?? null) !== (now.superseded_by ?? null) && !(was.status === "active" && now.status === "archived")) {
       const to = now.superseded_by ? (sourceOf.get(now.superseded_by) ?? now.superseded_by) : null;
       if (!hasSource) noSource(id, "supersession_changed", "what replaces it changed");
@@ -258,7 +263,7 @@ export function buildReverseManifest(baseline: unknown, current: unknown, map: M
       if (x && y && canonicalJson(x) === canonicalJson(y)) continue;
       out.push({
         class: "decision", kind: `${kind}_${!x ? "added" : !y ? "removed" : "changed"}`,
-        action: `a ${label} changed here; the owner decides`, detail: { id, [key]: (y ?? x)[key] },
+        action: `a ${label} changed here; the owner decides`, detail: { id, [key]: (y ?? x)[key], before: x ?? null, after: y ?? null },
       });
     }
   }
