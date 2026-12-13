@@ -5,7 +5,7 @@ description: Run the go-live compliance check for Selective Memory Brain in one 
 
 # Go-live check
 
-One run checks every item in `checklist.md` (70 items in 12 areas) and writes `golive-report/report.md` and `report.json`. Each item is tagged:
+One run checks every item in `checklist.md` (71 items in 12 areas) and writes `golive-report/report.md` and `report.json`. Each item is tagged:
 
 - **[SCAN]** checked against the running app, over HTTP or in headless Chrome.
 - **[CODE]** checked in the repository.

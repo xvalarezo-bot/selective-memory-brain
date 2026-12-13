@@ -2,12 +2,14 @@ import { createClient, type Session } from "@supabase/supabase-js";
 import { startAuth, type LinkProblem } from "./auth-url";
 
 declare global {
-  interface Window { __BRAIN_CONFIG__?: { supabaseUrl: string; supabaseAnonKey: string; publicUrl: string } }
+  interface Window { __BRAIN_CONFIG__?: { supabaseUrl: string; supabaseAnonKey: string; publicUrl: string; disclaimerVersion?: string } }
 }
 
 const cfg = window.__BRAIN_CONFIG__;
 export const configured = !!cfg?.supabaseUrl && !!cfg?.supabaseAnonKey;
 export const publicUrl = cfg?.publicUrl ?? window.location.origin;
+/** The version of the beta disclaimer the server asks people to accept now. */
+export const disclaimerVersion = cfg?.disclaimerVersion ?? "";
 const auth = startAuth(options => createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: options }));
 export const supabase = auth.client;
 /** What went wrong with the sign-in link this page was opened from, if anything. */
@@ -87,6 +89,7 @@ export interface Me {
   link_staged_count: number;
   dream_pending_count?: number;
   sharing?: boolean; friend_request_count?: number; share_waiting_count?: number;
+  disclaimer?: { version: string; accepted: boolean; accepted_at: string | null };
 }
 export interface Person { id: string; username: string | null; previous_username: string | null }
 /** Someone this account knows: their handle, and the name this account gave them. */

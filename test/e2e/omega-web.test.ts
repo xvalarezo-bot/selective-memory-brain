@@ -21,7 +21,7 @@ before(async () => {
     nodeFetch(typeof input === "string" && input.startsWith("/") ? `${h.base}${input}` : input, init)) as typeof fetch;
   (window as any).fetch = globalThis.fetch;
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-  (window as any).__BRAIN_CONFIG__ = { supabaseUrl: h.cfg.supabaseUrl, supabaseAnonKey: h.cfg.supabaseAnonKey, publicUrl: h.base };
+  (window as any).__BRAIN_CONFIG__ = { supabaseUrl: h.cfg.supabaseUrl, supabaseAnonKey: h.cfg.supabaseAnonKey, publicUrl: h.base, disclaimerVersion: "2026-12-13" };
   window.confirm = () => true;
   const { App } = await import("../../web/src/App.tsx" as string);
   appSupabase = (await import("../../web/src/api.ts" as string)).supabase;
@@ -87,7 +87,13 @@ test("a signed-in person picks a username on the Friends screen", async () => {
   bea = { id: data.user!.id, email, jwt: data.session!.access_token };
   await admin().from("brain_settings").upsert({ owner_id: bea.id, onboarded: true, review_writes: false }, { onConflict: "owner_id" });
   await act(async () => { await appSupabase.auth.setSession({ access_token: data.session!.access_token, refresh_token: data.session!.refresh_token }); });
-  await until("memories page", () => window.location.pathname === "/memories");
+  // Signed in without the sign-in form's accept, the app asks once before opening.
+  const gate = await until("beta notice gate", () => $("beta-gate"));
+  assert.match(gate.textContent ?? "", /Privacy Policy/);
+  await press(() => gate.querySelector('[data-testid="beta-accept"]') as HTMLElement);
+  await until("memories page", () => window.location.pathname === "/memories" && !$("beta-gate"));
+  const rows = (await web(h, bea, "/export")).body.disclaimer_acceptances;
+  assert.deepEqual(rows.map((r: any) => [r.screen, r.lang]), [["main", "en"]]);
 
   await go("/friends");
   await see("Pick a username to add friends");

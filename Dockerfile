@@ -17,6 +17,8 @@ ENV NODE_ENV=production \
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY --from=build /app/dist ./dist
+# The privacy policy, terms and accessibility statement are served from these files.
+COPY --from=build /app/docs ./docs
 # Bake the local embedding model into the image so the server starts offline.
 # Set --build-arg WARM_MODEL=0 if you use EMBED_PROVIDER=openai.
 ARG WARM_MODEL=1

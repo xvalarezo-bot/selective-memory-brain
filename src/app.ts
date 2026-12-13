@@ -6,6 +6,8 @@ import express from "express";
 import type { NextFunction, Request, Response } from "express";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { LEGAL_DOCS, legalLang, legalPage, type LegalDoc } from "./legal.js";
+import { DISCLAIMER_VERSION, acceptProblem, acceptStatus, recordAccept, type DisclaimerLang, type DisclaimerScreen } from "./disclaimer.js";
 import type { AppConfig } from "./config.js";
 import { createEmbedder, type Embedder } from "./embeddings.js";
 import { Brain, BrainError } from "./brain.js";
@@ -72,6 +74,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     // the OAuth consent page), and pages may only talk to this server and Supabase.
     res.set("X-Frame-Options", "DENY");
     res.set("Content-Security-Policy", csp);
+    // The app uses no camera, microphone, location, payment or other powerful
+    // browser features, so no page (and nothing framed in one) may ask for them.
+    res.set("Permissions-Policy", PERMISSIONS_POLICY);
+    // Keeps pages this app opens, or that open it, out of its window, so a
+    // tab another site opened can't reach in (for example to the consent page).
+    res.set("Cross-Origin-Opener-Policy", "same-origin");
     // Once served over https, browsers keep to https for this address.
     if (https) res.set("Strict-Transport-Security", "max-age=31536000");
     // MCP clients, OAuth discovery and token calls may come from browsers.
@@ -94,7 +102,25 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   // Runtime settings for the browser: only public values.
   app.get("/config.js", (_req, res) => {
     res.type("application/javascript").set("Cache-Control", "no-store").send(
-      `window.__BRAIN_CONFIG__ = ${JSON.stringify({ supabaseUrl: cfg.supabaseUrl, supabaseAnonKey: cfg.supabaseAnonKey, publicUrl: cfg.publicUrl })};`);
+      `window.__BRAIN_CONFIG__ = ${JSON.stringify({ supabaseUrl: cfg.supabaseUrl, supabaseAnonKey: cfg.supabaseAnonKey, publicUrl: cfg.publicUrl, disclaimerVersion: DISCLAIMER_VERSION })};`);
+  });
+
+  // The privacy policy, terms and accessibility statement: public, signed in
+  // or out, in English or Spanish (?lang=, else the browser's language).
+  const docsDir = path.resolve(process.cwd(), "docs");
+  app.get("/legal/:doc", (req, res) => {
+    const doc = String(req.params.doc);
+    if (!Object.hasOwn(LEGAL_DOCS, doc)) return void res.status(404).type("text/plain").send("not found");
+    const lang = legalLang(req.query.lang, req.get("accept-language"));
+    let html: string;
+    try { html = legalPage(docsDir, doc as LegalDoc, lang); } catch { return void res.status(404).type("text/plain").send("not found"); }
+    res.type("html").set({ "Content-Language": lang, "Cache-Control": "public, max-age=300", Vary: "Accept-Language" }).send(html);
+  });
+
+  // Where to report a security problem (RFC 9116). The contact is the
+  // project's own address; it names no person.
+  app.get("/.well-known/security.txt", (_req, res) => {
+    res.type("text/plain").set("Cache-Control", "public, max-age=86400").send(securityTxt(cfg.publicUrl));
   });
 
   app.use(oauthRouter(db, cfg));
@@ -171,7 +197,17 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
       sharing: !!cfg.sharing,
       friend_request_count: (await socialFor(req.ownerId!).incoming()).length,
       share_waiting_count: cfg.sharing ? (await sharesFor(req.ownerId!).incoming()).length : 0,
+      // Whether they have accepted the beta disclaimer the app shows now.
+      disclaimer: await acceptStatus(db, req.ownerId!),
     });
+  }));
+  // The owner accepts the beta disclaimer: on the sign-in screen (sent right
+  // after the session starts) or on the main screen. Each accept is a new row.
+  api.post("/disclaimer/accept", h(async (req, res) => {
+    const b = req.body ?? {};
+    const problem = acceptProblem(b);
+    if (problem) return void res.status(400).json({ error: problem });
+    res.status(201).json(await recordAccept(db, req.ownerId!, { screen: b.screen as DisclaimerScreen, lang: b.lang as DisclaimerLang }));
   }));
   api.patch("/settings", h(async (req, res) => {
     res.json(await brainFor(req.ownerId!).updateSettings({
@@ -542,7 +578,17 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     });
   }));
   api.post("/oauth/decision", h(async (req, res) => {
-    const r = await decide(db, cfg, req.ownerId!, req.body ?? {}, req.body?.approve === true);
+    const b = req.body ?? {};
+    const approve = b.approve === true;
+    // Approving an app needs an explicit accept of the beta disclaimer shown
+    // on the consent screen; saying no needs nothing.
+    if (approve) {
+      const problem = acceptProblem({ screen: "mcp_consent", version: b.accept, lang: b.lang }, ["mcp_consent"]);
+      if (problem) return void res.status(400).json({ error: problem });
+    }
+    const r = await decide(db, cfg, req.ownerId!, b, approve);
+    if (approve && r.status === 200)
+      await recordAccept(db, req.ownerId!, { screen: "mcp_consent", lang: b.lang as DisclaimerLang, clientId: String(b.client_id) });
     res.status(r.status).json(r.body);
   }));
 
@@ -570,4 +616,23 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   });
 
   return app;
+}
+
+const PERMISSIONS_POLICY = [
+  "accelerometer=()", "browsing-topics=()", "camera=()", "display-capture=()", "geolocation=()",
+  "gyroscope=()", "magnetometer=()", "microphone=()", "payment=()", "usb=()",
+].join(", ");
+
+/** The security contact file. Expires is fixed, under a year ahead, so it
+ *  has to be looked at again before then (RFC 9116 asks for that). */
+export const SECURITY_CONTACT = "blue-0020@muse.ai";
+export const SECURITY_TXT_EXPIRES = "2027-12-01T00:00:00.000Z";
+function securityTxt(publicUrl: string) {
+  return [
+    `Contact: mailto:${SECURITY_CONTACT}`,
+    `Expires: ${SECURITY_TXT_EXPIRES}`,
+    "Preferred-Languages: en, es",
+    `Canonical: ${publicUrl.replace(/\/+$/, "")}/.well-known/security.txt`,
+    "",
+  ].join("\n");
 }

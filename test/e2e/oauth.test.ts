@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { mcp, signUp, startServer, web, type Harness, type User } from "./harness.js";
 import { pkceChallenge } from "../../src/oauth.js";
 import { READ_ONLY_TOOL_NAMES } from "../../src/mcp.js";
+import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
 
 let h: Harness; let u: User;
 before(async () => { h = await startServer(); u = await signUp(); });
@@ -34,7 +35,15 @@ async function authorize(clientId: string, access: "write" | "read" = "write", r
     assert.deepEqual(info.body, { client_name: "Claude", redirect_host: "claude.ai", reserved_name: "Claude",
       provider_domains: ["claude.ai", "claude.com", "anthropic.com"], name_verified: true });
 
-  const d = await web(h, u, "/oauth/decision", { body: { ...params, approve: true, access } });
+  // Approving needs the beta notice's accept, which the consent screen sends.
+  const bare = await web(h, u, "/oauth/decision", { body: { ...params, approve: true, access } });
+  assert.equal(bare.status, 400, "no approval without accepting the beta notice");
+  const old = await web(h, u, "/oauth/decision", { body: { ...params, approve: true, access, accept: "2000-01-01", lang: "en" } });
+  assert.equal(old.status, 400, "an accept of another version doesn't count");
+  const d = await web(h, u, "/oauth/decision", { body: { ...params, approve: true, access, accept: DISCLAIMER_VERSION, lang: "en" } });
+  const rows = (await web(h, u, "/export")).body.disclaimer_acceptances;
+  assert.ok(rows.some((r: any) => r.screen === "mcp_consent" && r.client_id === clientId && r.version === DISCLAIMER_VERSION && r.lang === "en" && r.accepted_at),
+    "the consent screen's accept is recorded with the app, version, language and time");
   const back = new URL(d.body.redirect_to);
   assert.equal(back.origin + back.pathname, redirect);
   assert.equal(back.searchParams.get("state"), "xyz");
@@ -133,6 +142,9 @@ test("bad requests are refused", async () => {
     code_challenge: pkceChallenge(randomBytes(32).toString("base64url")), state: "s", approve: false } });
   assert.equal(new URL(denied.body.redirect_to).searchParams.get("error"), "access_denied");
   assert.equal((await web(h, null, "/oauth/decision", { body: { client_id: clientId } })).status, 401, "approval needs a signed-in person");
+  // Saying no needs no accept, and records none.
+  const consents = (await web(h, u, "/export")).body.disclaimer_acceptances.filter((r: any) => r.client_id === clientId);
+  assert.deepEqual(consents, [], "a denial records no accept");
   assert.equal((await token({ grant_type: "password" })).body.error, "unsupported_grant_type");
 });
 

@@ -78,6 +78,7 @@ async function signIn(page: Page) {
   await page.goto(`${h.base}/`);
   await page.getByLabel("Email").first().fill(email);
   await page.getByLabel("Password").first().fill(password);
+  await page.getByTestId("beta-accept").check();
   await page.locator('form button[type="submit"]').first().click();
   await page.waitForURL(/\/memories$/, { timeout: 15_000 });
 }

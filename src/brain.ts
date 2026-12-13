@@ -1037,7 +1037,12 @@ export class Brain {
       memory_id: r.memory_id, shared_by: r.sender_id && handle.get(r.sender_id) ? `@${handle.get(r.sender_id)}` : "deleted account",
       shared_at: r.shared_at, accepted_at: r.accepted_at, changed_since: !!r.changed_at,
     }));
-    return { exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories, todos, projects, project_log, memory_links, dream_proposals, shared };
+    // Each time they accepted the beta disclaimer: which version, where and in which language.
+    const disclaimer_acceptances = await pageAll<Record<string, unknown>>((from, to) => this.db.from("disclaimer_acceptances")
+      .select("id, version, screen, lang, client_id, accepted_at")
+      .eq("owner_id", this.ownerId).order("accepted_at", { ascending: true }).order("id", { ascending: true })
+      .range(from, to), "export disclaimer acceptances");
+    return { exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories, todos, projects, project_log, memory_links, dream_proposals, shared, disclaimer_acceptances };
   }
 
   // ------------------------------------------------------------- upkeep

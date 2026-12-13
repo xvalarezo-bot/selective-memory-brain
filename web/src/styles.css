@@ -448,3 +448,10 @@ label.check > input { margin-top: .25rem; flex: none; }
 .chips .chip { max-width: 100%; }
 .share-section > summary { cursor: pointer; font-weight: 650; min-height: var(--tap); display: flex; align-items: center; }
 details > summary { cursor: pointer; }
+
+/* The beta notice: on the sign-in form, the consent screen and above every signed-in screen. */
+.beta-note { border: 1px solid var(--line-strong); border-radius: var(--r-card); padding: .75rem 1rem; display: flex; flex-direction: column; gap: .5rem; font-size: .9375rem; }
+.beta-note p { margin: 0; }
+.beta-note a, .beta-banner a, .landing-legal a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.beta-banner { margin: 0 0 1rem; padding: .5rem .75rem; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--panel); color: var(--ink); font-size: .875rem; }
+.landing-legal { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: .75rem; color: var(--muted); }

@@ -1,0 +1,236 @@
+# Política de privacidad
+
+Última actualización: 2026-12-13
+
+Selective Memory es un servicio de memoria para tus apps de IA, ahora en beta. Esta política
+explica qué guardamos, para qué, quién más lo trata, cuánto tiempo lo conservamos y qué puedes
+hacer al respecto. "Nosotros" son las personas que operan este servicio de Selective Memory.
+Puedes escribirnos a [blue-0020@muse.ai](mailto:blue-0020@muse.ai).
+
+Selective Memory está hecho para que tus recuerdos sean tuyos: privados por defecto, cargados solo
+cuando una pista los despierta, y fáciles de llevarte o borrar.
+
+Esta es la traducción al español de la versión en inglés. Las dos dicen lo mismo; si alguna vez
+no coincidieran, escríbenos y lo corregimos.
+
+## En resumen
+
+- Nunca vendemos ni compartimos tus datos personales, ni para publicidad ni para nada más.
+- No usamos tus recuerdos, ni nada más que guardes, para entrenar modelos de IA, y no dejamos que
+  nadie más lo haga con ellos.
+- No hay anuncios, ni analítica, ni cookies de seguimiento.
+- Si borras un recuerdo o toda tu cuenta en la app, desaparece del servicio en ese mismo momento.
+  Las copias en nuestras copias de seguridad se borran en un plazo de 30 días.
+- Debes tener al menos 13 años para usar Selective Memory.
+
+## Qué se guarda
+
+| Se guarda | No se guarda |
+|---|---|
+| Tu correo y tu inicio de sesión (Supabase Auth) | Tus mensajes de chat. `brain_sweep` lee un mensaje para buscar pistas y guarda solo qué recuerdos despertó, para no repetirlos en el mismo chat |
+| Recuerdos: resumen, detalles, tipo, importancia, quién los escribió, cuándo se recordaron | Contraseñas (las gestiona Supabase) |
+| Pistas y sus embeddings (384 números cada una, para buscar por significado) | Tokens legibles. Solo se guarda un hash SHA-256 de cada token |
+| Turnos de las salas de reunión, hasta que la sala se cierra | Nada de otras cuentas |
+| Apps conectadas y tokens personales (nombre, nivel de acceso, último uso) | |
+| Tu nombre de usuario, tus amigos, los apodos que les pusiste, a quién bloqueaste, solicitudes y códigos | Tu correo, que nadie ve: tus amigos te encuentran por tu nombre de usuario; una solicitud por correo nunca dice si tienes cuenta |
+| Recuerdos compartidos: una copia del texto tal como se envió y, en los tuyos, quién lo compartió y cuándo | Códigos QR y enlaces para compartir legibles. Solo se guarda un hash de cada uno |
+| Cada vez que aceptaste el aviso de beta: qué versión, cuándo, en qué pantalla y en qué idioma | |
+| Registros del servidor: la dirección desde la que te conectas, la hora y la página o herramienta pedida | |
+
+## Quién puede verlo
+
+- **Solo tú.** Cada fila tiene un dueño. La seguridad a nivel de fila de Postgres deja que una
+  persona con sesión iniciada lea solo sus propias filas, y nadie, ni siquiera el dueño, puede
+  cambiar filas directamente con una clave del navegador: todo cambio pasa por el servidor, que
+  aplica la pausa, los límites y las reglas de pistas. Las pruebas de extremo a extremo comprueban
+  ambas cosas, con la clave de una segunda cuenta y con la del propio dueño.
+- **El servidor** usa la clave secreta de Supabase y siempre filtra por la cuenta a la que
+  pertenece cada petición. Esa clave se queda en el servidor y nunca se envía al navegador.
+- **Las apps de IA conectadas** ven lo que las herramientas devuelven para tu cuenta: recuerdos
+  despertados, resultados de búsqueda, turnos de las salas, tu lista de pendientes y tus tableros
+  de proyecto. Una conexión de solo lectura no puede guardar ni archivar nada, agregar ni completar
+  un pendiente, ni abrir, cambiar o cerrar un proyecto.
+- **Tus amigos** ven tu @usuario (y el apodo que ellos te pusieron), nunca tu correo. Antes de
+  aceptar algo que compartiste, solo ven que es tuyo, de qué tipo es y cuándo caduca. Ven el texto
+  de un recuerdo solo si se lo envías, y cuando lo aceptan, la copia es suya: no puedes
+  recuperarla. Nadie ve cuántos recuerdos tienes ni qué has estado haciendo. Sus apps nunca pueden
+  leer tu cerebro: la búsqueda, el recuerdo, el barrido, la bandeja de revisión y la exportación
+  solo llegan a la cuenta a la que pertenecen, y las pruebas de extremo a extremo intentan cada una
+  desde la cuenta de un amigo y desde una tercera sin relación.
+- **Las personas que operan este servicio** pueden ver la base de datos, como en cualquier
+  servicio alojado. Solo miramos cuando hace falta: para mantener el servicio funcionando, para
+  resolver un problema que nos reportes o para responder a una exigencia legal que nos obligue.
+
+## Para qué lo usamos (base legal)
+
+- **Para darte el servicio que contrataste** (ejecución de nuestro contrato contigo): guardar tus
+  recuerdos, despertarlos para las apps que conectes, tus amigos y lo que compartes, la exportación
+  y el borrado.
+- **Para mantenerlo seguro y funcionando** (nuestro interés legítimo): el inicio de sesión, los
+  límites de uso, los registros del servidor y las copias de seguridad. Los mantenemos lo más
+  breves posible y nunca los usamos para perfilarte.
+- **Para cumplir la ley** (obligación legal): por ejemplo, responder a una petición legal válida.
+
+## Quién más lo trata (proveedores)
+
+Usamos estos proveedores para operar Selective Memory. Tratan tus datos solo siguiendo nuestras
+instrucciones, para prestarnos su servicio, y pueden guardarlos o tratarlos fuera de tu país,
+incluso en Estados Unidos.
+
+| Proveedor | Qué hace | Qué trata |
+|---|---|---|
+| Supabase | Base de datos e inicio de sesión | Todo lo que aparece en "Qué se guarda" |
+| Google Cloud | Ejecuta el servidor (Cloud Run) y guarda sus registros | Las peticiones mientras se atienden, y los registros del servidor |
+| OpenAI | Solo si este servicio se configura para usar los embeddings de OpenAI (hoy no lo está) | El texto de pistas y mensajes, para convertirlo en embeddings |
+
+Con la configuración que usa hoy este servicio, el texto de pistas y mensajes se convierte en
+embeddings dentro de nuestro servidor y no va a ningún otro sitio. Las apps de IA que conectas no
+son proveedores nuestros: tú las eliges, ven los recuerdos que se les dan y los tratan según sus
+propias condiciones de privacidad.
+
+Nunca vendemos ni compartimos tus datos personales, y no se los damos a nadie más salvo que la ley
+lo exija.
+
+## Entrenamiento de modelos de IA
+
+No usamos tus recuerdos, pistas, pendientes, proyectos, salas ni nada más que guardes para
+entrenar modelos de IA, y no dejamos que nuestros proveedores lo hagan con ellos. Las apps de IA
+que conectas leen lo que tú les dejas leer; si entrenan con ello lo deciden sus propias
+condiciones y tu configuración en ellas.
+
+## Cuánto tiempo lo conservamos (plazo de conservación)
+
+- **Tu cuenta y tus recuerdos**: hasta que los borres, o borres tu cuenta. Los recuerdos que
+  archivas se conservan hasta que los borres.
+- **Borrado**: cuando borras un recuerdo o tu cuenta en la app, desaparece del servicio en ese
+  mismo momento. Las copias de seguridad de la base de datos se conservan como máximo 30 días, así
+  que algo borrado puede seguir en una copia de seguridad hasta 30 días antes de eliminarse para
+  siempre. Solo restauramos una copia de seguridad para recuperarnos de una falla y, si alguna vez
+  lo hacemos, volvemos a borrar lo que tú habías borrado.
+- **Registros del servidor**: hasta 30 días.
+- **Turnos de las salas de reunión**: hasta que la sala se cierra.
+- **Aceptaciones del aviso de beta**: mientras exista tu cuenta.
+
+## Cookies y almacenamiento del navegador
+
+Selective Memory no usa cookies. Guarda estos pocos elementos en el almacenamiento de tu navegador
+para que la app funcione; ninguno te rastrea y ninguno se comparte con nadie.
+
+| Nombre | Dónde | Para qué sirve | Cuánto dura |
+|---|---|---|---|
+| `lang` | Almacenamiento local | El idioma que elegiste | Hasta que lo borres |
+| `memoriesView` | Almacenamiento local | Si Recuerdos muestra una lista o un grafo | Hasta que lo borres |
+| `pending-invite` | Almacenamiento local | El código de un amigo abierto antes de iniciar sesión | Hasta que se usa, o 24 horas |
+| `sb-<project>-auth-token` | Almacenamiento local | Mantiene tu sesión iniciada (Supabase Auth; `<project>` es el id del proyecto) | Hasta que cierres sesión |
+| `sb-<project>-auth-token-code-verifier` | Almacenamiento local | Una comprobación de un solo uso mientras se usa un enlace de inicio de sesión | Hasta que termina ese inicio de sesión |
+| `sb-<project>-auth-token-flow-<id>-code-verifier` | Almacenamiento local | La misma comprobación, para un inicio de sesión concreto | Hasta que termina ese inicio de sesión |
+| `pending-disclaimer-accept` | Almacenamiento de sesión | El aviso de beta que aceptaste en el formulario de inicio de sesión, hasta que se registra | Hasta que se envía, o se cierra la pestaña |
+
+## Tus derechos
+
+Vivas donde vivas, puedes:
+
+- **acceder** a tus datos y **exportarlos** (derecho a la portabilidad): Exportar en la app te los
+  da todos en un archivo;
+- **corregirlos** (derecho de rectificación): edita cualquier recuerdo en la app;
+- **borrarlos** (derecho de supresión): borra cualquier recuerdo, o toda tu cuenta, en la app;
+- **oponerte** a cómo los usamos o **limitarlo**, y **retirar** una elección que hiciste;
+- **no ser discriminado** por ejercer ninguno de estos derechos.
+
+Para lo que la app no haga por ti, escribe a [blue-0020@muse.ai](mailto:blue-0020@muse.ai).
+Respondemos en un plazo de 30 días. Puede que necesitemos confirmar que la petición viene del
+dueño de la cuenta.
+
+## Reclamaciones
+
+Si crees que tratamos mal tus datos, dínoslo primero en
+[blue-0020@muse.ai](mailto:blue-0020@muse.ai). También tienes derecho a presentar una
+reclamación ante una autoridad de protección de datos, como la autoridad de control del lugar
+donde vives o trabajas o, en Estados Unidos, la fiscalía general de tu estado.
+
+## Menores
+
+Debes tener al menos 13 años para usar Selective Memory. Si la ley de donde vives fija una edad
+mayor para usar por tu cuenta un servicio como este, debes tener al menos esa edad. No guardamos a
+sabiendas datos de nadie más joven; si crees que lo hacemos, escríbenos y los borraremos.
+
+## Cambios en esta política
+
+Cuando cambiamos esta política actualizamos la fecha de arriba. Si un cambio es importante, te lo
+decimos en la app antes de que se aplique.
+
+## Tus controles (app web)
+
+- **Pausar la memoria**: hasta que la reanudes, las apps conectadas no reciben nada ni cambian
+  nada. El barrido, el recuerdo, escribir, olvidar y todas las herramientas de salas de reunión
+  solo responden que la memoria está en pausa. Despertar responde con la hora y que la memoria
+  está en pausa: sin número de recuerdos, última sesión, reglas, recordatorios ni salas, y no
+  registra ninguna sesión. En la app web puedes seguir viendo y editando todo.
+- **Conexiones**: ve cada app conectada y cada token personal, cuándo se usó por última vez, y
+  desconéctalo. Desconectar termina sus tokens de acceso y de renovación al instante.
+- **Revisión** viene activada en una cuenta nueva: lo que guarda una app te espera hasta que lo
+  apruebes, edites o rechaces. Puedes desactivarla en la pantalla Revisión. Las apps no pueden
+  cerrar una sala de reunión mientras la revisión está activada; la cierras tú en la pantalla de
+  la sala. Cuando guardas, o apruebas, un recuerdo con el mismo resumen que uno que guardó una app
+  y que nunca aprobaste, el recuerdo de la app no se aprueba con él: Revisión muestra los dos, y tú
+  eliges si el tuyo lo reemplaza.
+- **Las reglas permanentes** vuelven en cada despertar solo cuando las apruebas. Una regla que
+  guarda una app sigue siendo un recuerdo normal, que se recuerda por sus pistas, hasta que la
+  apruebes.
+- **Amigos**: acepta una solicitud de amistad solo en la app web, después de una advertencia sobre
+  desconocidos. Quita o bloquea a quien quieras cuando quieras; eso termina toda solicitud y todo
+  lo compartido pendiente entre ustedes, en ambos sentidos. Activa "solicitudes solo por mi QR"
+  para que escribir tu nombre de usuario o tu correo no llegue a ti. Desactiva un código QR o todos
+  los enlaces para compartir a la vez.
+- **Los recuerdos compartidos** esperan hasta que los leas y aceptes uno por uno, y una app solo
+  puede aceptar uno después de que digas que sí; la próxima vez que una app despierte dirá qué app
+  lo agregó, aunque lo haya quitado después, para que puedas deshacerlo en 7 días, mientras no lo
+  hayas cambiado, aprobado, archivado o enlazado. Cuando lo cambias, pistas incluidas, ya no dice
+  que lo compartió tu amigo, solo que empezó a partir de lo que compartió. Con la revisión
+  activada, lo que compartes te espera, mostrándolo completo, y lo que acepta una app también;
+  las apps no pueden rechazar, deshacer ni enviar solicitudes de amistad por ti. Cuando rechazas
+  algo, a quien lo envió nunca se le avisa: para esa persona sigue pareciendo pendiente, hasta que
+  caduca.
+- **Archivar, restaurar y borrar** cualquier recuerdo.
+- **Exportar** todo como JSON, e **importarlo** en otro servidor. La exportación incluye
+  pendientes, tableros de proyecto, enlaces entre recuerdos, sueños y cada vez que aceptaste el
+  aviso de beta; la importación trae de vuelta los recuerdos, los enlaces entre los recuerdos que
+  trae y los sueños que rechazaste entre ellos.
+- **Los sueños** son suposiciones sobre qué recuerdos van juntos. Se quedan en tu bandeja de
+  revisión hasta que los apruebes o rechaces, y ninguna app puede aprobar uno.
+- **Borrar la cuenta**: elimina tu cuenta y, mediante borrados en cascada de la base de datos,
+  cada recuerdo, pista, sesión, sala, token, ajuste y aceptación del aviso de beta, y tus
+  amistades, solicitudes y lo que compartiste. Las copias que un amigo ya aceptó siguen siendo
+  suyas, marcadas como de una cuenta eliminada.
+
+## Detalles de seguridad
+
+- OAuth 2.1 con PKCE (solo S256), coincidencia exacta de la dirección de vuelta, códigos de un
+  solo uso que caducan en minutos, tokens de acceso de una hora y rotación de los tokens de
+  renovación. Reusar un token de renovación antiguo termina toda la conexión, lo que impide que un
+  token robado se use sin que se note. Dos renovaciones del mismo token en el mismo momento también
+  cuentan como reúso, así que una app que renueva dos veces termina su propia conexión. Un código
+  que vuelve una segunda vez termina la conexión hecha con él.
+- Los tokens son valores aleatorios de 256 bits, guardados solo como hash. Los tokens personales
+  caducan a los 90 días salvo que elijas otra cosa. Solo un token que dura 30 días o menos se puede
+  enviar en una URL, porque las URL acaban en los registros del servidor; los más largos se
+  rechazan ahí y solo funcionan en el encabezado.
+- Las conexiones de solo lectura no pueden cambiar recuerdos, gastar recordatorios ni dejar rastro
+  en una sala.
+- Los límites de uso usan la dirección del visitante tal como la indica el proxy del servidor
+  (`TRUST_PROXY`), así que no se pueden esquivar enviando un encabezado de reenvío inventado.
+- La página de consentimiento empieza por adónde te enviará la app, muestra el nombre que la app
+  eligió como no verificado y te deja elegir solo lectura. Una app que se hace llamar Claude,
+  ChatGPT, Gemini, Grok o Muse desde una dirección que no es del dominio propio de ese proveedor
+  recibe una advertencia en la página de consentimiento, una etiqueta "nombre no verificado" en la
+  página Conectar apps, y queda registrada como "(unverified)" en salas y recuerdos. Los
+  nombres se comparan después de convertir letras parecidas de otros alfabetos, y los nombres en
+  camelCase como "ClaudeAI" se separan en palabras antes. Gemini solo se verifica en
+  gemini.google.com, no en el resto de google.com, donde cualquiera puede publicar páginas.
+
+Para reportar un problema de seguridad, escribe a [blue-0020@muse.ai](mailto:blue-0020@muse.ai)
+(también aparece en `/.well-known/security.txt`) en lugar de abrir un issue público.
+
+## Contacto
+
+[blue-0020@muse.ai](mailto:blue-0020@muse.ai)

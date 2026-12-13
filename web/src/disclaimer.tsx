@@ -1,0 +1,59 @@
+// The beta disclaimer: the approved words, with links to the public privacy
+// policy and terms, and the accept that goes with it. Each accept is sent to
+// the server, which records who accepted which version, when, on which
+// screen and in which language.
+import type { ReactNode } from "react";
+import { api, disclaimerVersion } from "./api";
+import type { Lang } from "./i18n";
+
+export const PRIVACY_PATH = "/legal/privacy";
+export const TERMS_PATH = "/legal/terms";
+export const ACCESSIBILITY_PATH = "/legal/accessibility";
+/** A legal page in the language the app shows now (the server renders it). */
+export const legalHref = (path: string, lang: Lang) => `${path}?lang=${lang}`;
+
+/** The disclaimer text with the privacy and terms names turned into links.
+ *  The words stay exactly as approved; only the last mention of each name
+ *  becomes a link. */
+export function DisclaimerText({ text, privacy, terms, lang }: { text: string; privacy: string; terms: string; lang: Lang }) {
+  const parts: ReactNode[] = [];
+  const marks = [{ word: privacy, href: legalHref(PRIVACY_PATH, lang) }, { word: terms, href: legalHref(TERMS_PATH, lang) }]
+    .map(m => ({ ...m, at: text.lastIndexOf(m.word) }))
+    .filter(m => m.at >= 0)
+    .sort((a, b) => a.at - b.at);
+  let from = 0;
+  for (const m of marks) {
+    if (m.at < from) continue;
+    parts.push(text.slice(from, m.at));
+    parts.push(<a key={m.href} href={m.href}>{m.word}</a>);
+    from = m.at + m.word.length;
+  }
+  parts.push(text.slice(from));
+  return <>{parts}</>;
+}
+
+// An accept ticked on the sign-in form waits here until the session starts,
+// then goes to the server. It lives for this tab only.
+const PENDING = "pending-disclaimer-accept";
+
+export function rememberSigninAccept(lang: Lang) {
+  try { sessionStorage.setItem(PENDING, JSON.stringify({ version: disclaimerVersion, lang })); } catch { /* private mode: the main screen asks instead */ }
+}
+
+/** Sends a sign-in accept waiting in this tab, if any. True when one was recorded. */
+export async function sendPendingAccept(): Promise<boolean> {
+  let raw: string | null = null;
+  try { raw = sessionStorage.getItem(PENDING); sessionStorage.removeItem(PENDING); } catch { return false; }
+  if (!raw) return false;
+  try {
+    const p = JSON.parse(raw) as { version?: string; lang?: string };
+    if (p.version !== disclaimerVersion) return false;
+    await api("/disclaimer/accept", { body: { screen: "signin", version: p.version, lang: p.lang } });
+    return true;
+  } catch { return false; }
+}
+
+/** The main screen's accept, for the version the server says applies now. */
+export function acceptOnMain(lang: Lang, version = disclaimerVersion) {
+  return api("/disclaimer/accept", { body: { screen: "main", version, lang } });
+}

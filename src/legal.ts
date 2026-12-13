@@ -1,0 +1,151 @@
+// The public legal pages: privacy policy, terms and accessibility statement,
+// in English and Spanish. They are the Markdown files in docs/, rendered here
+// so they open without signing in and without JavaScript.
+//
+// The renderer understands only what those files use (headings, paragraphs,
+// lists, tables, bold, code and links) and escapes everything else, so a
+// document can never put markup or script on the page.
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+export const LEGAL_DOCS = {
+  privacy: { file: "PRIVACY", title: { en: "Privacy Policy", es: "Política de privacidad" } },
+  terms: { file: "TERMS", title: { en: "Terms", es: "Términos" } },
+  accessibility: { file: "ACCESSIBILITY", title: { en: "Accessibility statement", es: "Declaración de accesibilidad" } },
+} as const;
+export type LegalDoc = keyof typeof LEGAL_DOCS;
+export type LegalLang = "en" | "es";
+
+/** ?lang= wins; otherwise Spanish when the browser asks for Spanish first. */
+export function legalLang(query: unknown, acceptLanguage: string | undefined): LegalLang {
+  if (query === "en" || query === "es") return query;
+  const first = (acceptLanguage ?? "").split(",")[0]?.trim().toLowerCase() ?? "";
+  return first.startsWith("es") ? "es" : "en";
+}
+
+const cache = new Map<string, string>();
+export function legalMarkdown(docsDir: string, doc: LegalDoc, lang: LegalLang): string {
+  const file = path.join(docsDir, `${LEGAL_DOCS[doc].file}${lang === "es" ? ".es" : ""}.md`);
+  if (!cache.has(file)) cache.set(file, readFileSync(file, "utf8"));
+  return cache.get(file)!;
+}
+
+/** Links between the legal documents point at their pages here. */
+const DOC_LINKS: Record<string, string> = Object.fromEntries((Object.keys(LEGAL_DOCS) as LegalDoc[]).flatMap(d => [
+  [`${LEGAL_DOCS[d].file}.md`, `/legal/${d}?lang=en`], [`${LEGAL_DOCS[d].file}.es.md`, `/legal/${d}?lang=es`],
+]));
+
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+
+/** Bold, code and links inside one line of text. Links go only to http(s),
+ *  mailto or a path on this site; anything else stays as plain text. */
+export function inline(text: string): string {
+  let out = "";
+  const re = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    out += esc(text.slice(last, m.index));
+    if (m[1] !== undefined) out += `<code>${esc(m[1])}</code>`;
+    else if (m[2] !== undefined) out += `<strong>${inline(m[2])}</strong>`;
+    else {
+      const href = DOC_LINKS[m[4]] ?? m[4];
+      out += /^(https:\/\/|mailto:|\/(?!\/))/.test(href) ? `<a href="${esc(href)}">${esc(m[3])}</a>` : esc(m[3]);
+    }
+    last = m.index! + m[0].length;
+  }
+  return out + esc(text.slice(last));
+}
+
+const cells = (row: string) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+
+export function renderMarkdown(md: string): string {
+  const lines = md.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+    const h = /^(#{1,4})\s+(.*)$/.exec(line);
+    if (h) {
+      const level = h[1].length;
+      const id = h[2].toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      out.push(`<h${level} id="${esc(id)}">${inline(h[2])}</h${level}>`);
+      i++; continue;
+    }
+    if (/^\|/.test(line) && /^\|[\s:|-]+\|?\s*$/.test(lines[i + 1] ?? "")) {
+      const head = cells(line);
+      i += 2;
+      const body: string[][] = [];
+      while (i < lines.length && /^\|/.test(lines[i])) body.push(cells(lines[i++]));
+      out.push(`<table><thead><tr>${head.map(c => `<th scope="col">${inline(c)}</th>`).join("")}</tr></thead><tbody>${
+        body.map(r => `<tr>${head.map((_, k) => `<td>${inline(r[k] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
+      continue;
+    }
+    const li = /^(\s*)(?:[-*]|\d+\.)\s+(.*)$/;
+    if (li.test(line)) {
+      const ordered = /^\s*\d+\./.test(line);
+      const items: string[] = [];
+      while (i < lines.length && lines[i].trim()) {
+        const m = li.exec(lines[i]);
+        if (m) items.push(m[2]);
+        else items[items.length - 1] += " " + lines[i].trim();   // a wrapped line of the same item
+        i++;
+      }
+      const tag = ordered ? "ol" : "ul";
+      out.push(`<${tag}>${items.map(x => `<li>${inline(x)}</li>`).join("")}</${tag}>`);
+      continue;
+    }
+    const para: string[] = [];
+    while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|\|)/.test(lines[i]) && !li.test(lines[i])) para.push(lines[i++].trim());
+    out.push(`<p>${inline(para.join(" "))}</p>`);
+  }
+  return out.join("\n");
+}
+
+const STYLE = `
+:root{color-scheme:light dark;--bg:#eef1f2;--panel:#fbfcfc;--ink:#172338;--muted:#4d5a6e;--line:#d3dade}
+@media (prefers-color-scheme:dark){:root{--bg:#111b2b;--panel:#172437;--ink:#e8edf4;--muted:#a6b3c6;--line:#2a3a52}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+header,main,footer{max-width:46rem;margin:0 auto;padding:1rem 1.25rem}
+header{display:flex;flex-wrap:wrap;gap:.75rem 1.25rem;justify-content:space-between;align-items:center}
+nav{display:flex;flex-wrap:wrap;gap:.5rem 1rem}
+a{color:inherit;text-decoration:underline;text-underline-offset:2px}
+a[aria-current]{font-weight:700;text-decoration:none}
+main{background:var(--panel);border:1px solid var(--line);border-radius:12px}
+h1{font-size:1.75rem;line-height:1.25}h2{font-size:1.25rem;margin-top:2rem}h3{font-size:1.05rem}
+table{border-collapse:collapse;width:100%;font-size:.9375rem;table-layout:fixed}
+th,td{border:1px solid var(--line);padding:.4rem .5rem;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9em;overflow-wrap:anywhere}
+footer{color:var(--muted);font-size:.875rem}
+`;
+
+const UI = {
+  en: { back: "Back to Selective Memory", other: "Leer en español", docs: "Legal pages" },
+  es: { back: "Volver a Selective Memory", other: "Read in English", docs: "Páginas legales" },
+} as const;
+
+export function legalPage(docsDir: string, doc: LegalDoc, lang: LegalLang): string {
+  const ui = UI[lang];
+  const other: LegalLang = lang === "en" ? "es" : "en";
+  const links = (Object.keys(LEGAL_DOCS) as LegalDoc[]).map(d =>
+    `<a href="/legal/${d}?lang=${lang}"${d === doc ? ' aria-current="page"' : ""}>${esc(LEGAL_DOCS[d].title[lang])}</a>`).join("");
+  return `<!doctype html>
+<html lang="${lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(LEGAL_DOCS[doc].title[lang])} · Selective Memory</title>
+<style>${STYLE}</style>
+</head>
+<body>
+<header>
+<a href="/">${esc(ui.back)}</a>
+<a href="/legal/${doc}?lang=${other}" lang="${other}" hreflang="${other}">${esc(ui.other)}</a>
+</header>
+<main>
+${renderMarkdown(legalMarkdown(docsDir, doc, lang))}
+</main>
+<footer><nav aria-label="${esc(ui.docs)}">${links}</nav></footer>
+</body>
+</html>`;
+}

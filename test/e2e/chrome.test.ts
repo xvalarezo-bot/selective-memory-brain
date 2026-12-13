@@ -134,6 +134,7 @@ test("sign up, onboarding and a first recall work in Chrome", { skip }, async ()
   await page.getByRole("tab", { name: "Create account" }).click();
   await field("Email").fill(email);
   await field("Password").fill(password);
+  await page.getByTestId("beta-accept").check();
   await page.locator('button[type="submit"]', { hasText: "Create account" }).click();
   await see("A memory that wakes up when it's relevant");
   assert.equal(new URL(page.url()).pathname, "/welcome");
@@ -189,6 +190,8 @@ test("an app asking to connect gets the consent screen", { skip }, async () => {
   await see("Connect the app at claude.ai?");
   await see("It calls itself");
   assert.ok(await button("Allow read only").isVisible());
+  assert.ok(await page.getByTestId("beta-consent").isVisible(), "the beta notice is on the consent screen");
+  assert.equal(await page.getByTestId("beta-consent").getByRole("checkbox").isChecked(), false, "nothing is accepted for the person");
   assert.deepEqual(problems, []);
 });
 
@@ -219,6 +222,7 @@ test("a link carrying someone else's session can't replace yours, and consent sh
   await p.getByRole("tab", { name: "Sign in" }).click();
   await p.getByLabel("Email").first().fill(victim.email);
   await p.getByLabel("Password").first().fill(victim.password);
+  await p.getByTestId("beta-accept").check();
   await p.locator('button[type="submit"]', { hasText: "Sign in" }).click();
   await p.getByTestId("signed-in-email").filter({ hasText: victim.email }).waitFor({ timeout: 10_000 });
 
@@ -301,6 +305,7 @@ test("signing out returns to the landing page, and signing back in works", { ski
   await page.getByRole("tab", { name: "Sign in" }).click();
   await field("Email").fill(email);
   await field("Password").fill(password);
+  await page.getByTestId("beta-accept").check();
   await page.locator('button[type="submit"]', { hasText: "Sign in" }).click();
   await see("1 active memory");
   assert.deepEqual(problems, []);
@@ -488,6 +493,7 @@ test("a friend's QR code opened signed out waits through sign-up, then makes fri
   await p.getByRole("tab", { name: "Create account" }).click();
   await p.getByLabel("Email").first().fill(`chrome-friend-${randomUUID()}@example.com`);
   await p.getByLabel("Password").first().fill(password);
+  await p.getByTestId("beta-accept").check();
   await p.locator('button[type="submit"]', { hasText: "Create account" }).click();
   await p.getByRole("button", { name: "Next", exact: true }).first().click();
   await p.getByRole("button", { name: "Skip", exact: true }).first().click();

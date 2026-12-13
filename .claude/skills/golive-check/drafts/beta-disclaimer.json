@@ -1,5 +1,5 @@
 {
-  "status": "DRAFT, waiting on lawyer review [LAWYER]. Not wired into the app.",
+  "status": "In the app since 2026-12-13 (web/src/i18n.ts, beta.*; version in src/disclaimer.ts), on the owner's go for the beta. No lawyer review yet [LAWYER]. Change this file, the app strings and the version together.",
   "screens": {
     "signin": {
       "en": {
