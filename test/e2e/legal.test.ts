@@ -35,8 +35,16 @@ test("the privacy policy, terms and accessibility statement are public pages, in
 
 test("the privacy policy covers what the go-live rules ask for", async () => {
   const en = await (await fetch(`${h.base}/legal/privacy?lang=en`)).text();
-  for (const re of [/never sell/i, /share/i, /train/i, /13/, /30 days/i, /pending-disclaimer-accept/, /sb-&lt;project&gt;-auth-token|sb-<project>-auth-token/])
+  for (const re of [/never sell/i, /share/i, /train/i, /13/, /no automatic backups/i, /1 day/, /pending-disclaimer-accept/, /sb-&lt;project&gt;-auth-token|sb-<project>-auth-token/])
     assert.match(en, re, `privacy policy mentions ${re}`);
+  const es = await (await fetch(`${h.base}/legal/privacy?lang=es`)).text();
+  for (const re of [/nunca vendemos/i, /no hace\s+copias de seguridad autom|no tiene copias de seguridad autom/i, /1 día/])
+    assert.match(es, re, `política de privacidad menciona ${re}`);
+  // Honest about backups: nothing says deleted data lingers in backups, in either language or in the terms.
+  for (const [doc, lang] of [["privacy", "en"], ["privacy", "es"], ["terms", "en"], ["terms", "es"]]) {
+    const html = await (await fetch(`${h.base}/legal/${doc}?lang=${lang}`)).text();
+    assert.doesNotMatch(html, /backups? within|backups? (are|is) kept for|en un plazo de 30 días|copias de seguridad se (conservan|borran)/i, `${doc} ${lang} implies no backups`);
+  }
 });
 
 test("security.txt names the project contact and an expiry", async () => {

@@ -12,7 +12,9 @@ Estos términos son el acuerdo entre tú y las personas que operan este servicio
 Selective Memory está en beta. Puede cambiar, fallar, perder datos o dejar de funcionar, y no
 ofrece garantías: se ofrece "tal cual" y "según disponibilidad", sin garantías de ningún tipo, en
 la medida en que la ley lo permita. Lo usas bajo tu propia responsabilidad. Guarda tu propia copia
-de lo importante: Exportar en la app te da todos tus datos en un archivo cuando quieras.
+de lo importante: Exportar en la app te da tus recuerdos y todo lo demás que guardas en él, en un archivo, cuando quieras. Durante la
+beta no hay copias de seguridad automáticas de la base de datos, así que no podemos recuperar datos
+perdidos en una falla.
 
 ## Las apps de IA pueden cometer errores
 
@@ -61,7 +63,7 @@ Cuando compartes un recuerdo con un amigo y lo acepta, su copia es suya. No pued
 ## Terminar
 
 Puedes dejarlo cuando quieras: borra tu cuenta en la app y tus datos desaparecen del servicio en
-ese mismo momento, y de nuestras copias de seguridad en un plazo de 30 días.
+ese mismo momento. No hay copias de seguridad que guarden una copia.
 
 Podemos suspender o cerrar una cuenta que incumpla estos términos, diciéndote por qué cuando
 podamos. Si terminamos la beta o el servicio, te lo diremos antes en la app y te daremos tiempo

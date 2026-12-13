@@ -11,7 +11,8 @@ These terms are the agreement between you and the people who run this Selective 
 Selective Memory is in beta. It may change, break, lose data or stop, and it comes with no
 guarantees: it is provided "as is" and "as available", without warranties of any kind, to the
 extent the law allows. You use it at your own risk. Keep your own copy of anything important:
-Export in the app gives you all of your data as a file at any time.
+Export in the app gives you your memories and everything else you keep in it, as a file, at any time. During the beta there are no
+automatic backups of the database, so we can't restore data lost in a failure.
 
 ## AI apps can make mistakes
 
@@ -59,7 +60,7 @@ back.
 ## Ending
 
 You can stop at any time: delete your account in the app and your data is gone from the live
-service at once, and from our backups within 30 days.
+service at once. There are no backups that keep a copy.
 
 We may suspend or close an account that breaks these terms, after telling you why when we can. If
 we end the beta or the service, we will tell you in the app first and give you time to export your

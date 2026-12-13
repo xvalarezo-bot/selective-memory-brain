@@ -19,8 +19,9 @@ no coincidieran, escríbenos y lo corregimos.
 - No usamos tus recuerdos, ni nada más que guardes, para entrenar modelos de IA, y no dejamos que
   nadie más lo haga con ellos.
 - No hay anuncios, ni analítica, ni cookies de seguimiento.
-- Si borras un recuerdo o toda tu cuenta en la app, desaparece del servicio en ese mismo momento.
-  Las copias en nuestras copias de seguridad se borran en un plazo de 30 días.
+- Si borras un recuerdo o toda tu cuenta en la app, desaparece en ese mismo momento. Durante la
+  beta la base de datos no tiene copias de seguridad automáticas, así que no queda ninguna copia
+  anterior en una copia de seguridad.
 - Debes tener al menos 13 años para usar Selective Memory.
 
 ## Qué se guarda
@@ -67,8 +68,8 @@ no coincidieran, escríbenos y lo corregimos.
   recuerdos, despertarlos para las apps que conectes, tus amigos y lo que compartes, la exportación
   y el borrado.
 - **Para mantenerlo seguro y funcionando** (nuestro interés legítimo): el inicio de sesión, los
-  límites de uso, los registros del servidor y las copias de seguridad. Los mantenemos lo más
-  breves posible y nunca los usamos para perfilarte.
+  límites de uso y los registros. Los mantenemos lo más breves posible y nunca los usamos para
+  perfilarte.
 - **Para cumplir la ley** (obligación legal): por ejemplo, responder a una petición legal válida.
 
 ## Quién más lo trata (proveedores)
@@ -102,12 +103,13 @@ condiciones y tu configuración en ellas.
 
 - **Tu cuenta y tus recuerdos**: hasta que los borres, o borres tu cuenta. Los recuerdos que
   archivas se conservan hasta que los borres.
-- **Borrado**: cuando borras un recuerdo o tu cuenta en la app, desaparece del servicio en ese
-  mismo momento. Las copias de seguridad de la base de datos se conservan como máximo 30 días, así
-  que algo borrado puede seguir en una copia de seguridad hasta 30 días antes de eliminarse para
-  siempre. Solo restauramos una copia de seguridad para recuperarnos de una falla y, si alguna vez
-  lo hacemos, volvemos a borrar lo que tú habías borrado.
-- **Registros del servidor**: hasta 30 días.
+- **Borrado**: cuando borras un recuerdo o tu cuenta en la app, desaparece en ese mismo momento.
+- **Copias de seguridad**: ninguna. La beta funciona con el plan gratuito de Supabase, que no hace
+  copias de seguridad automáticas de la base de datos. Eso significa que algo borrado no queda en
+  ninguna copia, y también que no podemos recuperar datos perdidos en una falla: Exportar en la app
+  es la forma de guardar tu propia copia.
+- **Registros de la base de datos y del inicio de sesión** (en Supabase): 1 día.
+- **Registros del servidor** (en Google Cloud): hasta 30 días.
 - **Turnos de las salas de reunión**: hasta que la sala se cierra.
 - **Aceptaciones del aviso de beta**: mientras exista tu cuenta.
 
@@ -131,7 +133,7 @@ para que la app funcione; ninguno te rastrea y ninguno se comparte con nadie.
 Vivas donde vivas, puedes:
 
 - **acceder** a tus datos y **exportarlos** (derecho a la portabilidad): Exportar en la app te los
-  da todos en un archivo;
+  da todos en un archivo (en "Tus controles" ves qué incluye);
 - **corregirlos** (derecho de rectificación): edita cualquier recuerdo en la app;
 - **borrarlos** (derecho de supresión): borra cualquier recuerdo, o toda tu cuenta, en la app;
 - **oponerte** a cómo los usamos o **limitarlo**, y **retirar** una elección que hiciste;
@@ -192,10 +194,16 @@ decimos en la app antes de que se aplique.
   algo, a quien lo envió nunca se le avisa: para esa persona sigue pareciendo pendiente, hasta que
   caduca.
 - **Archivar, restaurar y borrar** cualquier recuerdo.
-- **Exportar** todo como JSON, e **importarlo** en otro servidor. La exportación incluye
-  pendientes, tableros de proyecto, enlaces entre recuerdos, sueños y cada vez que aceptaste el
-  aviso de beta; la importación trae de vuelta los recuerdos, los enlaces entre los recuerdos que
-  trae y los sueños que rechazaste entre ellos.
+- **Exportar** todo como JSON, e **importarlo** en otro servidor. La exportación incluye tus
+  recuerdos y sus pistas, pendientes, tableros de proyecto, enlaces entre recuerdos, sueños, salas
+  de reunión y sus turnos, tus ajustes, tu nombre de usuario y cada vez que aceptaste el aviso de
+  beta. Deja fuera lo técnico del inicio de sesión y del mantenimiento (los hashes de tus tokens
+  de acceso, los códigos de corta duración, las sesiones y los ciclos de sueño) y, por ahora, tus
+  amigos, solicitudes de amistad, bloqueos y lo compartido que está en camino, porque eso también
+  guarda datos de otras personas. Todo eso lo ves en la app. La importación trae de vuelta los recuerdos,
+  los enlaces entre los recuerdos que trae y los sueños que rechazaste entre ellos, y enumera lo que
+  no trae. Nunca copia un nombre de usuario, los ajustes ni una aceptación del aviso de beta: la
+  cuenta nueva pone los suyos.
 - **Los sueños** son suposiciones sobre qué recuerdos van juntos. Se quedan en tu bandeja de
   revisión hasta que los apruebes o rechaces, y ninguna app puede aprobar uno.
 - **Borrar la cuenta**: elimina tu cuenta y, mediante borrados en cascada de la base de datos,

@@ -16,8 +16,8 @@ cued, and easy to take with you or delete.
 - We don't use your memories, or anything else you store, to train AI models, and we don't let
   anyone else do that with them.
 - There are no ads, no analytics and no tracking cookies.
-- Delete a memory or your whole account in the app and it is gone from the live service at once.
-  Copies in our backups are deleted within 30 days.
+- Delete a memory or your whole account in the app and it is gone at once. During the beta the
+  database has no automatic backups, so no older copy of it is kept in a backup.
 - You must be at least 13 years old to use Selective Memory.
 
 ## What is stored
@@ -61,8 +61,8 @@ cued, and easy to take with you or delete.
 - **To provide the service you signed up for** (performance of our contract with you): storing
   your memories, waking them for the apps you connect, your friends and shares, export and
   deletion.
-- **To keep it secure and working** (our legitimate interests): sign-in, rate limits, server logs
-  and backups. We keep these as short as we can and never use them to profile you.
+- **To keep it secure and working** (our legitimate interests): sign-in, rate limits and logs.
+  We keep these as short as we can and never use them to profile you.
 - **To meet the law** (legal obligation): for example, answering a valid legal request.
 
 ## Who else handles it (service providers)
@@ -94,11 +94,12 @@ let them read; whether they train on it is set by their own terms and your setti
 
 - **Your account and memories**: until you delete them, or your account. Memories you archive
   stay until you delete them.
-- **Deleting**: when you delete a memory or your account in the app, it is gone from the live
-  service at once. Backups of the database are kept for at most 30 days, so a deleted item can
-  remain in a backup for up to 30 days before it is purged for good. We restore from a backup only
-  to recover from a failure, and if we ever do, we delete again what you had deleted.
-- **Server logs**: up to 30 days.
+- **Deleting**: when you delete a memory or your account in the app, it is gone at once.
+- **Backups**: none. The beta runs on Supabase's free plan, which makes no automatic backups of
+  the database. That means a deleted item is not kept in any copy, and it also means data lost
+  in a failure can't be restored by us: Export in the app is the way to keep your own copy.
+- **Database and sign-in logs** (at Supabase): 1 day.
+- **Server logs** (at Google Cloud): up to 30 days.
 - **Meeting room turns**: until the room closes.
 - **Beta notice accepts**: as long as your account exists.
 
@@ -122,7 +123,7 @@ works; none of them tracks you, and none is shared with anyone.
 Wherever you live, you can:
 
 - **access** your data and **export** it (the right to data portability): Export in the app gives
-  you all of it as a file;
+  you all of it as a file (see "Your controls" for what it holds);
 - **correct** it: edit any memory in the app;
 - **delete** it (the right to erasure): delete any memory, or your whole account, in the app;
 - **object** to or **restrict** how we use it, and **withdraw** a choice you made;
@@ -177,10 +178,14 @@ app before it applies.
   too; apps can't decline, undo or send friend requests for you. When you decline, the sender is
   never told: it looks to them like it is still waiting, until it runs out.
 - **Archive, restore, delete** any memory.
-- **Export** everything as JSON, and **import** it into another server. Export includes to-dos,
-  project boards, links between memories, dreams and each time you accepted the beta notice;
-  import brings back memories, the links between
-  the memories it brings back, and the dreams you rejected between them.
+- **Export** everything as JSON, and **import** it into another server. Export includes your
+  memories and their cues, to-dos, project boards, links between memories, dreams, meeting rooms
+  and their turns, your settings, your username and each time you accepted the beta notice.
+  It leaves out sign-in and upkeep bookkeeping (hashes of your access tokens, short-lived codes,
+  sessions and sleep runs) and, for now, your friends, friend requests, blocks and shares on their
+  way, because those also hold other people's details. You see all of these in the app. Import brings back memories, the links between the memories it brings back,
+  and the dreams you rejected between them; it lists what it doesn't bring back. It never copies a
+  username, settings or a beta notice accept: the new account sets its own.
 - **Dreams** are guesses about which memories belong together. They stay in your review inbox
   until you approve or reject them, and no app can approve one.
 - **Delete account**: removes your account and, through database cascades, every memory, cue,

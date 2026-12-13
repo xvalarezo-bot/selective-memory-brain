@@ -1042,7 +1042,27 @@ export class Brain {
       .select("id, version, screen, lang, client_id, accepted_at")
       .eq("owner_id", this.ownerId).order("accepted_at", { ascending: true }).order("id", { ascending: true })
       .range(from, to), "export disclaimer acceptances");
-    return { exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories, todos, projects, project_log, memory_links, dream_proposals, shared, disclaimer_acceptances };
+    // Meeting rooms and every turn in them. Import does not restore them.
+    const rooms = await pageAll<Record<string, unknown>>((from, to) => this.db.from("rooms")
+      .select("id, topic, state, opened_by, opened_at, chair_approved_at, closed_at, closed_by, summary_memory_id")
+      .eq("owner_id", this.ownerId).order("opened_at", { ascending: true }).order("id", { ascending: true })
+      .range(from, to), "export rooms");
+    const room_turns = await pageAll<Record<string, unknown>>((from, to) => this.db.from("room_turns")
+      .select("id, room_id, seq, actor, post_type, content, prompt, ready, handoff, created_at")
+      .eq("owner_id", this.ownerId).order("room_id", { ascending: true }).order("seq", { ascending: true })
+      .range(from, to), "export room turns");
+    // The account's settings and its username profile: at most one row each.
+    // Import keeps the new account's own settings and never copies a username.
+    const { data: settings, error: settingsErr } = await this.db.from("brain_settings")
+      .select("paused, onboarded, review_writes, updated_at").eq("owner_id", this.ownerId);
+    fail("export settings", settingsErr);
+    const { data: profile, error: profileErr } = await this.db.from("profiles")
+      .select("username, username_changed_at, previous_username, previous_until, requests_qr_only, created_at, updated_at").eq("owner_id", this.ownerId);
+    fail("export profile", profileErr);
+    return {
+      exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories, todos, projects, project_log,
+      memory_links, dream_proposals, shared, disclaimer_acceptances, rooms, room_turns, brain_settings: settings ?? [], profiles: profile ?? [],
+    };
   }
 
   // ------------------------------------------------------------- upkeep
