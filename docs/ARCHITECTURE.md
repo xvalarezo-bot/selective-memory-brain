@@ -401,6 +401,7 @@ file from the old brain (phase 2) and the cutover are not part of it.
   offset on a real day and an offset no further than ±14:00 (2025-02-30 is refused, not moved to
   March); a memory's or to-do's `source_id` text, never falling back to `id`; no field in the
   manifest or its entries beyond `format`, `source_revision`, `entries`, `source_id` and `outcome`;
+  a `migration` header in the file holding only `source_revision` and `manifest_sha256`;
   an export's `count` equal to its memories; a link note kept as written, so one that is not one
   line is refused rather than changed; no `[FACT]`-style claim tag or
   `[ARCHIVED_AS:...]` left in the text; no field or section the import does not know; no memory or

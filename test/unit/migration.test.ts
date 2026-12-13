@@ -204,6 +204,23 @@ test("the file can't sneak a field past the check, and the manifest and export c
   assert.equal(parseImport(fine.file, fine.manifest, REV).memories.length, parseImport(fixture().file, fixture().manifest, REV).memories.length);
 });
 
+test("the migration header holds only the source revision and the manifest fingerprint", () => {
+  const f = fixture(d => { d.migration = { note: "extra", constructor: "x" }; });
+  const file = f.file.replace('"source_revision":', '"__proto__":{"strength":1},"source_revision":');
+  const problems = problemsOf({ file, manifest: f.manifest });
+  for (const w of [/migration header has a field the import does not know \(note\)/, /migration header has a field the import does not know \(constructor\)/,
+    /migration header has a field the import does not know \(__proto__\)/])
+    assert.ok(problems.some(p => w.test(p)), `${w} in ${JSON.stringify(problems)}`);
+  for (const bad of [undefined, "rev", ["x"]]) {
+    const g = fixture(d => { d.migration = { source_revision: REV }; });
+    const parsed = JSON.parse(g.file); parsed.migration = bad;
+    const got = problemsOf({ file: JSON.stringify(parsed), manifest: g.manifest });
+    assert.ok(got.some(p => /needs a migration header/.test(p)), `${JSON.stringify(bad)}: ${JSON.stringify(got)}`);
+  }
+  const ok = fixture();
+  assert.ok(parseImport(ok.file, ok.manifest, REV).memories.length > 0);
+});
+
 test("nothing falls back or changes quietly: names, cue ids, summary cues with times, link notes, offsets", () => {
   const problems = problemsOf(fixture(d => {
     d.memories[0].source_id = 42; d.memories[0].id = "node-a1";
