@@ -131,7 +131,7 @@ export function leakCheck(seen: Seen[]): Result {
   }
   return problems.length
     ? { status: "fail", summary: "Some responses reveal how the server is built.", evidence: problems, fix: "Remove X-Powered-By and version numbers, and answer errors with a short message only." }
-    : { status: "pass", summary: `None of ${seen.length} responses reveals the server stack or an error trace.`, evidence: [] };
+    : { status: "pass", summary: `None of ${seen.length} responses reveals the server stack or an error trace.`, evidence: seen.filter(s => !s.error).map(s => `checked: ${s.probe.name} ${s.probe.method ?? "GET"} ${s.probe.path} → ${s.status}`) };
 }
 
 const KEYWORDS = /^('self'|'none'|'unsafe-inline'|'unsafe-eval'|'strict-dynamic'|'wasm-unsafe-eval'|'nonce-.*'|'sha(256|384|512)-.*'|data:|blob:|https:|wss:|mediastream:|filesystem:)$/;
@@ -159,7 +159,7 @@ export function namedIn(origin: string, notice: string): boolean {
 export function cspNoticeCheck(seen: Seen[], notice: string | null): Result {
   const home = seen.find(x => x.probe.path === "/");
   const csp = home?.headers["content-security-policy"];
-  if (!csp) return { status: "fail", summary: "The home page sends no Content-Security-Policy, so there's no list of allowed origins.", evidence: [], fix: "Send a CSP (item 10.1)." };
+  if (!csp) return { status: "fail", summary: "The home page sends no Content-Security-Policy, so there's no list of allowed origins.", evidence: [`GET / → ${home?.status ?? "no response"}: no content-security-policy header`], fix: "Send a CSP (item 10.1)." };
   if (notice === null) return { status: "fail", summary: "No privacy notice to compare the CSP with.", evidence: [`CSP: ${csp}`] };
   const origins = cspOrigins(csp);
   const local = origins.filter(loopback);

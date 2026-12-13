@@ -220,5 +220,14 @@ test("a full run reports every catalog item, and says what it couldn't run", asy
     for (const f of findings.filter(f => f.tag === "HUMAN" || f.tag === "LAWYER")) assert.equal(f.status, "review");
     assert.ok(info.skipped.some(s => /browser/.test(s)) && info.skipped.some(s => /account/.test(s)));
     assert.equal(verdict(findings).ready, false);
+    for (const f of findings.filter(f => f.status !== "not_run")) assert.ok(f.evidence.length, `${f.id} gives evidence`);
+  } finally { await site.stop(); }
+});
+
+test("a full run on the clean fixtures gives evidence for every item it checked", async () => {
+  const site = await startFixtureSite("good");
+  try {
+    const { findings } = await runScan({ repo: goodRepo, target: site.base, chromePath: null, repoOptions: FIXTURE_REPO_OPTIONS });
+    for (const f of findings.filter(f => f.status !== "not_run")) assert.ok(f.evidence.length, `${f.id} gives evidence`);
   } finally { await site.stop(); }
 });

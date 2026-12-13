@@ -223,7 +223,7 @@ async function run(browser: Browser, o: BrowserOptions): Promise<Record<string, 
   const notNamed = outside.filter(x => !/^https?:\/\/(127\.|localhost|\[::1\])/.test(x) && !(o.notice && namedIn(x, o.notice)));
   out["3.4"] = notInCsp.length || notNamed.length
     ? { status: "fail", summary: "Pages contact outside origins that the CSP or the privacy notice leaves out.", evidence: [...notInCsp.map(x => `not in CSP: ${x}`), ...notNamed.map(x => `not in privacy notice: ${x}`)], fix: "Remove the request, or allow it in the CSP and name the service in the privacy notice." }
-    : { status: outside.length ? "pass" : "info", summary: outside.length ? `All ${outside.length} outside origins contacted are in the CSP and the notice.` : "Pages contact no outside origins.", evidence: outside };
+    : { status: outside.length ? "pass" : "info", summary: outside.length ? `All ${outside.length} outside origins contacted are in the CSP and the notice.` : "Pages contact no outside origins.", evidence: outside.length ? outside : [`${all.length} requests over 4 fresh visits, all to ${target}`] };
 
   // ---- Signed in (account mode): 4.3, 5.2
   if (o.signIn) {

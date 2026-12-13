@@ -82,7 +82,7 @@ export async function repoChecks(root: string, opts: RepoOptions = {}): Promise<
   const fonts = repo.files.filter(f => /\.(woff2?|ttf|otf)$/i.test(f) && notScanner(f));
   const unlicensed = fonts.filter(f => !repo.files.some(g => path.posix.dirname(g) === path.posix.dirname(f) && /(^|\/)(OFL|LICEN[CS]E)[^/]*$/i.test(g)));
   r["3.5"] = !fonts.length
-    ? { status: "info", summary: "No font files in the repo.", evidence: [] }
+    ? { status: "info", summary: "No font files in the repo.", evidence: ["looked for .woff, .woff2, .ttf and .otf files"] }
     : unlicensed.length
       ? { status: "fail", summary: "Some font files have no license file beside them.", evidence: unlicensed, fix: "Add the font's license (OFL.txt for Open Font License fonts) in the same folder." }
       : { status: "pass", summary: `All ${fonts.length} font files have a license beside them.`, evidence: fonts };
@@ -119,7 +119,7 @@ export async function repoChecks(root: string, opts: RepoOptions = {}): Promise<
   const ageEs = repo.grep(/\b(al menos|mínimo|edad mínima|mayor de|tener)\b[^.]{0,40}\b(13|16|18)\b|\b(13|16|18) años\b/i, f => appSource(f) || docsFile(f));
   r["8.1"] = ageEn.length && ageEs.length
     ? { status: "pass", summary: "A minimum age is stated in English and Spanish.", evidence: hits([...ageEn, ...ageEs], 6) }
-    : { status: "fail", summary: `No minimum age stated${ageEn.length ? " in Spanish" : ageEs.length ? " in English" : " in either language"}.`, evidence: hits([...ageEn, ...ageEs], 6), fix: "State the minimum age at sign-up and in the terms (draft in drafts/legal-drafts.md, age). The lawyer picks the age (item 8.2)." };
+    : { status: "fail", summary: `No minimum age stated${ageEn.length ? " in Spanish" : ageEs.length ? " in English" : " in either language"}.`, evidence: [...hits([...ageEn, ...ageEs], 6), "searched src/, web/ and the docs for a stated minimum age (13, 16 or 18) in English and Spanish"], fix: "State the minimum age at sign-up and in the terms (draft in drafts/legal-drafts.md, age). The lawyer picks the age (item 8.2)." };
 
   // 9.1 affiliate
   const aff = repo.grep(AFFILIATE, f => appSource(f) || docsFile(f));
@@ -129,17 +129,17 @@ export async function repoChecks(root: string, opts: RepoOptions = {}): Promise<
 
   // 9.2 claims: evidence for a person, never a verdict
   const claims = repo.grep(CLAIM_WORDS, f => /^web\/src\/(i18n\.ts|pages\/|.*\.tsx$)/.test(f) || /^(README|PRODUCT)\.md$|^docs\/PRIVACY/.test(f));
-  r["9.2"] = { status: "review", summary: `${claims.length} lines make absolute promises; a person checks each is true as built.`, evidence: hits(claims, 40) };
+  r["9.2"] = { status: "review", summary: `${claims.length} lines make absolute promises; a person checks each is true as built.`, evidence: claims.length ? hits(claims, 40) : ["searched web/src/, README.md, PRODUCT.md and docs/PRIVACY* for absolute words (private, never, secure, nadie, nunca, seguro …)"] };
 
   // 9.3 non-affiliation
   const named = OTHER_PRODUCTS.filter(n => repo.grep(new RegExp(`\\b${n}\\b`), f => /^web\/src\//.test(f)).length);
   const notEn = repo.grep(/not (affiliated|endorsed)|none of these apps made it or endorse|independent project|no affiliation/i, f => /^web\/src\//.test(f) || docsFile(f));
   const notEs = repo.grep(/no (está|están) afiliad|ningun[ao] de estas apps|proyecto independiente|no lo respalda|sin afiliación/i, f => /^web\/src\//.test(f) || docsFile(f));
   r["9.3"] = !named.length
-    ? { status: "pass", summary: "The app doesn't name other companies' products.", evidence: [] }
+    ? { status: "pass", summary: "The app doesn't name other companies' products.", evidence: [`looked in web/src/ for ${OTHER_PRODUCTS.join(", ")}`] }
     : notEn.length && notEs.length
       ? { status: "pass", summary: `Names ${named.join(", ")} with a non-affiliation line in both languages.`, evidence: hits([...notEn, ...notEs], 6) }
-      : { status: "fail", summary: `Names ${named.join(", ")} without a non-affiliation line${notEn.length ? " in Spanish" : notEs.length ? " in English" : ""}.`, evidence: hits([...notEn, ...notEs], 6), fix: "Add a short line: an independent project, not made or endorsed by these companies, in both languages." };
+      : { status: "fail", summary: `Names ${named.join(", ")} without a non-affiliation line${notEn.length ? " in Spanish" : notEs.length ? " in English" : ""}.`, evidence: [...hits([...notEn, ...notEs], 6), `named in web/src/: ${named.join(", ")}`], fix: "Add a short line: an independent project, not made or endorsed by these companies, in both languages." };
 
   // 10.3 RLS
   r["10.3"] = rlsCheck(repo);
@@ -154,7 +154,7 @@ export async function repoChecks(root: string, opts: RepoOptions = {}): Promise<
   const missingEs = legal.filter(f => !repo.has(f.replace(/\.md$/i, ".es.md")) && !repo.has(path.posix.join(path.posix.dirname(f), "es", path.posix.basename(f))));
   const noTerms = !repo.files.some(f => /(^|\/)(TERMS|TOS)[^/]*\.md$/i.test(f) && notScanner(f));
   r["12.2"] = !legal.length
-    ? { status: "fail", summary: "No legal documents found to compare.", evidence: [], fix: "Write the privacy notice and terms in both languages." }
+    ? { status: "fail", summary: "No legal documents found to compare.", evidence: ["looked for PRIVACY, TERMS, TOS, LEGAL, COOKIES, ACCEPTABLE-USE and DPA Markdown files"], fix: "Write the privacy notice and terms in both languages." }
     : missingEs.length || noTerms
       ? { status: "fail", summary: [missingEs.length ? `${missingEs.length} legal document(s) have no Spanish version` : "", noTerms ? "there are no terms of service in either language" : ""].filter(Boolean).join("; ") + ".", evidence: [...missingEs.map(f => `${f}: no ${f.replace(/\.md$/i, ".es.md")}`), ...(noTerms ? ["no TERMS*.md anywhere"] : [])], fix: "Add the Spanish versions next to the English ones (NAME.es.md) and write terms; drafts are in drafts/legal-drafts.md for the lawyer." }
       : { status: "pass", summary: `All ${legal.length} legal documents have a Spanish version.`, evidence: legal };
