@@ -121,6 +121,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     const unverifiedName = client ? (() => { const c = checkClientName(client.client_name, client.redirect_uris); return !!c.reserved && !c.verified; })() : false;
     const brain = brainFor(caller.ownerId);
     const server = createMcpServer({
+      social: socialFor(caller.ownerId), shares: cfg.sharing ? sharesFor(caller.ownerId) : undefined,
       brain, rooms: roomsFor(caller.ownerId, brain), todos: todosFor(caller.ownerId, brain),
       projects: projectsFor(caller.ownerId, brain), links: linksFor(caller.ownerId, brain), dreams: dreamsFor(caller.ownerId, brain), dreamConfig: cfg.dreams, defaultActor: actorFromLabel(caller.label), unverifiedName, canWrite: caller.canWrite,
     });
