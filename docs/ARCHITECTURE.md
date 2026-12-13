@@ -387,11 +387,21 @@ file from the old brain (phase 2) and the cutover are not part of it.
   revision, the sha256 of the manifest and the sha256 of the import file; the file's own header
   names the revision and the manifest's sha256 too. An account has one run at a time. Running the
   same three inputs again resumes the run; any changed input is refused until that run is cleaned up.
+  The run also records the embedder that made its cue vectors, and a resume with another embedder is
+  refused, so one run never mixes two vector spaces. The script needs `EMBED_PROVIDER` set to
+  `local` or `openai` (the server's); a typo or `hash` is refused rather than falling back. The caps
+  are read as the server reads them, so a bad value is refused rather than meaning "no limit".
 - **Preflight before any save.** The whole file is checked first and every problem is listed at
   once: summary one line, 1 to 500 characters and not only common words; body up to 20000; at most 12
   cues besides the summary, each one line, up to 200 characters, not only common words and not a
-  repeat; actor 1 to 64; salience 0 to 1; valence -1 to 1; a known type, claim kind, status and
-  archive reason; real dates; no `[FACT]`-style claim tag or `[ARCHIVED_AS:...]` left in the text;
+  repeat; at most 12 temporal cues, each one line, with `fires_until` after `fires_after` and no
+  `fired_at` before it; actor 1 to 64; salience 0 to 1; valence -1 to 1; evidence count a whole
+  number from 1; a known type, claim kind, status and archive reason; dates and times with their
+  offset on a real day (2025-02-30 is refused, not moved to March); no `[FACT]`-style claim tag or
+  `[ARCHIVED_AS:...]` left in the text; no field or section the import does not know; a summary cue
+  (`auto`) only when it is the summary; one cue list and one link list, not two; no link listed twice
+  (either way round for related, supports and contradicts) or to itself; no supersession of a memory
+  by itself or in a circle, also through a merged record;
   every source id once; the manifest and the file listing exactly the same ids with the same outcome;
   no two active memories with the same summary; no active summary already taken in the account; the
   account's memory cap. A refused file leaves nothing behind, not even a run.
@@ -406,36 +416,66 @@ file from the old brain (phase 2) and the cutover are not part of it.
   The import never merges into an existing memory: a taken active summary is refused, and an
   archived memory with a live memory's summary is saved as its own memory.
 - **What is carried.** Summary, body (also as `origin_body`), type, salience, valence, claim kind,
-  status, `archived_at` and `archive_reason` (empty when the source recorded none), the original
-  author and `created_at`, the owner-approved flag, semantic and temporal cues. Strength starts at
-  0.4 + 0.4 × salience, as for any new memory.
+  evidence count, status, `archived_at` and `archive_reason` (empty when the source recorded none),
+  the original author and `created_at` (as written, to the microsecond), the owner-approved flag,
+  semantic and temporal cues, `superseded_by`, the records merged into it, links and to-dos.
+- **What is not carried, and said so.** Strength (it starts at 0.4 + 0.4 × salience, as for any new
+  memory), fire count and last fired time (use starts again), `updated_at`, `origin_body` (set to the
+  imported body), `staged_supersedes` and `staged_reason`, a link's author and dates (a link is saved
+  as the migration's own), and an export's projects, project log, dream proposals and shared-by
+  records. Each is counted in the report's `not_carried` list when the file holds it. Summary cues
+  are made again from the summary and counted. A staged memory is refused, not skipped: the
+  conversion approves, archives or excludes it first.
 - **Archived memories get embedded cues.** They are never woken while archived (recall only
   matches active memories), but restoring one brings its recall back at once. The cost is the
   embedding of a few more cues during the import.
-- **Second pass.** `superseded_by` and links are set through the map once every memory is in. The
-  old format's links (`from_node`, `to_node`, a strength and no type) become `related` links whose
-  note says `old strength X`. A reference to a record that did not move (excluded, or not in the
-  file), a link past a cap, or one whose two ends were merged into one memory is listed in the
-  report with its reason, never dropped silently.
-- **The report.** Moved, merged, excluded, archived, to-dos, links and supersessions, every row not
-  saved as itself with its reason, and every manifest id without a map row. The run is marked done
-  only when that last list is empty.
-- **Cleanup by run.** `migration_cleanup` removes exactly what one run made: its memories (their
-  cues, links between them, dream proposals and recalls go with them), its to-dos, its map rows and
-  the run. It never changes a row the run did not make: when such a row still points at one of the
-  run's memories (a memory it supersedes, a waiting replacement, a link from outside the run, a
-  project outcome, a room summary, a share), cleanup refuses, says what, and removes nothing.
+- **Second pass.** `superseded_by` and links are set through the map once every memory is in. A
+  supersession is set only where none is set yet, then read back: a memory already superseded by
+  something else is reported, not counted. Links are saved by `migration_import_link`, which records
+  each one in `migration_links` and leaves alone a link the two memories already had. The old
+  format's links (`from_node`, `to_node`, a strength and no type) become `related` links whose note
+  says `old strength X`. A reference to a record that did not move (excluded, or not in the file), a
+  link past a cap, one whose two ends were merged into one memory, or a second link that lands on
+  the same two memories after a merge (with its note) is listed in the report with its reason, never
+  dropped silently.
+- **The report.** Moved, merged, excluded, archived, to-dos, links and supersessions; which record
+  was merged into which; every row not saved as itself with its reason; what was not carried; and
+  `unexplained`: every manifest id without its map row, and every memory or to-do the run saved that
+  is gone since (deleted after it was imported). The map is read again at the end, and the run is
+  marked done only when `unexplained` is empty; otherwise the import stops and says to clean up.
+- **Cleanup by run.** `migration_cleanup` removes what one run made: its memories with the cues and
+  links it made, its to-dos, its map rows and the run. It first locks the run's memories and to-dos
+  `FOR UPDATE`, so a writer that would point a new row at one of them (a share, a project outcome, a
+  room summary, a dream proposal, a recall, provenance) waits on that lock and then fails, instead of
+  landing between the check and the delete. It refuses, says what, and removes nothing when the
+  owner's own work is on the run's memories or rows outside the run point at them: a memory edited
+  since the import (content, status, approval, evidence; compared with a fingerprint the import
+  saved), a to-do changed since, a cue or link the owner added, a dream proposal (any status), a
+  shared-by record, a share, a memory outside the run that it supersedes, a staged write that would
+  replace one, a link to a memory outside the run, a project outcome or a room summary. Use is not
+  the owner's work: the recall log of the run's memories goes with them and is counted in the
+  result, as do their strength and fire counts. A staged write's `staged_supersedes` is a plain list
+  of ids; one that names a memory a cleanup removed later only finds nothing to archive when it is
+  approved.
+- **Lock order.** The account's advisory locks (migration, memories, memory_links, todos) always
+  come before a row lock on a run, in the import functions and in cleanup alike, so the two can't
+  deadlock.
 - **Rollback path B.** [src/reverse.ts](../src/reverse.ts) (`npm run migrate -- reverse ...`) reads
   the first export after the migration, an export now and the map, and writes a reverse manifest:
-  each change since that backup classed as restorable (a new memory as a checkpoint, an archive of
-  the source node, added cues), needing translation (an edit as a correction that supersedes the
-  source node, more cues than the old brain's six, links), the owner's decision (deletions, restores,
-  removed cues, to-dos, projects, anything with no source node) or unsupported (staged AI writes stay
-  waiting). The first two go in batches of 25. It only reads.
-- **Isolation.** The three tables have row-level security on and no policies; `anon` and
-  `authenticated` can't touch them or run their functions. Every map and to-do row points at its run
-  and its memory or to-do on (owner, id), so a row can't cross accounts, and each function checks
-  that the run belongs to the account it is given.
+  each change since that backup classed as restorable (a new active memory with up to six cues as a
+  checkpoint, an archive of the source node, added cues), needing translation (an edit as a
+  correction that supersedes the source node; a new archived memory or one with more cues than the
+  old brain's six; a new supersession target; added reminders; links and link notes), the owner's
+  decision (deletions, restores, a changed archive reason or owner approval, removed cues and
+  reminders, to-dos, projects and their log, dream proposals, shared-by records, anything with no
+  source node) or unsupported (staged AI writes and staged links stay waiting). A new memory's detail
+  has everything the old brain needs: content, status and archive fields, author, date, approval,
+  evidence, cues and reminders. Use (strength, fire counts, a reminder firing) is not a change. The
+  first two classes go in batches of 25. It only reads.
+- **Isolation.** The four tables have row-level security on and no policies; `anon` and
+  `authenticated` can't touch them or run their functions. Every map, to-do and link row points at
+  its run and its memory, to-do or link on (owner, id), so a row can't cross accounts, and each
+  function checks that the run belongs to the account it is given.
 
 **Deploy order.** Apply the migration (`20261221000000_migration_importer.sql`) before the new
 server code. The running server never calls these functions, so the migration is safe under the
