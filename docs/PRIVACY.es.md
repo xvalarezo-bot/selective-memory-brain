@@ -122,6 +122,7 @@ para que la app funcione; ninguno te rastrea y ninguno se comparte con nadie.
 |---|---|---|---|
 | `lang` | Almacenamiento local | El idioma que elegiste | Hasta que lo borres |
 | `memoriesView` | Almacenamiento local | Si Recuerdos muestra una lista o un grafo | Hasta que lo borres |
+| `memoriesGraphSize` | Almacenamiento local | Cuántos recuerdos muestra el grafo (200, 500 o todos) | Hasta que lo borres |
 | `pending-invite` | Almacenamiento local | El código de un amigo abierto antes de iniciar sesión | Hasta que se usa, o 24 horas |
 | `sb-<project>-auth-token` | Almacenamiento local | Mantiene tu sesión iniciada (Supabase Auth; `<project>` es el id del proyecto) | Hasta que cierres sesión |
 | `sb-<project>-auth-token-code-verifier` | Almacenamiento local | Una comprobación de un solo uso mientras se usa un enlace de inicio de sesión | Hasta que termina ese inicio de sesión |

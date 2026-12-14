@@ -308,6 +308,23 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 @keyframes cue-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .mgraph-preview { animation: none; } }
 @media (max-width: 760px) { .mgraph-stage { aspect-ratio: 4 / 5; min-height: 300px; } }
+/* Graph at scale: how many memories it draws, zoom and pan, full screen. */
+.graph-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem 1rem; flex-wrap: wrap; margin-bottom: .5rem; }
+.graph-head p { margin: 0; }
+.seg.small button { min-height: 2.25rem; padding: .3rem .7rem; font-size: .875rem; }
+.seg button:disabled { cursor: progress; }
+.mgraph-tools { position: absolute; z-index: 3; top: .6rem; right: .6rem; display: flex; gap: .35rem; }
+.mgraph-tools .btn { min-width: 2.25rem; background: var(--night-2); color: var(--night-text); border-color: var(--night-line); }
+.mgraph-tools .btn:hover { border-color: var(--silk); }
+.mgraph-stage canvas { cursor: grab; }
+.mgraph-stage:active canvas { cursor: grabbing; }
+.mgraph.expanded {
+  position: fixed; inset: 0; z-index: 15; margin: 0; padding: 1rem clamp(.75rem, 3vw, 2rem);
+  background: var(--ground); overflow: auto; overscroll-behavior: contain;
+}
+.mgraph.expanded .mgraph-stage { flex: 1 1 auto; aspect-ratio: auto; max-height: none; min-height: 60vh; touch-action: none; }
+.pager { display: flex; justify-content: space-between; align-items: center; gap: .75rem; margin: .5rem 0; }
+.error.row-with-action { justify-content: space-between; flex-wrap: wrap; }
 
 /* Review, brain status, timeline and memory detail. */
 .badge { display: inline-block; margin-left: auto; min-width: 1.45rem; padding: 0 .4rem; border-radius: 99px; background: var(--wake); color: #172338; font-size: .8125rem; line-height: 1.45rem; text-align: center; font-weight: 750; }
@@ -424,6 +441,8 @@ label.inline input, label.inline select { width: auto; }
 @media (pointer: coarse), (max-width: 760px) {
   .btn.small { min-height: var(--tap); padding-inline: .85rem; }
   .seg button { min-width: var(--tap); }
+  .seg.small button { min-height: var(--tap); }
+  .mgraph-tools .btn { min-width: var(--tap); min-height: var(--tap); }
   .project-list .btn, .token .btn { flex: none; }
 }
 
