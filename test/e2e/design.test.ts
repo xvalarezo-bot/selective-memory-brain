@@ -24,12 +24,13 @@ let h: Harness;
 let browser: Browser;
 let user: User;
 let projectId = "";
+let memoryId = "";   // a memory opened beside the list, so the reading panel is checked too
 const email = `design-${randomUUID()}@example.com`;
 const password = `pw-${randomUUID()}`;
 
 const DESKTOP: BrowserContextOptions = { viewport: { width: 1280, height: 800 } };
 const PHONE: BrowserContextOptions = { viewport: { width: 360, height: 740 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
-const SCREENS = ["/memories", "/todos", "/projects", "/review", "/status", "/recall", "/rooms", "/connect-apps", "/privacy"];
+const SCREENS = ["/memories", "/todos", "/projects", "/review", "/status", "/recall", "/rooms", "/connect-apps", "/privacy", "/profile", "/more"];
 
 before(async () => {
   if (skip) return;
@@ -56,6 +57,7 @@ before(async () => {
   await web(h, user, "/settings", { method: "PATCH", body: { review_writes: true } });
   await c.call("brain_write", { memories: [{ summary: "Switched to oat milk in coffee", cues: ["coffee", "oat milk"] }] });
   await c.close();
+  memoryId = (await web<{ memories: { id: string }[] }>(h, user, "/memories?status=active&limit=1")).body.memories[0].id;
 }, { timeout: 120_000 });
 after(async () => {
   if (skip) return;
@@ -146,7 +148,7 @@ test("text passes WCAG AA contrast on every main screen, light and dark", { skip
     await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".memory-graph-label")!).opacity) === 1);
     for (const bad of await lowContrast(page)) failures.push(`${scheme} / ${bad}`);
     await signIn(page);
-    for (const path of [...SCREENS, `/projects/${projectId}`]) {
+    for (const path of [...SCREENS, `/projects/${projectId}`, `/memories?m=${memoryId}`]) {
       await open(page, path);
       for (const bad of await lowContrast(page)) failures.push(`${scheme} ${path} ${bad}`);
     }
@@ -210,7 +212,7 @@ test("every screen fits a phone and its controls are at least 44px to touch", { 
   if (r.scroll > r.client + 1) wide.push(`/ is ${r.scroll}px on ${r.client}px`);
   small.push(...r.small.map(s => `/ ${s}`));
   await signIn(page);
-  for (const path of [...SCREENS, `/projects/${projectId}`]) {
+  for (const path of [...SCREENS, `/projects/${projectId}`, `/memories?m=${memoryId}`]) {
     await open(page, path);
     r = await measure();
     if (r.scroll > r.client + 1) wide.push(`${path} is ${r.scroll}px on ${r.client}px`);
@@ -219,15 +221,26 @@ test("every screen fits a phone and its controls are at least 44px to touch", { 
   assert.deepEqual(wide, []);
   assert.deepEqual(small, []);
 
-  // The screens sit in a row along the bottom, and the current one is in view.
+  // Five fixed tabs along the bottom; a screen that is not one of them lights More.
   await open(page, "/privacy");
   const nav = await page.evaluate(() => {
-    const n = document.querySelector(".sidebar nav")!.getBoundingClientRect();
-    const a = document.querySelector(".sidebar nav a.active")!.getBoundingClientRect();
-    return { bottom: Math.round(n.bottom), height: innerHeight, activeIn: a.left >= n.left - 1 && a.right <= n.right + 1 };
+    const n = document.querySelector(".tabbar")!.getBoundingClientRect();
+    return { bottom: Math.round(n.bottom), height: innerHeight, tabs: document.querySelectorAll(".tabbar a").length,
+      active: document.querySelector(".tabbar a.active")?.textContent?.trim(), sidebar: getComputedStyle(document.querySelector(".sidebar")!).display };
   });
-  assert.equal(nav.bottom, nav.height, "the screens row is at the bottom of the screen");
-  assert.ok(nav.activeIn, "the current screen is scrolled into view");
+  assert.equal(nav.bottom, nav.height, "the tabs are at the bottom of the screen");
+  assert.equal(nav.tabs, 5);
+  assert.equal(nav.active, "More");
+  assert.equal(nav.sidebar, "none", "no sidebar on a phone");
+
+  // A memory opened from the list comes back to the same place in the list.
+  await open(page, "/memories");
+  await page.locator('[data-testid="memory-list"] .row').last().click();
+  await page.getByTestId("memory-reader").waitFor();
+  assert.equal(await page.getByTestId("memory-list").isVisible(), false, "on a phone the memory takes the screen");
+  await page.getByRole("button", { name: "Back to the list of memories", exact: true }).click();
+  await page.getByTestId("memory-reader").waitFor({ state: "detached" });
+  assert.ok(await page.evaluate(() => document.activeElement?.classList.contains("mem-card")), "focus returns to the memory in the list");
   assert.deepEqual(problems, []);
   await ctx.close();
 });
@@ -245,7 +258,7 @@ test("with reduced motion the landing web and the memories graph hold still", { 
   assert.equal(await landing(), first, "the landing web does not move");
 
   await signIn(page);
-  await page.getByRole("button", { name: "Graph", exact: true }).click();
+  await page.getByRole("button", { name: "Web", exact: true }).click();
   await page.locator(".mgraph-stage canvas").waitFor();
   await page.getByLabel("Message to test").fill("Book my flight");
   await page.locator(".mgraph form button[type=submit]").click();

@@ -1,5 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
 import { LANGS, useT } from "./i18n";
+import { Icon } from "./icons";
+import { THEMES, useTheme } from "./theme";
 
 export function navigate(to: string) {
   window.history.pushState({}, "", to);
@@ -16,8 +18,13 @@ export function usePath(): string {
   return path;
 }
 
-export function Link({ to, children, className }: { to: string; children: ReactNode; className?: string }) {
-  return <a href={to} className={className} onClick={e => { e.preventDefault(); navigate(to); }}>{children}</a>;
+export function Link({ to, children, onClick, ...rest }: { to: string; children: ReactNode } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href">) {
+  return <a href={to} {...rest} onClick={e => {
+    onClick?.(e);
+    // A new tab or window (Ctrl, ⌘, Shift, middle click) goes the browser's way.
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault(); navigate(to);
+  }}>{children}</a>;
 }
 
 export function CopyButton({ text, label }: { text: string; label?: string }) {
@@ -118,6 +125,56 @@ export function SignedInAs({ email, onSignOut }: { email: string | null | undefi
     <div className="signed-in" data-testid="signed-in-as">
       <p>{t.account.signedInAs} <strong data-testid="signed-in-email">{email ?? "?"}</strong></p>
       <p className="muted small">{t.account.notYou} <button type="button" className="btn ghost small" onClick={onSignOut}>{t.account.signOut}</button></p>
+    </div>
+  );
+}
+
+/** Which app a memory came from, for its coloured dot. The name is always written beside it. */
+export function appOf(actor: string | null | undefined): "claude" | "chatgpt" | "gemini" | "grok" | "you" | "other" {
+  const a = (actor ?? "").toLowerCase();
+  if (a === "web" || a === "web app") return "you";
+  if (a.includes("claude")) return "claude";
+  if (a.includes("chatgpt") || a.includes("openai") || a.includes("gpt")) return "chatgpt";
+  if (a.includes("gemini")) return "gemini";
+  if (a.includes("grok")) return "grok";
+  return "other";
+}
+
+/** An app's name with its dot; what this web app saved reads as "You". */
+export function AppName({ actor }: { actor: string | null | undefined }) {
+  const { t } = useT();
+  const app = appOf(actor);
+  return <span className="app" data-app={app}>{app === "you" ? t.memories.you : (actor || "?")}</span>;
+}
+
+/** Up to two letters for a round avatar: from the username, else the email. */
+export function initials(username: string | null | undefined, email: string | null | undefined): string {
+  const from = (username || (email ?? "").split("@")[0] || "?").replace(/[^\p{L}\p{N}_.-]/gu, "");
+  const parts = from.split(/[_.-]+/).filter(Boolean);
+  const two = parts.length > 1 ? parts[0][0] + parts[1][0] : from.slice(0, 2);
+  return (two || "?").toUpperCase();
+}
+
+/** Light, dark or the device's own: one button in the top bar that moves to the next. */
+export function ThemeButton() {
+  const { t } = useT();
+  const [theme, setTheme] = useTheme();
+  const next = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
+  const label = t.shell.themeButton(t.shell.themes[theme]);
+  return (
+    <button type="button" className="btn ghost icon-btn theme-btn" aria-label={label} title={label} onClick={() => setTheme(next)}>
+      <Icon name={theme === "dark" ? "moon" : theme === "light" ? "sun" : "auto"} className="" />
+    </button>
+  );
+}
+
+/** The same choice as three buttons, for Profile and More. */
+export function ThemeChoice() {
+  const { t } = useT();
+  const [theme, setTheme] = useTheme();
+  return (
+    <div className="seg" role="group" aria-label={t.shell.theme}>
+      {THEMES.map(v => <button key={v} type="button" aria-pressed={theme === v} className={theme === v ? "active" : ""} onClick={() => setTheme(v)}>{t.shell.themes[v]}</button>)}
     </div>
   );
 }

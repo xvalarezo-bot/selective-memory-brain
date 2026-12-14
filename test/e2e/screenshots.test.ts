@@ -114,6 +114,16 @@ async function seed() {
   await web(h, user, "/projects", { body: { title: "Sister's birthday", goal: "A film camera wrapped by June 3." } });
   await web(h, user, "/todos", { body: { text: "Renew the passport", due: "2027-01-15" } });
 
+  // Links between memories, so an open memory has linked memories to show.
+  const all = (await web<{ memories: { id: string; summary: string }[] }>(h, user, "/memories?status=active&limit=50")).body.memories;
+  const id = (start: string) => all.find(m => m.summary.startsWith(start))!.id;
+  const link = (from: string, to: string, type: string) => web(h, user, "/links", { body: { from: id(from), to: id(to), type } });
+  await link("Tokyo trip in March", "Rail pass is cheaper", "related");
+  await link("Tokyo trip in March", "Packs light", "related");
+  await link("Tokyo trip in March", "Prefers aisle seats", "supports");
+  await link("Sister's birthday", "Saving for a film camera", "related");
+  await web(h, user, "/profile/username", { method: "PUT", body: { username: `alex_${randomUUID().slice(0, 6)}` } });
+
   // With review on, what apps save next waits in the Review inbox.
   await set({ review_writes: true });
   const g = await mcp(h, tokens.ChatGPT);
@@ -151,7 +161,7 @@ async function signIn(ctx: BrowserContext) {
 
 async function graph(p: Page) {
   await p.goto(`${h.base}/memories`);
-  await p.getByRole("button", { name: "Graph", exact: true }).click();
+  await p.getByRole("button", { name: "Web", exact: true }).click();
   await p.locator(".mgraph-stage canvas").waitFor();
   await p.waitForTimeout(2500);   // the layout settles
   await p.getByLabel("Message to test").fill("Book my flight to Tokyo");
@@ -159,8 +169,25 @@ async function graph(p: Page) {
   await p.waitForTimeout(1500);
 }
 
+/** Opens the Tokyo trip memory beside the list (on a phone, in place of it). */
+async function openMemory(p: Page) {
+  await p.goto(`${h.base}/memories`);
+  await p.getByTestId("memory-list").waitFor();
+  await p.locator('[data-testid="memory-list"] .row', { hasText: "Tokyo trip in March" }).first().click();
+  await p.getByTestId("memory-links").getByText("Rail pass is cheaper").waitFor();
+  await p.waitForTimeout(400);
+}
+
+async function recall(p: Page) {
+  await p.goto(`${h.base}/recall`);
+  await p.getByLabel("Message").first().fill("Book my flight to Tokyo");
+  await p.getByRole("button", { name: "Test recall", exact: true }).click();
+  await p.getByTestId("recall-results").waitFor();
+  await p.waitForTimeout(2500);   // the web beside the results settles
+}
+
 for (const [kind, device] of [["desktop", DESKTOP], ["phone", PHONE]] as const) {
-  test(`screenshots: ${kind}`, { skip, timeout: 120_000 }, async () => {
+  test(`screenshots: ${kind}`, { skip, timeout: 180_000 }, async () => {
     const out = await browser.newContext({ ...device, locale: "en-US" });
     await shoot(`landing-${kind}`, out, async p => {
       await p.goto(`${h.base}/`);
@@ -169,26 +196,45 @@ for (const [kind, device] of [["desktop", DESKTOP], ["phone", PHONE]] as const) 
     });
     await out.close();
 
-    const ctx = await browser.newContext({ ...device, locale: "en-US" });
-    await signIn(ctx);
-    await shoot(`memories-graph-${kind}`, ctx, graph);
-    await shoot(`review-${kind}`, ctx, async p => {
-      await p.goto(`${h.base}/review`);
-      await p.getByTestId("review-item").first().waitFor();
-    });
-    await shoot(`project-${kind}`, ctx, async p => {
-      await p.goto(`${h.base}/projects/${projectId}`);
-      await p.getByTestId("project-steps").waitFor();
-    });
-    await shoot(`projects-${kind}`, ctx, async p => {
-      await p.goto(`${h.base}/projects`);
-      await p.getByTestId("project-active").waitFor();
-    });
-    await shoot(`connect-${kind}`, ctx, async p => {
-      await p.goto(`${h.base}/connect-apps`);
-      await p.getByRole("heading", { level: 1 }).waitFor();
-      await p.waitForLoadState("networkidle");
-    });
-    await ctx.close();
+    for (const scheme of ["light", "dark"] as const) {
+      const ctx = await browser.newContext({ ...device, locale: "en-US", colorScheme: scheme });
+      const tag = scheme === "light" ? kind : `${kind}-dark`;
+      await signIn(ctx);
+      await shoot(`memories-list-${tag}`, ctx, async p => {
+        await p.goto(`${h.base}/memories`);
+        await p.getByTestId("memory-list").waitFor();
+      });
+      await shoot(`memory-open-${tag}`, ctx, openMemory);
+      await shoot(`recall-${tag}`, ctx, recall);
+      await shoot(`review-${tag}`, ctx, async p => {
+        await p.goto(`${h.base}/review`);
+        await p.getByTestId("review-item").first().waitFor();
+      });
+      if (scheme === "light") {
+        await shoot(`memories-graph-${kind}`, ctx, graph);
+        await shoot(`friends-${kind}`, ctx, async p => {
+          await p.goto(`${h.base}/friends`);
+          await p.getByTestId("my-handle").waitFor();
+        });
+        await shoot(`privacy-${kind}`, ctx, async p => {
+          await p.goto(`${h.base}/privacy`);
+          await p.getByTestId("pause-toggle").waitFor();
+        });
+        await shoot(`profile-${kind}`, ctx, async p => {
+          await p.goto(`${h.base}/profile`);
+          await p.getByTestId("profile-page").waitFor();
+          await p.getByTestId("profile-friends").waitFor();
+        });
+        if (kind === "phone") await shoot(`more-${kind}`, ctx, async p => {
+          await p.goto(`${h.base}/more`);
+          await p.getByTestId("more-page").waitFor();
+        });
+        await shoot(`project-${kind}`, ctx, async p => {
+          await p.goto(`${h.base}/projects/${projectId}`);
+          await p.getByTestId("project-steps").waitFor();
+        });
+      }
+      await ctx.close();
+    }
   });
 }

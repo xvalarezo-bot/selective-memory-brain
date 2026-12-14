@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, configured, supabase, type Me, type Session } from "./api";
-import { Brand, LangToggle, Link, navigate, usePath } from "./ui";
+import { api, configured, supabase, type Me, type Profile, type Session } from "./api";
+import { Brand, LangToggle, Link, ThemeButton, initials, navigate, usePath } from "./ui";
+import { Icon, type IconName } from "./icons";
+import { MorePage } from "./pages/More";
+import { ProfilePage } from "./pages/Profile";
 import { LangProvider, useT } from "./i18n";
 import { AuthPage } from "./pages/Auth";
 import { MemoriesPage } from "./pages/Memories";
@@ -20,19 +23,33 @@ import { SharedPage } from "./pages/Shared";
 import { pendingInvite } from "./invite";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
 
-const NAV = [
-  { to: "/memories", key: "memories" },
-  { to: "/todos", key: "todos" },
-  { to: "/projects", key: "projects" },
-  { to: "/friends", key: "friends" },
-  { to: "/shared", key: "shared" },
-  { to: "/review", key: "review" },
-  { to: "/status", key: "status" },
-  { to: "/recall", key: "recall" },
-  { to: "/rooms", key: "rooms" },
-  { to: "/connect-apps", key: "connect" },
-  { to: "/privacy", key: "privacy" },
-] as const;
+type NavKey = "memories" | "todos" | "projects" | "friends" | "shared" | "review" | "status" | "recall" | "rooms" | "connect" | "privacy";
+type Group = "brain" | "workspace" | "settings";
+/** Every screen, in the sidebar's groups and order. */
+const NAV: { to: string; key: NavKey; group: Group; icon: IconName }[] = [
+  { to: "/memories", key: "memories", group: "brain", icon: "memories" },
+  { to: "/recall", key: "recall", group: "brain", icon: "recall" },
+  { to: "/review", key: "review", group: "brain", icon: "review" },
+  { to: "/status", key: "status", group: "brain", icon: "status" },
+  { to: "/todos", key: "todos", group: "workspace", icon: "todos" },
+  { to: "/projects", key: "projects", group: "workspace", icon: "projects" },
+  { to: "/rooms", key: "rooms", group: "workspace", icon: "rooms" },
+  { to: "/friends", key: "friends", group: "workspace", icon: "friends" },
+  { to: "/shared", key: "shared", group: "workspace", icon: "shared" },
+  { to: "/connect-apps", key: "connect", group: "settings", icon: "connect" },
+  { to: "/privacy", key: "privacy", group: "settings", icon: "privacy" },
+];
+const GROUPS: Group[] = ["brain", "workspace", "settings"];
+/** On a phone, five fixed tabs; everything else is under More. */
+const TABS: { to: string; key: "memories" | "recall" | "review" | "todos" | "more"; icon: IconName }[] = [
+  { to: "/memories", key: "memories", icon: "memories" },
+  { to: "/recall", key: "recall", icon: "recall" },
+  { to: "/review", key: "review", icon: "review" },
+  { to: "/todos", key: "todos", icon: "todos" },
+  { to: "/more", key: "more", icon: "more" },
+];
+/** Screens that are not in the sidebar's list but open from the shell. */
+const EXTRA = ["/profile", "/more"];
 
 export function App() {
   return <LangProvider><Shell /></LangProvider>;
@@ -43,9 +60,7 @@ function Shell() {
   const path = usePath();
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [me, setMe] = useState<Me | null>(null);
-  const nav = useRef<HTMLElement>(null);
-  // On a phone the screens are a row along the bottom: keep the current one in view.
-  useEffect(() => { nav.current?.querySelector<HTMLElement>("a.active")?.scrollIntoView?.({ inline: "center", block: "nearest" }); }, [path, me]);
+  const [profile, setProfile] = useState<Profile | null>(null);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
@@ -59,6 +74,8 @@ function Shell() {
   const refreshMe = useCallback(async () => {
     await accepting.current;
     try { setMe(await api<Me>("/me")); } catch { setMe(null); }
+    // The username names the account at the foot of the sidebar; it is not needed to show the app.
+    api<Profile>("/profile").then(setProfile).catch(() => {});
   }, []);
   useEffect(() => {
     if (!session) { setMe(null); return; }
@@ -91,50 +108,96 @@ function Shell() {
   if (path === "/welcome") return <OnboardingPage me={me} onDone={async () => { await refreshMe(); navigate(pendingInvite() ? "/add" : "/memories"); }} />;
   // A friend's code scanned before signing in waits on this device until now.
   if (path !== "/add" && pendingInvite()) { navigate("/add"); return null; }
-  if (path !== "/add" && (path === "/" || !NAV.some(n => path.startsWith(n.to)))) { navigate("/memories"); return null; }
+  if (path !== "/add" && (path === "/" || !(NAV.some(n => path.startsWith(n.to)) || EXTRA.includes(path)))) { navigate("/memories"); return null; }
 
   const waiting = me.staged_count + me.todo_staged_count + me.project_staged_count + (me.link_staged_count ?? 0) + (me.dream_pending_count ?? 0);
+  const screens = NAV.filter(n => n.key !== "shared" || me.sharing);
+  const here = screens.find(n => path.startsWith(n.to));
+  const who = profile?.username ? `@${profile.username}` : me.email ?? "";
+  const avatar = <span className="avatar" aria-hidden="true">{initials(profile?.username, me.email)}</span>;
+  // A count waiting on a screen, said in words for a screen reader. `tab` marks the phone's copy.
+  const badge = (key: NavKey, tab = false) => {
+    const id = (name: string) => tab ? undefined : name;
+    if (key === "review" && waiting > 0) return <span className="badge" aria-label={t.shell.waiting(waiting)} data-testid={id("review-badge")}>{waiting}</span>;
+    if (key === "todos" && me.todo_open_count > 0) return <span className="badge" aria-label={t.shell.openTodos(me.todo_open_count)} data-testid={id("todos-badge")}>{me.todo_open_count}</span>;
+    if (key === "friends" && (me.friend_request_count ?? 0) > 0) return <span className="badge" aria-label={t.shell.friendsWaiting(me.friend_request_count!)} data-testid={id("friends-badge")}>{me.friend_request_count}</span>;
+    if (key === "shared" && (me.share_waiting_count ?? 0) > 0) return <span className="badge" aria-label={t.shell.sharesWaiting(me.share_waiting_count!)} data-testid={id("shared-badge")}>{me.share_waiting_count}</span>;
+    if (key === "projects" && me.project_active_count > 0) return <span className="badge" aria-label={t.shell.activeProjects(me.project_active_count)} data-testid={id("projects-badge")}>{me.project_active_count}</span>;
+    return null;
+  };
+  const crumb = path === "/profile" ? [t.shell.groups.settings, t.shell.profile]
+    : path === "/more" ? [t.shell.home, t.shell.more]
+    : here ? [here.group === "brain" ? t.shell.home : t.shell.groups[here.group], t.shell.nav[here.key]]
+    : [t.shell.home];
+  // A phone tab is current on its own screen; every other screen sits under More.
+  const tabOn = (to: string) => to === "/more" ? !TABS.some(x => x.to !== "/more" && path.startsWith(x.to)) && path !== "/add" : path.startsWith(to);
   return (
     <div className="shell">
       <aside className="sidebar">
         <Brand />
-        <nav ref={nav} aria-label={t.shell.screens}>
-          {NAV.filter(n => n.key !== "shared" || me.sharing).map(n => <Link key={n.to} to={n.to} className={path.startsWith(n.to) ? "active" : ""}>
-            {t.shell.nav[n.key]}
-            {n.key === "review" && waiting > 0 && <span className="badge" aria-label={t.shell.waiting(waiting)} data-testid="review-badge">{waiting}</span>}
-            {n.key === "todos" && me.todo_open_count > 0 && <span className="badge" aria-label={t.shell.openTodos(me.todo_open_count)} data-testid="todos-badge">{me.todo_open_count}</span>}
-            {n.key === "friends" && (me.friend_request_count ?? 0) > 0 && <span className="badge" aria-label={t.shell.friendsWaiting(me.friend_request_count!)} data-testid="friends-badge">{me.friend_request_count}</span>}
-            {n.key === "shared" && (me.share_waiting_count ?? 0) > 0 && <span className="badge" aria-label={t.shell.sharesWaiting(me.share_waiting_count!)} data-testid="shared-badge">{me.share_waiting_count}</span>}
-            {n.key === "projects" && me.project_active_count > 0 && <span className="badge" aria-label={t.shell.activeProjects(me.project_active_count)} data-testid="projects-badge">{me.project_active_count}</span>}
-          </Link>)}
+        <nav className="side-nav" aria-label={t.shell.screens}>
+          {GROUPS.map(g => (
+            <div key={g} className="nav-group">
+              <h2 className="nav-head" id={`nav-${g}`}>{t.shell.groups[g]}</h2>
+              <ul aria-labelledby={`nav-${g}`}>
+                {screens.filter(n => n.group === g).map(n => {
+                  const on = path.startsWith(n.to);
+                  return <li key={n.to}><Link to={n.to} className={on ? "active" : ""} aria-current={on ? "page" : undefined}>
+                    <Icon name={n.icon} />{t.shell.nav[n.key]}{badge(n.key)}
+                  </Link></li>;
+                })}
+              </ul>
+            </div>
+          ))}
         </nav>
-        <div className="sidebar-foot">
-          <div className="sidebar-meta">
-            {me.settings.paused && <p className="pill warn">{t.shell.paused}</p>}
-            <p className="muted small">{t.shell.count(me.memory_count, me.memory_limit)}</p>
-            <p className="muted small" title={me.email ?? ""}>{me.email}</p>
-          </div>
-          <div className="sidebar-actions">
-            <button className="btn ghost small" onClick={() => supabase.auth.signOut()}>{t.shell.signOut}</button>
-            <LangToggle />
-          </div>
-        </div>
+        <Link to="/profile" className={`account${path === "/profile" ? " active" : ""}`} aria-current={path === "/profile" ? "page" : undefined}
+          aria-label={t.shell.openProfile(who)} data-testid="account-link">
+          {avatar}
+          <span className="account-text"><strong title={who}>{who}</strong><span>{t.shell.count(me.memory_count, me.memory_limit)}</span></span>
+        </Link>
       </aside>
-      <main className="content">
-        <p className="beta-banner" data-testid="beta-main"><DisclaimerText text={t.beta.main} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
-        {path === "/add" && <AddFriendPage />}
-        {path.startsWith("/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing} />}
-        {path.startsWith("/friends") && <FriendsPage me={me} onChange={refreshMe} />}
-        {path.startsWith("/shared") && <SharedPage me={me} onChange={refreshMe} />}
-        {path.startsWith("/todos") && <TodosPage me={me} onChange={refreshMe} />}
-        {path.startsWith("/projects") && <ProjectsPage me={me} onChange={refreshMe} />}
-        {path.startsWith("/review") && <ReviewPage me={me} onChange={refreshMe} />}
-        {path.startsWith("/status") && <StatusPage me={me} onChange={refreshMe} />}
-        {path.startsWith("/recall") && <RecallPage />}
-        {path.startsWith("/rooms") && <RoomsPage />}
-        {path.startsWith("/connect-apps") && <ConnectPage me={me} />}
-        {path.startsWith("/privacy") && <PrivacyPage me={me} onChange={refreshMe} />}
-      </main>
+      <div className="main-col">
+        <header className="topbar">
+          <Link to="/memories" className="topbar-brand" aria-label={t.shell.nav.memories}><Brand /></Link>
+          <nav className="crumbs" aria-label={t.shell.breadcrumb}>
+            <ol>{crumb.map((c, i) => <li key={i} aria-current={i === crumb.length - 1 ? "page" : undefined}>{c}</li>)}</ol>
+          </nav>
+          <div className="topbar-tools">
+            <Link to="/privacy" className={`state-pill${me.settings.paused ? " paused" : ""}`} data-testid="memory-state"
+              aria-label={me.settings.paused ? t.shell.memoryPausedLabel : t.shell.memoryOnLabel}>
+              <i aria-hidden="true" />{me.settings.paused ? t.shell.paused : t.shell.memoryOn}
+            </Link>
+            <LangToggle />
+            <ThemeButton />
+            <Link to="/profile" className="avatar-link" aria-label={t.shell.openProfile(who)}>{avatar}</Link>
+          </div>
+        </header>
+        <main className="content">
+          <p className="beta-banner" data-testid="beta-main"><DisclaimerText text={t.beta.main} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
+          {path === "/add" && <AddFriendPage />}
+          {path.startsWith("/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing} />}
+          {path.startsWith("/friends") && <FriendsPage me={me} onChange={refreshMe} />}
+          {path.startsWith("/shared") && <SharedPage me={me} onChange={refreshMe} />}
+          {path.startsWith("/todos") && <TodosPage me={me} onChange={refreshMe} />}
+          {path.startsWith("/projects") && <ProjectsPage me={me} onChange={refreshMe} />}
+          {path.startsWith("/review") && <ReviewPage me={me} onChange={refreshMe} />}
+          {path.startsWith("/status") && <StatusPage me={me} onChange={refreshMe} />}
+          {path.startsWith("/recall") && <RecallPage />}
+          {path.startsWith("/rooms") && <RoomsPage />}
+          {path.startsWith("/connect-apps") && <ConnectPage me={me} />}
+          {path.startsWith("/privacy") && <PrivacyPage me={me} onChange={refreshMe} />}
+          {path === "/profile" && <ProfilePage me={me} onChange={refreshMe} />}
+          {path === "/more" && <MorePage screens={screens.filter(n => !TABS.some(x => x.to === n.to)).map(n => ({ to: n.to, icon: n.icon, name: t.shell.nav[n.key], badge: badge(n.key, true) }))} />}
+        </main>
+      </div>
+      <nav className="tabbar" aria-label={t.shell.tabsLabel}>
+        {TABS.map(x => {
+          const on = tabOn(x.to);
+          return <Link key={x.to} to={x.to} className={on ? "active" : ""} aria-current={on ? "page" : undefined}>
+            <Icon name={x.icon} /><span className="tab-name">{t.shell.tabs[x.key]}</span>{x.key !== "more" && badge(x.key, true)}
+          </Link>;
+        })}
+      </nav>
     </div>
   );
 }

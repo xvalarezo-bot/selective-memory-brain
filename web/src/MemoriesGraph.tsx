@@ -22,6 +22,7 @@ const COLOR: Record<Memory["type"], string> = { semantic: "147, 197, 253", episo
 const LIT = "255, 196, 92";
 const LINK = "226, 232, 240";
 const CONTRA = "248, 113, 113";
+const PICK = "#a898ff";   // the selection colour, bright enough on the night sky
 const PAD = 26;
 const GAP = 16;     // space between a dot and its preview card
 const userCues = (m: Memory) => m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text);
@@ -32,10 +33,16 @@ const ZOOM_MIN = 0.5, ZOOM_MAX = 8, ZOOM_STEP = 1.4;
 /** Layout steps per frame: fewer on big graphs, so a frame stays short. */
 const stepsPerFrame = (n: number) => (n > 1500 ? 1 : n > 600 ? 2 : 4);
 
-export function MemoriesGraph({ memories, total, t, onOpen, onShowAll }: {
+export function MemoriesGraph({ memories, total, t, onOpen, onShowAll, hits: given, numbered = false, highlight = null }: {
   memories: Memory[]; total: number; t: Strings; onOpen: (id: string) => void;
   /** Shows every memory on the graph; offered when a recall wakes memories that are not on it. */
   onShowAll?: () => void;
+  /** What woke, from a recall run outside the graph. Given, the graph has no Wake box of its own. */
+  hits?: Hit[] | null;
+  /** Names woken memories with their place in the results (1, 2, 3…), to match a results list. */
+  numbered?: boolean;
+  /** The memory open or picked elsewhere: ringed in the selection colour. */
+  highlight?: string | null;
 }) {
   const ids = useMemo(() => memories.map(m => m.id), [memories]);
   const links = useMemo(() => cueLinks(memories.map(m => ({ id: m.id, cues: userCues(m) }))), [memories]);
@@ -57,7 +64,9 @@ export function MemoriesGraph({ memories, total, t, onOpen, onShowAll }: {
   }, [ids, linksTry]);
   const real = useMemo(() => realLinks(ids, rows), [ids, rows]);
   const edges = useMemo(() => layoutEdges(links, real), [links, real]);
-  const [hits, setHits] = useState<Hit[] | null>(null);
+  const [own, setHits] = useState<Hit[] | null>(null);
+  const controlled = given !== undefined;
+  const hits = controlled ? given : own;
   const lit = useMemo(() => woken(ids, links, hits ?? []), [ids, links, hits]);
   const [focus, setFocus] = useState<number | null>(null);
   const [pinned, setPinned] = useState(false);     // a tap on a phone keeps the preview open
@@ -74,7 +83,7 @@ export function MemoriesGraph({ memories, total, t, onOpen, onShowAll }: {
   const pointer = useRef("mouse");
   const kick = useRef<() => void>(() => {});
   // What the drawing needs from React, read on each frame.
-  const view = useRef({ lit, focus: null as number | null, near: new Set<number>(), since: 0, pos: { px: new Float64Array(0), py: new Float64Array(0) } as { px: Float64Array; py: Float64Array } });
+  const view = useRef({ lit, focus: null as number | null, pick: -1, rank: new Map<number, number>(), near: new Set<number>(), since: 0, pos: { px: new Float64Array(0), py: new Float64Array(0) } as { px: Float64Array; py: Float64Array } });
   // Zoom and pan: s is the scale about the picture's middle, then (x, y) moves it.
   const zoom = useRef({ s: 1, x: 0, y: 0, w: 0, h: 0 });
   const expandButton = useRef<HTMLButtonElement>(null);
@@ -104,6 +113,13 @@ export function MemoriesGraph({ memories, total, t, onOpen, onShowAll }: {
     view.current.near = near;
     kick.current();
   }, [focus, pinned, edges]);
+  useEffect(() => {
+    view.current.pick = highlight ? ids.indexOf(highlight) : -1;
+    const rank = new Map<number, number>();
+    if (numbered) (hits ?? []).forEach((h, k) => { const i = ids.indexOf(h.id); if (i >= 0) rank.set(i, k + 1); });
+    view.current.rank = rank;
+    kick.current();
+  }, [highlight, numbered, hits, ids]);
   useEffect(() => {
     view.current.lit = lit;
     view.current.since = performance.now();
@@ -222,6 +238,7 @@ export function MemoriesGraph({ memories, total, t, onOpen, onShowAll }: {
         }
         ctx.fillStyle = awake ? `rgba(255, 214, 130, ${0.6 + 0.4 * ramp})` : `rgba(${COLOR[m.type]}, ${dim ? 0.22 * bright : bright})`;
         ctx.beginPath(); ctx.arc(px[i], py[i], awake ? r + 1.5 : r, 0, Math.PI * 2); ctx.fill();
+        if (i === view.current.pick) { ctx.strokeStyle = PICK; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(px[i], py[i], r + 5, 0, Math.PI * 2); ctx.stroke(); }
         if (i === f) { ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(px[i], py[i], r + 3.5, 0, Math.PI * 2); ctx.stroke(); }
       }
 
@@ -235,7 +252,8 @@ export function MemoriesGraph({ memories, total, t, onOpen, onShowAll }: {
           taken.some(b => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]);
         for (const i of wake.nodes) {
           if (i === f) continue;
-          const text = short(memories[i].summary);
+          const nth = view.current.rank.get(i);
+          const text = nth ? `${nth}  ${short(memories[i].summary)}` : short(memories[i].summary);
           const tw = ctx.measureText(text).width;
           const x = Math.max(tw / 2 + 6, Math.min(w - tw / 2 - 6, px[i]));
           const spots = [py[i] - 14, py[i] + 26].map(y => [x - tw / 2 - 5, y - 13, tw + 10, 18]);
@@ -382,12 +400,12 @@ export function MemoriesGraph({ memories, total, t, onOpen, onShowAll }: {
   return (
     <div className={`mgraph${expanded ? " expanded" : ""}`} data-testid="memory-graph"
       {...(expanded ? { role: "dialog", "aria-modal": true, "aria-label": t.graph.expanded } : {})}>
-      <form onSubmit={wake} className="row-form">
+      {!controlled && <form onSubmit={wake} className="row-form">
         <input value={message} onChange={e => { setMessage(e.target.value); if (!e.target.value) setHits(null); }}
           placeholder={t.graph.tryPlaceholder} aria-label={t.graph.tryLabel} />
         <button className="btn" type="submit">{t.graph.wake}</button>
         {hits && <button className="btn ghost" type="button" onClick={() => { setHits(null); setMessage(""); }}>{t.graph.clear}</button>}
-      </form>
+      </form>}
       {wakeError && <p className="error" role="alert" data-testid="wake-error">{t.graph.wakeError(wakeError)}</p>}
       {linksError && <div className="error row-with-action" role="alert" data-testid="links-error">
         <span>{t.graph.linksError(linksError)}</span>
@@ -395,7 +413,7 @@ export function MemoriesGraph({ memories, total, t, onOpen, onShowAll }: {
       </div>}
       <p className="muted small" role="status">
         {t.graph.stats(memories.length, links.length)}{real.length > 0 && ` · ${t.graph.linkStats(real.length)}`}{total > memories.length ? ` ${t.graph.partial(memories.length, total)}` : ""}
-        {lead && <> · <span className={hits?.length ? "mgraph-lit" : ""}>{lead}</span></>}
+        {lead && !controlled && <> · <span className={hits?.length ? "mgraph-lit" : ""}>{lead}</span></>}
         {outside > 0 && <> <span data-testid="woke-outside">{t.graph.wokeOutside(outside)}</span>
           {onShowAll && <> <button type="button" className="linklike" onClick={onShowAll}>{t.graph.showAll}</button></>}</>}
       </p>

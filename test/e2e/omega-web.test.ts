@@ -173,7 +173,9 @@ test("a shared memory shows who and what kind until read, then becomes a new mem
   const open = await until("memory row", () => ([...document.querySelectorAll('[data-testid="memory-list"] .row')] as HTMLElement[]).find(r => r.textContent?.includes(word)));
   await act(async () => { open.click(); });
   await until("shared by", () => $("shared-by")?.textContent?.startsWith(`Shared with you by @${anaName}`));
-  await press(() => byText("Cancel"));
+  // The memory opens beside the list; closing it goes back to the list.
+  await press(() => document.querySelector('[data-testid="memory-reader"] .reader-close') as HTMLElement | null);
+  await until("reader closed", () => !$("memory-reader"));
 });
 
 test("sending a memory shows the warning first; the friend gets it only as metadata until read", async () => {
@@ -194,7 +196,9 @@ test("sending a memory shows the warning first; the friend gets it only as metad
   assert.equal(incoming[0].from.username, beaName);
   assert.equal(incoming[0].summary, undefined, "the list carries no text");
   assert.ok(mine.body.id);
-  await press(() => byText("Cancel"));
+  // The memory opens beside the list; closing it goes back to the list.
+  await press(() => document.querySelector('[data-testid="memory-reader"] .reader-close') as HTMLElement | null);
+  await until("reader closed", () => !$("memory-reader"));
 });
 
 test("the screens read in Spanish too", async () => {

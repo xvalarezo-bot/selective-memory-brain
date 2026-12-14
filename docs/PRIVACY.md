@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-12-13
+Last updated: 2026-12-14
 
 Selective Memory is a memory service for your AI apps, now in beta. This policy says what we keep,
 why, who else handles it, how long we keep it and what you can do about it. "We" means the people
@@ -113,6 +113,7 @@ works; none of them tracks you, and none is shared with anyone.
 | `lang` | Local storage | Your language choice | Until you clear it |
 | `memoriesView` | Local storage | Whether Memories shows a list or a graph | Until you clear it |
 | `memoriesGraphSize` | Local storage | How many memories the graph shows (200, 500 or all) | Until you clear it |
+| `theme` | Local storage | Light or dark look, if you picked one instead of your device's setting | Until you clear it, or pick Match device |
 | `pending-invite` | Local storage | A friend's code opened before you signed in | Until it is used, or 24 hours |
 | `sb-<project>-auth-token` | Local storage | Keeps you signed in (Supabase Auth; `<project>` is the project's id) | Until you sign out |
 | `sb-<project>-auth-token-code-verifier` | Local storage | A one-time check while a sign-in link is used | Until that sign-in finishes |
