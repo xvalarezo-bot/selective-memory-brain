@@ -12,7 +12,7 @@ One run checks every item in `checklist.md` (71 items in 12 areas) and writes `g
 - **[HUMAN]** a person decides. The run gathers evidence only.
 - **[LAWYER]** a lawyer decides. The run gathers evidence only.
 
-**The scanner never passes a [HUMAN] or [LAWYER] item.** `scanner/report.ts` forces every one of them to REVIEW, whatever the evidence says. A person records a decision in a sign-offs file (below); a sign-off for a [SCAN] or [CODE] item is ignored, because those pass only on the scanner's own evidence.
+**The scanner never passes a [HUMAN] or [LAWYER] item.** `scanner/report.ts` forces every one of them to REVIEW, whatever the evidence says. A person records a decision in a sign-offs file (below); a sign-off for a [SCAN] or [CODE] item is ignored, because those pass only on the scanner's own evidence. The one exception is 1.4: an incident plan holds internal contacts and steps, so a public repo may keep it elsewhere, and a sign-off then stands in for the failed repo check (never for any other result).
 
 ## Rules for whoever runs it
 
@@ -64,7 +64,9 @@ A JSON list a person writes, for [HUMAN] and [LAWYER] items only:
 [{ "id": "4.6", "by": "XV", "date": "2026-12-20", "note": "Approved EN and ES wording" }]
 ```
 
-A sign-off counts only if `id` is a [HUMAN] or [LAWYER] item, `by` names a person (up to 80 characters), and `date` is a real day written `YYYY-MM-DD` that isn't in the future. Anything else is ignored and the report says why. The verdict, the report's "Signed off by a person" section and `report.json` show who signed off each item and when. The file records a person's decision; the scanner can't check that the person really made it, so keep it under review like any other change.
+The repo keeps its own sign-offs in `.claude/skills/golive-check/signoffs.json`, which the scanner reads when `--signoffs` isn't given; a change to it is reviewed like any other change.
+
+A sign-off counts only if `id` is a [HUMAN] or [LAWYER] item (or 1.4 while its repo check fails, for a plan kept private), `by` names a person (up to 80 characters), and `date` is a real day written `YYYY-MM-DD` that isn't in the future. Anything else is ignored and the report says why. The verdict, the report's "Signed off by a person" section and `report.json` show who signed off each item and when. The file records a person's decision; the scanner can't check that the person really made it, so keep it under review like any other change.
 
 ## Tests
 

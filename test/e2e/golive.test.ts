@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import { CATALOG } from "../../.claude/skills/golive-check/scanner/catalog.js";
 import { findChrome } from "../../.claude/skills/golive-check/scanner/browser-checks.js";
 import { markdown, verdict } from "../../.claude/skills/golive-check/scanner/report.js";
-import { runScan } from "../../.claude/skills/golive-check/scanner/run.js";
+import { runScan, SIGNOFFS_PATH } from "../../.claude/skills/golive-check/scanner/run.js";
+import { readFileSync } from "node:fs";
 import { admin, startServer, type Harness } from "./harness.js";
 
 const chromePath = findChrome();
@@ -22,6 +23,7 @@ test("the go-live check runs end to end on synthetic data and cleans up", { time
   const usersBefore = await syntheticUsers();
   const { findings, info } = await runScan({
     repo: ".", target: h.base, chromePath: chromePath ?? null,
+    signOffs: JSON.parse(readFileSync(SIGNOFFS_PATH, "utf8")),
     account: { supabaseUrl: process.env.SUPABASE_URL!, anonKey: process.env.SUPABASE_ANON_KEY!, serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY! },
   });
   console.log(markdown(findings, info));
@@ -29,6 +31,7 @@ test("the go-live check runs end to end on synthetic data and cleans up", { time
 
   assert.equal(findings.length, CATALOG.length, "every item is in the report");
   assert.ok(!info.notes.some(n => /stopped early/.test(n)), `no live check stopped early: ${info.notes.join(" | ")}`);
+  assert.ok(!info.notes.some(n => /Ignored a sign-off/.test(n)), `every sign-off in the repo's file counts: ${info.notes.join(" | ")}`);
   for (const f of findings.filter(f => f.method === "account")) assert.notEqual(f.status, "not_run", `${f.id} ran: ${f.summary}`);
   if (chromePath) for (const f of findings.filter(f => f.method === "browser")) assert.notEqual(f.status, "not_run", `${f.id} ran: ${f.summary}`);
   for (const f of findings.filter(f => f.tag === "HUMAN" || f.tag === "LAWYER")) assert.equal(f.status, "review", `${f.id} waits on a person`);
