@@ -367,6 +367,25 @@ test("the Memories graph draws real memories, previews on hover, lights a recall
   });
   assert.ok(lit > 0, "woken memories glow");
 
+  // Selecting either side keeps the same ranked results. Focus is a
+  // temporary camera, even if the user was already zoomed in.
+  const pins = stage.locator(".graph-pin");
+  assert.equal(await pins.count(), 2);
+  await pins.nth(1).click();
+  assert.equal(await page.locator(".hit.hot .hit-rank").innerText(), "2");
+  await page.locator(".hit-select").first().click();
+  assert.equal(await pins.first().getAttribute("aria-pressed"), "true");
+  await button("Zoom in").click();
+  const camera = () => stage.locator(".mgraph-dot").evaluateAll(els => els.map(e => (e as HTMLElement).style.transform));
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  const positions = await camera();
+  await button("Focus").click();
+  assert.equal(await stage.locator(".mgraph-dot").count(), 2);
+  await stage.getByTestId("graph-focus").click();
+  await page.waitForFunction(expected => JSON.stringify([...document.querySelectorAll(".mgraph-dot")].map(e =>
+    (e as HTMLElement).style.transform)) === JSON.stringify(expected), positions);
+  await button("Fit").click();
+
   // With nothing woken and the layout settled, it stops drawing.
   await button("Clear").click();
   await page.waitForTimeout(2500);

@@ -6,8 +6,8 @@
 export const PAGE = 200;
 /** Memories on one page of the list. */
 export const LIST_PAGE = 100;
-/** The most memories the graph draws, and asks links for, at once (the server's AMONG_MAX_IDS). */
-export const GRAPH_MAX = 5000;
+/** The background limit. Link requests are separately bounded below. */
+export const GRAPH_MAX = 10_000;
 /** Pages read at the same time. */
 const PARALLEL = 3;
 
@@ -62,4 +62,19 @@ export async function loadPages<T extends { id: string }>(
 export function clampPage(page: number, total: number, size = LIST_PAGE): number {
   const last = Math.max(0, Math.ceil(total / size) - 1);
   return Math.max(0, Math.min(Number.isFinite(page) ? Math.floor(page) : 0, last));
+}
+
+/** /links/among only returns edges with both ends in its input. Pair half-size
+ * groups so even cross-group links are covered, with at most 5000 IDs per call.
+ * The caller deduplicates within-group links by id in realLinks. */
+export function linkBatches(ids: string[]): string[][] {
+  if (ids.length < 2) return [];
+  if (ids.length <= 5000) return [ids];
+  const groups: string[][] = [], batches: string[][] = [];
+  for (let i = 0; i < ids.length; i += 2500) {
+    const group = ids.slice(i, i + 2500);
+    for (const earlier of groups) batches.push(earlier.concat(group));
+    groups.push(group);
+  }
+  return batches;
 }

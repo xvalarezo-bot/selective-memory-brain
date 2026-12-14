@@ -3,8 +3,8 @@ import { api, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hi
 import { AppName, CueEditor, Empty, ErrorNote, Loading } from "../ui";
 import { Icon } from "../icons";
 import { useT } from "../i18n";
-import { MemoriesGraph } from "../MemoriesGraph";
-import { clampPage, GRAPH_SIZES, graphWant, isGraphSize, LIST_PAGE, loadPages, type GraphSize } from "../memoryPages";
+import { RecallWorkspace } from "./Recall";
+import { clampPage, graphWant, isGraphSize, LIST_PAGE, loadPages, type GraphSize } from "../memoryPages";
 import { day, useHandle } from "./Friends";
 
 type View = "list" | "graph" | "timeline";
@@ -213,16 +213,21 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
         <h2>{t.reader.pickTitle}</h2><p>{t.reader.pick}</p>
       </aside>;
   return (
-    <section className={`mem-page${opened ? " reading" : ""}`}>
+    <section className={`mem-page${view === "graph" ? " web-page" : ""}${opened ? " reading" : ""}`}>
       <header className="page-head">
         <div>
           <h1>{t.memories.title}</h1>
-          <p className="muted">{t.memories.lead}</p>
+          {view !== "graph" && <p className="muted">{t.memories.lead}</p>}
+        </div>
+        <div className="seg" role="group" aria-label={t.memories.view}>
+          <button aria-pressed={view === "list"} className={view === "list" ? "active" : ""} onClick={() => setView("list")}>{t.memories.list}</button>
+          <button aria-pressed={view === "graph"} className={view === "graph" ? "active" : ""} onClick={() => { setHits(null); setQuery(""); setView("graph"); }}>{t.memories.graph}</button>
+          <button aria-pressed={view === "timeline"} className={view === "timeline" ? "active" : ""} onClick={() => { setView("timeline"); setHits(null); }}>{t.memories.timeline}</button>
         </div>
         <button className="btn primary" onClick={() => setDraft({ ...blank })}><Icon name="plus" className="btn-icon" />{t.memories.add}</button>
       </header>
 
-      <div className="mem-toolbar">
+      {view !== "graph" && <div className="mem-toolbar">
         <form onSubmit={search} className="search" role="search">
           <span className="search-field">
             <Icon name="search" className="" />
@@ -231,12 +236,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
           </span>
           <button className="btn" type="submit">{t.memories.search}</button>
         </form>
-        <div className="seg" role="group" aria-label={t.memories.view}>
-          <button aria-pressed={view === "list"} className={view === "list" ? "active" : ""} onClick={() => setView("list")}>{t.memories.list}</button>
-          <button aria-pressed={view === "graph"} className={view === "graph" ? "active" : ""} onClick={() => setView("graph")}>{t.memories.graph}</button>
-          <button aria-pressed={view === "timeline"} className={view === "timeline" ? "active" : ""} onClick={() => { setView("timeline"); setHits(null); }}>{t.memories.timeline}</button>
-        </div>
-      </div>
+      </div>}
       {view !== "timeline" && !hits && <div className="status-tabs">
         <div className="tabs" role="group" aria-label={t.memories.tabsLabel}>
           {(["active", "archived"] as const).map(s => (
@@ -246,7 +246,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
             </button>
           ))}
         </div>
-        <span className="muted small">{t.memories.newest}</span>
+        {view !== "graph" && <span className="muted small">{t.memories.newest}</span>}
       </div>}
       <ErrorNote error={error} />
       {notice && <p className="ok" role="status" data-testid="memory-notice">{notice}</p>}
@@ -274,19 +274,8 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
               : <Empty title={t.memories.nothingArchived} />
           )}
           {shown && shown.length > 0 && view === "graph" && (
-            <>
-              <div className="graph-head">
-                <p className="muted small">{t.memories.count(total, status)}</p>
-                <div className="seg small" role="group" aria-label={t.graph.sizeLabel} data-testid="graph-size">
-                  {GRAPH_SIZES.map(v => (
-                    <button key={v} aria-pressed={graphSize === v} className={graphSize === v ? "active" : ""} disabled={loading}
-                      onClick={() => setGraphSize(v)}>{v === "all" ? t.graph.sizeAll : v}</button>
-                  ))}
-                </div>
-              </div>
-              <MemoriesGraph memories={shown} total={total} t={t} onOpen={open} highlight={openId}
-                onShowAll={graphSize === "all" ? undefined : () => setGraphSize("all")} />
-            </>
+            <RecallWorkspace key={status} library web={{ memories: shown, total }} size={graphSize} onSize={setGraphSize}
+              loading={loading} onOpen={open} reading={openId} inputRef={searchBox} />
           )}
           {shown && shown.length > 0 && view === "list" && (
             <div className="list" data-testid="memory-list">

@@ -286,7 +286,6 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 
 /* Memories as a graph: the same night as the landing page, so woken memories glow gold. */
 .mgraph { display: flex; flex-direction: column; gap: .75rem; margin-bottom: 1.25rem; }
-.mgraph .row-form input { flex: 1; min-width: 0; }
 .mgraph-stage {
   position: relative; overflow: hidden; aspect-ratio: 16 / 10; min-height: 320px; max-height: 72vh; border-radius: var(--r-stage);
   background: radial-gradient(ellipse at 50% 42%, var(--night-2), var(--night) 75%); touch-action: manipulation;
@@ -317,8 +316,6 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { .mgraph-preview { animation: none; } }
 @media (max-width: 760px) { .mgraph-stage { aspect-ratio: 4 / 5; min-height: 300px; } }
 /* Graph at scale: how many memories it draws, zoom and pan, full screen. */
-.graph-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem 1rem; flex-wrap: wrap; margin-bottom: .5rem; }
-.graph-head p { margin: 0; }
 .seg.small button { min-height: 2.25rem; padding: .3rem .7rem; font-size: .875rem; }
 .seg button:disabled { cursor: progress; }
 .mgraph-tools { position: absolute; z-index: 3; top: .6rem; right: .6rem; display: flex; gap: .35rem; }
@@ -646,34 +643,21 @@ details > summary { cursor: pointer; }
 /* ------------------------------------------------------------------------
    Recall: the web and the list match, number for number.
    ------------------------------------------------------------------------ */
-.recall-form { display: flex; gap: .5rem; margin-bottom: 1rem; }
 .recall-form input { flex: 1; min-width: 0; }
-.recall-split { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
-.recall-split.single { grid-template-columns: minmax(0, 1fr); }
+.recall-split { display: grid; align-items: start; }
 .recall-split .mgraph { margin-bottom: 0; }
 .results-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .6rem; }
 .results-head h2 { display: flex; align-items: center; gap: .5rem; }
-.hit { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .25rem .75rem; align-items: start; }
-.hit.lead { border-color: var(--wake); background: var(--wake-soft); }
-.hit.hot { border-color: var(--select); box-shadow: inset 0 0 0 1px var(--select); }
 .hit-rank {
-  grid-row: span 4; width: 1.9rem; height: 1.9rem; border-radius: 50%; display: grid; place-items: center;
+  width: 1.9rem; height: 1.9rem; border-radius: 50%; display: grid; place-items: center;
   background: var(--wake); color: #172338; font-weight: 800; font-size: .9375rem;
 }
-.hit-top { display: flex; flex-wrap: wrap; gap: .25rem .6rem; align-items: center; font-size: .8125rem; color: var(--muted); }
 .hit .row-title { overflow-wrap: anywhere; }
-.match { display: inline-flex; align-items: center; gap: .35rem; flex-wrap: wrap; font-size: .875rem; }
-.match b { font-weight: 750; padding: .05rem .5rem; border-radius: 99px; }
-.match.exact b { background: var(--wake-soft); color: var(--wake-ink); box-shadow: inset 0 0 0 1px var(--wake); }
-.match.related b { background: var(--chip); color: var(--chip-ink); box-shadow: inset 0 0 0 1px var(--line-strong); }
 .why { font-size: .875rem; color: var(--muted); }
 .hit .btn { justify-self: start; }
 .pill.readonly { display: inline-flex; align-items: center; gap: .35rem; align-self: flex-start; white-space: nowrap; }
 .pill.readonly svg { width: .95rem; height: .95rem; flex: none; }
 @media (max-width: 1000px) { .recall-split { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 760px) {
-  .recall-form .btn .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-}
 
 /* ------------------------------------------------------------------------
    Review: what waits, beside the one you are looking at.
@@ -705,3 +689,116 @@ ol.hits { list-style: none; margin: 0 0 1rem; padding: 0; display: flex; flex-di
 h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
 .mem-list-col { min-width: 0; }
 .btn-icon { width: 1.1rem; height: 1.1rem; flex: none; }
+
+/* The library and read-only recall share one constellation and result panel. */
+.mem-page > .page-head { align-items: center; justify-content: start; flex-wrap: wrap; }
+.mem-page > .page-head .btn { margin-left: auto; }
+.web-page > .page-head, .recall-page > .page-head { margin-bottom: .55rem; }
+.web-page .status-tabs { margin-bottom: .8rem; }
+.web-page .tabs button { padding-block: .2rem; }
+.web-page .page-head, .recall-page .page-head { scroll-margin-top: calc(4.5rem + env(safe-area-inset-top)); }
+.recall-web, .recall-results-col, .mem-list-col { min-width: 0; }
+.recall-split { grid-template-columns: minmax(0, 2.2fr) minmax(19rem, 1fr); gap: 1.2rem; }
+.recall-split.single, .reading .recall-split { grid-template-columns: minmax(0, 1fr); }
+.recall-form {
+  display: flex; align-items: center; background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--r-card);
+  padding: .3rem; margin: 0 0 .35rem; gap: .3rem;
+}
+.recall-form:focus-within { border-color: var(--select); }
+.recall-form:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.recall-form:has(input:focus-visible) input { outline: none; }
+.recall-form > svg { margin-inline: .55rem .1rem; color: var(--muted); flex: none; }
+.recall-form input { background: transparent; border: none; box-shadow: none; padding-inline: .35rem; }
+.recall-form .ghost { font-size: 1.35rem; padding: .1rem; min-width: var(--tap); }
+.results-head { min-height: 3.45rem; margin-bottom: .85rem; flex-wrap: wrap; }
+.results-head .count { color: var(--wake-ink); }
+.results-head .readonly { align-self: center; font-size: .8rem; }
+.hit { display: block; padding: 0; }
+.hit.hot { border-color: var(--wake); background: color-mix(in srgb, var(--wake) 9%, var(--panel)); box-shadow: none; }
+.hit-select {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .75rem; align-items: start;
+  width: 100%; padding: .65rem .85rem; font: inherit; background: transparent; color: inherit; cursor: pointer;
+  border: 0; text-align: left; border-radius: var(--r-card); overflow-wrap: anywhere;
+}
+.hit-select:hover { background: color-mix(in srgb, var(--wake) 6%, transparent); }
+.hit-detail { display: grid; justify-items: start; gap: .6rem; padding: 0 .85rem .85rem 3.2rem; overflow-wrap: anywhere; }
+.hit .hit-rank { width: 1.6rem; height: 1.6rem; font-size: .85rem; }
+.hit:not(.hot) .hit-rank { color: var(--wake-ink); background: var(--wake-soft); }
+.hit .mem-card-top { gap: .15rem .55rem; font-size: .8rem; }
+.hit .row-title { line-height: 1.35; }
+.hit .why { font-size: .84rem; }
+.mgraph { gap: .6rem; }
+.mgraph-stage {
+  aspect-ratio: auto; height: clamp(395px, 60dvh, 720px); box-shadow: inset 0 0 0 1px #344360;
+  background: radial-gradient(ellipse at 36% 42%, #192654, transparent 68%), radial-gradient(ellipse at 75% 91%, #211e44, #0b1329 72%);
+}
+.mgraph-tools, .graph-size, .mgraph-zoom { position: absolute; display: flex; z-index: 3; }
+.mgraph-tools { top: .7rem; right: .7rem; }
+.graph-size { top: .7rem; left: .7rem; background: var(--night-2); border-color: #485777; }
+.mgraph-zoom { bottom: .7rem; right: .7rem; gap: .25rem; }
+.mgraph-tools .btn, .mgraph-zoom .btn, .graph-size button {
+  background: var(--night-2); color: var(--night-text); border-color: #485777; min-width: 2.25rem;
+}
+.graph-size button + button { border-color: #485777; }
+.graph-size button.active, .graph-size button:hover, .mgraph-tools .btn:hover, .mgraph-zoom .btn:hover {
+  background: #352f61; color: #eeeaff; box-shadow: inset 0 0 0 1px #ac9eff;
+}
+.graph-targets { display: contents; }
+.mgraph-dot.woken { z-index: 1; width: 30px; height: 30px; margin: -15px; }
+.graph-pin {
+  position: absolute; top: 0; left: 0; z-index: 2; height: 44px; padding: 0; background: transparent;
+  border: none; color: #fff; font: 600 .82rem/1.25 var(--font); cursor: pointer;
+}
+.graph-pin:not([style]) { visibility: hidden; }
+.graph-pin > span {
+  display: inline-flex; align-items: center; max-width: 100%; gap: .4rem; padding: .23rem .65rem .23rem .23rem;
+  border-radius: 2rem; background: #131c35; border: 1px solid #bd9153; box-shadow: 0 3px 10px #050b2277;
+}
+.graph-pin b { display: grid; place-items: center; background: #ffcf76; color: #281711; width: 1.35rem; height: 1.35rem; border-radius: 50%; flex: none; }
+.graph-pin span span { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.graph-pin.compact > span { padding: .22rem; }
+.graph-pin.compact span span { display: none; }
+.graph-pin[aria-pressed=true] > span, .graph-pin:hover > span { color: #291800; background: #ffedce; border-color: #ffcc71; }
+@media (prefers-reduced-motion: no-preference) {
+  .mgraph-dot.woken::after {
+    content: ""; position: absolute; inset: 6px; border: 1px solid #ffcd72;
+    border-radius: 50%; animation: wake-ring 2.6s ease-out infinite; pointer-events: none;
+  }
+  @keyframes wake-ring { from { opacity: .9; transform: scale(.8); } to { opacity: 0; transform: scale(2.6); } }
+}
+.mgraph-preview { z-index: 4; }
+.mgraph-preview.pinned { overflow-y: auto; }
+.mgraph-legend i.line.cue { border-top: 2px dotted var(--silk); }
+.mgraph-foot { gap: .6rem; }
+.graph-counts { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .15rem .75rem; }
+.mgraph.expanded { padding-block: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-bottom)); }
+.mgraph.expanded .mgraph-stage { height: auto; }
+@media (max-width: 1000px) {
+  .recall-split { grid-template-columns: minmax(0, 1fr); gap: .55rem; }
+  .mem-page > .page-head .seg { order: 3; width: 100%; }
+  .mem-page > .page-head .seg button { flex: 1 0 auto; padding-inline: .45rem; font-size: .93rem; }
+  .results-head { margin-bottom: .35rem; }
+}
+@media (max-width: 760px) {
+  .topbar { padding-top: calc(.45rem + env(safe-area-inset-top)); }
+  .mem-page > .page-head { gap: .55rem; }
+  .web-page h1 { font-size: 1.6rem; }
+  .web-page .tabs button { padding-inline: .55rem; }
+  .recall-form { gap: .12rem; }
+  .recall-page .page-head { align-items: center; gap: .5rem; }
+  .recall-page .page-head p { display: none; }
+  .recall-page h1 { font-size: 1.55rem; }
+  .recall-form > svg { margin-left: .35rem; }
+  .recall-form .btn.primary { padding-inline: .75rem; }
+  .mgraph-stage { height: clamp(330px, 45dvh, 490px); }
+  .mgraph-tools, .graph-size { top: .5rem; }
+  .mgraph-tools { right: .5rem; }
+  .graph-size { left: .5rem; }
+  .graph-size.small button, .mgraph-tools .btn, .mgraph-zoom .btn, .recall-form .ghost {
+    padding-inline: .45rem; min-width: var(--tap); min-height: var(--tap);
+  }
+  .mgraph-zoom { right: .5rem; bottom: .5rem; }
+  .graph-counts, .mgraph-legend { font-size: .78rem; }
+  .mgraph-legend { gap: .25rem .65rem; }
+  .recall-web:has(.graph-pin) .mgraph:not(.expanded) .mgraph-foot { display: none; }
+}
