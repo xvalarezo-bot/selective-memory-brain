@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { api, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type TimelineRow } from "../api";
-import { AppName, CueEditor, Empty, ErrorNote, Loading } from "../ui";
+import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Loading } from "../ui";
 import { Icon } from "../icons";
 import { useT } from "../i18n";
 import { RecallWorkspace } from "./Recall";
@@ -187,6 +187,9 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
     if (opened?.m.id === id) close();
   }
 
+  const [[app, kind], setFilters] = useState(["", ""]);
+  useEffect(() => { setFilters(["", ""]); }, [status, page, view]);
+  const filtered = memories.filter(m => (!app || m.actor === app) && (!kind || m.type === kind));
   const shown = hits || view === "timeline" ? null : memories;
   const openId = opened?.m.id ?? null;
   const card = (m: Memory) => (
@@ -281,7 +284,15 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
             <div className="list" data-testid="memory-list">
               <p className="muted small">{t.memories.count(total, status)}</p>
               <Pager page={page} total={total} onPage={setPage} disabled={loading} />
-              {shown.map(m => m.status !== "archived" ? card(m) : (
+              <details className="page-filters">
+                <summary>{t.memories.pageFilters}{(app || kind) && ` · ${filtered.length}/${shown.length}`}</summary>
+                <div className="review-filters">
+                  <AppKindFilters apps={[...new Set(shown.map(m => m.actor))].sort()} kinds={t.typesShort}
+                    app={app} kind={kind} onChange={(a, k) => setFilters([a, k])} disabled={loading} />
+                </div>
+              </details>
+              {!filtered.length && <p role="status">{t.review.noMatch}</p>}
+              {filtered.map(m => m.status !== "archived" ? card(m) : (
                 <div key={m.id} className="row-with-action">
                   {card(m)}
                   <button className="btn small" aria-label={t.memories.restoreLabel(m.summary)} onClick={() => void setMemoryStatus(m.id, "active")}>{t.memories.restore}</button>

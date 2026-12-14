@@ -6,19 +6,21 @@ import { useT } from "../i18n";
 /** Dreams in the Review inbox: guesses that two memories belong together.
  *  The owner runs a pass here and approves or rejects each guess; only an
  *  approval makes a link, and nothing is ever merged or deleted. */
-export function DreamsSection({ paused, onChange }: { paused: boolean; onChange: () => void }) {
+export function DreamsSection({ paused, onChange, dreams, onLoaded, hidden }: {
+  paused: boolean; onChange: () => void; dreams: Dream[]; onLoaded: (items: Dream[]) => void;
+  hidden: boolean;
+}) {
   const { t } = useT();
-  const [dreams, setDreams] = useState<Dream[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    try { setDreams((await api<{ dreams: Dream[] }>("/dreams")).dreams); setError(null); }
+    try { onLoaded((await api<{ dreams: Dream[] }>("/dreams")).dreams); setError(null); }
     catch (e: any) { setError(e.message); }
     finally { setLoaded(true); }
-  }, []);
+  }, [onLoaded]);
   useEffect(() => { void load(); }, [load]);
 
   async function dream() {
@@ -51,6 +53,7 @@ export function DreamsSection({ paused, onChange }: { paused: boolean; onChange:
     </span>
   );
 
+  if (hidden && !error) return null;
   return (
     <div className="list" data-testid="review-dreams">
       <div className="card-top">

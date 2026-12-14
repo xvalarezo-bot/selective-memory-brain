@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, type Room, type Turn } from "../api";
 import { useT, type Strings } from "../i18n";
-import { CueEditor, Empty, ErrorNote } from "../ui";
+import { AppName, CueEditor, ErrorNote, Link } from "../ui";
 
 interface RoomView {
   room: Room; turns: Turn[];
@@ -9,21 +9,38 @@ interface RoomView {
   consensus: { all_ready: boolean; detail: string; participants: Record<string, boolean> };
 }
 
-export function RoomsPage() {
+export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
   const { t } = useT();
-  const [rooms, setRooms] = useState<Room[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [rooms, setRooms] = useState<Room[] | null>(null);
+  const [closed, setClosed] = useState<Room | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const r = (await api<{ rooms: Room[] }>("/rooms")).rooms;
-      setRooms(r); setError(null);
-      setSelected(s => s ?? r.find(x => x.state !== "closed")?.id ?? null);
+      setRooms((await api<{ rooms: Room[] }>("/rooms")).rooms);
+      setError(null);
     } catch (e: any) { setError(e.message); }
   }, []);
+  const onClosed = useCallback((room: Room) => {
+    setClosed(room);
+    void load();
+  }, [load]);
   useEffect(() => { void load(); }, [load]);
 
+  async function removeCard(room: Room) {
+    if (room.state !== "closed" || !confirm(t.rooms.removeConfirm(room.topic))) return;
+    setDeleting(true);
+    try {
+      await api(`/rooms/${room.id}`, { method: "DELETE" });
+      await load();
+    } catch (e: any) { setError(e.message); }
+    finally { setDeleting(false); }
+  }
+
+  const live = rooms?.find(r => r.state !== "closed");
+  const past = (rooms ?? []).filter(r => r.state === "closed")
+    .sort((a, b) => Date.parse(b.closed_at!) - Date.parse(a.closed_at!)).slice(0, 5);
   return (
     <section>
       <header className="page-head"><div>
@@ -31,25 +48,28 @@ export function RoomsPage() {
         <p className="muted">{t.rooms.lead}</p>
       </div></header>
       <ErrorNote error={error} />
-      {rooms.length === 0 && <Empty title={t.rooms.emptyTitle}>{t.rooms.emptyBody}</Empty>}
-      {rooms.length > 0 && (
-        <div className="split">
-          <div className="list compact">
-            {rooms.map(r => (
-              <button key={r.id} className={`row ${selected === r.id ? "selected" : ""}`} onClick={() => setSelected(r.id)}>
-                <span className="row-title">{r.topic}</span>
-                <span className="row-meta"><span className={`state ${r.state}`}>{t.rooms.state[r.state]}</span> · {t.rooms.openedBy(r.opened_by, t.ago(r.opened_at))}</span>
-              </button>
-            ))}
+      {live && <RoomDetail key={live.id} id={live.id} appBlocked={appBlocked} onClosed={onClosed} onGone={load} />}
+      {rooms && !live && <>
+        {closed && <p className="ok" role="status">{t.rooms.closedNote(t.ago(closed.closed_at), closed.closed_by)}</p>}
+        <p className="muted">{t.rooms.emptyBody}</p>
+      </>}
+      {past.length > 0 && <details className="past card">
+        <summary>{t.rooms.past} <span className="pill">{past.length}</span></summary>
+        {past.map(r => <div className="past-row" key={r.id}>
+          <div><strong>{r.topic}</strong><div className="muted small">{t.rooms.state.closed} · {t.ago(r.closed_at)}</div></div>
+          <div className="actions">
+            {r.summary_memory_id && <Link className="btn small" to={`/memories?m=${r.summary_memory_id}`}>{t.rooms.summary}</Link>}
+            <button className="btn small danger" disabled={deleting} onClick={() => removeCard(r)}>{t.rooms.remove}</button>
           </div>
-          {selected && <RoomDetail key={selected} id={selected} onChanged={load} onGone={() => { setSelected(null); void load(); }} />}
-        </div>
-      )}
+        </div>)}
+      </details>}
     </section>
   );
 }
 
-function RoomDetail({ id, onChanged, onGone }: { id: string; onChanged: () => void; onGone: () => void }) {
+function RoomDetail({ id, appBlocked, onClosed, onGone }: {
+  id: string; appBlocked: boolean; onClosed: (room: Room) => void; onGone: () => void;
+}) {
   const { t } = useT();
   const [view, setView] = useState<RoomView | null>(null);
   const [note, setNote] = useState("");
@@ -59,28 +79,34 @@ function RoomDetail({ id, onChanged, onGone }: { id: string; onChanged: () => vo
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    try { setView(await api<RoomView>(`/rooms/${id}`)); setError(null); }
+    try {
+      const next = await api<RoomView>(`/rooms/${id}`);
+      if (next.room.state === "closed") onClosed(next.room);
+      setView(next);
+    }
     catch (e: any) { setError(e.message); }
-  }, [id]);
+  }, [id, onClosed]);
   useEffect(() => {
     void load();
     const t = setInterval(() => { if (document.visibilityState === "visible") void load(); }, 5000);
     return () => clearInterval(t);
   }, [load]);
 
+  const [busy, setBusy] = useState(false);
   async function act(fn: () => Promise<unknown>) {
-    try { await fn(); await load(); onChanged(); } catch (e: any) { setError(e.message); }
+    setBusy(true); setError(null);
+    try { await fn(); await load(); return true; }
+    catch (e: any) { setError(e.message); return false; }
+    finally { setBusy(false); }
   }
   async function sendNote(e: FormEvent) {
     e.preventDefault();
     if (!note.trim()) return;
-    await act(() => api(`/rooms/${id}/note`, { body: { content: note } }));
-    setNote("");
+    if (await act(() => api(`/rooms/${id}/note`, { body: { content: note } }))) setNote("");
   }
   async function close(e: FormEvent) {
     e.preventDefault();
     await act(() => api(`/rooms/${id}/close`, { body: { summary, cues } }));
-    setClosing(false);
   }
   async function discard() {
     if (!confirm(t.rooms.discardConfirm)) return;
@@ -97,10 +123,18 @@ function RoomDetail({ id, onChanged, onGone }: { id: string; onChanged: () => vo
         <span className={`state ${room.state}`}>{room.state === "closing" ? t.rooms.closingApproved : t.rooms.state[room.state]}</span>
       </div>
       {live && (
-        <p className="muted small">
-          {readiness(consensus.participants, t)}.{" "}
-          {presence.length > 0 && t.rooms.inRoom(presence.map(p => t.rooms.readUpTo(p.actor, p.last_seen_seq)))}
-        </p>
+        <div className="readiness">
+          <strong role="status">{readiness(consensus.participants, t)}</strong>
+          <div className="participants">
+            {Object.entries(consensus.participants).map(([actor, ready]) => (
+              <span className="participant" key={actor}>
+                <AppName actor={actor} />
+                <span className={ready ? "pill ready" : "pill warn"}>{t.rooms.ready(ready)}</span>
+              </span>
+            ))}
+          </div>
+          {presence.length > 0 && <p className="muted small">{t.rooms.inRoom(presence.map(p => t.rooms.readUpTo(p.actor, p.last_seen_seq)))}</p>}
+        </div>
       )}
       {!live && <p className="muted small">{t.rooms.closedNote(t.ago(room.closed_at), room.closed_by)}</p>}
 
@@ -122,15 +156,16 @@ function RoomDetail({ id, onChanged, onGone }: { id: string; onChanged: () => vo
         <>
           <form onSubmit={sendNote} className="row-form">
             <input value={note} onChange={e => setNote(e.target.value)} placeholder={t.rooms.notePlaceholder} aria-label={t.rooms.noteLabel} />
-            <button className="btn" type="submit">{t.rooms.postNote}</button>
+            <button className="btn" type="submit" disabled={busy}>{t.rooms.postNote}</button>
           </form>
+          <p className="muted small">{appBlocked ? t.rooms.blocked : t.rooms.closeRule}</p>
           <div className="actions">
             {room.state === "open"
-              ? <button className="btn" onClick={() => act(() => api(`/rooms/${id}/approve-close`, { body: {} }))}>{t.rooms.letClose}</button>
-              : <button className="btn" onClick={() => act(() => api(`/rooms/${id}/reopen`, { body: {} }))}>{t.rooms.keepOpen}</button>}
-            <button className="btn primary" onClick={() => { setClosing(true); setSummary(""); setCues([room.topic]); }}>{t.rooms.closeAndSave}</button>
+              ? <button className="btn" disabled={busy || appBlocked || !consensus.all_ready} onClick={() => act(() => api(`/rooms/${id}/approve-close`, { body: {} }))}>{t.rooms.letClose}</button>
+              : <button className="btn" disabled={busy} onClick={() => act(() => api(`/rooms/${id}/reopen`, { body: {} }))}>{t.rooms.keepOpen}</button>}
+            <button className="btn primary" disabled={busy} onClick={() => { setClosing(true); setSummary(""); setCues([room.topic]); }}>{t.rooms.closeAndSave}</button>
             <span className="spacer" />
-            <button className="btn danger" onClick={discard}>{t.rooms.discard}</button>
+            <button className="btn danger" disabled={busy} onClick={discard}>{t.rooms.discard}</button>
           </div>
         </>
       )}
@@ -139,7 +174,7 @@ function RoomDetail({ id, onChanged, onGone }: { id: string; onChanged: () => vo
           <label>{t.rooms.outcome}<textarea required rows={3} value={summary} onChange={e => setSummary(e.target.value)} placeholder={t.rooms.outcomePlaceholder} /></label>
           <label>{t.rooms.cues}<CueEditor cues={cues} onChange={setCues} /></label>
           <div className="actions">
-            <button className="btn primary" type="submit">{t.rooms.saveAndClose}</button>
+            <button className="btn primary" type="submit" disabled={busy}>{t.rooms.saveAndClose}</button>
             <button className="btn ghost" type="button" onClick={() => setClosing(false)}>{t.rooms.cancel}</button>
           </div>
         </form>

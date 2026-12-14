@@ -178,3 +178,27 @@ export function ThemeChoice() {
     </div>
   );
 }
+
+/** Filter only the rows the caller has loaded. */
+export function AppKindFilters({ apps, kinds, app, kind, disabled, onChange }: {
+  apps: string[]; kinds: Record<string, string>; app: string; kind: string; disabled?: boolean;
+  onChange: (app: string, kind: string) => void;
+}) {
+  const { t } = useT();
+  return <>
+    <label>{t.review.app}
+      <select value={app} onChange={e => onChange(e.target.value, kind)} disabled={disabled}>
+        <option value="">{t.review.allApps}</option>
+        {app && !apps.includes(app) && <option>{app}</option>}
+        {apps.map(a => <option key={a}>{a}</option>)}
+      </select>
+    </label>
+    <label>{t.review.kind}
+      <select value={kind} onChange={e => onChange(app, e.target.value)} disabled={disabled}>
+        <option value="">{t.review.allKinds}</option>
+        {Object.entries(kinds).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+      </select>
+    </label>
+    {(app || kind) && <button className="btn ghost" disabled={disabled} onClick={() => onChange("", "")}>{t.review.reset}</button>}
+  </>;
+}

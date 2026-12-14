@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, type LogEntry, type Me, type Memory, type Project, type ReviewDuplicate, type StagedLink, type Todo } from "../api";
-import { AppName, CueEditor, Empty, ErrorNote, Loading } from "../ui";
+import { api, type Dream, type LogEntry, type Me, type Memory, type Project, type ReviewDuplicate, type StagedLink, type Todo } from "../api";
+import { AppName, CueEditor, AppKindFilters, Empty, ErrorNote, Loading } from "../ui";
 import { Icon } from "../icons";
 import { useT } from "../i18n";
 import { DreamsSection } from "./Dreams";
@@ -11,11 +11,11 @@ type Edit = { id: string; summary: string; body: string; cues: string[] };
  *  only once the owner approves it. */
 export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const { t } = useT();
-  const [items, setItems] = useState<Memory[]>([]);
-  const [todos, setTodos] = useState<Todo[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [changes, setChanges] = useState<(LogEntry & { project_title: string })[]>([]);
-  const [links, setLinks] = useState<StagedLink[]>([]);
+  const [allItems, setItems] = useState<Memory[]>([]);
+  const [allTodos, setTodos] = useState<Todo[]>([]);
+  const [allProjects, setProjects] = useState<Project[]>([]);
+  const [allChanges, setChanges] = useState<(LogEntry & { project_title: string })[]>([]);
+  const [allLinks, setLinks] = useState<StagedLink[]>([]);
   const [dups, setDups] = useState<Map<string, ReviewDuplicate["memory"]>>(new Map());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -24,6 +24,25 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [pick, setPick] = useState<string | null>(null);
   const on = me.settings.review_writes;
+  const [dreams, setDreams] = useState<Dream[]>([]);
+  const [app, setApp] = useState("");
+  const [kind, setKind] = useState("");
+  const kinds = { ...t.typesShort, ...t.review.kinds };
+  const apps = [...new Set([
+    ...allItems.map(m => m.actor), ...allTodos.map(d => d.added_by), ...allProjects.map(p => p.opened_by),
+    ...allChanges.map(c => c.actor), ...allLinks.map(l => l.created_by), ...dreams.map(d => d.created_by),
+  ])].sort();
+  const memoryKind = (m: Memory) => m.staged_reason === "MERGED" ? "merge"
+    : m.staged_reason || m.staged_supersedes.length || dups.has(m.id) ? "replace" : m.type;
+  const matches = (actor: string, category: keyof typeof kinds) => (!app || app === actor) && (!kind || kind === category);
+  const items = allItems.filter(m => matches(m.actor, memoryKind(m)));
+  const todos = allTodos.filter(d => matches(d.added_by, "todo"));
+  const projects = allProjects.filter(p => matches(p.opened_by, "project"));
+  const changes = allChanges.filter(c => matches(c.actor, "change"));
+  const links = allLinks.filter(l => matches(l.created_by, "link"));
+  const proposals = dreams.filter(d => matches(d.created_by, "dream"));
+  const visible = items.length + todos.length + projects.length + changes.length + links.length + proposals.length;
+
   // The memory looked over: the one picked, or the first still waiting.
   const current = items.find(m => m.id === pick) ?? items[0] ?? null;
 
@@ -123,7 +142,14 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
       {notice && <p className="ok" role="status">{notice}</p>}
 
       {loading && <Loading />}
-      {!loading && items.length === 0 && todos.length === 0 && projects.length === 0 && changes.length === 0 && links.length === 0 && <Empty title={t.review.emptyTitle}>{on ? t.review.emptyOn : t.review.emptyOff}</Empty>}
+      {!loading && (apps.length > 0 || app || kind) && (
+        <div className="card review-filters">
+          <AppKindFilters apps={apps} kinds={kinds} app={app} kind={kind} disabled={!!edit}
+            onChange={(a, k) => { setApp(a); setKind(k); }} />
+        </div>
+      )}
+      {!loading && !visible && (app || kind ? <p role="status">{t.review.noMatch}</p>
+        : <Empty title={t.review.emptyTitle}>{on ? t.review.emptyOn : t.review.emptyOff}</Empty>)}
       {items.length > 0 && (
         <div className="review-split">
           <div className="list" data-testid="review-list">
@@ -219,7 +245,8 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
           ))}
         </div>
       )}
-      <DreamsSection paused={me.settings.paused} onChange={onChange} />
+      <DreamsSection paused={me.settings.paused} onChange={onChange} dreams={proposals} onLoaded={setDreams}
+        hidden={!!(app || kind) && !proposals.length} />
 
       <div className="card review-settings" data-testid="review-settings">
         <div className="card-top">

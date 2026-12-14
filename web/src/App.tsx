@@ -183,7 +183,7 @@ function Shell() {
           {path.startsWith("/review") && <ReviewPage me={me} onChange={refreshMe} />}
           {path.startsWith("/status") && <StatusPage me={me} onChange={refreshMe} />}
           {path.startsWith("/recall") && <RecallPage />}
-          {path.startsWith("/rooms") && <RoomsPage />}
+          {path.startsWith("/rooms") && <RoomsPage appBlocked={me.settings.paused || me.settings.review_writes} />}
           {path.startsWith("/connect-apps") && <ConnectPage me={me} />}
           {path.startsWith("/privacy") && <PrivacyPage me={me} onChange={refreshMe} />}
           {path === "/profile" && <ProfilePage me={me} onChange={refreshMe} />}

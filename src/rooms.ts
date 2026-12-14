@@ -2,7 +2,7 @@
 // account talk a question through, with the account owner as chair.
 //
 // States: open -> closing (chair approved closing in the web app) -> closed.
-// An AI can close the room when the chair approved, or when every AI that
+// An AI can close the room only when the chair approved and every AI that
 // posted a TURN said "Ready: yes" in its latest TURN and the closer has read
 // every turn. Closing saves the summary as a memory and deletes the turns.
 
@@ -103,9 +103,11 @@ export class Rooms {
     if (!room) return null;
     const seen = await this.lastSeen(room.id, actor);
     const fresh = (await this.turns(room.id, seen)).length;
-    const closing = room.state === "closing" ? " The chair approved closing: write the summary and call brain_room_close." : "";
+    const next = room.state === "closing"
+      ? "The chair approved closing. Read all turns and check everyone is ready before brain_room_close."
+      : "Join with brain_room_read, then brain_room_post.";
     return `meeting room open: "${safeLine(room.topic)}" (room_id ${room.id}), ${fresh} new turn${fresh === 1 ? "" : "s"} for you.` +
-      ` Join with brain_room_read, then brain_room_post.${closing}`;
+      ` ${next}`;
   }
 
   async open(actor: string, topic: string): Promise<{ room: Room; joined: boolean }> {
@@ -129,7 +131,7 @@ export class Rooms {
     if (!room) throw new BrainError("room not found", 404);
     if (room.state === "closed") throw new BrainError("this room is closed");
     if (room.state === "closing")
-      throw new BrainError("the chair approved closing this room, so posts are paused; write the summary and call brain_room_close");
+      throw new BrainError("the chair approved closing this room, so posts are paused. Read all turns and check everyone is ready before brain_room_close");
     if (!content.trim()) throw new BrainError("content is empty");
     if (content.length > ROOM_MAX_TURN_CHARS)
       throw new BrainError(`turn too large (${content.length} > ${ROOM_MAX_TURN_CHARS} characters); trim or split it`);
@@ -187,11 +189,10 @@ export class Rooms {
       const lastSeq = turns.at(-1)?.seq ?? 0;
       if ((await this.lastSeen(roomId, actor)) < lastSeq)
         throw new BrainError("read every turn first (brain_room_read), then close");
-      if (room.state !== "closing") {
-        const c = consensus(turns);
-        if (!c.all_ready)
-          throw new BrainError(`not ready to close: ${c.detail}. Every participant's latest TURN must say "Ready: yes", or the chair can approve closing in the web app.`);
-      }
+      // Even an older approval made before everyone was ready cannot bypass consensus.
+      requireReady(turns);
+      if (room.state !== "closing" || !room.chair_approved_at)
+        throw new BrainError("waiting for chair approval. Ask the owner to choose Let them close in the web app.", 409);
     }
     if (!summary.summary?.trim()) throw new BrainError("summary is required");
     const transcriptNote = turns.length
@@ -203,19 +204,27 @@ export class Rooms {
       cues: summary.cues?.length ? summary.cues : [room.topic],
       salience: 0.7,
     }], { fromApp: !opts.chair });
-    const { data: closed, error } = await this.db.from("rooms").update({
+    const update = this.db.from("rooms").update({
       state: "closed", closed_at: new Date().toISOString(), closed_by: opts.chair ? `chair (${actor})` : actor,
       summary_memory_id: saved.id,
-    }).eq("owner_id", this.ownerId).eq("id", roomId).neq("state", "closed").select(ROOM_COLUMNS);
+    }).eq("owner_id", this.ownerId).eq("id", roomId).neq("state", "closed");
+    // Keep it open revokes this approval even if a summary was being written.
+    if (!opts.chair) update.eq("state", "closing").eq("chair_approved_at", room.chair_approved_at!);
+    const { data: closed, error } = await update.select(ROOM_COLUMNS);
     fail("close room", error);
-    if (!closed?.length) throw new BrainError("this room was closed by someone else a moment ago");
+    if (!closed?.length) throw new BrainError("this room changed while saving the summary. Check the saved memory before retrying.", 409);
     const { error: delErr } = await this.db.from("room_turns").delete().eq("owner_id", this.ownerId).eq("room_id", roomId);
     fail("clear turns", delErr);
     return { room: closed[0] as Room, memory_id: saved.id, staged: saved.staged };
   }
 
   /** Chair actions from the web app. */
-  async chairApproveClose(roomId: string) { return this.setState(roomId, "open", "closing"); }
+  async chairApproveClose(roomId: string) {
+    if (!await this.get(roomId)) throw new BrainError("room not found", 404);
+    // Closing pauses new TURNs, so don't lock participants out before they can agree.
+    requireReady(await this.turns(roomId));
+    return this.setState(roomId, "open", "closing");
+  }
   async chairReopen(roomId: string) { return this.setState(roomId, "closing", "open"); }
 
   async chairNote(roomId: string, content: string) {
@@ -276,4 +285,10 @@ export function consensus(turns: Turn[]): { all_ready: boolean; detail: string; 
     detail: waiting.length ? `waiting on ${waiting.join(", ")}` : "everyone is ready",
     participants: Object.fromEntries(latest),
   };
+}
+
+function requireReady(turns: Turn[]) {
+  const c = consensus(turns);
+  if (!c.all_ready)
+    throw new BrainError(`not ready to close: ${c.detail}. Every participant's latest TURN must say "Ready: yes" before the chair can let apps close.`, 409);
 }

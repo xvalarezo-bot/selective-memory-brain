@@ -283,6 +283,8 @@ test("the chair follows a meeting live, adds a note and closes it", async () => 
   await see("Choose a dinner spot");
   await see("The noodle place on 5th.");
   await see("Waiting on Claude");
+  assert.ok(button("Let them close")?.disabled);
+  assert.match(document.querySelector(".participant")?.textContent ?? "", /Claude.*ready: no/);
   await type("Chair note", "Somewhere quiet please");
   await click("Post note");
   await see("You (chair)");
@@ -291,6 +293,10 @@ test("the chair follows a meeting live, adds a note and closes it", async () => 
   await type("Outcome", "Noodle place on 5th, quiet corner");
   await submit("Save and close");
   await see("The outcome was saved as a memory");
+  await see("Past meetings");
+  assert.equal(document.querySelector("details.past")?.hasAttribute("open"), false);
+  await see("Ask a connected AI app");
+  assert.equal(button("Open meeting"), null);
 });
 
 test("privacy: pause and resume, export is offered, delete needs the phrase", async () => {
@@ -419,6 +425,14 @@ test("staged review: an app's memories wait until the owner edits, approves or r
   assert.match(saved, /staged for review/);
   await go("/memories");
   await go("/review");
+  await see("2 memories waiting");
+  assert.equal(button("Bulk actions"), null);
+  const filters = document.querySelectorAll<HTMLSelectElement>(".review-filters select");
+  assert.equal(filters.length, 2);
+  await setValue(filters[0], "Claude", "change");
+  await setValue(filters[1], "todo", "change");
+  await see("No items match these filters.");
+  await click("Clear filters");
   await see("2 memories waiting");
   assert.doesNotMatch(await tool(token, "brain_sweep", { message: "oat milk please" }), /oat milk/i);
 
