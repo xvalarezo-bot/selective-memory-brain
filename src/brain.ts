@@ -658,7 +658,7 @@ export class Brain {
     if (words.length) q = q.ilike("summary_norm", `%${words.join("%")}%`);
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
     const offset = Math.max(opts.offset ?? 0, 0);
-    const { data, error, count } = await q.order("created_at", { ascending: false }).range(offset, offset + limit - 1);
+    const { data, error, count } = await q.order("created_at", { ascending: false }).order("id", { ascending: false }).range(offset, offset + limit - 1);
     fail("list memories", error);
     return {
       total: count ?? 0,

@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { createElement, act } from "react";
-import { admin, startServer, web, type Harness, type User } from "./harness.js";
+import { admin, signUp, startServer, web, type Harness, type User } from "./harness.js";
 import { normalizeText } from "../../src/text.js";
 import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
 
@@ -109,6 +109,28 @@ test("the memory list pages through all 1001 with no memory twice", async () => 
   assert.equal(got.length, N + 1);
   assert.equal(new Set(got).size, N + 1);
   assert.deepEqual(got, mems, "newest first, the old memory last");
+});
+
+test("memories that share a timestamp page with none twice and none missed", async () => {
+  // Imported memories keep their created_at, so many can share one. Paging
+  // must still be a fixed order: newest first, then by id.
+  const tied = await signUp();
+  const at = new Date(Date.now() - 5 * 864e5).toISOString();
+  const rows = Array.from({ length: 230 }, (_, i) => {
+    const summary = `Synthetic tied memory ${String(i).padStart(3, "0")}`;
+    return { id: randomUUID(), owner_id: tied.id, actor: "web", type: "semantic", summary, summary_norm: normalizeText(summary), created_at: at };
+  });
+  const { error } = await admin().from("memories").insert(rows);
+  assert.ifError(error);
+  const got: string[] = [];
+  for (let offset = 0; offset < 230; offset += 37) {
+    const r = await web(h, tied, `/memories?status=active&limit=37&offset=${offset}`);
+    assert.equal(r.status, 200);
+    assert.equal(r.body.total, 230);
+    got.push(...r.body.memories.map((m: any) => m.id));
+  }
+  assert.equal(new Set(got).size, 230, "no memory twice");
+  assert.deepEqual(got, rows.map(r => r.id).sort().reverse(), "ties ordered by id, so every page is fixed");
 });
 
 // ------------------------------------------------------------- the web app
