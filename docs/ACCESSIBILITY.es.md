@@ -33,7 +33,7 @@ Todavía no lo ha comprobado una auditoría externa, así que no afirmamos cumpl
 ## Reporta una barrera
 
 Si algo de Selective Memory te resulta difícil o imposible de usar, cuéntanoslo en
-[blue-0020@muse.ai](mailto:blue-0020@muse.ai). Dinos qué página y qué pasó y, si quieres, qué
+[xavierv@pantheonai.app](mailto:xavierv@pantheonai.app). Dinos qué página y qué pasó y, si quieres, qué
 dispositivo, navegador y tecnología de apoyo usas. Intentamos responder en 10 días hábiles, y
 arreglar la barrera u ofrecerte otra forma de hacer lo que necesitas.
 

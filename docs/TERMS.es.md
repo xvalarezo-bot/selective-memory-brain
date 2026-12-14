@@ -5,7 +5,7 @@
 Estos términos son el acuerdo entre tú y las personas que operan este servicio de Selective Memory
 ("nosotros"). Al crear una cuenta o usar el servicio los aceptas, junto con la
 [Política de privacidad](PRIVACY.es.md). Puedes escribirnos a
-[blue-0020@muse.ai](mailto:blue-0020@muse.ai).
+[xavierv@pantheonai.app](mailto:xavierv@pantheonai.app).
 
 ## Un servicio en beta
 
@@ -89,4 +89,4 @@ dínoslo y la corregimos.
 
 ## Contacto
 
-[blue-0020@muse.ai](mailto:blue-0020@muse.ai)
+[xavierv@pantheonai.app](mailto:xavierv@pantheonai.app)

@@ -625,7 +625,7 @@ const PERMISSIONS_POLICY = [
 
 /** The security contact file. Expires is fixed, under a year ahead, so it
  *  has to be looked at again before then (RFC 9116 asks for that). */
-export const SECURITY_CONTACT = "blue-0020@muse.ai";
+export const SECURITY_CONTACT = "xavierv@pantheonai.app";
 export const SECURITY_TXT_EXPIRES = "2027-12-01T00:00:00.000Z";
 function securityTxt(publicUrl: string) {
   return [

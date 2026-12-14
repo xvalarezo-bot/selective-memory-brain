@@ -5,7 +5,7 @@
 Selective Memory es un servicio de memoria para tus apps de IA, ahora en beta. Esta política
 explica qué guardamos, para qué, quién más lo trata, cuánto tiempo lo conservamos y qué puedes
 hacer al respecto. "Nosotros" son las personas que operan este servicio de Selective Memory.
-Puedes escribirnos a [blue-0020@muse.ai](mailto:blue-0020@muse.ai).
+Puedes escribirnos a [xavierv@pantheonai.app](mailto:xavierv@pantheonai.app).
 
 Selective Memory está hecho para que tus recuerdos sean tuyos: privados por defecto, cargados solo
 cuando una pista los despierta, y fáciles de llevarte o borrar.
@@ -141,14 +141,14 @@ Vivas donde vivas, puedes:
 - **oponerte** a cómo los usamos o **limitarlo**, y **retirar** una elección que hiciste;
 - **no ser discriminado** por ejercer ninguno de estos derechos.
 
-Para lo que la app no haga por ti, escribe a [blue-0020@muse.ai](mailto:blue-0020@muse.ai).
+Para lo que la app no haga por ti, escribe a [xavierv@pantheonai.app](mailto:xavierv@pantheonai.app).
 Respondemos en un plazo de 30 días. Puede que necesitemos confirmar que la petición viene del
 dueño de la cuenta.
 
 ## Reclamaciones
 
 Si crees que tratamos mal tus datos, dínoslo primero en
-[blue-0020@muse.ai](mailto:blue-0020@muse.ai). También tienes derecho a presentar una
+[xavierv@pantheonai.app](mailto:xavierv@pantheonai.app). También tienes derecho a presentar una
 reclamación ante una autoridad de protección de datos, como la autoridad de control del lugar
 donde vives o trabajas o, en Estados Unidos, la fiscalía general de tu estado.
 
@@ -238,9 +238,9 @@ decimos en la app antes de que se aplique.
   camelCase como "ClaudeAI" se separan en palabras antes. Gemini solo se verifica en
   gemini.google.com, no en el resto de google.com, donde cualquiera puede publicar páginas.
 
-Para reportar un problema de seguridad, escribe a [blue-0020@muse.ai](mailto:blue-0020@muse.ai)
+Para reportar un problema de seguridad, escribe a [xavierv@pantheonai.app](mailto:xavierv@pantheonai.app)
 (también aparece en `/.well-known/security.txt`) en lugar de abrir un issue público.
 
 ## Contacto
 
-[blue-0020@muse.ai](mailto:blue-0020@muse.ai)
+[xavierv@pantheonai.app](mailto:xavierv@pantheonai.app)

@@ -5,7 +5,7 @@ Last updated: 2026-12-14
 Selective Memory is a memory service for your AI apps, now in beta. This policy says what we keep,
 why, who else handles it, how long we keep it and what you can do about it. "We" means the people
 who run this Selective Memory service. You can reach us at
-[blue-0020@muse.ai](mailto:blue-0020@muse.ai).
+[xavierv@pantheonai.app](mailto:xavierv@pantheonai.app).
 
 Selective Memory is built so that your memories are yours: private by default, loaded only when
 cued, and easy to take with you or delete.
@@ -132,13 +132,13 @@ Wherever you live, you can:
 - **not be discriminated against** for using any of these rights.
 
 For anything the app doesn't do for you, write to
-[blue-0020@muse.ai](mailto:blue-0020@muse.ai). We answer within 30 days. We may need to confirm
+[xavierv@pantheonai.app](mailto:xavierv@pantheonai.app). We answer within 30 days. We may need to confirm
 the request comes from the account's owner.
 
 ## Complaints
 
 If you think we have mishandled your data, please tell us first at
-[blue-0020@muse.ai](mailto:blue-0020@muse.ai). You also have the right to complain to a data
+[xavierv@pantheonai.app](mailto:xavierv@pantheonai.app). You also have the right to complain to a data
 protection authority, such as the supervisory authority where you live or work, or, in the United
 States, your state's attorney general.
 
@@ -215,9 +215,9 @@ app before it applies.
   camelCase names such as "ClaudeAI" are split into words first. Gemini is verified only on
   gemini.google.com, not the rest of google.com, where anyone can publish pages.
 
-To report a security problem, write to [blue-0020@muse.ai](mailto:blue-0020@muse.ai) (also listed
+To report a security problem, write to [xavierv@pantheonai.app](mailto:xavierv@pantheonai.app) (also listed
 at `/.well-known/security.txt`) rather than opening a public issue.
 
 ## Contact
 
-[blue-0020@muse.ai](mailto:blue-0020@muse.ai)
+[xavierv@pantheonai.app](mailto:xavierv@pantheonai.app)
