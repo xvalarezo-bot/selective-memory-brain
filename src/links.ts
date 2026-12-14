@@ -8,6 +8,7 @@
 // with the service role and filters by this.ownerId itself.
 
 import { safeLine } from "./text.js";
+import { batches, dbErrorText, IDS_PER_REQUEST, mapLimit, PARALLEL_REQUESTS } from "./batches.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { BrainError, isUuid, type Brain } from "./brain.js";
 import {
@@ -18,6 +19,13 @@ import {
 export { LINK_TYPES, LINKS_PER_MEMORY, type LinkType } from "./neighbors.js";
 
 export const LINK_NOTE_MAX = 300;
+
+/** Memories the graph may ask about at once: the whole of a large account. */
+export const AMONG_MAX_IDS = 5000;
+/** Links the graph gets back at most. */
+export const AMONG_MAX_LINKS = 10000;
+/** Rows one read returns (Supabase's default cap is 1000). */
+const AMONG_PAGE = 1000;
 
 export interface LinkOptions {
   /** Links one account may hold, counting those waiting for review; 0 = no cap. */
@@ -76,8 +84,8 @@ export function storedEnds(from: string, to: string, type: LinkType): { from_id:
   return { from_id: from, to_id: to };
 }
 
-function fail(context: string, error: { message: string } | null): asserts error is null {
-  if (error) throw new Error(`${context}: ${error.message}`);
+function fail(context: string, error: { message: string; details?: string | null; hint?: string | null } | null): asserts error is null {
+  if (error) throw new Error(`${context}: ${dbErrorText(error)}`);
 }
 
 export class Links {
@@ -184,15 +192,31 @@ export class Links {
     return { removed: !!link, link };
   }
 
-  /** Active links between any two of these memories: the graph's edges. */
+  /** Active links between any two of these memories: the graph's edges.
+   *
+   *  The ids are read in batches of IDS_PER_REQUEST by their from end, and a
+   *  link is kept when its to end is shown too. Naming every id twice in one
+   *  request (the old way) made the address too long for the gateway once the
+   *  graph showed a couple of hundred memories. */
   async among(ids: string[]): Promise<Link[]> {
-    const clean = [...new Set(ids.map(String).filter(isUuid))].slice(0, 500);
+    const clean = [...new Set((Array.isArray(ids) ? ids : []).map(String).filter(isUuid))].slice(0, AMONG_MAX_IDS);
     if (clean.length < 2) return [];
-    const { data, error } = await this.db.from("memory_links").select(LINK_COLUMNS)
-      .eq("owner_id", this.ownerId).eq("status", "active").in("from_id", clean).in("to_id", clean)
-      .order("created_at", { ascending: true }).order("id").limit(5000);
-    fail("read links", error);
-    return (data ?? []) as Link[];
+    const shown = new Set(clean);
+    const found = new Map<string, Link>();
+    await mapLimit(batches(clean, IDS_PER_REQUEST), PARALLEL_REQUESTS, async part => {
+      for (let from = 0; ; from += AMONG_PAGE) {
+        const { data, error } = await this.db.from("memory_links").select(LINK_COLUMNS)
+          .eq("owner_id", this.ownerId).eq("status", "active").in("from_id", part)
+          .order("created_at", { ascending: true }).order("id", { ascending: true }).range(from, from + AMONG_PAGE - 1);
+        fail("read links", error);
+        const rows = (data ?? []) as Link[];
+        for (const l of rows) if (shown.has(l.to_id)) found.set(l.id, l);
+        if (rows.length < AMONG_PAGE) break;
+      }
+    });
+    return [...found.values()]
+      .sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .slice(0, AMONG_MAX_LINKS);
   }
 
   /** The active memories one hop from these, bounded, leaving out the

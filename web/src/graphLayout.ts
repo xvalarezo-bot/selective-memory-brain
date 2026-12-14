@@ -87,25 +87,58 @@ export function startLayout(n: number): Layout {
   return { n, x, y, vx: new Float64Array(n), vy: new Float64Array(n), alpha: 1 };
 }
 
+/** From this many memories on, the push between memories is worked out on a
+ *  grid, only between near neighbours, so a graph of every memory stays quick. */
+export const GRID_FROM = 300;
+
 /**
  * One step of a small force layout: every memory pushes the others away, a link
  * pulls its two ends together, and a weak pull to the middle keeps loose
- * memories near. O(n²) per step, which is nothing at the 200 memories the page
- * shows. Returns false once it has settled.
+ * memories near. Up to GRID_FROM memories every pair is compared (O(n²), nothing
+ * at a few hundred); past that only memories in nearby grid cells push each
+ * other, which is about O(n) and looks the same, since the push fades fast with
+ * distance. Returns false once it has settled.
  */
 export function stepLayout(L: Layout, links: Link[]): boolean {
   if (L.alpha < 0.004) return false;
   const { n, x, y, vx, vy } = L;
   const spread = 0.9 / Math.sqrt(Math.max(n, 1));      // distance memories keep apart
   const repel = 0.0009 * spread * spread * 60;
-  for (let i = 0; i < n; i++) {
-    for (let j = i + 1; j < n; j++) {
-      let dx = x[i] - x[j], dy = y[i] - y[j];
-      let d2 = dx * dx + dy * dy;
-      if (d2 < 1e-9) { dx = (i - j) * 1e-4; dy = 1e-4; d2 = dx * dx + dy * dy; }
-      if (d2 > 0.5) continue;                           // far apart: no push worth computing
-      const f = (repel / d2) * L.alpha;
-      vx[i] += dx * f; vy[i] += dy * f; vx[j] -= dx * f; vy[j] -= dy * f;
+  const push = (i: number, j: number, cut2: number) => {
+    let dx = x[i] - x[j], dy = y[i] - y[j];
+    let d2 = dx * dx + dy * dy;
+    if (d2 < 1e-9) { dx = (i - j) * 1e-4; dy = 1e-4; d2 = dx * dx + dy * dy; }
+    if (d2 > cut2) return;                              // far apart: no push worth computing
+    const f = (repel / d2) * L.alpha;
+    vx[i] += dx * f; vy[i] += dy * f; vx[j] -= dx * f; vy[j] -= dy * f;
+  };
+  if (n <= GRID_FROM) {
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) push(i, j, 0.5);
+  } else {
+    const cut = Math.min(Math.SQRT1_2, spread * 8), cut2 = cut * cut;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < n; i++) { minX = Math.min(minX, x[i]); maxX = Math.max(maxX, x[i]); minY = Math.min(minY, y[i]); maxY = Math.max(maxY, y[i]); }
+    // Cells at least `cut` wide, so every memory within `cut` is in the 3×3 block around a cell.
+    const sizeX = Math.max(cut, (maxX - minX) / 511), sizeY = Math.max(cut, (maxY - minY) / 511);
+    const cols = Math.floor((maxX - minX) / sizeX) + 1, rows = Math.floor((maxY - minY) / sizeY) + 1;
+    // A linked list per cell: head[cell] is its first memory, next[i] the one after i.
+    const head = new Int32Array(cols * rows).fill(-1), next = new Int32Array(n), cell = new Int32Array(n);
+    for (let i = 0; i < n; i++) {
+      const cx = Math.min(cols - 1, Math.floor((x[i] - minX) / sizeX)), cy = Math.min(rows - 1, Math.floor((y[i] - minY) / sizeY));
+      const c = cy * cols + cx;
+      cell[i] = c; next[i] = head[c]; head[c] = i;
+    }
+    for (let i = 0; i < n; i++) {
+      const cx = cell[i] % cols, cy = (cell[i] - cx) / cols;
+      for (let oy = -1; oy <= 1; oy++) {
+        const ry = cy + oy;
+        if (ry < 0 || ry >= rows) continue;
+        for (let ox = -1; ox <= 1; ox++) {
+          const rx = cx + ox;
+          if (rx < 0 || rx >= cols) continue;
+          for (let j = head[ry * cols + rx]; j !== -1; j = next[j]) if (j > i) push(i, j, cut2);
+        }
+      }
     }
   }
   const rest = spread * 1.1;

@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type PointerEvent } from "react";
 import { api, type Hit, type Memory, type MemoryLink } from "./api";
 import { cueLinks, degrees, fit, layoutEdges, realLinks, settle, startLayout, stepLayout, strengthAlpha, woken } from "./graphLayout";
 import type { Strings } from "./i18n";
-import { ErrorNote } from "./ui";
 
 // The Memories screen as a web: each dot is one of your memories, a faint line
 // joins two memories that share a cue, and a solid line is a link someone made
@@ -29,25 +28,33 @@ const userCues = (m: Memory) => m.cues.filter(c => c.kind === "semantic" && !c.a
 const clamp = (v: number) => Math.max(0, Math.min(1, v));
 const short = (s: string, n = 34) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const radius = (m: Memory) => 2.6 + 3.2 * m.salience + Math.min(2, Math.log2(1 + m.fire_count) * 0.6);
+const ZOOM_MIN = 0.5, ZOOM_MAX = 8, ZOOM_STEP = 1.4;
+/** Layout steps per frame: fewer on big graphs, so a frame stays short. */
+const stepsPerFrame = (n: number) => (n > 1500 ? 1 : n > 600 ? 2 : 4);
 
-export function MemoriesGraph({ memories, total, t, onOpen }: {
+export function MemoriesGraph({ memories, total, t, onOpen, onShowAll }: {
   memories: Memory[]; total: number; t: Strings; onOpen: (id: string) => void;
+  /** Shows every memory on the graph; offered when a recall wakes memories that are not on it. */
+  onShowAll?: () => void;
 }) {
   const ids = useMemo(() => memories.map(m => m.id), [memories]);
   const links = useMemo(() => cueLinks(memories.map(m => ({ id: m.id, cues: userCues(m) }))), [memories]);
   const degree = useMemo(() => degrees(memories.length, links), [memories, links]);
   // Real links among the memories shown. They arrive after the dots, and the
   // layout settles again once they do.
+  // A failure here has its own note, apart from Wake's, with a way to try again.
   const [rows, setRows] = useState<MemoryLink[]>([]);
+  const [linksError, setLinksError] = useState<string | null>(null);
+  const [linksTry, setLinksTry] = useState(0);
   useEffect(() => {
     let live = true;
-    setRows([]);
+    setRows([]); setLinksError(null);
     if (ids.length < 2) return;
     api<{ links: MemoryLink[] }>("/links/among", { body: { ids } })
       .then(r => { if (live) setRows(r.links); })
-      .catch(e => { if (live) setError(e.message); });
+      .catch(e => { if (live) setLinksError(e.message); });
     return () => { live = false; };
-  }, [ids]);
+  }, [ids, linksTry]);
   const real = useMemo(() => realLinks(ids, rows), [ids, rows]);
   const edges = useMemo(() => layoutEdges(links, real), [links, real]);
   const [hits, setHits] = useState<Hit[] | null>(null);
@@ -56,7 +63,9 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
   const [pinned, setPinned] = useState(false);     // a tap on a phone keeps the preview open
   const [active, setActive] = useState(0);         // the one dot reachable with Tab
   const [message, setMessage] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [wakeError, setWakeError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [zoomed, setZoomed] = useState(false);     // the picture is zoomed or moved: Fit puts it back
 
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -66,6 +75,27 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
   const kick = useRef<() => void>(() => {});
   // What the drawing needs from React, read on each frame.
   const view = useRef({ lit, focus: null as number | null, near: new Set<number>(), since: 0, pos: { px: new Float64Array(0), py: new Float64Array(0) } as { px: Float64Array; py: Float64Array } });
+  // Zoom and pan: s is the scale about the picture's middle, then (x, y) moves it.
+  const zoom = useRef({ s: 1, x: 0, y: 0, w: 0, h: 0 });
+  const expandButton = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+
+  /** Zooms by `factor` keeping the point (cx, cy) of the picture still. */
+  function zoomAt(factor: number, cx?: number, cy?: number) {
+    const z = zoom.current;
+    const s = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z.s * factor));
+    const ox = (cx ?? z.w / 2) - z.w / 2, oy = (cy ?? z.h / 2) - z.h / 2;
+    z.x = ox - (ox - z.x) * (s / z.s); z.y = oy - (oy - z.y) * (s / z.s); z.s = s;
+    setZoomed(Math.abs(z.s - 1) > 1e-3 || Math.abs(z.x) > 0.5 || Math.abs(z.y) > 0.5);
+    kick.current();
+  }
+  function panBy(dx: number, dy: number) {
+    const z = zoom.current;
+    z.x += dx; z.y += dy;
+    setZoomed(true);
+    kick.current();
+  }
+  function resetZoom() { Object.assign(zoom.current, { s: 1, x: 0, y: 0 }); setZoomed(false); kick.current(); }
 
   useEffect(() => {
     const near = new Set<number>();
@@ -93,12 +123,16 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
     const size = () => {
       const r = box.getBoundingClientRect(), d = Math.min(window.devicePixelRatio || 1, 2);
       w = r.width; h = r.height;
+      zoom.current.w = w; zoom.current.h = h;
       if (ctx) { el.width = Math.round(w * d); el.height = Math.round(h * d); ctx.setTransform(d, 0, 0, d, 0, 0); }
     };
 
     // Move the invisible buttons (and an open preview) onto their dots.
     const place = () => {
       const pos = fit(layout, w, h, PAD);
+      const z = zoom.current;
+      if (z.s !== 1 || z.x !== 0 || z.y !== 0)
+        for (let i = 0; i < n; i++) { pos.px[i] = (pos.px[i] - w / 2) * z.s + w / 2 + z.x; pos.py[i] = (pos.py[i] - h / 2) * z.s + h / 2 + z.y; }
       view.current.pos = pos;
       for (let i = 0; i < n; i++) {
         const b = dots.current[i];
@@ -219,7 +253,7 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
     const render = (now: number) => {
       frame = 0;
       let moving = false;
-      if (!still && ctx) for (let s = 0; s < 4; s++) moving = stepLayout(layout, edges) || moving;
+      if (!still && ctx) for (let s = 0, k = stepsPerFrame(n); s < k; s++) moving = stepLayout(layout, edges) || moving;
       place();
       paint(now);
       const glowing = !still && view.current.lit.nodes.size > 0;
@@ -232,6 +266,15 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
 
     const resize = typeof ResizeObserver === "function" ? new ResizeObserver(() => { size(); kick.current(); }) : null;
     resize?.observe(box);
+    // The wheel zooms the full-screen graph; on the page it needs Ctrl (or ⌘),
+    // so scrolling past the graph still scrolls the page.
+    const wheel = (e: WheelEvent) => {
+      if (!box.closest(".mgraph.expanded") && !e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const r = box.getBoundingClientRect();
+      zoomAtRef.current(Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * 0.006), e.clientX - r.left, e.clientY - r.top);
+    };
+    box.addEventListener("wheel", wheel, { passive: false });
     let onScreen = true;
     const update = () => { const v = onScreen && !document.hidden; if (v !== visible) { visible = v; if (v) kick.current(); } };
     const io = typeof IntersectionObserver === "function" ? new IntersectionObserver(([e]) => { onScreen = e.isIntersecting; update(); }) : null;
@@ -241,17 +284,78 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
       cancelAnimationFrame(frame); frame = 1;   // nothing restarts it
       kick.current = () => {};
       resize?.disconnect(); io?.disconnect(); document.removeEventListener("visibilitychange", update);
+      box.removeEventListener("wheel", wheel);
     };
   }, [memories, links, edges, real]);
 
+  const zoomAtRef = useRef(zoomAt);
+  zoomAtRef.current = zoomAt;
+
   // A new set of memories can leave the preview pointing past the end.
-  useEffect(() => { setFocus(null); setPinned(false); setActive(0); }, [memories]);
+  useEffect(() => { setFocus(null); setPinned(false); setActive(0); resetZoom(); }, [memories]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Full screen: Esc closes it (after closing an open preview), the page
+  // behind stops scrolling, and focus moves in and back out.
+  useEffect(() => {
+    if (!expanded) return;
+    const was = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    closeButton.current?.focus();
+    const esc = (e: globalThis.KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); setExpanded(false); } };
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.body.style.overflow = was;
+      document.removeEventListener("keydown", esc);
+      expandButton.current?.focus();
+    };
+  }, [expanded]);
 
   async function wake(e: FormEvent) {
     e.preventDefault();
     if (!message.trim()) { setHits(null); return; }
-    try { setHits((await api<{ hits: Hit[] }>("/sweep", { body: { message } })).hits); setError(null); }
-    catch (err: any) { setError(err.message); }
+    try { setHits((await api<{ hits: Hit[] }>("/sweep", { body: { message } })).hits); setWakeError(null); }
+    catch (err: any) { setWakeError(err.message); }
+  }
+
+  // Dragging the picture moves it; two fingers pinch to zoom. A press that
+  // does not move closes an open preview, as before.
+  const drag = useRef<{ pointers: Map<number, { x: number; y: number }>; moved: boolean; pinch: number }>({ pointers: new Map(), moved: false, pinch: 0 });
+  const local = (e: { clientX: number; clientY: number }) => {
+    const r = wrap.current!.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  function down(e: PointerEvent<HTMLDivElement>) {
+    pointer.current = e.pointerType;
+    if (e.target !== canvas.current) return;
+    // On the page a finger scrolls; in full screen it moves the picture.
+    if (e.pointerType === "touch" && !expanded) { hide(); return; }
+    const d = drag.current;
+    d.pointers.set(e.pointerId, local(e));
+    if (d.pointers.size === 1) d.moved = false;
+    if (d.pointers.size === 2) { const [a, b] = [...d.pointers.values()]; d.pinch = Math.hypot(a.x - b.x, a.y - b.y); }
+    try { (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId); } catch { /* not every browser */ }
+  }
+  function move(e: PointerEvent<HTMLDivElement>) {
+    const d = drag.current, was = d.pointers.get(e.pointerId);
+    if (!was) return;
+    const now = local(e);
+    d.pointers.set(e.pointerId, now);
+    if (d.pointers.size === 2) {
+      const [a, b] = [...d.pointers.values()], dist = Math.hypot(a.x - b.x, a.y - b.y);
+      if (d.pinch > 0 && dist > 0) zoomAt(dist / d.pinch, (a.x + b.x) / 2, (a.y + b.y) / 2);
+      d.pinch = dist; d.moved = true;
+      return;
+    }
+    const dx = now.x - was.x, dy = now.y - was.y;
+    if (!d.moved && Math.hypot(dx, dy) < 4) { d.pointers.set(e.pointerId, was); return; }   // not a drag yet
+    d.moved = true;
+    panBy(dx, dy);
+  }
+  function up(e: PointerEvent<HTMLDivElement>) {
+    const d = drag.current;
+    if (!d.pointers.delete(e.pointerId)) return;
+    if (d.pointers.size === 0 && !d.moved) hide();
+    if (d.pointers.size < 2) d.pinch = 0;
   }
 
   function show(i: number) { setFocus(i); setActive(i); }
@@ -265,30 +369,47 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
     pointer.current = "keyboard";
     const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
     if (step) { e.preventDefault(); const next = (i + step + ids.length) % ids.length; setActive(next); dots.current[next]?.focus(); }
-    if (e.key === "Escape") { hide(); }
+    if (e.key === "Escape" && focus !== null) { e.preventDefault(); hide(); }
   }
 
   const m = focus !== null ? memories[focus] : null;
   const hit = m && hits?.find(x => x.id === m.id);
   const focusLinks = focus === null ? [] : real.filter(l => l.a === focus || l.b === focus);
   const lead = hits === null ? null : hits.length ? t.graph.woke(hits.length) : t.graph.nothingWoke;
+  // Woken memories that are not among those drawn: say so, rather than light nothing.
+  const outside = hits === null ? 0 : hits.length - lit.nodes.size;
 
   return (
-    <div className="mgraph" data-testid="memory-graph">
+    <div className={`mgraph${expanded ? " expanded" : ""}`} data-testid="memory-graph"
+      {...(expanded ? { role: "dialog", "aria-modal": true, "aria-label": t.graph.expanded } : {})}>
       <form onSubmit={wake} className="row-form">
         <input value={message} onChange={e => { setMessage(e.target.value); if (!e.target.value) setHits(null); }}
           placeholder={t.graph.tryPlaceholder} aria-label={t.graph.tryLabel} />
         <button className="btn" type="submit">{t.graph.wake}</button>
         {hits && <button className="btn ghost" type="button" onClick={() => { setHits(null); setMessage(""); }}>{t.graph.clear}</button>}
       </form>
-      <ErrorNote error={error} />
+      {wakeError && <p className="error" role="alert" data-testid="wake-error">{t.graph.wakeError(wakeError)}</p>}
+      {linksError && <div className="error row-with-action" role="alert" data-testid="links-error">
+        <span>{t.graph.linksError(linksError)}</span>
+        <button type="button" className="btn small" onClick={() => setLinksTry(n => n + 1)}>{t.graph.linksRetry}</button>
+      </div>}
       <p className="muted small" role="status">
         {t.graph.stats(memories.length, links.length)}{real.length > 0 && ` · ${t.graph.linkStats(real.length)}`}{total > memories.length ? ` ${t.graph.partial(memories.length, total)}` : ""}
         {lead && <> · <span className={hits?.length ? "mgraph-lit" : ""}>{lead}</span></>}
+        {outside > 0 && <> <span data-testid="woke-outside">{t.graph.wokeOutside(outside)}</span>
+          {onShowAll && <> <button type="button" className="linklike" onClick={onShowAll}>{t.graph.showAll}</button></>}</>}
       </p>
-      <div className="mgraph-stage" ref={wrap} role="group" aria-label={t.graph.label}
-        onPointerDown={e => { pointer.current = e.pointerType; if (e.target === canvas.current) hide(); }}>
+      <div className={`mgraph-stage${zoomed ? " zoomed" : ""}`} ref={wrap} role="group" aria-label={t.graph.label}
+        onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}>
         <canvas ref={canvas} aria-hidden="true" />
+        <div className="mgraph-tools" data-testid="graph-tools">
+          <button type="button" className="btn small" aria-label={t.graph.zoomIn} title={t.graph.zoomIn} onClick={() => zoomAt(ZOOM_STEP)}>+</button>
+          <button type="button" className="btn small" aria-label={t.graph.zoomOut} title={t.graph.zoomOut} onClick={() => zoomAt(1 / ZOOM_STEP)}>−</button>
+          {zoomed && <button type="button" className="btn small" onClick={resetZoom}>{t.graph.zoomReset}</button>}
+          {expanded
+            ? <button type="button" className="btn small" ref={closeButton} data-testid="graph-close" aria-label={t.graph.close} title={t.graph.close} onClick={() => setExpanded(false)}>✕</button>
+            : <button type="button" className="btn small" ref={expandButton} data-testid="graph-expand" aria-label={t.graph.expand} title={t.graph.expand} onClick={() => setExpanded(true)}>⤢</button>}
+        </div>
         {memories.map((mem, i) => (
           <button key={mem.id} type="button" className={`mgraph-dot${lit.nodes.has(i) ? " woken" : ""}`}
             ref={b => { dots.current[i] = b; }} tabIndex={i === active ? 0 : -1}
@@ -324,7 +445,7 @@ export function MemoriesGraph({ memories, total, t, onOpen }: {
       </div>
       {memories.length > 1 && links.length === 0 && real.length === 0 && <p className="muted small">{t.graph.noLinks}</p>}
       <div className="mgraph-foot">
-        <p className="muted small">{t.graph.hint}</p>
+        <p className="muted small">{t.graph.hint} {expanded && t.graph.zoomHint}</p>
         <ul className="mgraph-legend" aria-hidden="true">
           {(Object.keys(COLOR) as Memory["type"][]).map(k => <li key={k}><i style={{ background: `rgb(${COLOR[k]})` }} />{t.types[k]}</li>)}
           <li><i className="line cue" />{t.graph.legendCue}</li>

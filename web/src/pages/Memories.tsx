@@ -3,6 +3,7 @@ import { api, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hi
 import { CueEditor, Empty, ErrorNote, Loading } from "../ui";
 import { useT } from "../i18n";
 import { MemoriesGraph } from "../MemoriesGraph";
+import { clampPage, GRAPH_SIZES, graphWant, isGraphSize, LIST_PAGE, loadPages, type GraphSize } from "../memoryPages";
 import { day, useHandle } from "./Friends";
 
 type View = "list" | "graph" | "timeline";
@@ -10,6 +11,10 @@ const VIEWS: View[] = ["list", "graph", "timeline"];
 const VIEW_KEY = "memoriesView";
 const savedView = (): View => {
   try { const v = localStorage.getItem(VIEW_KEY) as View; return VIEWS.includes(v) ? v : "list"; } catch { return "list"; }
+};
+const SIZE_KEY = "memoriesGraphSize";
+const savedSize = (): GraphSize => {
+  try { const v = localStorage.getItem(SIZE_KEY); return isGraphSize(v) ? v : "200"; } catch { return "200"; }
 };
 
 type Draft = {
@@ -22,7 +27,12 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
   const { t } = useT();
   const [view, setViewState] = useState<View>(savedView);
   const setView = (v: View) => { setViewState(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* this visit only */ } };
-  const [status, setStatus] = useState<"active" | "archived">("active");
+  const [status, setStatusState] = useState<"active" | "archived">("active");
+  const [page, setPage] = useState(0);                       // the list's page, from 0
+  const setStatus = (s: "active" | "archived") => { setStatusState(s); setPage(0); };
+  const [graphSize, setGraphSizeState] = useState<GraphSize>(savedSize);
+  const setGraphSize = (v: GraphSize) => { setGraphSizeState(v); try { localStorage.setItem(SIZE_KEY, v); } catch { /* this visit only */ } };
+  const [progress, setProgress] = useState<[number, number] | null>(null);
   const [query, setQuery] = useState("");
   const [memories, setMemories] = useState<Memory[]>([]);
   const [total, setTotal] = useState(0);
@@ -43,13 +53,20 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
   const load = useCallback(async () => {
     const n = ++latest.current;
     setLoading(true);
+    const get = (offset: number, limit: number) =>
+      api<{ memories: Memory[]; total: number }>(`/memories?status=${status}&limit=${limit}&offset=${offset}`);
     try {
-      const r = await api<{ memories: Memory[]; total: number }>(`/memories?status=${status}&limit=${view === "graph" ? 200 : 100}`);
+      // The graph reads as many pages as its size needs; the list one page at a time.
+      const r = view === "graph"
+        ? await loadPages(get, graphWant(graphSize), (got, of) => { if (n === latest.current && of > 200) setProgress([got, of]); })
+        : await get(page * LIST_PAGE, LIST_PAGE);
       if (n !== latest.current) return;
+      // A page past the end (memories deleted meanwhile) moves back to the last one.
+      if (view !== "graph" && r.memories.length === 0 && page > 0 && r.total > 0) { setPage(clampPage(page, r.total)); return; }
       setMemories(r.memories); setTotal(r.total); setError(null);
     } catch (e: any) { if (n === latest.current) setError(e.message); }
-    finally { if (n === latest.current) setLoading(false); }
-  }, [status, view]);
+    finally { if (n === latest.current) { setLoading(false); setProgress(null); } }
+  }, [status, view, graphSize, page]);
   const [reloads, setReloads] = useState(0);
   const reload = () => setReloads(n => n + 1);
   useEffect(() => { void load(); }, [load, reloads]);
@@ -139,6 +156,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
       )}
 
       {loading && memories.length === 0 && !hits && <Loading />}
+      {progress && <p className="muted small" role="status" data-testid="graph-progress">{t.memories.loadingSome(progress[0], progress[1])}</p>}
       {shown && !loading && shown.length === 0 && (
         status === "active"
           ? <Empty title={t.memories.noneTitle}>{t.memories.noneBody}</Empty>
@@ -146,13 +164,23 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
       )}
       {shown && shown.length > 0 && view === "graph" && (
         <>
-          <p className="muted small">{t.memories.count(total, status)}</p>
-          <MemoriesGraph memories={shown} total={total} t={t} onOpen={id => void open(id)} />
+          <div className="graph-head">
+            <p className="muted small">{t.memories.count(total, status)}</p>
+            <div className="seg small" role="group" aria-label={t.graph.sizeLabel} data-testid="graph-size">
+              {GRAPH_SIZES.map(v => (
+                <button key={v} aria-pressed={graphSize === v} className={graphSize === v ? "active" : ""} disabled={loading}
+                  onClick={() => setGraphSize(v)}>{v === "all" ? t.graph.sizeAll : v}</button>
+              ))}
+            </div>
+          </div>
+          <MemoriesGraph memories={shown} total={total} t={t} onOpen={id => void open(id)}
+            onShowAll={graphSize === "all" ? undefined : () => setGraphSize("all")} />
         </>
       )}
       {shown && shown.length > 0 && view === "list" && (
         <div className="list" data-testid="memory-list">
           <p className="muted small">{t.memories.count(total, status)}</p>
+          <Pager page={page} total={total} onPage={setPage} disabled={loading} />
           {shown.map(m => {
             const row = (
               <button key={m.id} className="row" onClick={() => open(m.id)}>
@@ -174,6 +202,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
               </div>
             );
           })}
+          {total > LIST_PAGE && <Pager page={page} total={total} onPage={p => { setPage(p); window.scrollTo?.({ top: 0 }); }} disabled={loading} bottom />}
         </div>
       )}
       {view === "timeline" && !hits && <Timeline onOpen={id => void open(id)} reloads={reloads} />}
@@ -182,6 +211,21 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
         onArchive={id => setMemoryStatus(id, "archived")} onRestore={id => setMemoryStatus(id, "active")} onDelete={remove}
         onOpen={id => void open(id)} onRuleChange={() => { reload(); onChange(); }} />}
     </section>
+  );
+}
+
+/** Where the list is in all the memories, and the way to the pages before and after. */
+function Pager({ page, total, onPage, disabled, bottom = false }: { page: number; total: number; onPage: (p: number) => void; disabled: boolean; bottom?: boolean }) {
+  const { t } = useT();
+  if (total <= LIST_PAGE) return null;
+  const first = page * LIST_PAGE + 1, last = Math.min(total, (page + 1) * LIST_PAGE);
+  const lastPage = clampPage(Number.MAX_SAFE_INTEGER, total);
+  return (
+    <nav className="pager" aria-label={t.memories.pagerLabel} data-testid={bottom ? "memory-pager-bottom" : "memory-pager"}>
+      <button className="btn small" disabled={disabled || page === 0} onClick={() => onPage(page - 1)}>{t.memories.previous}</button>
+      <span className="muted small" role="status">{t.memories.range(first, last, total)}</span>
+      <button className="btn small" disabled={disabled || page >= lastPage} onClick={() => onPage(page + 1)}>{t.memories.next}</button>
+    </nav>
   );
 }
 
