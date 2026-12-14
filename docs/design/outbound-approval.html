@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Outbound approval · Design preview</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; padding: 24px 16px; background: #eef1f2; color: #172338; font: 16px/1.5 system-ui, sans-serif }
+  main { max-width: 580px; margin: auto }
+  article { margin: 14px 0 28px; background: #fbfcfc; border: 1px solid #d3dade; padding: clamp(16px,4vw,28px); border-radius: 16px }
+  header, footer { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between }
+  header { font-size: 14px; font-weight: 650 }
+  header span { color: #8c5200; background: #fbebcb; padding: 3px 12px; border-radius: 22px }
+  h2 { font-size: 22px; line-height: 1.2; margin-bottom: 6px }
+  address { font-style: normal; overflow-wrap: anywhere }
+  blockquote { margin: 18px 0; padding: 16px; background: #eef1f2; border-left: 3px solid #5b45d9; border-radius: 4px 10px 10px 4px }
+  p, small { color: #4d5a6e; font-size: 15px }
+  button { font: inherit; font-weight: 600; min-height: 44px; padding: 8px 18px; color: #b3243a; background: transparent; border: 1px solid currentColor; border-radius: 10px }
+  button:last-child { background: #5b45d9; color: white }
+</style>
+<main>
+  <small>Design preview · <span lang="es">Vista previa del diseño</span></small>
+  <article>
+    <header>Claude <span>Awaiting your approval</span></header>
+    <h2>Send this message?</h2>
+    <address>To <strong>Sam Lee</strong> · sam@example.invalid</address>
+    <blockquote>The garden workshop starts Saturday at 10. Bring your own gloves.</blockquote>
+    <p>Only you can approve this send. Every new send or share needs a separate decision.</p>
+    <footer><button disabled>Deny</button><button disabled>Approve once</button></footer>
+  </article>
+  <article lang="es">
+    <header>Claude <span>Espera tu aprobación</span></header>
+    <h2>¿Enviar este mensaje?</h2>
+    <address>Para <strong>Sam Lee</strong> · sam@example.invalid</address>
+    <blockquote>El taller de jardinería empieza el sábado a las 10. Trae tus propios guantes.</blockquote>
+    <p>Solo tú puedes aprobar este envío. Cada vez que se envíe o comparta algo, tendrás que decidir de nuevo.</p>
+    <footer><button disabled>Denegar</button><button disabled>Aprobar una vez</button></footer>
+  </article>
+</main>
+</html>

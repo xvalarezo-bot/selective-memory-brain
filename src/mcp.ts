@@ -391,7 +391,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_room_close", {
     title: "Close the meeting room",
-    description: "Close the room with a summary that is saved as a memory; the turns are then deleted. Allowed when the chair approved closing in the web app, or when every participant's latest TURN says \"Ready: yes\". You must have read every turn first." + REVIEW_REFUSES("close the meeting room"),
+    description: "Close the room with a summary that is saved as a memory; the turns are then deleted. Allowed only when the chair approved closing in the web app and every participant's latest TURN says \"Ready: yes\". You must have read every turn first." + REVIEW_REFUSES("close the meeting room"),
     inputSchema: {
       room_id: z.string(),
       summary: z.string().min(1).max(400).describe("One line: what was decided."),

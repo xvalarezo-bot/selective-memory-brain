@@ -283,6 +283,8 @@ test("the chair follows a meeting live, adds a note and closes it", async () => 
   await see("Choose a dinner spot");
   await see("The noodle place on 5th.");
   await see("Waiting on Claude");
+  assert.ok(button("Let them close")?.disabled);
+  assert.match(document.querySelector(".participant")?.textContent ?? "", /Claude.*ready: no/);
   await type("Chair note", "Somewhere quiet please");
   await click("Post note");
   await see("You (chair)");
@@ -291,6 +293,9 @@ test("the chair follows a meeting live, adds a note and closes it", async () => 
   await type("Outcome", "Noodle place on 5th, quiet corner");
   await submit("Save and close");
   await see("The outcome was saved as a memory");
+  await see("Past meetings");
+  assert.equal(document.querySelector("details.past")?.hasAttribute("open"), false);
+  assert.ok(button("Open meeting")?.disabled, "web creation is only a preview");
 });
 
 test("privacy: pause and resume, export is offered, delete needs the phrase", async () => {
@@ -420,6 +425,12 @@ test("staged review: an app's memories wait until the owner edits, approves or r
   await go("/memories");
   await go("/review");
   await see("2 memories waiting");
+  await click("Bulk actions");
+  await click("Select eligible");
+  await click("Reject selected (2)");
+  await see("Reject 2 selected items?");
+  assert.ok(document.querySelector(".batch-tools button.danger:disabled"));
+  await click("Exit selection");
   assert.doesNotMatch(await tool(token, "brain_sweep", { message: "oat milk please" }), /oat milk/i);
 
   const oat = await pickReview("prefers oat milk");

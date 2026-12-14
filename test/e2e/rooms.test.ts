@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
-import { mcp, personalToken, signUp, startServer, web, type Harness, type User } from "./harness.js";
+import { admin, mcp, personalToken, signUp, startServer, web, type Harness, type User } from "./harness.js";
 
 let h: Harness; let u: User;
 before(async () => { h = await startServer(); u = await signUp(); });
@@ -47,6 +47,10 @@ test("two AI apps meet, agree, close, and the outcome becomes a memory", async (
   assert.equal(view.body.turns.length, 4);
   assert.equal(view.body.consensus.all_ready, true);
 
+  const unapproved = await gpt.call("brain_room_close", { room_id: roomId, summary: "Too soon", cues: ["launch date"] });
+  assert.equal(unapproved.isError, true);
+  assert.match(unapproved.text, /chair approval/);
+  assert.equal((await web(h, u, `/rooms/${roomId}/approve-close`, { body: {} })).body.state, "closing");
   const closed = await gpt.call("brain_room_close", { room_id: roomId, summary: "Launch on March 3", body: "Both agreed.", cues: ["launch date", "march launch"] });
   assert.equal(closed.isError, false, closed.text);
   const memId = /memory \[([0-9a-f-]{36})\]/.exec(closed.text)![1];
@@ -63,6 +67,9 @@ test("two AI apps meet, agree, close, and the outcome becomes a memory", async (
   const recall = await claude.call("brain_sweep", { message: "what was our launch date again?" });
   assert.match(recall.text, /Meeting "Pick a launch date": Launch on March 3/);
   assert.equal((await claude.call("brain_room_post", { room_id: roomId, content: turn("late", true) })).isError, true);
+  assert.equal((await web(h, await signUp(), `/rooms/${roomId}`, { method: "DELETE" })).status, 404);
+  assert.equal((await web(h, u, `/rooms/${roomId}`, { method: "DELETE" })).status, 204);
+  assert.equal((await web(h, u, `/memories/${memId}`)).status, 200, "deleting a card preserves its memory");
   await claude.close(); await gpt.close();
 });
 
@@ -74,15 +81,23 @@ test("the chair runs the room from the web app", async () => {
   assert.equal((await web(h, u, `/rooms/${roomId}/note`, { body: { content: "Keep it under 3 hours" } })).status, 201);
   assert.match((await claude.call("brain_room_read", { room_id: roomId })).text, /CHAIR.*Keep it under 3 hours|Keep it under 3 hours/s);
 
+  assert.equal((await web(h, u, `/rooms/${roomId}/approve-close`, { body: {} })).status, 409);
+  // Simulate a room approved under the old rule.
+  const { error } = await admin().from("rooms").update({ state: "closing", chair_approved_at: new Date().toISOString() })
+    .eq("owner_id", u.id).eq("id", roomId);
+  assert.ifError(error);
+  const refused = await claude.call("brain_room_close", { room_id: roomId, summary: "Too soon", cues: ["hike"] });
+  assert.match(refused.text, /not ready/);
+  assert.equal((await web(h, u, `/rooms/${roomId}/reopen`, { body: {} })).body.state, "open");
+  await claude.call("brain_room_post", { room_id: roomId, content: turn("Short hike agreed", true) });
   assert.equal((await web(h, u, `/rooms/${roomId}/approve-close`, { body: {} })).body.state, "closing");
   assert.equal((await claude.call("brain_room_post", { room_id: roomId, content: turn("more", false) })).isError, true, "posts pause while closing");
   const closed = await claude.call("brain_room_close", { room_id: roomId, summary: "Short hike Saturday", cues: ["weekend plan"] });
-  assert.equal(closed.isError, false, "the chair's approval lets them close without everyone ready");
+  assert.equal(closed.isError, false, "ready and approved");
 
   // Chair closes or discards a room directly.
   const second = roomIdOf((await claude.call("brain_room_open", { topic: "Gift ideas" })).text);
-  assert.equal((await web(h, u, `/rooms/${second}/approve-close`, { body: {} })).body.state, "closing");
-  assert.equal((await web(h, u, `/rooms/${second}/reopen`, { body: {} })).body.state, "open");
+  assert.equal((await web(h, u, `/rooms/${second}/approve-close`, { body: {} })).status, 409);
   const chairClose = await web(h, u, `/rooms/${second}/close`, { body: { summary: "Get a book", cues: ["gift ideas"] } });
   assert.equal(chairClose.status, 200);
   const third = roomIdOf((await claude.call("brain_room_open", { topic: "Scratch" })).text);

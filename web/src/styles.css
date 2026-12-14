@@ -802,3 +802,36 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
   .mgraph-legend { gap: .25rem .65rem; }
   .recall-web:has(.graph-pin) .mgraph:not(.expanded) .mgraph-foot { display: none; }
 }
+
+/* Chair controls and the durable record of past meetings. */
+.past { padding-block: .65rem; }
+.past summary, .page-filters summary { font-weight: 650; padding-block: .65rem; min-height: var(--tap); }
+.past summary .pill { margin-inline-start: .4rem; }
+.past-row, .participants, .participant { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+.past-row { border-top: 1px solid var(--line); padding-block: .85rem; justify-content: space-between; }
+.past-row, .room-head h2, .participant { overflow-wrap: anywhere; min-width: 0; }
+.readiness { padding: 1rem; background: var(--ground); border-radius: var(--r-control); }
+.participants:not(:empty) { margin-top: .65rem; }
+.participant { background: var(--panel); padding: .4rem .6rem; border-radius: var(--r-control); border: 1px solid var(--line); }
+.participant .ready { color: var(--ok); background: var(--ok-soft); }
+.readiness p { margin: .6rem 0 0; }
+
+/* Filters apply to the visible page or inbox. */
+.review-filters { display: flex; gap: .75rem; flex-wrap: wrap; align-items: end; }
+.review-filters label { flex: 1 1 9rem; font-size: .9rem; min-width: 0; }
+.review-filters select { text-overflow: ellipsis; }
+.page-filters summary { color: var(--link); }
+.page-filters[open] { margin-bottom: .5rem; }
+.batch-tools { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: .75rem; }
+.batch-tools p { margin: 0 0 .75rem; }
+.batch-row { display: flex; align-items: start; }
+.batch-row .review-pick { flex: 1; min-width: 0; }
+.batch-check { cursor: pointer; min-width: var(--tap); min-height: var(--tap); justify-content: center; align-items: center; align-self: flex-start; }
+@media (max-width: 600px) {
+  .review-filters label { flex-basis: 40%; }
+  .review-filters .btn, .batch-tools .btn { flex: 1 1 auto; }
+}
+@media (max-width: 600px) {
+  .room .actions .spacer { display: none; }
+  .room .actions .btn, .room .row-form .btn { flex: 1 1 auto; }
+}
