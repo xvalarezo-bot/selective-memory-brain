@@ -411,3 +411,33 @@ test("a short phrase shared by many memories doesn't crowd out the one a long me
   assert.equal(ids.slice(0, 6).filter(id => exact.text.includes(id)).length, 5, "five of the six, the sweep limit");
   await c.close();
 });
+
+test("a long chat keeps finding later matches once the top ones were shown, with no repeats", async () => {
+  const dana = await signUp();
+  const { token } = await personalToken(h, dana);
+  const c = await mcp(h, token);
+  const tags = ["amber", "birch", "cobalt", "dune", "ember", "fjord", "garnet", "harbor", "indigo", "juniper",
+    "kestrel", "lagoon", "marble", "nectar", "orchid", "pewter", "quartz", "russet", "saffron", "tundra"];
+  const w = await c.call("brain_write", { actor: "Claude", memories:
+    tags.map(t => ({ summary: `Heron survey crate labelled ${t} went to shelf ${t}`, cues: ["project heron", `${t} crate`] })) });
+  assert.equal(w.isError, false, w.text);
+  const all = new Set(idsIn(w.text));
+  assert.equal(all.size, 20, "twenty matching memories, more than the matcher's old window of fifteen");
+
+  const session = /session_id: (\S+)/.exec((await c.call("brain_wake", { actor: "Claude" })).text)![1];
+  const other = /session_id: (\S+)/.exec((await c.call("brain_wake", { actor: "Claude" })).text)![1];
+  const seen = new Set<string>();
+  for (let round = 1; round <= 4; round++) {
+    const r = await c.call("brain_sweep", { message: "project heron", session_id: session });
+    const got = idsIn(r.text).filter(id => all.has(id));
+    assert.equal(got.length, 5, `round ${round} surfaces five unseen matches: ${r.text}`);
+    for (const id of got) { assert.ok(!seen.has(id), `round ${round} repeats ${id}`); seen.add(id); }
+  }
+  assert.equal(seen.size, 20, "every match surfaced once in this chat, the last five after the top fifteen were seen");
+  assert.match((await c.call("brain_sweep", { message: "project heron", session_id: session })).text, /\(nothing woke\)/);
+
+  // Another chat is unaffected by what this one saw.
+  const fresh = await c.call("brain_sweep", { message: "project heron", session_id: other });
+  assert.equal(idsIn(fresh.text).filter(id => all.has(id)).length, 5, "another chat starts from the top");
+  await c.close();
+});

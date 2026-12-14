@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { signUp, type User } from "./harness.js";
 import { Brain, BrainError } from "../../src/brain.js";
-import { createEmbedder } from "../../src/embeddings.js";
+import { createEmbedder, type Embedder } from "../../src/embeddings.js";
 import { TodoList } from "../../src/todos.js";
 import { Projects } from "../../src/projects.js";
 
@@ -198,4 +198,48 @@ test("the same links within one account still work, and deleting a parent clears
     const { count: n } = await admin.from(t).select("*", { count: "exact", head: true }).eq("owner_id", u.id);
     assert.equal(n, 0, `${t} rows left behind`);
   }
+});
+
+// -------------------------------------------------------- saves with cues
+
+test("a save whose cues can't be embedded leaves no cue-less memory and no half-merged one", async () => {
+  const u = await signUp();
+  const good = brainOf(u);
+  const hash = createEmbedder("hash");
+  const failing: Embedder = { name: "failing", embedMany: async texts => {
+    if (texts.some(t => t.includes("FAIL-EMBED"))) throw new Error("embedding service unavailable");
+    return hash.embedMany(texts);
+  } };
+  const broken = new Brain(db, u.id, failing, { semanticThreshold: 0.45, sweepLimit: 5, maxMemories: 0 });
+
+  const memoryCols = "id, status, body, salience, strength, evidence_count, valence, claim_kind, owner_approved";
+  const cuesOf = async (id: string) => {
+    const { data, error } = await admin.from("memory_cues").select("id, cue_norm, kind").eq("memory_id", id).order("id");
+    assert.equal(error, null);
+    return data;
+  };
+
+  // A new memory: nothing of it remains when its cues can't be embedded.
+  await assert.rejects(broken.write("Claude", [{ summary: "Synthetic: FAIL-EMBED kayak paddles hang in the shed", cues: ["kayak paddles"] }]),
+    /embedding service unavailable/);
+  const { data: orphans } = await admin.from("memories").select("id").eq("owner_id", u.id).ilike("summary", "%kayak paddles%");
+  assert.deepEqual(orphans, [], "no memory was left behind without cues");
+
+  // A merge into an existing memory: the memory and its cues stay exactly as they were.
+  const [saved] = await good.write("Claude", [{ summary: "Synthetic: the canoe is stored in the boathouse", cues: ["canoe storage"], salience: 0.5 }]);
+  const { data: before } = await admin.from("memories").select(memoryCols).eq("id", saved.id).single();
+  const cuesBefore = await cuesOf(saved.id);
+  await assert.rejects(broken.write("Claude", [{ summary: "Synthetic: the canoe is stored in the boathouse",
+    body: "changed body", salience: 0.95, cues: ["FAIL-EMBED canoe cue"] }]), /embedding service unavailable/);
+  const { data: after } = await admin.from("memories").select(memoryCols).eq("id", saved.id).single();
+  assert.deepEqual(after, before, "a failed merge changes nothing on the memory");
+  assert.deepEqual(await cuesOf(saved.id), cuesBefore, "a failed merge adds no cues");
+
+  // The same merge that can embed adds its cue and one piece of evidence.
+  const [again] = await good.write("Claude", [{ summary: "Synthetic: the canoe is stored in the boathouse", cues: ["boathouse key"] }]);
+  assert.equal(again.id, saved.id);
+  assert.equal(again.merged, true);
+  const { data: merged } = await admin.from("memories").select(memoryCols).eq("id", saved.id).single();
+  assert.equal((merged as any).evidence_count, (before as any).evidence_count + 1);
+  assert.ok((await cuesOf(saved.id))!.some(c => c.cue_norm === "boathouse key"));
 });

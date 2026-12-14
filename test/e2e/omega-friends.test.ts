@@ -372,3 +372,39 @@ test("taking back and asking again at the same moment never leave a request with
     assert.equal(waiting, rows, `round ${i}: a request waits only while ana's row shows it`);
   }
 });
+
+test("a request by email reaches only a confirmed address; an unconfirmed one gets nothing and the sender can't tell", async () => {
+  const ana = await named();
+  const db = admin();
+  const email = `unconfirmed-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`;
+  const { data: made, error } = await db.auth.admin.createUser({ email, password: `pw-${Math.random()}`, email_confirm: false });
+  assert.equal(error, null);
+  const hid = made.user!.id;
+  assert.equal(made.user!.email_confirmed_at ?? null, null, "the account's email is not confirmed");
+  const waiting = async () => {
+    const { data, error: e } = await db.from("friend_requests").select("id").eq("recipient_id", hid);
+    assert.equal(e, null);
+    return data!.length;
+  };
+
+  const timed = async (body: Record<string, unknown>) => {
+    const t = Date.now();
+    const r = await ask(ana.u, body);
+    return { status: r.status, body: r.body, ms: Date.now() - t };
+  };
+  const toUnconfirmed = await timed({ email });
+  const toNobody = await timed({ email: `nobody-${Date.now()}@example.com` });
+  assert.deepEqual({ status: toUnconfirmed.status, body: toUnconfirmed.body }, { status: toNobody.status, body: toNobody.body },
+    "the same answer as an address with no account");
+  assert.equal(toUnconfirmed.status, 202);
+  assert.ok(toUnconfirmed.ms >= REQUEST_FLOOR_MS - 5 && toNobody.ms >= REQUEST_FLOOR_MS - 5, "both wait the same minimum time");
+  assert.equal(await waiting(), 0, "the unconfirmed account received no request");
+  assert.equal((await lists(ana.u)).outgoing.length, 0, "and the sender's list shows nothing either way");
+
+  // Once the address is confirmed, a request by email reaches it.
+  const { error: cErr } = await db.auth.admin.updateUserById(hid, { email_confirm: true });
+  assert.equal(cErr, null);
+  const toConfirmed = await timed({ email });
+  assert.deepEqual({ status: toConfirmed.status, body: toConfirmed.body }, { status: toNobody.status, body: toNobody.body });
+  assert.equal(await waiting(), 1, "the confirmed account received the request");
+});
