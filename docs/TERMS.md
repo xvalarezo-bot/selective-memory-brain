@@ -4,7 +4,7 @@ Last updated: 2026-12-13
 
 These terms are the agreement between you and the people who run this Selective Memory service
 ("we"). By creating an account or using the service you accept them, together with the
-[Privacy Policy](PRIVACY.md). You can reach us at [blue-0020@muse.ai](mailto:blue-0020@muse.ai).
+[Privacy Policy](PRIVACY.md). You can reach us at [xavierv@pantheonai.app](mailto:xavierv@pantheonai.app).
 
 ## A beta service
 
@@ -86,4 +86,4 @@ and we will fix it.
 
 ## Contact
 
-[blue-0020@muse.ai](mailto:blue-0020@muse.ai)
+[xavierv@pantheonai.app](mailto:xavierv@pantheonai.app)

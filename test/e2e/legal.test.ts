@@ -23,7 +23,7 @@ test("the privacy policy, terms and accessibility statement are public pages, in
     const html = await r.text();
     assert.match(html, new RegExp(`<html lang="${lang}"`));
     assert.match(html, h1, `${doc} ${lang} heading`);
-    assert.match(html, /blue-0020@muse\.ai/, `${doc} ${lang} gives the contact`);
+    assert.match(html, /xavierv@pantheonai\.app/, `${doc} ${lang} gives the contact`);
     assert.doesNotMatch(html, /<script/i, "no scripts on a legal page");
   }
   // The browser's language picks the version when the link doesn't.
@@ -52,7 +52,7 @@ test("security.txt names the project contact and an expiry", async () => {
   assert.equal(r.status, 200);
   assert.match(r.headers.get("content-type") ?? "", /text\/plain/);
   const body = await r.text();
-  assert.match(body, /^Contact: mailto:blue-0020@muse\.ai$/m);
+  assert.match(body, /^Contact: mailto:xavierv@pantheonai\.app$/m);
   const expires = /^Expires: (.+)$/m.exec(body)?.[1];
   assert.ok(expires && new Date(expires).getTime() > Date.now(), "not expired");
   assert.ok(new Date(expires!).getTime() < Date.now() + 366 * 86400_000, "expires within a year, as RFC 9116 advises");

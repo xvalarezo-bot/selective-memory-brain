@@ -33,7 +33,7 @@ has checked this yet, so we don't claim full conformance.
 ## Report a barrier
 
 If something in Selective Memory is hard or impossible for you to use, please tell us at
-[blue-0020@muse.ai](mailto:blue-0020@muse.ai). Say which page and what happened, and which device,
+[xavierv@pantheonai.app](mailto:xavierv@pantheonai.app). Say which page and what happened, and which device,
 browser and assistive technology you use, if you're happy to. We aim to reply within 10 working
 days, and to fix the barrier or offer another way to do what you need.
 
