@@ -402,7 +402,7 @@ test("the signed-in app switches to Spanish and stays Spanish after a reload", {
   assert.equal(await page.evaluate(() => document.documentElement.lang), "es");
   await page.reload();
   await see("3 recuerdos activos");
-  await page.getByRole("link", { name: "Privacidad y datos" }).click();
+  await page.getByRole("link", { name: "Privacidad y datos", exact: true }).click();
   await see("Pausar la memoria");
   await button("EN").click();
   await see("Pause memory");
