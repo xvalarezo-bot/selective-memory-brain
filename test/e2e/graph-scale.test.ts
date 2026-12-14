@@ -194,13 +194,18 @@ test("the web app draws the graph past 200 with its links, wakes a memory outsid
   assert.equal(q('[data-testid="links-error"]'), null, "the links loaded");
   assert.equal(q('[data-testid="wake-error"]'), null);
 
-  // A recall wakes the oldest memory, which is not on the graph: it says so.
+  // The oldest match is added to the web even at size 200.
   await type("Message to test", "Where is the quillmarrow?");
   await click("Wake");
   await see("1 memory woke");
   const outside = await until("woke outside note", () => q('[data-testid="woke-outside"]'));
-  assert.match(outside.textContent ?? "", /1 more woke outside the memories on the graph/);
-  assert.equal(document.querySelectorAll(".mgraph-dot.woken").length, 0);
+  assert.match(outside.textContent ?? "", /1 more woke outside the selected set/);
+  await until("older match", () => q(`.mgraph-dot.woken[aria-label="Synthetic: the lighthouse keeper's ledger"]`));
+  assert.equal(dots(), 201);
+  await click("Focus");
+  assert.equal(dots(), 1);
+  await click("Back", () => q('[data-testid="graph-tools"]'));
+  assert.equal(dots(), 201);
 
   // Show all: every memory and every link, and the woken one lights.
   await click("Show all");
@@ -215,8 +220,8 @@ test("the web app draws the graph past 200 with its links, wakes a memory outsid
 
   // 500 in between.
   await click("500", sizeButton("500"));
-  await until("500 dots", () => dots() === 500, 30000);
-  await until("links among 500", () => linkCount() === among(mems.slice(0, 500)), 30000);
+  await until("500 plus the match", () => dots() === 501, 30000);
+  await until("links among 500", () => linkCount() === among([...mems.slice(0, 500), oldId]), 30000);
 
   // Full screen, zoom, and Esc to close.
   await click("Expand graph");

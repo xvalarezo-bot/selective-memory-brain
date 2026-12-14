@@ -261,7 +261,7 @@ test("with reduced motion the landing web and the memories graph hold still", { 
   await page.getByRole("button", { name: "Web", exact: true }).click();
   await page.locator(".mgraph-stage canvas").waitFor();
   await page.getByLabel("Message to test").fill("Book my flight");
-  await page.locator(".mgraph form button[type=submit]").click();
+  await page.locator(".recall-form button[type=submit]").click();
   await page.locator(".mgraph-dot.woken").first().waitFor();
   await page.waitForTimeout(300);
   const graph = () => page.evaluate(() => (document.querySelector(".mgraph-stage canvas") as HTMLCanvasElement).toDataURL());

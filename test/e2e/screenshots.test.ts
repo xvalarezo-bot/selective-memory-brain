@@ -165,7 +165,7 @@ async function graph(p: Page) {
   await p.locator(".mgraph-stage canvas").waitFor();
   await p.waitForTimeout(2500);   // the layout settles
   await p.getByLabel("Message to test").fill("Book my flight to Tokyo");
-  await p.locator(".mgraph form button[type=submit]").click();
+  await p.locator(".recall-form button[type=submit]").click();
   await p.waitForTimeout(1500);
 }
 
