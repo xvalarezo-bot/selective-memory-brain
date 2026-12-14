@@ -39,8 +39,15 @@ export function toFindings(results: Record<string, Result>, signOffs: unknown[] 
       }
       const s = signed.get(item.id);
       if (s) f = { ...f, status: "signed_off", signOff: s, summary: `Signed off by ${s.by} on ${s.date}.${s.note ? ` ${s.note}` : ""}`, evidence: [...f.evidence, "sign-off recorded by a person in the sign-offs file, not by the scanner"] };
+    } else if (signed.has(item.id) && item.privateSignOff && f.status === "fail") {
+      // The one exception: evidence that may rightly stay out of a public repo. A sign-off
+      // stands in only for the repo check's failure, never for any other automated result.
+      const s = signed.get(item.id)!;
+      f = { ...f, status: "signed_off", signOff: s, summary: `Kept private; signed off by ${s.by} on ${s.date}.${s.note ? ` ${s.note}` : ""}`, evidence: [...f.evidence, `kept out of the repo on purpose: ${item.privateSignOff}`, "sign-off recorded by a person in the sign-offs file, not by the scanner"] };
     } else if (signed.has(item.id)) {
-      notes.push(`Ignored a sign-off for ${item.id}: ${item.tag} items pass only on the scanner's own evidence.`);
+      notes.push(item.privateSignOff
+        ? `Ignored a sign-off for ${item.id}: the repo check ${f.status === "pass" ? "passes on its own evidence" : `is ${f.status}, not a failure a private plan explains`}.`
+        : `Ignored a sign-off for ${item.id}: ${item.tag} items pass only on the scanner's own evidence.`);
     }
     return f;
   });

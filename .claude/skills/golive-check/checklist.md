@@ -7,7 +7,7 @@ Generated from `scanner/catalog.ts`; a unit test fails if the two differ. Tags: 
 - **1.1** [CODE] A data inventory exists: the privacy notice says what personal data is stored _(GDPR Art. 13/30; CCPA notice at collection)_
 - **1.2** [LAWYER] Does GDPR (EU/EEA) or UK GDPR apply? Sign-up is open to anyone, in English and Spanish _(GDPR Art. 3(2) targeting; UK GDPR)_
 - **1.3** [LAWYER] Do CCPA/CPRA or other US state privacy laws apply (revenue and volume thresholds)? _(Cal. Civ. Code 1798.140(d); state comprehensive privacy laws)_
-- **1.4** [CODE] A written breach / incident response plan is in the repo _(GDPR Art. 33-34; US state breach laws)_
+- **1.4** [CODE] A written breach / incident response plan is in the repo, or kept private and signed off _(GDPR Art. 33-34; US state breach laws)_
 - **1.5** [LAWYER] Breach notice duties and deadlines (72 hours under GDPR; state laws) are mapped to the plan _(GDPR Art. 33(1); state breach statutes)_
 - **1.6** [SCAN] The sign-in page links to a privacy policy and terms that open without signing in _(GDPR Art. 13; CalOPPA (Bus. & Prof. Code 22575))_
 - **1.7** [CODE] The privacy notice covers rights, retention, recipients, legal basis, contact, complaints and its date, in each language it exists in _(GDPR Art. 13-14; CCPA 1798.100, 1798.130; CalOPPA)_

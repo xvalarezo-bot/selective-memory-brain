@@ -23,6 +23,9 @@ export interface Item {
   /** The rule or law behind it, in a few words. Pointers for the reviewer, not legal advice. */
   basis: string;
   method: Method;
+  /** Set only where the evidence may rightly be kept out of a public repo (1.4).
+   *  Then a person's sign-off can stand in for a failed repo check, and this says why. */
+  privateSignOff?: string;
 }
 
 export interface Result {

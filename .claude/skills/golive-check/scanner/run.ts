@@ -11,6 +11,7 @@
 //   --mail-domain NAME    the domain sign-in mail is sent from, for SPF/DKIM/DMARC
 //   --dkim-selector NAME  the mail provider's DKIM selector; repeatable
 //   --signoffs FILE       JSON list of {id, by, date, note} that a person wrote for HUMAN/LAWYER items
+//                         (default: the repo's .claude/skills/golive-check/signoffs.json, if it has one)
 //   --chrome PATH         Chrome to use (default: CHROME_PATH or the usual places)
 //   --out DIR             where report.md and report.json go (default: golive-report)
 //   --strict              exit 1 unless the verdict is ready
@@ -19,7 +20,7 @@
 // the mail domain. No telemetry. In the browser, requests to outside origins are
 // recorded and blocked.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CATALOG } from "./catalog.js";
@@ -153,6 +154,13 @@ function args(argv: string[]) {
   return { one: (k: string) => many[k]?.at(-1), many: (k: string) => many[k] ?? [], flag: (k: string) => flags.has(k) };
 }
 
+/** The repo's own sign-offs file, if it has one. */
+export function defaultSignOffs(repo: string): string | null {
+  const p = path.join(repo, SIGNOFFS_PATH);
+  return existsSync(p) ? p : null;
+}
+export const SIGNOFFS_PATH = ".claude/skills/golive-check/signoffs.json";
+
 async function main() {
   const a = args(process.argv.slice(2));
   const known = new Set(["repo", "target", "account", "allow-origin", "mail-domain", "dkim-selector", "signoffs", "chrome", "out"]);
@@ -163,7 +171,9 @@ async function main() {
     const env = (k: string) => { const v = process.env[k]; if (!v) throw new Error(`${k} is not set (npx supabase status -o env)`); return v; };
     account = { supabaseUrl: env("SUPABASE_URL"), anonKey: env("SUPABASE_ANON_KEY"), serviceKey: env("SUPABASE_SERVICE_ROLE_KEY") };
   }
-  const signOffs: unknown = a.one("signoffs") ? JSON.parse(readFileSync(a.one("signoffs")!, "utf8")) : [];
+  const signOffsFile = a.one("signoffs") ?? defaultSignOffs(a.one("repo") ?? process.cwd());
+  if (signOffsFile && !a.one("signoffs")) console.error(`Using sign-offs from ${signOffsFile}`);
+  const signOffs: unknown = signOffsFile ? JSON.parse(readFileSync(signOffsFile, "utf8")) : [];
   if (!Array.isArray(signOffs)) throw new Error("--signoffs must be a JSON list of {id, by, date, note}");
   const { findings, info } = await runScan({
     repo: a.one("repo") ?? process.cwd(), target: a.one("target"), account,

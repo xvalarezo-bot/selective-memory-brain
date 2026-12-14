@@ -14,6 +14,7 @@ import { configCheck, cspNoticeCheck, cspQuality, fetchAll, headerCheck, HSTS_MI
 import { isLoopbackOrigin } from "../../.claude/skills/golive-check/scanner/net.js";
 import { compareStrings, readStrings } from "../../.claude/skills/golive-check/scanner/strings.js";
 import { draftProblems, parseDraft, screenShows } from "../../.claude/skills/golive-check/scanner/disclaimer.js";
+import { SIGNOFFS_PATH } from "../../.claude/skills/golive-check/scanner/run.js";
 import { listedIn } from "../../.claude/skills/golive-check/scanner/browser-checks.js";
 import { dnsChecks } from "../../.claude/skills/golive-check/scanner/dns-checks.js";
 import { assertLocal } from "../../.claude/skills/golive-check/scanner/account-checks.js";
@@ -104,6 +105,43 @@ test("sign-offs count only for HUMAN and LAWYER items, and only a full set makes
   results["10.1"] = { status: "pass", summary: "x", evidence: [] };
   assert.equal(verdict(toFindings(results, signOffs).findings).ready, true);
   assert.equal(verdict(toFindings(results, signOffs.slice(1)).findings).ready, false, "one missing sign-off keeps it not ready");
+});
+
+test("1.4 alone takes a sign-off for a plan kept private, and only while its repo check fails", () => {
+  const now = new Date("2026-12-14T12:00:00Z");
+  const results: Record<string, Result> = {};
+  for (const i of CATALOG) results[i.id] = { status: "pass", summary: "x", evidence: [] };
+  results["1.4"] = { status: "fail", summary: "No breach or incident response plan in the docs.", evidence: ["searched"] };
+  results["10.1"] = { status: "fail", summary: "x", evidence: [] };
+  const so = [{ id: "1.4", by: "Fixture Person", date: "2026-12-13", note: "Kept private." }, { id: "10.1", by: "Fixture Person", date: "2026-12-13" }];
+  const { findings, notes } = toFindings(results, so, now);
+  const plan = findings.find(f => f.id === "1.4")!;
+  assert.equal(plan.status, "signed_off");
+  assert.match(plan.summary, /Kept private; signed off by Fixture Person on 2026-12-13/);
+  assert.ok(plan.evidence.some(e => /kept out of the repo on purpose/.test(e)));
+  assert.equal(findings.find(f => f.id === "10.1")!.status, "fail", "no other automated item takes a sign-off");
+  assert.ok(notes.some(n => n.includes("10.1")));
+  assert.deepEqual(verdict(findings).signedOff, [{ id: "1.4", by: "Fixture Person", date: "2026-12-13" }]);
+  assert.deepEqual(CATALOG.filter(i => i.privateSignOff).map(i => i.id), ["1.4"], "1.4 is the only exception");
+
+  results["1.4"] = { status: "pass", summary: "x", evidence: [] };
+  const passed = toFindings(results, so, now);
+  assert.equal(passed.findings.find(f => f.id === "1.4")!.status, "pass", "a public plan passes on its own evidence");
+  assert.ok(passed.notes.some(n => /1\.4: the repo check passes/.test(n)));
+  results["1.4"] = { status: "not_run", summary: "x", evidence: [] };
+  assert.equal(toFindings(results, so, now).findings.find(f => f.id === "1.4")!.status, "not_run", "a sign-off can't stand in for a check that didn't run");
+  results["1.4"] = { status: "fail", summary: "x", evidence: [] };
+  assert.equal(toFindings(results, [{ id: "1.4", date: "2026-12-13" }], now).findings.find(f => f.id === "1.4")!.status, "fail", "an unnamed sign-off doesn't count");
+});
+
+test("the repo's own sign-offs file is valid, and names only items a sign-off can count for", () => {
+  const list: unknown = JSON.parse(readFileSync(SIGNOFFS_PATH, "utf8"));
+  assert.ok(Array.isArray(list));
+  for (const s of list as { id: string }[]) {
+    assert.equal(signOffProblem(s), null, JSON.stringify(s));
+    const item = CATALOG.find(i => i.id === s.id);
+    assert.ok(item && (item.tag === "HUMAN" || item.tag === "LAWYER" || item.privateSignOff), `${s.id} can take a sign-off`);
+  }
 });
 
 test("a sign-off needs a known person item, a name and a real past date, and the verdict says who and when", () => {
