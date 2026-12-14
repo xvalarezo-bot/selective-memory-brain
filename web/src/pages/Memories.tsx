@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { api, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type TimelineRow } from "../api";
-import { CueEditor, Empty, ErrorNote, Loading } from "../ui";
+import { AppName, CueEditor, Empty, ErrorNote, Loading } from "../ui";
+import { Icon } from "../icons";
 import { useT } from "../i18n";
 import { MemoriesGraph } from "../MemoriesGraph";
 import { clampPage, GRAPH_SIZES, graphWant, isGraphSize, LIST_PAGE, loadPages, type GraphSize } from "../memoryPages";
@@ -23,6 +24,18 @@ type Draft = {
 };
 const blank: Draft = { summary: "", body: "", type: "semantic", salience: 0.5, cues: [] };
 
+/** The memory open beside the list, with its deep recall when it arrived. */
+type Open = { m: Memory; deep?: DeepMemory };
+const ID = /^[0-9a-f-]{36}$/i;
+/** The memory named in the address (?m=<id>), so Back and a reload keep it open. */
+const idInUrl = (): string | null => {
+  const q = new URLSearchParams(window.location.search);
+  const id = q.get("m") ?? q.get("open");     // ?open= is what Review's links used before
+  return id && ID.test(id) ? id : null;
+};
+/** Narrow screens show the list or the open memory, one at a time. */
+const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width: 1000px)").matches;
+
 export function MemoriesPage({ onChange, sharing = false }: { onChange: () => void; sharing?: boolean }) {
   const { t } = useT();
   const [view, setViewState] = useState<View>(savedView);
@@ -36,16 +49,23 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
   const [query, setQuery] = useState("");
   const [memories, setMemories] = useState<Memory[]>([]);
   const [total, setTotal] = useState(0);
+  const [counts, setCounts] = useState<{ active: number; archived: number } | null>(null);
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [draft, setDraftState] = useState<Draft | null>(null);
-  // Opening a memory takes two requests. Anything that sets the editor since
-  // (New memory, Close, Save, Restore…) wins over an open still on its way, so a
-  // slow answer can't swap another memory into the editor.
-  const editorTurn = useRef(0);
-  const setDraft = (d: Draft | null) => { editorTurn.current++; setDraftState(d); };
+  const [opened, setOpenedState] = useState<Open | null>(null);
+  // Opening a memory takes two requests. Anything that opens or closes one
+  // since (another memory, Close, Save, Restore…) wins over an open still on its
+  // way, so a slow answer can't swap another memory into view.
+  const turn = useRef(0);
+  const setDraft = (d: Draft | null) => { turn.current++; setDraftState(d); };
+  const setOpened = (o: Open | null) => { turn.current++; setOpenedState(o); };
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const searchBox = useRef<HTMLInputElement>(null);
+  const readerTitle = useRef<HTMLHeadingElement>(null);
+  // Where the list was when a memory opened on a narrow screen, to come back to it.
+  const listPlace = useRef<{ y: number; id: string } | null>(null);
 
   // Only the newest request may update the list, so switching tabs quickly
   // never shows an older answer.
@@ -53,48 +73,99 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
   const load = useCallback(async () => {
     const n = ++latest.current;
     setLoading(true);
-    const get = (offset: number, limit: number) =>
-      api<{ memories: Memory[]; total: number }>(`/memories?status=${status}&limit=${limit}&offset=${offset}`);
+    const get = (s: string, offset: number, limit: number) =>
+      api<{ memories: Memory[]; total: number }>(`/memories?status=${s}&limit=${limit}&offset=${offset}`);
+    const other = status === "active" ? "archived" : "active";
     try {
       // The graph reads as many pages as its size needs; the list one page at a time.
-      const r = view === "graph"
-        ? await loadPages(get, graphWant(graphSize), (got, of) => { if (n === latest.current && of > 200) setProgress([got, of]); })
-        : await get(page * LIST_PAGE, LIST_PAGE);
+      const [r, o] = await Promise.all([
+        view === "graph"
+          ? loadPages((offset, limit) => get(status, offset, limit), graphWant(graphSize), (got, of) => { if (n === latest.current && of > 200) setProgress([got, of]); })
+          : get(status, page * LIST_PAGE, LIST_PAGE),
+        get(other, 0, 1).catch(() => null),           // only its count, for the other tab
+      ]);
       if (n !== latest.current) return;
       // A page past the end (memories deleted meanwhile) moves back to the last one.
       if (view !== "graph" && r.memories.length === 0 && page > 0 && r.total > 0) { setPage(clampPage(page, r.total)); return; }
       setMemories(r.memories); setTotal(r.total); setError(null);
+      setCounts(c => ({ ...(c ?? { active: 0, archived: 0 }), [status]: r.total, ...(o ? { [other]: o.total } : {}) }));
     } catch (e: any) { if (n === latest.current) setError(e.message); }
     finally { if (n === latest.current) { setLoading(false); setProgress(null); } }
   }, [status, view, graphSize, page]);
   const [reloads, setReloads] = useState(0);
   const reload = () => setReloads(n => n + 1);
   useEffect(() => { void load(); }, [load, reloads]);
-  // Review links here with ?open=<id> (a dream's memories): open that memory.
-  useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get("open");
-    if (!id || !/^[0-9a-f-]{36}$/i.test(id)) return;
-    window.history.replaceState({}, "", window.location.pathname);
-    open(id).catch((e: any) => setError(e.message));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
+  /** Reads a memory into the panel beside the list. Nothing changes until Edit. */
+  const read = useCallback(async (id: string) => {
+    const mine = ++turn.current;
+    const [m, deep] = await Promise.all([api<Memory>(`/memories/${id}`), api<DeepMemory>(`/memories/${id}/deep`).catch(() => undefined)]);
+    if (mine !== turn.current) return;
+    setOpenedState({ m, deep });
   }, []);
+  // The address says which memory is open: on arrival, and on Back and Forward.
+  useEffect(() => {
+    const sync = () => {
+      const id = idInUrl();
+      if (new URLSearchParams(window.location.search).has("open") && id) window.history.replaceState({}, "", `${window.location.pathname}?m=${id}`);
+      if (id) read(id).catch((e: any) => setError(e.message));
+      else setOpened(null);
+    };
+    sync();
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [read]);
+  // Back to the list on a narrow screen: the same place, and focus on the memory that was open.
+  useLayoutEffect(() => {
+    if (opened || !listPlace.current) return;
+    const { y, id } = listPlace.current;
+    listPlace.current = null;
+    window.scrollTo?.({ top: y });
+    document.querySelector<HTMLElement>(`[data-memory="${id}"]`)?.focus({ preventScroll: true });
+  }, [opened]);
+  // "/" jumps to search, as the hint in the box says, unless you are typing somewhere.
+  useEffect(() => {
+    const key = (e: globalThis.KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || el?.closest("input, textarea, select, [contenteditable=true]")) return;
+      e.preventDefault(); searchBox.current?.focus();
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, []);
+
+  /** Opens a memory beside the list, and puts it in the address so Back closes it. */
+  function open(id: string) {
+    // On a narrow screen the list hides while you read: remember where it was,
+    // once, from the list itself (not when following a link from one memory to another).
+    if (narrow() && !opened) listPlace.current = { y: window.scrollY, id };
+    // Each memory opened from another counts one step further from the list, so Close goes all the way back.
+    const depth = idInUrl() && typeof window.history.state?.depth === "number" ? window.history.state.depth + 1 : 1;
+    if (idInUrl() !== id) window.history.pushState({ m: id, depth }, "", `${window.location.pathname}?m=${id}`);
+    read(id).then(() => { if (narrow()) { window.scrollTo?.({ top: 0 }); readerTitle.current?.focus({ preventScroll: true }); } })
+      .catch((e: any) => setError(e.message));
+  }
+  /** Closes the open memory: back past every memory opened since the list, when those were steps in the history. */
+  function close() {
+    const st = window.history.state;
+    if (st?.m === opened?.m.id && idInUrl() && typeof st?.depth === "number" && st.depth > 0) { window.history.go(-st.depth); return; }
+    window.history.replaceState({}, "", window.location.pathname);
+    setOpened(null);
+  }
+  function edit(o: Open) {
+    setDraft({
+      id: o.m.id, summary: o.m.summary, body: o.m.body ?? "", type: o.m.type, salience: o.m.salience, status: o.m.status, deep: o.deep,
+      owner_approved: o.m.owner_approved,
+      cues: o.m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text),
+    });
+  }
 
   async function search(e: FormEvent) {
     e.preventDefault();
     if (!query.trim()) { setHits(null); return; }
     try { setHits((await api<{ hits: Hit[] }>(`/search?q=${encodeURIComponent(query)}`)).hits); setError(null); }
     catch (err: any) { setError(err.message); }
-  }
-
-  async function open(id: string) {
-    const turn = ++editorTurn.current;
-    const [m, deep] = await Promise.all([api<Memory>(`/memories/${id}`), api<DeepMemory>(`/memories/${id}/deep`).catch(() => undefined)]);
-    if (turn !== editorTurn.current) return;
-    setDraftState({
-      id: m.id, summary: m.summary, body: m.body ?? "", type: m.type, salience: m.salience, status: m.status, deep,
-      owner_approved: m.owner_approved,
-      cues: m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text),
-    });
   }
 
   async function save(d: Draft) {
@@ -104,16 +175,43 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
       setNotice(saved?.held_beside ? t.memories.heldForReview : null);
     }
     setDraft(null); reload(); onChange();
+    if (d.id && opened?.m.id === d.id) await read(d.id).catch(() => {});
   }
   async function setMemoryStatus(id: string, s: "active" | "archived") {
     await api(`/memories/${id}`, { method: "PATCH", body: { status: s } }); setDraft(null); reload(); onChange();
+    if (opened?.m.id === id) await read(id).catch(() => {});
   }
   async function remove(id: string) {
     if (!confirm(t.memories.deleteConfirm)) return;
     await api(`/memories/${id}`, { method: "DELETE" }); setDraft(null); reload(); onChange();
+    if (opened?.m.id === id) close();
   }
 
   const shown = hits || view === "timeline" ? null : memories;
+  const openId = opened?.m.id ?? null;
+  const card = (m: Memory) => (
+    <button key={m.id} className={`row mem-card${m.id === openId ? " selected" : ""}`} aria-current={m.id === openId ? "true" : undefined}
+      data-memory={m.id} onClick={() => open(m.id)}>
+      <span className="mem-card-top">
+        <span className="kind">{t.typesShort[m.type]}</span>
+        <AppName actor={m.actor} />
+        <span className="when">{t.ago(m.last_fired_at ?? m.created_at)}</span>
+      </span>
+      <span className="row-title">{m.summary}</span>
+      <span className="chips">
+        {m.type === "procedural" && m.status === "active" && !m.owner_approved && <span className="pill warn" data-testid="rule-unapproved">{t.memories.ruleUnapproved}</span>}
+        {m.status === "archived" && <span className="pill warn" data-testid="archive-reason">{t.memories.reasons[m.archive_reason ?? "FORGOTTEN"]}</span>}
+        {m.cues.filter(c => c.kind === "semantic" && !c.auto).slice(0, 6).map(c => <span className="chip" key={c.id}>{c.cue_text}</span>)}
+      </span>
+    </button>
+  );
+  const reader = opened
+    ? <Reader key={opened.m.id} open={opened} sharing={sharing} titleRef={readerTitle} onClose={close} onEdit={() => edit(opened)} onOpen={open}
+        onArchive={id => void setMemoryStatus(id, "archived")} onRestore={id => void setMemoryStatus(id, "active")} onDelete={id => void remove(id)}
+        onWeb={() => { setHits(null); setView("graph"); }} />
+    : <aside className="reader reader-empty" aria-label={t.reader.label} data-testid="memory-reader-empty">
+        <h2>{t.reader.pickTitle}</h2><p>{t.reader.pick}</p>
+      </aside>;
   return (
     <section>
       <header className="page-head">
@@ -121,96 +219,188 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
           <h1>{t.memories.title}</h1>
           <p className="muted">{t.memories.lead}</p>
         </div>
-        <button className="btn primary" onClick={() => setDraft({ ...blank })}>{t.memories.add}</button>
+        <button className="btn primary" onClick={() => setDraft({ ...blank })}><Icon name="plus" className="btn-icon" />{t.memories.add}</button>
       </header>
 
-      <div className="toolbar">
-        <form onSubmit={search} className="search">
-          <input type="search" placeholder={t.memories.searchPlaceholder} value={query} aria-label={t.memories.searchLabel}
-            onChange={e => { setQuery(e.target.value); if (!e.target.value) setHits(null); }} />
+      <div className="mem-toolbar">
+        <form onSubmit={search} className="search" role="search">
+          <span className="search-field">
+            <Icon name="search" className="" />
+            <input ref={searchBox} type="search" placeholder={`${t.memories.searchPlaceholder}  /`} value={query} aria-label={t.memories.searchLabel}
+              aria-keyshortcuts="/" onChange={e => { setQuery(e.target.value); if (!e.target.value) setHits(null); }} />
+          </span>
           <button className="btn" type="submit">{t.memories.search}</button>
         </form>
-        {view !== "timeline" && <div className="seg" role="group" aria-label={t.memories.show}>
-          <button aria-pressed={status === "active"} className={status === "active" ? "active" : ""} onClick={() => { setStatus("active"); setHits(null); }}>{t.memories.active}</button>
-          <button aria-pressed={status === "archived"} className={status === "archived" ? "active" : ""} onClick={() => { setStatus("archived"); setHits(null); }}>{t.memories.archived}</button>
-        </div>}
         <div className="seg" role="group" aria-label={t.memories.view}>
           <button aria-pressed={view === "list"} className={view === "list" ? "active" : ""} onClick={() => setView("list")}>{t.memories.list}</button>
           <button aria-pressed={view === "graph"} className={view === "graph" ? "active" : ""} onClick={() => setView("graph")}>{t.memories.graph}</button>
           <button aria-pressed={view === "timeline"} className={view === "timeline" ? "active" : ""} onClick={() => { setView("timeline"); setHits(null); }}>{t.memories.timeline}</button>
         </div>
       </div>
-      <ErrorNote error={error} />
-      {notice && <p className="ok" role="status" data-testid="memory-notice">{notice}</p>}
-
-      {hits && (
-        <div className="list" data-testid="search-results">
-          <p className="muted small">{t.memories.matches(hits.length, query)} <button className="linklike" onClick={() => { setHits(null); setQuery(""); }}>{t.memories.clear}</button></p>
-          {hits.map(h => (
-            <button key={h.id} className="row" onClick={() => open(h.id)}>
-              <span className="row-title">{h.summary}</span>
-              <span className="row-meta">{t.types[h.type]} · {h.match === "exact" ? t.memories.byWords(h.matched_cue) : t.memories.byMeaning(Math.round((h.similarity ?? 0) * 100))}</span>
+      {view !== "timeline" && !hits && <div className="status-tabs">
+        <div className="tabs" role="group" aria-label={t.memories.tabsLabel}>
+          {(["active", "archived"] as const).map(s => (
+            <button key={s} aria-pressed={status === s} className={status === s ? "active" : ""} onClick={() => { setStatus(s); setHits(null); }}>
+              {s === "active" ? t.memories.active : t.memories.archived}
+              {counts && <span className="count">{counts[s]}</span>}
             </button>
           ))}
         </div>
-      )}
+        <span className="muted small">{t.memories.newest}</span>
+      </div>}
+      <ErrorNote error={error} />
+      {notice && <p className="ok" role="status" data-testid="memory-notice">{notice}</p>}
 
-      {loading && memories.length === 0 && !hits && <Loading />}
-      {progress && <p className="muted small" role="status" data-testid="graph-progress">{t.memories.loadingSome(progress[0], progress[1])}</p>}
-      {shown && !loading && shown.length === 0 && (
-        status === "active"
-          ? <Empty title={t.memories.noneTitle}>{t.memories.noneBody}</Empty>
-          : <Empty title={t.memories.nothingArchived} />
-      )}
-      {shown && shown.length > 0 && view === "graph" && (
-        <>
-          <div className="graph-head">
-            <p className="muted small">{t.memories.count(total, status)}</p>
-            <div className="seg small" role="group" aria-label={t.graph.sizeLabel} data-testid="graph-size">
-              {GRAPH_SIZES.map(v => (
-                <button key={v} aria-pressed={graphSize === v} className={graphSize === v ? "active" : ""} disabled={loading}
-                  onClick={() => setGraphSize(v)}>{v === "all" ? t.graph.sizeAll : v}</button>
+      <div className={`mem-split${opened ? " reading" : ""}${view === "graph" && !opened ? " single" : ""}`}>
+        <div className="mem-list-col">
+          {hits && (
+            <div className="list" data-testid="search-results">
+              <p className="muted small">{t.memories.matches(hits.length, query)} <button className="linklike" onClick={() => { setHits(null); setQuery(""); }}>{t.memories.clear}</button></p>
+              {hits.map(h => (
+                <button key={h.id} className={`row mem-card${h.id === openId ? " selected" : ""}`} aria-current={h.id === openId ? "true" : undefined} data-memory={h.id} onClick={() => open(h.id)}>
+                  <span className="mem-card-top"><span className="kind">{t.typesShort[h.type]}</span><AppName actor={h.actor} /></span>
+                  <span className="row-title">{h.summary}</span>
+                  <span className="row-meta">{t.types[h.type]} · {h.match === "exact" ? t.memories.byWords(h.matched_cue) : t.memories.byMeaning(Math.round((h.similarity ?? 0) * 100))}</span>
+                </button>
               ))}
             </div>
-          </div>
-          <MemoriesGraph memories={shown} total={total} t={t} onOpen={id => void open(id)}
-            onShowAll={graphSize === "all" ? undefined : () => setGraphSize("all")} />
-        </>
-      )}
-      {shown && shown.length > 0 && view === "list" && (
-        <div className="list" data-testid="memory-list">
-          <p className="muted small">{t.memories.count(total, status)}</p>
-          <Pager page={page} total={total} onPage={setPage} disabled={loading} />
-          {shown.map(m => {
-            const row = (
-              <button key={m.id} className="row" onClick={() => open(m.id)}>
-                <span className="row-title">{m.summary}</span>
-                <span className="row-meta">
-                  {t.types[m.type]} · {t.memories.meta(m.actor, m.fire_count, t.ago(m.last_fired_at ?? m.created_at))}
-                </span>
-                <span className="chips">
-                  {m.type === "procedural" && m.status === "active" && !m.owner_approved && <span className="pill warn" data-testid="rule-unapproved">{t.memories.ruleUnapproved}</span>}
-                  {m.status === "archived" && <span className="pill warn" data-testid="archive-reason">{t.memories.reasons[m.archive_reason ?? "FORGOTTEN"]}</span>}
-                  {m.cues.filter(c => c.kind === "semantic" && !c.auto).slice(0, 6).map(c => <span className="chip" key={c.id}>{c.cue_text}</span>)}
-                </span>
-              </button>
-            );
-            return m.status !== "archived" ? row : (
-              <div key={m.id} className="row-with-action">
-                {row}
-                <button className="btn small" aria-label={t.memories.restoreLabel(m.summary)} onClick={() => void setMemoryStatus(m.id, "active")}>{t.memories.restore}</button>
+          )}
+
+          {loading && memories.length === 0 && !hits && <Loading />}
+          {progress && <p className="muted small" role="status" data-testid="graph-progress">{t.memories.loadingSome(progress[0], progress[1])}</p>}
+          {shown && !loading && shown.length === 0 && (
+            status === "active"
+              ? <Empty title={t.memories.noneTitle}>{t.memories.noneBody}</Empty>
+              : <Empty title={t.memories.nothingArchived} />
+          )}
+          {shown && shown.length > 0 && view === "graph" && (
+            <>
+              <div className="graph-head">
+                <p className="muted small">{t.memories.count(total, status)}</p>
+                <div className="seg small" role="group" aria-label={t.graph.sizeLabel} data-testid="graph-size">
+                  {GRAPH_SIZES.map(v => (
+                    <button key={v} aria-pressed={graphSize === v} className={graphSize === v ? "active" : ""} disabled={loading}
+                      onClick={() => setGraphSize(v)}>{v === "all" ? t.graph.sizeAll : v}</button>
+                  ))}
+                </div>
               </div>
-            );
-          })}
-          {total > LIST_PAGE && <Pager page={page} total={total} onPage={p => { setPage(p); window.scrollTo?.({ top: 0 }); }} disabled={loading} bottom />}
+              <MemoriesGraph memories={shown} total={total} t={t} onOpen={open} highlight={openId}
+                onShowAll={graphSize === "all" ? undefined : () => setGraphSize("all")} />
+            </>
+          )}
+          {shown && shown.length > 0 && view === "list" && (
+            <div className="list" data-testid="memory-list">
+              <p className="muted small">{t.memories.count(total, status)}</p>
+              <Pager page={page} total={total} onPage={setPage} disabled={loading} />
+              {shown.map(m => m.status !== "archived" ? card(m) : (
+                <div key={m.id} className="row-with-action">
+                  {card(m)}
+                  <button className="btn small" aria-label={t.memories.restoreLabel(m.summary)} onClick={() => void setMemoryStatus(m.id, "active")}>{t.memories.restore}</button>
+                </div>
+              ))}
+              {total > LIST_PAGE && <Pager page={page} total={total} onPage={p => { setPage(p); window.scrollTo?.({ top: 0 }); }} disabled={loading} bottom />}
+            </div>
+          )}
+          {view === "timeline" && !hits && <Timeline onOpen={open} reloads={reloads} openId={openId} />}
         </div>
-      )}
-      {view === "timeline" && !hits && <Timeline onOpen={id => void open(id)} reloads={reloads} />}
+        {(view !== "graph" || opened) && reader}
+      </div>
 
       {draft && <Editor key={draft.id ?? "new"} sharing={sharing} draft={draft} onClose={() => setDraft(null)} onSave={save}
-        onArchive={id => setMemoryStatus(id, "archived")} onRestore={id => setMemoryStatus(id, "active")} onDelete={remove}
-        onOpen={id => void open(id)} onRuleChange={() => { reload(); onChange(); }} />}
+        onRuleChange={() => { reload(); onChange(); if (draft.id) void read(draft.id).catch(() => {}); }} />}
     </section>
+  );
+}
+
+/** The memory you opened, to read before you change anything: where it came
+ *  from, its cues and its links stay in view while you follow one to another. */
+function Reader({ open, sharing, titleRef, onClose, onEdit, onOpen, onArchive, onRestore, onDelete, onWeb }: {
+  open: Open; sharing: boolean; titleRef: React.RefObject<HTMLHeadingElement | null>;
+  onClose: () => void; onEdit: () => void; onOpen: (id: string) => void; onWeb: () => void;
+  onArchive: (id: string) => void; onRestore: (id: string) => void; onDelete: (id: string) => void;
+}) {
+  const { t } = useT();
+  const { m, deep } = open;
+  const [links, setLinks] = useState<LinkListing | null>(null);
+  const menu = useRef<HTMLDetailsElement>(null);
+  const cues = m.cues.filter(c => c.kind === "semantic" && !c.auto);
+  const shut = () => { if (menu.current) menu.current.open = false; };
+  return (
+    <section className="reader" aria-labelledby="reader-title" data-testid="memory-reader">
+      <div className="reader-head">
+        <button type="button" className="btn ghost small reader-back" onClick={onClose} aria-label={t.reader.backLabel}>
+          <Icon name="back" className="" /> {t.reader.back}
+        </button>
+        <span className="kind">{t.typesShort[m.type]}</span>
+        <AppName actor={m.actor} />
+        <span className="spacer" />
+        <button type="button" className="btn small" onClick={onEdit}>{t.reader.edit}</button>
+        <details className="menu" ref={menu}>
+          <summary className="btn small icon-btn" aria-label={t.reader.more} title={t.reader.more}><Icon name="dots" className="" /></summary>
+          <div className="menu-pop">
+            {m.status === "active" && <button type="button" className="btn ghost small" onClick={() => { shut(); onArchive(m.id); }}>{t.editor.archive}</button>}
+            {m.status === "archived" && <button type="button" className="btn ghost small" onClick={() => { shut(); onRestore(m.id); }}>{t.editor.restore}</button>}
+            <button type="button" className="btn ghost small danger" onClick={() => { shut(); onDelete(m.id); }}>{t.editor.delete}</button>
+          </div>
+        </details>
+        <button type="button" className="btn ghost small icon-btn reader-close" onClick={onClose} aria-label={t.reader.close} title={t.reader.close}>✕</button>
+      </div>
+
+      <MiniWeb m={m} links={links} onWeb={onWeb} />
+
+      <div className="stack" style={{ gap: ".6rem" }}>
+        <h2 className="reader-title" id="reader-title" ref={titleRef} tabIndex={-1}>{m.summary}</h2>
+        {m.body ? <p className="reader-body">{m.body}</p> : null}
+        <p className="reader-meta">{t.reader.meta(m.actor === "web" || m.actor === "web app" ? t.memories.you : m.actor, t.ago(m.created_at), m.fire_count)}</p>
+        {m.status === "archived" && <p className="pill warn">{t.reader.archivedNote}</p>}
+        {m.type === "procedural" && m.status === "active" && !m.owner_approved && <p className="pill warn">{t.memories.ruleUnapproved}</p>}
+        <SharedBy id={m.id} />
+      </div>
+
+      <section aria-labelledby="reader-cues">
+        <h3 id="reader-cues">{t.reader.cues}</h3>
+        <span className="hint">{t.reader.cuesHint}</span>
+        <div className="chips" style={{ marginTop: ".4rem" }}>{cues.map(c => <span className="chip" key={c.id}>{c.cue_text}</span>)}</div>
+      </section>
+
+      <LinksSection key={m.id} id={m.id} staged={m.status === "staged"} onOpen={onOpen} title={t.reader.linked} onLoaded={setLinks} />
+      {deep && <About m={deep} />}
+      {sharing && m.status === "active" && <ShareSection id={m.id} />}
+    </section>
+  );
+}
+
+/** One memory in the middle and the memories linked to it, on the night sky. */
+function MiniWeb({ m, links, onWeb }: { m: Memory; links: LinkListing | null; onWeb: () => void }) {
+  const { t } = useT();
+  const shownLinks = (links?.links ?? []).slice(0, 8);
+  const W = 320, H = 170, cx = W / 2, cy = H / 2 - 4;
+  const short = (s: string, n = 22) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+  const spots = shownLinks.map((l, i) => {
+    const a = -Math.PI / 2 + (i * 2 * Math.PI) / Math.max(shownLinks.length, 1) + (shownLinks.length % 2 ? 0 : Math.PI / shownLinks.length);
+    return { l, x: cx + Math.cos(a) * 118, y: cy + Math.sin(a) * 52 };
+  });
+  return (
+    <figure className="mini-web" data-testid="mini-web">
+      <div className="mini-web-head">
+        <h3>{t.reader.web}</h3>
+      </div>
+      <div className="mini-web-stage">
+        <svg viewBox={`0 0 ${W} ${H}`} aria-hidden="true" focusable="false">
+          {spots.map(({ l, x, y }) => <line key={l.id} x1={cx} y1={cy} x2={x} y2={y}
+            stroke={l.type === "contradicts" ? "#f87171" : "rgba(226,232,240,.6)"} strokeWidth="1.4" strokeDasharray={l.type === "contradicts" ? "5 4" : undefined} />)}
+          {spots.map(({ l, x, y }) => <g key={`n${l.id}`}>
+            <circle cx={x} cy={y} r="5" fill="rgb(147,197,253)" />
+            <text x={x} y={y + 17} textAnchor="middle" fontSize="10" fill="#e8eef7">{short(l.other.summary)}</text>
+          </g>)}
+          <circle cx={cx} cy={cy} r="14" fill="rgba(168,152,255,.22)" />
+          <circle cx={cx} cy={cy} r="7.5" fill="#a898ff" stroke="#fff" strokeWidth="1.5" />
+          {!spots.length && <text x={cx} y={cy + 30} textAnchor="middle" fontSize="10.5" fill="#a9b8ce">{short(m.summary, 40)}</text>}
+        </svg>
+        <button type="button" className="btn small icon-btn" onClick={onWeb} aria-label={t.reader.openWeb} title={t.reader.openWeb}><Icon name="expand" className="" /></button>
+      </div>
+      <figcaption>{links && (links.links.length ? t.reader.webSome(links.links.length) : t.reader.webAlone)}</figcaption>
+    </figure>
   );
 }
 
@@ -229,9 +419,8 @@ function Pager({ page, total, onPage, disabled, bottom = false }: { page: number
   );
 }
 
-function Editor({ draft, sharing, onClose, onSave, onArchive, onRestore, onDelete, onOpen, onRuleChange }: {
+function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange }: {
   draft: Draft; sharing: boolean; onClose: () => void; onSave: (d: Draft) => Promise<void>; onRuleChange: () => void;
-  onArchive: (id: string) => void; onRestore: (id: string) => void; onDelete: (id: string) => void; onOpen: (id: string) => void;
 }) {
   const { t } = useT();
   const [d, setD] = useState(draft);
@@ -243,6 +432,11 @@ function Editor({ draft, sharing, onClose, onSave, onArchive, onRestore, onDelet
     setBusy(true);
     try { await onSave(d); } catch (err: any) { setError(err.message); } finally { setBusy(false); }
   }
+  useEffect(() => {
+    const esc = (e: globalThis.KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", esc);
+    return () => document.removeEventListener("keydown", esc);
+  }, [onClose]);
   async function toggleRule(approved: boolean) {
     setBusy(true);
     try {
@@ -288,18 +482,10 @@ function Editor({ draft, sharing, onClose, onSave, onArchive, onRestore, onDelet
             </button>
           </div>
         )}
-        {d.id && <SharedBy id={d.id} />}
-        {d.deep && <About m={d.deep} />}
-        {d.id && <LinksSection key={d.id} id={d.id} staged={d.status === "staged"} onOpen={onOpen} />}
-        {sharing && d.id && draft.status === "active" && <ShareSection id={d.id} />}
         <ErrorNote error={error} />
         <div className="actions">
           <button className="btn primary" disabled={busy} type="submit">{t.editor.save}</button>
           <button className="btn ghost" type="button" onClick={onClose}>{t.editor.cancel}</button>
-          <span className="spacer" />
-          {d.id && d.status === "active" && <button className="btn" type="button" onClick={() => onArchive(d.id!)}>{t.editor.archive}</button>}
-          {d.id && d.status === "archived" && <button className="btn" type="button" onClick={() => onRestore(d.id!)}>{t.editor.restore}</button>}
-          {d.id && <button className="btn danger" type="button" onClick={() => onDelete(d.id!)}>{t.editor.delete}</button>}
         </div>
       </form>
     </div>
@@ -395,7 +581,9 @@ function About({ m }: { m: DeepMemory }) {
 
 /** A memory's links: each one opens the other memory; the owner adds and
  *  removes them here, and what the owner adds never waits for review. */
-function LinksSection({ id, staged, onOpen }: { id: string; staged: boolean; onOpen: (id: string) => void }) {
+function LinksSection({ id, staged, onOpen, title, onLoaded }: {
+  id: string; staged: boolean; onOpen: (id: string) => void; title?: string; onLoaded?: (l: LinkListing) => void;
+}) {
   const { t } = useT();
   const [listing, setListing] = useState<LinkListing | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -409,9 +597,9 @@ function LinksSection({ id, staged, onOpen }: { id: string; staged: boolean; onO
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
-    try { setListing(await api<LinkListing>(`/memories/${id}/links`)); setError(null); }
+    try { const l = await api<LinkListing>(`/memories/${id}/links`); setListing(l); onLoaded?.(l); setError(null); }
     catch (e: any) { setError(e.message); }
-  }, [id]);
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void load(); }, [load]);
 
   function reset() { setAdding(false); setQuery(""); setFound(null); setOther(null); setType("related"); setNote(""); }
@@ -439,7 +627,7 @@ function LinksSection({ id, staged, onOpen }: { id: string; staged: boolean; onO
 
   return (
     <div className="links-section stack" data-testid="memory-links">
-      <h3>{t.links.title}</h3>
+      <h3>{title ?? t.links.title}{listing && listing.links.length > 0 && <span className="count muted"> {listing.links.length}</span>}</h3>
       <span className="hint">{t.links.lead}</span>
       {listing && listing.links.length === 0 && <p className="muted small">{t.links.none}</p>}
       {listing && listing.links.length > 0 && (
@@ -508,7 +696,7 @@ function LinksSection({ id, staged, onOpen }: { id: string; staged: boolean; onO
 }
 
 /** Active memories laid out by the day they were made, around a chosen date. */
-function Timeline({ onOpen, reloads }: { onOpen: (id: string) => void; reloads: number }) {
+function Timeline({ onOpen, reloads, openId }: { onOpen: (id: string) => void; reloads: number; openId?: string | null }) {
   const { t, lang } = useT();
   const [around, setAround] = useState(() => new Date().toISOString().slice(0, 10));
   const [days, setDays] = useState(7);
@@ -548,7 +736,7 @@ function Timeline({ onOpen, reloads }: { onOpen: (id: string) => void; reloads: 
           <li key={day}>
             <h3 className="day">{day}</h3>
             <ul>{items.map(r => (
-              <li key={r.id}><button className="row" onClick={() => onOpen(r.id)}>
+              <li key={r.id}><button className={`row${r.id === openId ? " selected" : ""}`} aria-current={r.id === openId ? "true" : undefined} data-memory={r.id} onClick={() => onOpen(r.id)}>
                 <span className="row-title">{r.summary}</span>
                 <span className="row-meta">{new Date(r.created_at).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" })} · {t.types[r.type]}</span>
               </button></li>

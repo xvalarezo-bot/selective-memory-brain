@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, type LogEntry, type Me, type Memory, type Project, type ReviewDuplicate, type StagedLink, type Todo } from "../api";
-import { CueEditor, Empty, ErrorNote, Loading } from "../ui";
+import { AppName, CueEditor, Empty, ErrorNote, Loading } from "../ui";
+import { Icon } from "../icons";
 import { useT } from "../i18n";
 import { DreamsSection } from "./Dreams";
 
@@ -21,7 +22,10 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [pick, setPick] = useState<string | null>(null);
   const on = me.settings.review_writes;
+  // The memory looked over: the one picked, or the first still waiting.
+  const current = items.find(m => m.id === pick) ?? items[0] ?? null;
 
   const load = useCallback(async () => {
     try {
@@ -52,7 +56,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
       if (what === "replace") await api(`/memories/${m.id}/approve`, { body: { replace: true } });
       else await api(`/memories/${m.id}/${what}`, { method: "POST" });
       setNotice(what === "approve" ? t.review.approved(m.summary) : what === "replace" ? t.review.replaced(m.summary) : t.review.rejected(m.summary));
-      setError(null); await load(); onChange();
+      setError(null); setPick(null); setEdit(null); await load(); onChange();
     } catch (e: any) { setError(e.message); }
     finally { setBusy(null); }
   }
@@ -103,7 +107,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
     setBusy(edit.id);
     try {
       await api(`/memories/${edit.id}`, { method: "PATCH", body: { summary: edit.summary, body: edit.body, cues: edit.cues } });
-      setEdit(null); setError(null); await load();
+      setEdit(null); setError(null); setNotice(t.review.saved); await load();
     } catch (err: any) { setError(err.message); }
     finally { setBusy(null); }
   }
@@ -115,66 +119,33 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
         <p className="muted">{t.review.lead}</p>
       </div></header>
 
-      <div className="card stack">
-        <div className="card-top">
-          <h2>{t.review.settingTitle}</h2>
-          <button className={`btn ${on ? "" : "primary"}`} onClick={toggle} data-testid="review-toggle" aria-pressed={on}>
-            {on ? t.review.turnOff : t.review.turnOn}
-          </button>
-        </div>
-        <p className="muted">{on ? t.review.on : t.review.off}</p>
-      </div>
-
       <ErrorNote error={error} />
       {notice && <p className="ok" role="status">{notice}</p>}
-
-      <DreamsSection paused={me.settings.paused} onChange={onChange} />
 
       {loading && <Loading />}
       {!loading && items.length === 0 && todos.length === 0 && projects.length === 0 && changes.length === 0 && links.length === 0 && <Empty title={t.review.emptyTitle}>{on ? t.review.emptyOn : t.review.emptyOff}</Empty>}
       {items.length > 0 && (
-        <div className="list" data-testid="review-list">
-          <p className="muted small">{t.review.count(items.length)}</p>
-          {items.map(m => edit?.id === m.id ? (
-            <form key={m.id} className="row static stack" onSubmit={saveEdit} aria-label={t.review.edit}>
-              <label>{t.editor.summary}<input required maxLength={500} value={edit.summary} onChange={e => setEdit({ ...edit, summary: e.target.value })} /></label>
-              <label>{t.editor.cues}<CueEditor cues={edit.cues} onChange={cues => setEdit({ ...edit, cues })} /></label>
-              <label>{t.editor.details}<textarea rows={4} value={edit.body} onChange={e => setEdit({ ...edit, body: e.target.value })} placeholder={t.editor.optional} /></label>
-              <div className="actions">
-                <button className="btn primary" type="submit" disabled={busy === m.id || !edit.cues.length}>{t.editor.save}</button>
-                <button className="btn ghost" type="button" onClick={() => setEdit(null)}>{t.editor.cancel}</button>
-              </div>
-            </form>
-          ) : (
-            <article key={m.id} className="row static review-item" data-testid="review-item">
-              <span className="row-title">{m.summary}</span>
-              <span className="row-meta">{t.types[m.type]} · {t.review.by(m.actor, t.ago(m.created_at))}</span>
-              {m.body && <p className="review-body">{m.body}</p>}
-              {m.type === "procedural" && <span className="hint" data-testid="review-rule-note">{t.review.ruleNote}</span>}
-              <span className="chips">{m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => <span className="chip" key={c.id}>{c.cue_text}</span>)}</span>
-              {m.staged_supersedes.length > 0 && (
-                <span className="pill warn">{m.staged_reason === "MERGED" ? t.review.merges(m.staged_supersedes.length) : t.review.replaces(m.staged_supersedes.length)}</span>
-              )}
-              {dups.get(m.id) && (() => { const d = dups.get(m.id)!; return (
-                <div className="review-dup" data-testid="review-duplicate">
-                  <p className="hint">{t.review.duplicateNote}</p>
-                  <span className="row-title">{d.summary}</span>
-                  <span className="row-meta">{t.types[d.type]} · {t.review.duplicateBy(d.actor, t.ago(d.created_at), Math.round(d.salience * 100))}</span>
-                  {d.body && <p className="review-body">{d.body}</p>}
-                </div>
-              ); })()}
-              <div className="actions">
-                {dups.get(m.id)
-                  ? <button className="btn primary small" disabled={busy === m.id} onClick={() => act(m, "replace")} data-testid="review-replace">{t.review.replace}</button>
-                  : <button className="btn primary small" disabled={busy === m.id} onClick={() => act(m, "approve")}>{t.review.approve}</button>}
-                <button className="btn small" disabled={busy === m.id} onClick={() => setEdit({
-                  id: m.id, summary: m.summary, body: m.body ?? "",
-                  cues: m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text),
-                })}>{t.review.edit}</button>
-                <button className="btn danger small" disabled={busy === m.id} onClick={() => act(m, "reject")}>{t.review.reject}</button>
-              </div>
-            </article>
-          ))}
+        <div className="review-split">
+          <div className="list" data-testid="review-list">
+            <h2>{t.review.needs}</h2>
+            <p className="muted small">{t.review.count(items.length)} · {t.review.pickHint}</p>
+            {items.map(m => (
+              <button key={m.id} type="button" className={`row mem-card review-pick${m.id === current?.id ? " selected" : ""}`}
+                aria-current={m.id === current?.id ? "true" : undefined} data-testid="review-pick" onClick={() => { setPick(m.id); setEdit(null); }}>
+                <span className="mem-card-top">
+                  <span className="kind">{t.typesShort[m.type]}</span>
+                  <AppName actor={m.actor} />
+                  <span className="when">{t.ago(m.created_at)}</span>
+                </span>
+                <span className="row-title">{m.summary}</span>
+                {(m.staged_supersedes.length > 0 || dups.get(m.id)) && <span className="pill warn">
+                  {dups.get(m.id) ? t.review.replace : m.staged_reason === "MERGED" ? t.review.merges(m.staged_supersedes.length) : t.review.replaces(m.staged_supersedes.length)}
+                </span>}
+              </button>
+            ))}
+          </div>
+          {current && <Proposed key={current.id} m={current} dup={dups.get(current.id)} edit={edit?.id === current.id ? edit : null} busy={busy === current.id}
+            onEdit={setEdit} onSaveEdit={saveEdit} onAct={what => act(current, what)} />}
         </div>
       )}
 
@@ -248,6 +219,83 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
           ))}
         </div>
       )}
+      <DreamsSection paused={me.settings.paused} onChange={onChange} />
+
+      <div className="card review-settings" data-testid="review-settings">
+        <div className="card-top">
+          <div>
+            <h2>{t.review.settingTitle}</h2>
+            <p className="muted">{on ? t.review.on : t.review.off}</p>
+          </div>
+          <button className={`btn ${on ? "" : "primary"}`} onClick={toggle} data-testid="review-toggle" aria-pressed={on}>
+            {on ? t.review.turnOff : t.review.turnOn}
+          </button>
+        </div>
+      </div>
     </section>
+  );
+}
+
+/** The memory picked: what it says, which app suggested it, and that it stays
+ *  out of recall until approved. Its wording can change before approval. */
+function Proposed({ m, dup, edit, busy, onEdit, onSaveEdit, onAct }: {
+  m: Memory; dup?: ReviewDuplicate["memory"]; edit: Edit | null; busy: boolean;
+  onEdit: (e: Edit | null) => void; onSaveEdit: (e: FormEvent) => void; onAct: (what: "approve" | "reject" | "replace") => void;
+}) {
+  const { t } = useT();
+  const cues = m.cues.filter(c => c.kind === "semantic" && !c.auto);
+  return (
+    <aside className="proposed" aria-labelledby="proposed-title">
+      <div className="card review-item" data-testid="review-item">
+        <div className="card-top">
+          <span className="eyebrow">{t.review.proposed}</span>
+          <span className="kind">{t.types[m.type]}</span>
+        </div>
+        {edit ? (
+          <form className="stack" onSubmit={onSaveEdit} aria-label={t.review.edit}>
+            <h3 className="proposed-title" id="proposed-title">{t.review.edit}</h3>
+            <p className="hint">{t.review.editing}</p>
+            <label>{t.editor.summary}<input required maxLength={500} value={edit.summary} onChange={e => onEdit({ ...edit, summary: e.target.value })} /></label>
+            <label>{t.editor.cues}<CueEditor cues={edit.cues} onChange={c => onEdit({ ...edit, cues: c })} /></label>
+            <label>{t.editor.details}<textarea rows={4} value={edit.body} onChange={e => onEdit({ ...edit, body: e.target.value })} placeholder={t.editor.optional} /></label>
+            <div className="actions">
+              <button className="btn primary" type="submit" disabled={busy || !edit.cues.length}>{t.editor.save}</button>
+              <button className="btn ghost" type="button" onClick={() => onEdit(null)}>{t.editor.cancel}</button>
+            </div>
+          </form>
+        ) : (
+          <>
+            <h3 className="proposed-title" id="proposed-title">{m.summary}</h3>
+            {m.body && <p className="review-body">{m.body}</p>}
+            <span className="chips">{cues.map(c => <span className="chip" key={c.id}>{c.cue_text}</span>)}</span>
+            <p className="suggested">
+              <span className="muted">{t.review.suggestedBy}</span> <AppName actor={m.actor} />
+              <span className="muted">{t.review.by(m.actor, t.ago(m.created_at))}</span>
+            </p>
+            <p className="lock-note"><Icon name="lock" className="" /> {t.review.outOfRecall}</p>
+            {m.type === "procedural" && <span className="hint" data-testid="review-rule-note">{t.review.ruleNote}</span>}
+            {m.staged_supersedes.length > 0 && (
+              <span className="pill warn">{m.staged_reason === "MERGED" ? t.review.merges(m.staged_supersedes.length) : t.review.replaces(m.staged_supersedes.length)}</span>
+            )}
+            {dup && (
+              <div className="review-dup" data-testid="review-duplicate">
+                <p className="hint">{t.review.duplicateNote}</p>
+                <span className="row-title">{dup.summary}</span>
+                <span className="row-meta">{t.types[dup.type]} · {t.review.duplicateBy(dup.actor, t.ago(dup.created_at), Math.round(dup.salience * 100))}</span>
+                {dup.body && <p className="review-body">{dup.body}</p>}
+              </div>
+            )}
+            <div className="actions">
+              <button className="btn danger" disabled={busy} onClick={() => onAct("reject")}>{t.review.reject}</button>
+              <span className="spacer" />
+              <button className="btn" disabled={busy} onClick={() => onEdit({ id: m.id, summary: m.summary, body: m.body ?? "", cues: cues.map(c => c.cue_text) })}>{t.review.edit}</button>
+              {dup
+                ? <button className="btn primary" disabled={busy} onClick={() => onAct("replace")} data-testid="review-replace">{t.review.replace}</button>
+                : <button className="btn primary" disabled={busy} onClick={() => onAct("approve")}>{t.review.approve}</button>}
+            </div>
+          </>
+        )}
+      </div>
+    </aside>
   );
 }

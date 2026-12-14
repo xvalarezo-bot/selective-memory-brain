@@ -131,7 +131,6 @@ function AddFriend() {
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [code, setCode] = useState<{ id: string; url: string; expires_at: string } | null>(null);
   const [link, setLink] = useState<{ url: string; expires_at: string } | null>(null);
   const [days, setDays] = useState(7);
   const [links, setLinks] = useState<Invite[]>([]);
@@ -140,14 +139,6 @@ function AddFriend() {
     try { setLinks((await api<{ invites: Invite[] }>("/invites")).invites.filter(i => i.kind === "link")); } catch { /* shown on use */ }
   }, []);
   useEffect(() => { void loadLinks(); }, [loadLinks]);
-  // An in-person code stops working after 15 minutes: stop showing it then too.
-  useEffect(() => {
-    if (!code) return;
-    const left = Date.parse(code.expires_at) - Date.now();
-    const id = setTimeout(() => setCode(null), Math.max(0, left));
-    return () => clearTimeout(id);
-  }, [code]);
-
   async function send(e: FormEvent) {
     e.preventDefault();
     const v = who.trim();
@@ -174,20 +165,7 @@ function AddFriend() {
       {note && <p className="ok" role="status" data-testid="friend-add-note">{note}</p>}
       <ErrorNote error={error} />
 
-      <h2>{t.friends.inPersonTitle}</h2>
-      <p className="muted">{t.friends.inPersonLead}</p>
-      {code && <div className="qr-box stack" data-testid="in-person-code">
-        <Qr text={code.url} label={t.friends.codeLabel} />
-        <p className="small">{t.friends.codeUntil(clock(code.expires_at, lang))}</p>
-      </div>}
-      <div className="actions">
-        <button className="btn" data-testid="show-code" onClick={() => run(async () => {
-          setCode(await api("/invites", { body: { kind: "in_person" } }));
-        })}>{code ? t.friends.newCode : t.friends.showCode}</button>
-        {code && <button className="btn ghost" onClick={() => run(async () => {
-          await api(`/invites/${code.id}`, { method: "DELETE" }); setCode(null);
-        })}>{t.friends.hideCode}</button>}
-      </div>
+      <InPersonCode />
 
       <h2>{t.friends.linkTitle}</h2>
       <p className="muted">{t.friends.linkLead}</p>
@@ -215,7 +193,42 @@ function AddFriend() {
   );
 }
 
-function FriendList({ friends, act }: { friends: Friend[]; act: (f: () => Promise<unknown>) => Promise<void> }) {
+/** A code to show someone next to you: when they scan it, you are friends at once. */
+export function InPersonCode() {
+  const { t, lang } = useT();
+  const [code, setCode] = useState<{ id: string; url: string; expires_at: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // An in-person code stops working after 15 minutes: stop showing it then too.
+  useEffect(() => {
+    if (!code) return;
+    const left = Date.parse(code.expires_at) - Date.now();
+    const id = setTimeout(() => setCode(null), Math.max(0, left));
+    return () => clearTimeout(id);
+  }, [code]);
+  const run = async (f: () => Promise<void>) => {
+    setError(null);
+    try { await f(); } catch (err: any) { setError(err.message); }
+  };
+  return <>
+    <h2>{t.friends.inPersonTitle}</h2>
+    <p className="muted">{t.friends.inPersonLead}</p>
+    {code && <div className="qr-box stack" data-testid="in-person-code">
+      <Qr text={code.url} label={t.friends.codeLabel} />
+      <p className="small">{t.friends.codeUntil(clock(code.expires_at, lang))}</p>
+    </div>}
+    <div className="actions">
+      <button className="btn" data-testid="show-code" onClick={() => run(async () => {
+        setCode(await api("/invites", { body: { kind: "in_person" } }));
+      })}>{code ? t.friends.newCode : t.friends.showCode}</button>
+      {code && <button className="btn ghost" onClick={() => run(async () => {
+        await api(`/invites/${code.id}`, { method: "DELETE" }); setCode(null);
+      })}>{t.friends.hideCode}</button>}
+    </div>
+    <ErrorNote error={error} />
+  </>;
+}
+
+export function FriendList({ friends, act }: { friends: Friend[]; act: (f: () => Promise<unknown>) => Promise<void> }) {
   const { t } = useT();
   return <>
     <h2>{t.friends.listTitle}</h2>
@@ -249,7 +262,7 @@ function FriendRow({ f, act }: { f: Friend; act: (f: () => Promise<unknown>) => 
   );
 }
 
-function Settings({ profile, onSaved }: { profile: Profile; onSaved: (p: Profile) => void }) {
+export function Settings({ profile, onSaved }: { profile: Profile; onSaved: (p: Profile) => void }) {
   const { t } = useT();
   const [error, setError] = useState<string | null>(null);
   return (

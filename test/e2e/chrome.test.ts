@@ -159,11 +159,13 @@ test("sign up, onboarding and a first recall work in Chrome", { skip }, async ()
 test("deep links survive a reload and the session survives a new tab", { skip }, async () => {
   await page.goto(`${h.base}/recall`);
   await field("Message").fill("bringing salt water taffy to the beach");
-  await button("See what wakes").click();
-  await see("woken by the cue");
+  await button("Test recall").click();
+  await see("Your message has the cue “salt water taffy”.");
+  // The web beside the results lights the same memory.
+  await page.locator(".mgraph-dot.woken").first().waitFor({ timeout: 10_000 });
   await page.reload();
   assert.equal(new URL(page.url()).pathname, "/recall");
-  await see("See what wakes");
+  await see("Test recall");
   const tab = await page.context().newPage();
   watch(tab);
   await tab.goto(`${h.base}/memories`);
@@ -279,7 +281,7 @@ test("a sign-in link opened in another browser says what to do, in English and S
 test("the main pages fit a phone screen without sideways scrolling", { skip }, async () => {
   await page.setViewportSize({ width: 375, height: 740 });
   const tooWide: string[] = [];
-  for (const path of ["/memories", "/todos", "/projects", "/friends", "/shared", "/review", "/status", "/recall", "/rooms", "/connect-apps", "/privacy"]) {
+  for (const path of ["/memories", "/todos", "/projects", "/friends", "/shared", "/review", "/status", "/recall", "/rooms", "/connect-apps", "/privacy", "/profile", "/more"]) {
     await page.goto(`${h.base}${path}`);
     await page.waitForLoadState("networkidle");
     const r = await page.evaluate(() => {
@@ -299,7 +301,7 @@ test("the main pages fit a phone screen without sideways scrolling", { skip }, a
 
 test("signing out returns to the landing page, and signing back in works", { skip }, async () => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto(`${h.base}/memories`);
+  await page.goto(`${h.base}/profile`);
   await button("Sign out").click();
   await see("A private memory for your AI apps");
   await page.getByRole("tab", { name: "Sign in" }).click();
@@ -324,7 +326,7 @@ test("the Memories graph draws real memories, previews on hover, lights a recall
     await page.getByRole("form", { name: "Memory editor" }).waitFor({ state: "hidden" });
   }
   await see("3 active memories");
-  await button("Graph").click();
+  await button("Web").click();
   const stage = page.locator(".mgraph-stage");
   await stage.locator("canvas").waitFor();
   await see("3 memories · 1 cue link");
@@ -373,10 +375,12 @@ test("the Memories graph draws real memories, previews on hover, lights a recall
   await page.waitForTimeout(600);
   assert.equal(await snap(), still, "no frames while nothing moves");
 
-  // Clicking a memory opens it.
+  // Clicking a memory opens it beside the web, to read before any change.
   await page.locator('.mgraph-dot[aria-label="Lake days need SPF 50"]').click();
-  await see("Edit memory");
-  await button("Cancel").click();
+  await page.locator('[data-testid="memory-reader"] .reader-title', { hasText: "Lake days need SPF 50" }).waitFor();
+  assert.equal(await page.locator('[data-testid="memory-reader"] input, [data-testid="memory-reader"] textarea').count(), 0, "nothing to change until Edit");
+  await page.locator('[data-testid="memory-reader"] .reader-close').click();
+  await page.getByTestId("memory-reader").waitFor({ state: "detached" });
 
   // The graph view is remembered and fits a phone.
   await page.reload();
@@ -425,9 +429,9 @@ test("a link made on a memory's detail shows on the graph, red and dashed for co
   const r = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
   assert.ok(r.scroll <= r.client + 1, `the memory detail is ${r.scroll}px wide on a ${r.client}px screen`);
   await page.setViewportSize({ width: 1280, height: 800 });
-  await button("Cancel").click();
+  await page.locator('[data-testid="memory-reader"] .reader-close').click();
 
-  await button("Graph").click();
+  await button("Web").click();
   await page.locator(".mgraph-stage canvas").waitFor();
   await see(/· 1 link$/);
   await page.waitForTimeout(2500);   // the links arrive, and the layout settles again

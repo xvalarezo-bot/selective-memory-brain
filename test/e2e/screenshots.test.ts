@@ -161,7 +161,7 @@ async function signIn(ctx: BrowserContext) {
 
 async function graph(p: Page) {
   await p.goto(`${h.base}/memories`);
-  await p.getByRole("button", { name: "Graph", exact: true }).click();
+  await p.getByRole("button", { name: "Web", exact: true }).click();
   await p.locator(".mgraph-stage canvas").waitFor();
   await p.waitForTimeout(2500);   // the layout settles
   await p.getByLabel("Message to test").fill("Book my flight to Tokyo");
@@ -169,19 +169,21 @@ async function graph(p: Page) {
   await p.waitForTimeout(1500);
 }
 
-/** Opens the Tokyo trip memory: in today's design it opens the editor drawer. */
+/** Opens the Tokyo trip memory beside the list (on a phone, in place of it). */
 async function openMemory(p: Page) {
   await p.goto(`${h.base}/memories`);
   await p.getByTestId("memory-list").waitFor();
   await p.locator('[data-testid="memory-list"] .row', { hasText: "Tokyo trip in March" }).first().click();
   await p.getByTestId("memory-links").getByText("Rail pass is cheaper").waitFor();
+  await p.waitForTimeout(400);
 }
 
 async function recall(p: Page) {
   await p.goto(`${h.base}/recall`);
   await p.getByLabel("Message").first().fill("Book my flight to Tokyo");
-  await p.getByRole("button", { name: "See what wakes" }).click();
+  await p.getByRole("button", { name: "Test recall", exact: true }).click();
   await p.getByTestId("recall-results").waitFor();
+  await p.waitForTimeout(2500);   // the web beside the results settles
 }
 
 for (const [kind, device] of [["desktop", DESKTOP], ["phone", PHONE]] as const) {
@@ -217,6 +219,15 @@ for (const [kind, device] of [["desktop", DESKTOP], ["phone", PHONE]] as const) 
         await shoot(`privacy-${kind}`, ctx, async p => {
           await p.goto(`${h.base}/privacy`);
           await p.getByTestId("pause-toggle").waitFor();
+        });
+        await shoot(`profile-${kind}`, ctx, async p => {
+          await p.goto(`${h.base}/profile`);
+          await p.getByTestId("profile-page").waitFor();
+          await p.getByTestId("profile-friends").waitFor();
+        });
+        if (kind === "phone") await shoot(`more-${kind}`, ctx, async p => {
+          await p.goto(`${h.base}/more`);
+          await p.getByTestId("more-page").waitFor();
         });
         await shoot(`project-${kind}`, ctx, async p => {
           await p.goto(`${h.base}/projects/${projectId}`);

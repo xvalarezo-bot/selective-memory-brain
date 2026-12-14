@@ -92,6 +92,21 @@ async function tick() {
   if (!box.checked) await act(async () => { box.click(); });
   assert.ok(box.checked);
 }
+/** The panel showing the memory opened from the list, graph or timeline. */
+const reader = () => document.querySelector('[data-testid="memory-reader"]');
+const readerTitle = () => reader()?.querySelector(".reader-title")?.textContent;
+/** Opens a memory from the list (or search results) and waits for it to show beside it. */
+async function openMemory(summary: string, list = "memory-list") {
+  const row = await until(`row ${summary}`, () => [...document.querySelectorAll(`[data-testid="${list}"] .row`)].find(r => r.textContent?.includes(summary)) as HTMLButtonElement | undefined);
+  await act(async () => { row.click(); });
+  await until(`reader ${summary}`, () => readerTitle()?.includes(summary));
+}
+/** Closes the open memory. */
+async function closeReader() {
+  const b = await until("reader close", () => reader()?.querySelector(".reader-close") as HTMLButtonElement | null);
+  await act(async () => { b.click(); });
+  await until("reader closed", () => !reader());
+}
 async function go(path: string) {
   await act(async () => { window.history.pushState({}, "", path); window.dispatchEvent(new window.PopStateEvent("popstate")); });
 }
@@ -166,22 +181,27 @@ test("memories can be added, searched, edited, archived and restored", async () 
   await type("Search memories", "aisle");
   await click("Search");
   await see(/1 match(es)? for “aisle”/);
-  await act(async () => { (document.querySelector('[data-testid="search-results"] .row') as HTMLButtonElement).click(); });
+  await openMemory("Prefers aisle seats on long flights", "search-results");
+  // Opening a memory reads it; nothing can change until Edit.
+  assert.equal(document.querySelector('[data-testid="memory-reader"] input, [data-testid="memory-reader"] textarea'), null, "the reader has no fields");
+  assert.match(reader()!.textContent ?? "", /aisle seat/, "its cues show");
+  assert.match(window.location.search, /^\?m=[0-9a-f-]{36}$/, "the address names the open memory");
+  await click("Edit");
   await see("Edit memory");
   await type("Summary", "Prefers window seats on long flights");
   await submit("Save");
   await click("Clear");
-  await see("Prefers window seats on long flights");
-  const row = [...document.querySelectorAll('[data-testid="memory-list"] .row')].find(r => r.textContent?.includes("window seats")) as HTMLButtonElement;
-  await act(async () => { row.click(); });
+  await until("reader updated", () => readerTitle() === "Prefers window seats on long flights");
+  await openMemory("Prefers window seats on long flights");
   await click("Archive");
   await see("1 active memory");
-  await click("Archived");
+  await click(/^Archived\d*$/);
   await see("Prefers window seats");
-  await act(async () => { (document.querySelector('[data-testid="memory-list"] .row') as HTMLButtonElement).click(); });
+  await see("Archived: it no longer wakes");
   await click("Restore");
-  await click("Active");
+  await click(/^Active\d*$/);
   await see("2 active memories");
+  await closeReader();
 });
 
 test("memories show as a graph: cue links, a preview, open on click, and a recall lights what wakes", async () => {
@@ -191,7 +211,7 @@ test("memories show as a graph: cue links, a preview, open on click, and a recal
   await addCue("red-eye");
   await submit("Save");
   await see("3 active memories");
-  await click("Graph");
+  await click("Web");
   await until("graph", () => document.querySelector('[data-testid="memory-graph"]'));
   assert.equal(localStorage.getItem("memoriesView"), "graph", "the view is remembered");
   await see("3 memories · 1 cue link");
@@ -209,10 +229,11 @@ test("memories show as a graph: cue links, a preview, open on click, and a recal
   await see(/2 memories woke/);
   assert.equal(document.querySelectorAll(".mgraph-dot.woken").length, 2);
   assert.ok(!dot("My favourite beach snack is salt water taffy").classList.contains("woken"));
-  // Clicking a dot opens the memory.
+  // Clicking a dot opens the memory beside the web.
   await act(async () => { dot("Prefers window seats on long flights").click(); });
-  await see("Edit memory");
-  await click("Cancel");
+  await until("reader", () => readerTitle() === "Prefers window seats on long flights");
+  assert.ok(document.querySelector('[data-testid="memory-graph"]'), "the web stays");
+  await closeReader();
   await click("List");
   await until("list", () => document.querySelector('[data-testid="memory-list"]'));
   assert.equal(localStorage.getItem("memoriesView"), "list");
@@ -221,12 +242,22 @@ test("memories show as a graph: cue links, a preview, open on click, and a recal
 test("try recall shows what a message would wake, and nothing else", async () => {
   await go("/recall");
   await type("Message", "I need an aisle seat to Tokyo");
-  await click("See what wakes");
-  await see("woken by the cue");
-  assert.ok(text().includes("Prefers window seats"));
-  assert.ok(!document.querySelector('[data-testid="recall-results"]')?.textContent?.includes("taffy"));
+  await click("Test recall");
+  await see("Your message has the cue “aisle seat”.");
+  const results = () => document.querySelector('[data-testid="recall-results"]')?.textContent ?? "";
+  assert.match(results(), /Prefers window seats/);
+  assert.match(results(), /Exact cue/, "an exact cue says so");
+  assert.ok(!results().includes("taffy"));
+  // The web lights the same memories the list numbers.
+  await until("web lit", () => document.querySelectorAll(".mgraph-dot.woken").length === document.querySelectorAll('[data-testid="recall-results"] > li').length);
+  // The results stand alone without the web.
+  await click("Hide the web");
+  assert.equal(document.querySelector('[data-testid="memory-graph"]'), null);
+  assert.match(results(), /Prefers window seats/);
+  await click("Show the web");
+  await until("web back", () => document.querySelector('[data-testid="memory-graph"]'));
   await type("Message", "what's the weather like");
-  await click("See what wakes");
+  await click("Test recall");
   await see("Nothing woke");
 });
 
@@ -281,7 +312,7 @@ test("the signed-in app switches to Spanish everywhere and remembers it", async 
   await see("Pausar la memoria");
   assert.equal(document.documentElement.lang, "es");
   assert.equal(localStorage.getItem("lang"), "es");
-  for (const label of ["Recuerdos", "Probar memoria", "Sala de reuniones", "Conectar apps", "Cerrar sesión"]) assert.ok(button(label) || text().includes(label), label);
+  for (const label of ["Recuerdos", "Probar memoria", "Sala de reuniones", "Conectar apps", "Más"]) assert.ok(button(label) || text().includes(label), label);
   // The delete phrase follows the language; the server still gets its own.
   assert.equal(button("Eliminar todo")!.disabled, true);
   await type("Confirmar eliminación", "borrar mi cerebro");
@@ -297,8 +328,10 @@ test("the signed-in app switches to Spanish everywhere and remembers it", async 
   await see("Tienes una herramienta de memoria llamada brain");
   await go("/recall");
   await type("Mensaje", "I need an aisle seat");
-  await click("Ver qué despierta");
-  await see("despertado por la pista");
+  await click("Probar");
+  await see("Tu mensaje tiene la pista “aisle seat”.");
+  await go("/profile");
+  await see("Cerrar sesión");
   await click("EN");
   await see("Try recall");
   assert.equal(localStorage.getItem("lang"), "en");
@@ -359,6 +392,12 @@ async function clickIn(el: HTMLElement, label: string) {
   const b = await until(`${label} in row`, () => ([...el.querySelectorAll("button")] as HTMLButtonElement[]).find(x => x.textContent?.trim() === label && !x.disabled));
   await act(async () => { b.click(); });
 }
+/** Picks a waiting memory in Review and returns its panel, where it is approved, edited or rejected. */
+async function pickReview(has: string): Promise<HTMLElement> {
+  const card = await until(`review card ${has}`, () => within("review-pick", has));
+  await act(async () => { (card as HTMLButtonElement).click(); });
+  return until(`review panel ${has}`, () => within("review-item", has));
+}
 async function setValue(el: HTMLInputElement | HTMLSelectElement, value: string, event = "input") {
   await act(async () => {
     const proto = el instanceof window.HTMLSelectElement ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
@@ -383,17 +422,20 @@ test("staged review: an app's memories wait until the owner edits, approves or r
   await see("2 memories waiting");
   assert.doesNotMatch(await tool(token, "brain_sweep", { message: "oat milk please" }), /oat milk/i);
 
-  await clickIn(within("review-item", "prefers oat milk")!, "Edit");
+  const oat = await pickReview("prefers oat milk");
+  assert.match(oat.textContent ?? "", /Suggested by\s*Claude/, "which app suggested it");
+  assert.match(oat.textContent ?? "", /stays out of recall until you approve it/);
+  await clickIn(oat, "Edit");
   await type("Summary", "Synthetic: prefers oat milk in coffee");
   await submit("Save");
   await see("Synthetic: prefers oat milk in coffee");
-  await clickIn(within("review-item", "oat milk in coffee")!, "Approve");
+  await clickIn(await pickReview("oat milk in coffee"), "Approve");
   await see("Approved: Synthetic: prefers oat milk in coffee");
   await until("badge", () => document.querySelector('[data-testid="review-badge"]')?.textContent === "1");
   assert.match(await tool(token, "brain_sweep", { message: "oat milk please" }), /oat milk in coffee/);
 
   window.confirm = () => true;
-  await clickIn(within("review-item", "runs on Tuesdays")!, "Reject");
+  await clickIn(await pickReview("runs on Tuesdays"), "Reject");
   await see("Rejected: Synthetic: runs on Tuesdays");
   await see("Nothing waiting");
   await until("no badge", () => !document.querySelector('[data-testid="review-badge"]'));
@@ -409,6 +451,8 @@ test("an app's rule shows as not approved until the owner approves it, in Englis
   await until("unapproved pill", () => within("rule-unapproved", "Rule not approved"));
   const row = await until("rule row", () => [...document.querySelectorAll('[data-testid="memory-list"] .row')].find(r => r.textContent?.includes("answer in bullet points")) as HTMLButtonElement | undefined);
   await act(async () => { row.click(); });
+  await until("reader", () => readerTitle()?.includes("answer in bullet points"));
+  await click("Edit");
   await see("Not approved as a standing rule");
   assert.doesNotMatch(await tool(token, "brain_wake", { actor: "Claude" }), /answer in bullet points/);
   await click("Approve as a standing rule");
@@ -463,14 +507,15 @@ test("memories: timeline view, strength on the detail, why a memory was archived
   await see("About this memory");
   assert.match((await until("strength", () => document.querySelector('[data-testid="memory-strength"]')))!.textContent!, /^Strength \d+%$/);
   await click("Archive");
+  await closeReader();
   await click("List");
-  await click("Archived");
+  await click(/^Archived\d*$/);
   const reason = await until("archive reason", () => within("archive-reason", "Archived by hand"));
   assert.ok(reason);
   const restore = await until("restore", () => document.querySelector('[aria-label="Restore Synthetic: prefers oat milk in coffee"]') as HTMLButtonElement | null);
   await act(async () => { restore.click(); });
   await see("Nothing archived");
-  await click("Active");
+  await click(/^Active\d*$/);
   await see("Synthetic: prefers oat milk in coffee");
 });
 
@@ -670,12 +715,14 @@ test("links: link two memories from the detail, open the other, see the link on 
   // Clicking the link opens the other memory, where it reads the other way.
   const other = await until("link button", () => document.querySelector('[aria-label="Open the linked memory: Synthetic: the porch ceiling stained"]') as HTMLButtonElement | null);
   await act(async () => { other.click(); });
-  await until("other memory", () => (field("Summary") as HTMLInputElement).value === "Synthetic: the porch ceiling stained");
+  await until("other memory", () => readerTitle() === "Synthetic: the porch ceiling stained");
   await until("reads the other way", () => links().includes("Caused this") && links().includes("Synthetic: the gutter overflowed"));
-  await click("Cancel");
+  // The small web beside it shows the link too.
+  assert.match(document.querySelector('[data-testid="mini-web"]')?.textContent ?? "", /linked/);
+  await closeReader();
 
   // The graph draws it with no shared cue, and the preview names it.
-  await click("Graph");
+  await click("Web");
   await until("graph", () => document.querySelector('[data-testid="memory-graph"]'));
   await see(/cue links? · 1 link/);
   await see("contradicts");
@@ -715,8 +762,8 @@ test("links: link two memories from the detail, open the other, see the link on 
 
   // The same screens in Spanish.
   await click("ES");
-  await until("Spanish links", () => links().includes("Enlaces") && links().includes("Esto causó") && links().includes("añadido por web"));
-  await click("Cancelar");
+  await until("Spanish links", () => links().includes("Recuerdos enlazados") && links().includes("Esto causó") && links().includes("añadido por web"));
+  await closeReader();
   await go("/review");
   await see("Revisar");
   await click("EN");
@@ -750,8 +797,8 @@ test("dreams: run a pass from Review, open a dreamt memory, approve one and reje
   // A dreamt memory opens in Memories.
   const open = await until("open button", () => canoe!.querySelector('[aria-label="Open memory: Synthetic: canoe paddles hang on garage wall hooks now"]') as HTMLButtonElement | null);
   await act(async () => { open.click(); });
-  await until("memory opened", () => { try { return (field("Summary") as HTMLInputElement).value === "Synthetic: canoe paddles hang on garage wall hooks now"; } catch { return false; } });
-  await click("Cancel");
+  await until("memory opened", () => readerTitle() === "Synthetic: canoe paddles hang on garage wall hooks now");
+  await closeReader();
 
   await go("/review");
   const canoe2 = await until("canoe dream again", () => dreamCard("canoe paddles hang on garage wall hooks now"));
@@ -789,7 +836,7 @@ test("the owner writing what an app already saved waits in Review beside it, and
   await submit("Save");
   await see("Yours waits in Review beside it");
   await go("/review");
-  const item = await until("held item", () => within("review-item", "likes the window seat"));
+  const item = await pickReview("likes the window seat");
   const dup = await until("duplicate shown", () => item.querySelector('[data-testid="review-duplicate"]'));
   assert.match(dup.textContent ?? "", /Synthetic: unseen app detail/);
   assert.match(dup.textContent ?? "", /saved by ChatGPT .*importance 90%/);
