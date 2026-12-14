@@ -522,11 +522,11 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
         )}
       </div>
       <div className="graph-counts muted small" role="status">
-        <span>{t.graph.inView} · {t.graph.stats(isolated ? lit.nodes.size : memories.length, cueCount)}{linkCount > 0 && ` · ${t.graph.linkStats(linkCount)}`}</span>
+        <span>{t.graph.inView} · {t.graph.stats(isolated ? lit.nodes.size : memories.length, cueCount)}{linkCount > 0 && ` · ${t.graph.linkStats(linkCount)}`}</span>{" "}
         {total > background.length
           ? <span>{t.graph.partial(background.length, total)}</span>
           : <span>{t.memories.count(total, background[0]?.status === "archived" ? "archived" : "active")}</span>}
-        {outside.length > 0 && <span data-testid="woke-outside">{t.graph.wokeOutside(outside.length)}
+        {outside.length > 0 && <span data-testid="woke-outside">{" "}{t.graph.wokeOutside(outside.length)}
           {size !== "all" && <> <button type="button" className="linklike" onClick={() => onSize("all")}>{t.graph.showAll}</button></>}</span>}
       </div>
       {!isolated && memories.length > 1 && links.length === 0 && real.length === 0 && <p className="muted small">{t.graph.noLinks}</p>}
