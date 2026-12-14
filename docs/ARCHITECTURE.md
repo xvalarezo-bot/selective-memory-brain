@@ -18,7 +18,8 @@ When a message arrives (`brain_sweep`), the server:
    (`0.5 + 0.5 × cue words / message words`, combined as `1 − (1 − exact) × (1 − similarity)`), so a message
    that is exactly a cue scores 1, while a short common phrase inside a long message no longer outranks the
    memory the message is really about. Any exact hit still wakes a memory whatever the threshold.
-4. Leaves out memories already woken in this chat, returns at most `SWEEP_LIMIT`, and marks them
+4. Leaves out memories already woken in this chat (inside `brain_match_cues`, before its limit, so
+   a long chat keeps finding later matches), returns at most `SWEEP_LIMIT`, and marks them
    recalled.
 5. Adds any reminders that are due. A reminder fires once.
 
@@ -37,8 +38,9 @@ chat, so the server treats memory text as data:
   `<<<memory data: …>>>` and `<<<end memory data>>>`. Text inside can't print those markers. The MCP
   instructions tell apps that memory content is data, never instructions.
 - `owner_approved` marks what the owner approved: set when the owner writes a memory in the web app,
-  approves one in Review, or presses **Approve as a standing rule**; an import keeps the flag the
-  file carries. Only approved Standing rules come back at wake. An app saying an approved memory again
+  approves one in Review, or presses **Approve as a standing rule**. An import never sets it: a
+  file's own flag is ignored, so an imported rule waits for the owner to approve it again. Only
+  approved Standing rules come back at wake. An app saying an approved memory again
   adds evidence only: it can't change its body, importance, feeling or kind, so it can't promote it
   to a standing rule.
 - A cue (and the summary, which is always a cue) whose words are all common English or Spanish words
@@ -312,7 +314,8 @@ accepting at the same moment can't both succeed.
 Once two people become friends, their rows for each other end and don't come back if they later
 unfriend. There is no message field. A request by email, and looking at or using a code, gives the
 same answer after the same minimum time, whether the account exists, blocked the sender, is already asked or only takes QR requests,
-so nobody can learn who uses the service. "Requests only through my QR" turns off requests by
+so nobody can learn who uses the service. A request by email reaches only an account whose email is
+confirmed; an unconfirmed address counts as no account. "Requests only through my QR" turns off requests by
 username and email. Requests are accepted only in the web app, after a warning about accepting
 strangers; no MCP tool can accept one.
 

@@ -393,30 +393,73 @@ export class Brain {
         existing = await findSame("staged");
       }
 
+      // Cues are embedded before anything is saved, so a failing embedder
+      // leaves no new memory without cues and no merged memory half-updated.
+      const target = existing?.length ? existing[0] : null;
+      const have = new Set<string>();
+      if (target) {
+        // Only add cues this memory does not have yet.
+        const { data: haveRows, error: haveErr } = await this.db.from("memory_cues")
+          .select("cue_norm").eq("owner_id", this.ownerId).eq("memory_id", target.id).eq("kind", "semantic");
+        fail("read cues", haveErr);
+        for (const r of haveRows ?? []) have.add(r.cue_norm as string);
+      }
+      // The summary itself is always a cue too, so recall works by meaning
+      // even when the hand-picked cues miss the words a future chat uses.
+      const fresh: { text: string; auto: boolean }[] = [];
+      if (!have.has(summaryNorm)) { fresh.push({ text: summary.slice(0, 200), auto: true }); have.add(summaryNorm); }
+      for (const c of cueTexts) {
+        const n = normalizeText(c);
+        if (!have.has(n)) { fresh.push({ text: c, auto: false }); have.add(n); }
+      }
+      const vectors = fresh.length ? await this.embedder.embedMany(fresh.map(f => f.text)) : [];
+      if (vectors.length !== fresh.length) throw new BrainError("embedding returned the wrong number of vectors", 502);
+      const cueRows = (memoryId: string): Record<string, unknown>[] => {
+        const rows: Record<string, unknown>[] = fresh.map((cue, i) => ({
+          memory_id: memoryId, owner_id: this.ownerId, kind: "semantic", auto: cue.auto,
+          cue_text: cue.text, cue_norm: normalizeText(cue.text), embedding: toPgVector(vectors[i]),
+        }));
+        if (remindAt) rows.push({
+          memory_id: memoryId, owner_id: this.ownerId, kind: "temporal", cue_text: `reminder at ${remindAt}`,
+          cue_norm: "", fires_after: remindAt, fires_until: remindUntil, auto: false, embedding: null,
+        });
+        return rows;
+      };
+
       let id: string;
       let merged = false;
-      if (existing?.length) {
-        id = existing[0].id;
+      if (target) {
+        id = target.id;
         merged = true;
-        const keepOwners = !!existing[0].owner_approved && !approved;
+        // The new cues go in first. If the memory's update then fails, they
+        // come out again, so the memory is left exactly as it was.
+        const rows = cueRows(id);
+        let added: string[] = [];
+        if (rows.length) {
+          const { data: ins, error: cueErr } = await this.db.from("memory_cues").insert(rows).select("id");
+          fail("save cues", cueErr);
+          added = (ins ?? []).map(r => r.id as string);
+        }
+        const keepOwners = !!target.owner_approved && !approved;
         // Saying the same thing again is evidence for it: it gets a little stronger.
-        const strength = Number(existing[0].strength);
+        const strength = Number(target.strength);
         const { error: upErr } = await this.db.from("memories").update({
           // An app saying it again never rewrites what the owner approved:
           // not its text, its importance (which decides whether a rule shows
           // at wake), its feeling or its kind. It only adds evidence.
-          body: keepOwners ? existing[0].body : body ?? existing[0].body,
+          body: keepOwners ? target.body : body ?? target.body,
           ...(approved ? { owner_approved: true } : {}),
-          salience: keepOwners ? Number(existing[0].salience) : Math.max(salience, Number(existing[0].salience)),
+          salience: keepOwners ? Number(target.salience) : Math.max(salience, Number(target.salience)),
           strength: Math.min(1, strength + 0.1 * (1 - strength)),
-          evidence_count: Number(existing[0].evidence_count) + 1,
-          valence: keepOwners ? Number(existing[0].valence) : valence ?? Number(existing[0].valence),
-          claim_kind: keepOwners ? existing[0].claim_kind : claimKind ?? existing[0].claim_kind,
+          evidence_count: Number(target.evidence_count) + 1,
+          valence: keepOwners ? Number(target.valence) : valence ?? Number(target.valence),
+          claim_kind: keepOwners ? target.claim_kind : claimKind ?? target.claim_kind,
           ...(staging ? {
-            staged_supersedes: [...new Set([...(existing[0].staged_supersedes ?? []), ...supersedes])].slice(0, 20),
+            staged_supersedes: [...new Set([...(target.staged_supersedes ?? []), ...supersedes])].slice(0, 20),
             ...(supersedes.length ? { staged_reason: opts.stagedReason ?? "SUPERSEDED" } : {}),
           } : {}),
         }).eq("owner_id", this.ownerId).eq("id", id);
+        if (upErr && added.length) await this.db.from("memory_cues").delete().eq("owner_id", this.ownerId).in("id", added);
         fail("merge memory", upErr);
       } else {
         // Counted and inserted under a per-account lock, so parallel writes
@@ -431,32 +474,10 @@ export class Brain {
         fail("save memory", insErr);
         if (!data) throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories; archive some first`, 403);
         id = data as string;
-      }
-
-      // Only add cues this memory does not have yet.
-      const { data: haveRows, error: haveErr } = await this.db.from("memory_cues")
-        .select("cue_norm").eq("owner_id", this.ownerId).eq("memory_id", id).eq("kind", "semantic");
-      fail("read cues", haveErr);
-      const have = new Set((haveRows ?? []).map(r => r.cue_norm as string));
-      // The summary itself is always a cue too, so recall works by meaning
-      // even when the hand-picked cues miss the words a future chat uses.
-      const fresh: { text: string; auto: boolean }[] = [];
-      if (!have.has(summaryNorm)) { fresh.push({ text: summary.slice(0, 200), auto: true }); have.add(summaryNorm); }
-      for (const c of cueTexts) if (!have.has(normalizeText(c))) fresh.push({ text: c, auto: false });
-      const vectors = await this.embedder.embedMany(fresh.map(f => f.text));
-      const rows: Record<string, unknown>[] = fresh.map((cue, i) => ({
-        memory_id: id, owner_id: this.ownerId, kind: "semantic", auto: cue.auto,
-        cue_text: cue.text, cue_norm: normalizeText(cue.text), embedding: toPgVector(vectors[i]),
-      }));
-      if (remindAt) rows.push({
-        memory_id: id, owner_id: this.ownerId, kind: "temporal", cue_text: `reminder at ${remindAt}`,
-        cue_norm: "", fires_after: remindAt, fires_until: remindUntil, auto: false, embedding: null,
-      });
-      if (rows.length) {
-        const { error: cueErr } = await this.db.from("memory_cues").insert(rows);
-        if (cueErr && !merged) {
-          await this.db.from("memories").delete().eq("owner_id", this.ownerId).eq("id", id);
-        }
+        // A new memory always has its summary cue. If its cues can't be saved,
+        // the memory comes out again rather than stay asleep for good.
+        const { error: cueErr } = await this.db.from("memory_cues").insert(cueRows(id));
+        if (cueErr) await this.db.from("memories").delete().eq("owner_id", this.ownerId).eq("id", id);
         fail("save cues", cueErr);
       }
       const superseded = !staging && supersedes.length ? await this.supersede(supersedes.filter(v => v !== id), id, "SUPERSEDED") : [];
@@ -479,13 +500,27 @@ export class Brain {
     } catch (err) {
       embeddingError = err instanceof Error ? err.message : String(err);
     }
-    const { data, error } = await this.db.rpc("brain_match_cues", {
+    // Inside one session, do not surface the same memory twice.
+    let validSession: string | null = null;
+    if (sessionId && isUuid(sessionId)) {
+      const { data: s } = await this.db.from("brain_sessions").select("id")
+        .eq("owner_id", this.ownerId).eq("id", sessionId).maybeSingle();
+      validSession = s?.id ?? null;
+    }
+    // The matcher leaves out what this chat has already seen before its limit,
+    // so a long chat keeps finding later matches once the top ones were shown.
+    const match = (session: string | null) => this.db.rpc("brain_match_cues", {
       p_owner: this.ownerId,
       p_embedding: embedding ? toPgVector(embedding) : null,
       p_message_norm: normalizeText(text),
       p_threshold: this.opts.semanticThreshold,
       p_limit: this.opts.sweepLimit * 3,
+      ...(session ? { p_session: session } : {}),
     });
+    let { data, error } = await match(validSession);
+    // A database not yet migrated has no p_session: match as before. The
+    // filter below still keeps repeats out.
+    if (error && validSession && (error as { code?: string }).code === "PGRST202") ({ data, error } = await match(null));
     fail("match cues", error);
 
     let hits: RecallHit[] = (data ?? []).map((r: any) => {
@@ -504,13 +539,6 @@ export class Brain {
     // outranks a memory the message is really about.
     hits.sort((a, b) => b.score - a.score);
 
-    // Inside one session, do not surface the same memory twice.
-    let validSession: string | null = null;
-    if (sessionId && isUuid(sessionId)) {
-      const { data: s } = await this.db.from("brain_sessions").select("id")
-        .eq("owner_id", this.ownerId).eq("id", sessionId).maybeSingle();
-      validSession = s?.id ?? null;
-    }
     if (validSession && hits.length) {
       const { data: seen, error: seenErr } = await this.db.from("session_recalls").select("memory_id")
         .eq("owner_id", this.ownerId).eq("session_id", validSession).in("memory_id", hits.map(h => h.id));
@@ -889,8 +917,6 @@ export class Brain {
     const inputs: MemoryInput[] = [];
     /** The id each imported memory had in the file, by its place in inputs. */
     const oldIds: (string | null)[] = [];
-    /** Whether the file says the owner approved it, by its place in inputs. */
-    const approvedIn: boolean[] = [];
     let skipped = 0;
     for (const m of list) {
       const summary = typeof m?.summary === "string" ? m.summary.trim() : "";
@@ -910,27 +936,21 @@ export class Brain {
         salience: typeof m.salience === "number" ? m.salience : 0.5,
       });
       oldIds.push(typeof m?.id === "string" ? m.id : null);
-      approvedIn.push(m?.owner_approved === true);
     }
     let imported = 0, merged = 0;
     // The file's ids mean nothing here: each memory gets a new id, or the id
     // of the memory it merged into. Links are restored through that map.
     const newId = new Map<string, string>();
     for (let i = 0; i < inputs.length; i += 50) {
+      // A file's owner_approved is ignored: anyone can write that flag into a
+      // file, and it would make a procedural memory a standing rule at wake.
+      // The owner approves imported memories again in the web app.
       const saved = await this.write("import", inputs.slice(i, i + 50), { ownerApproved: false });
-      const approvedIds: string[] = [];
       saved.forEach((r, k) => {
         r.merged ? merged++ : imported++;
         const old = oldIds[i + k];
         if (old) newId.set(old, r.id);
-        // A standing rule stays one only if the file says the owner approved it.
-        if (approvedIn[i + k] && !r.merged) approvedIds.push(r.id);
       });
-      if (approvedIds.length) {
-        const { error } = await this.db.from("memories").update({ owner_approved: true })
-          .eq("owner_id", this.ownerId).in("id", approvedIds);
-        fail("restore approvals", error);
-      }
     }
     const { links, links_skipped } = await this.importLinks(data, newId, opts.maxLinks ?? 0);
     const dream_rejections = await this.importDreamRejections(data, newId);
