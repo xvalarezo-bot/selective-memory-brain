@@ -39,7 +39,7 @@ export function ProfilePage({ me, onChange }: { me: Me; onChange: () => void }) 
       {profile && <>
         <div className="card profile-head">
           <span className="avatar" aria-hidden="true">{initials(profile.username, me.email)}</span>
-          <div className="stack" style={{ gap: ".15rem", minWidth: 0, flex: 1 }}>
+          <div className="stack" style={{ gap: ".15rem", minWidth: 0 }}>
             <p className="handle-big">{profile.username ? `@${profile.username}` : t.profile.noUsername}</p>
             <p className="muted small">{me.email} · {t.shell.personal}</p>
           </div>

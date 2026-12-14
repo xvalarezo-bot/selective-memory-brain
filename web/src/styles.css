@@ -557,6 +557,7 @@ details > summary { cursor: pointer; }
 .profile-head { display: flex; align-items: center; gap: 1rem; }
 .profile-head .avatar { width: 3.5rem; height: 3.5rem; font-size: 1.25rem; }
 .profile-head p { overflow-wrap: anywhere; }
+.profile-head > .stack { flex: 1; }
 .profile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1rem; align-items: start; }
 .profile-grid > .card { margin-bottom: 0; }
 
@@ -629,7 +630,7 @@ details > summary { cursor: pointer; }
   .mem-split.reading > .mem-list-col { display: none; }
   .mem-split:not(.reading) > .reader { display: none; }
   .reader { position: static; max-height: none; overflow: visible; }
-  .reader-back { display: inline-flex; order: -1; flex-basis: 100%; justify-content: flex-start; padding-left: 0; }
+  .reader-head .reader-back { display: inline-flex; order: -1; flex-basis: 100%; justify-content: flex-start; padding-inline: 0; margin-left: -.15rem; }
   .reader-back svg { width: 1.1rem; height: 1.1rem; }
   .reader-close { display: none; }
   /* While a memory is open on a phone, it takes the whole page; Back returns to the list where you were. */
@@ -637,6 +638,8 @@ details > summary { cursor: pointer; }
 }
 @media (max-width: 560px) {
   .profile-head { flex-wrap: wrap; }
+  .profile-head > .stack { flex: 1 1 10rem; }
+  .profile-head > .btn { margin-left: auto; }
   .profile-head .handle-big { font-size: 1.25rem; }
 }
 
