@@ -444,7 +444,7 @@ label.inline input, label.inline select { width: auto; }
 /* Omega: friends and shared memories */
 .qr-box { align-items: flex-start; }
 .qr { width: min(240px, 70vw); height: auto; border-radius: var(--r-control); border: 1px solid var(--line); }
-label.check { display: flex; gap: .6rem; align-items: flex-start; font-weight: 400; }
+label.check { display: flex; flex-direction: row; gap: .6rem; align-items: flex-start; font-weight: 400; }
 label.check > input { margin-top: .25rem; flex: none; }
 .shared-body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow-y: auto; }
 /* A friend's summary or cue can be one long unbroken word; it wraps rather than widening a phone screen. */
@@ -616,7 +616,7 @@ details > summary { cursor: pointer; }
 /* The small web of one memory and its links: the same night as the big one. */
 .mini-web { margin: 0; display: flex; flex-direction: column; gap: .4rem; }
 .mini-web-stage { position: relative; border-radius: var(--r-card); background: radial-gradient(ellipse at 50% 45%, var(--night-2), var(--night) 78%); overflow: hidden; }
-.mini-web-stage svg { display: block; width: 100%; height: auto; }
+.mini-web-stage > svg { display: block; width: 100%; height: auto; }
 .mini-web-stage .btn { position: absolute; top: .45rem; right: .45rem; background: var(--night-2); color: var(--night-text); border-color: var(--night-line); }
 .mini-web-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
 .mini-web-head h3 { margin: 0; font-size: .9375rem; }
@@ -629,8 +629,15 @@ details > summary { cursor: pointer; }
   .mem-split.reading > .mem-list-col { display: none; }
   .mem-split:not(.reading) > .reader { display: none; }
   .reader { position: static; max-height: none; overflow: visible; }
-  .reader-back { display: inline-flex; }
+  .reader-back { display: inline-flex; order: -1; flex-basis: 100%; justify-content: flex-start; padding-left: 0; }
+  .reader-back svg { width: 1.1rem; height: 1.1rem; }
   .reader-close { display: none; }
+  /* While a memory is open on a phone, it takes the whole page; Back returns to the list where you were. */
+  .mem-page.reading > .page-head, .mem-page.reading > .mem-toolbar, .mem-page.reading > .status-tabs { display: none; }
+}
+@media (max-width: 560px) {
+  .profile-head { flex-wrap: wrap; }
+  .profile-head .handle-big { font-size: 1.25rem; }
 }
 
 /* ------------------------------------------------------------------------
@@ -658,7 +665,8 @@ details > summary { cursor: pointer; }
 .match.related b { background: var(--chip); color: var(--chip-ink); box-shadow: inset 0 0 0 1px var(--line-strong); }
 .why { font-size: .875rem; color: var(--muted); }
 .hit .btn { justify-self: start; }
-.pill.readonly { background: var(--chip); color: var(--chip-ink); }
+.pill.readonly { display: inline-flex; align-items: center; gap: .35rem; align-self: flex-start; white-space: nowrap; }
+.pill.readonly svg { width: .95rem; height: .95rem; flex: none; }
 @media (max-width: 1000px) { .recall-split { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 760px) {
   .recall-form .btn .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

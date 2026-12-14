@@ -270,7 +270,7 @@ function Proposed({ m, dup, edit, busy, onEdit, onSaveEdit, onAct }: {
             <span className="chips">{cues.map(c => <span className="chip" key={c.id}>{c.cue_text}</span>)}</span>
             <p className="suggested">
               <span className="muted">{t.review.suggestedBy}</span> <AppName actor={m.actor} />
-              <span className="muted">{t.review.by(m.actor, t.ago(m.created_at))}</span>
+              <span className="muted">{t.ago(m.created_at)}</span>
             </p>
             <p className="lock-note"><Icon name="lock" className="" /> {t.review.outOfRecall}</p>
             {m.type === "procedural" && <span className="hint" data-testid="review-rule-note">{t.review.ruleNote}</span>}

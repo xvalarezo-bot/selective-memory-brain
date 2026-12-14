@@ -213,7 +213,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
         <h2>{t.reader.pickTitle}</h2><p>{t.reader.pick}</p>
       </aside>;
   return (
-    <section>
+    <section className={`mem-page${opened ? " reading" : ""}`}>
       <header className="page-head">
         <div>
           <h1>{t.memories.title}</h1>
