@@ -27,9 +27,6 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [dreams, setDreams] = useState<Dream[]>([]);
   const [app, setApp] = useState("");
   const [kind, setKind] = useState("");
-  const [bulk, setBulk] = useState(false);
-  const [selection, setSelection] = useState<string[]>([]);
-  const [preview, setPreview] = useState<"approve" | "reject" | null>(null);
   const kinds = { ...t.typesShort, ...t.review.kinds };
   const apps = [...new Set([
     ...allItems.map(m => m.actor), ...allTodos.map(d => d.added_by), ...allProjects.map(p => p.opened_by),
@@ -46,25 +43,6 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const proposals = dreams.filter(d => matches(d.created_by, "dream"));
   const visible = items.length + todos.length + projects.length + changes.length + links.length + proposals.length;
 
-  // Preview only. A bulk operation must never fall back to a series of individual writes.
-  const eligible = new Set([
-    ...items.filter(m => memoryKind(m) === m.type).map(m => "memory:" + m.id),
-    ...todos.map(d => "todo:" + d.id), ...projects.map(p => "project:" + p.id),
-    ...changes.map(c => "change:" + c.id), ...links.map(l => "link:" + l.id),
-    ...proposals.filter(d => !me.settings.paused && d.kind !== "duplicate").map(d => "dream:" + d.id),
-  ]);
-  const selected = new Set(selection.filter(id => eligible.has(id)));
-  function clearSelection() { setSelection([]); setPreview(null); }
-  function checkbox(id: string, title: string) {
-    if (!bulk || !eligible.has(id)) return null;
-    return <label className="batch-check">
-      <input type="checkbox" aria-label={t.review.select(title)} checked={selected.has(id)}
-        onChange={e => {
-          setPreview(null);
-          setSelection(e.target.checked ? [...selected, id] : [...selected].filter(key => key !== id));
-        }} />
-    </label>;
-  }
   // The memory looked over: the one picked, or the first still waiting.
   const current = items.find(m => m.id === pick) ?? items[0] ?? null;
 
@@ -77,7 +55,6 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
         api<{ links: StagedLink[] }>("/links/staged"),
         api<{ duplicates: ReviewDuplicate[] }>("/memories/review-duplicates"),
       ]);
-      clearSelection();
       setDups(new Map(dp.duplicates.map(d => [d.staged_id, d.memory])));
       setItems(r.memories); setTodos(td.todos); setProjects(pj.projects); setChanges(pj.changes); setLinks(ln.links); setError(null);
     } catch (e: any) { setError(e.message); }
@@ -166,32 +143,9 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
 
       {loading && <Loading />}
       {!loading && (apps.length > 0 || app || kind) && (
-        <div className="card review-tools">
-          <div className="review-filters">
-            <AppKindFilters apps={apps} kinds={kinds} app={app} kind={kind} disabled={!!edit}
-              onChange={(a, k) => { setApp(a); setKind(k); clearSelection(); }} />
-            <button className="btn" aria-pressed={bulk} onClick={() => { setBulk(!bulk); clearSelection(); }}>
-              {bulk ? t.review.exitBulk : t.review.bulk}
-            </button>
-          </div>
-          {bulk && <div className="batch-tools">
-            <p className="muted small">{t.review.bulkHint}</p>
-            <div className="actions">
-              {preview && selected.size > 0 ? <>
-                <strong role="status">{preview === "reject" ? t.review.rejectQuestion(selected.size) : t.review.approveQuestion(selected.size)}</strong>
-                <button className="btn" onClick={() => setPreview(null)}>{t.editor.cancel}</button>
-                <button className={preview === "reject" ? "btn danger" : "btn primary"} disabled>
-                  {preview === "reject" ? t.review.reject : t.review.approve}
-                </button>
-              </> : <>
-                <button className="btn" disabled={!eligible.size} onClick={() => setSelection(selected.size === eligible.size ? [] : [...eligible])}>
-                  {selected.size && selected.size === eligible.size ? t.review.clear : t.review.selectAll}
-                </button>
-                <button className="btn primary" disabled={!selected.size} onClick={() => setPreview("approve")}>{t.review.approveMany(selected.size)}</button>
-                <button className="btn danger" disabled={!selected.size} onClick={() => setPreview("reject")}>{t.review.rejectMany(selected.size)}</button>
-              </>}
-            </div>
-          </div>}
+        <div className="card review-filters">
+          <AppKindFilters apps={apps} kinds={kinds} app={app} kind={kind} disabled={!!edit}
+            onChange={(a, k) => { setApp(a); setKind(k); }} />
         </div>
       )}
       {!loading && !visible && (app || kind ? <p role="status">{t.review.noMatch}</p>
@@ -202,21 +156,18 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
             <h2>{t.review.needs}</h2>
             <p className="muted small">{t.review.count(items.length)} · {t.review.pickHint}</p>
             {items.map(m => (
-              <div className="batch-row" key={m.id}>
-                {checkbox("memory:" + m.id, m.summary)}
-                <button type="button" className={`row mem-card review-pick${m.id === current?.id ? " selected" : ""}`}
-                  aria-current={m.id === current?.id ? "true" : undefined} data-testid="review-pick" onClick={() => { setPick(m.id); setEdit(null); }}>
-                  <span className="mem-card-top">
-                    <span className="kind">{t.typesShort[m.type]}</span>
-                    <AppName actor={m.actor} />
-                    <span className="when">{t.ago(m.created_at)}</span>
-                  </span>
-                  <span className="row-title">{m.summary}</span>
-                  {(m.staged_supersedes.length > 0 || dups.get(m.id)) && <span className="pill warn">
-                    {dups.get(m.id) ? t.review.replace : m.staged_reason === "MERGED" ? t.review.merges(m.staged_supersedes.length) : t.review.replaces(m.staged_supersedes.length)}
-                  </span>}
-                </button>
-              </div>
+              <button key={m.id} type="button" className={`row mem-card review-pick${m.id === current?.id ? " selected" : ""}`}
+                aria-current={m.id === current?.id ? "true" : undefined} data-testid="review-pick" onClick={() => { setPick(m.id); setEdit(null); }}>
+                <span className="mem-card-top">
+                  <span className="kind">{t.typesShort[m.type]}</span>
+                  <AppName actor={m.actor} />
+                  <span className="when">{t.ago(m.created_at)}</span>
+                </span>
+                <span className="row-title">{m.summary}</span>
+                {(m.staged_supersedes.length > 0 || dups.get(m.id)) && <span className="pill warn">
+                  {dups.get(m.id) ? t.review.replace : m.staged_reason === "MERGED" ? t.review.merges(m.staged_supersedes.length) : t.review.replaces(m.staged_supersedes.length)}
+                </span>}
+              </button>
             ))}
           </div>
           {current && <Proposed key={current.id} m={current} dup={dups.get(current.id)} edit={edit?.id === current.id ? edit : null} busy={busy === current.id}
@@ -230,7 +181,6 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
           <p className="muted small">{t.review.todoCount(todos.length)}</p>
           {todos.map(todo => (
             <article key={todo.id} className="row static review-item" data-testid="review-todo">
-              {checkbox("todo:" + todo.id, todo.text)}
               <span className="row-title">{todo.text}</span>
               <span className="row-meta">{todo.due_on ? `${t.review.todoDue(todo.due_on)} · ` : ""}{t.review.by(todo.added_by, t.ago(todo.created_at))}</span>
               <div className="actions">
@@ -248,7 +198,6 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
           <p className="muted small">{t.review.projectCount(projects.length)}</p>
           {projects.map(p => (
             <article key={p.id} className="row static review-item" data-testid="review-project">
-              {checkbox("project:" + p.id, p.title)}
               <span className="row-title">{p.title}</span>
               <span className="row-meta">{t.review.by(p.opened_by, t.ago(p.created_at))}</span>
               {p.goal && <p className="review-body">{p.goal}</p>}
@@ -267,7 +216,6 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
           <p className="muted small">{t.review.changeCount(changes.length)}</p>
           {changes.map(c => (
             <article key={c.id} className="row static review-item" data-testid="review-change">
-              {checkbox("change:" + c.id, t.projects.entry(c.kind, c.text, c.n))}
               <span className="row-title">{t.projects.entry(c.kind, c.text, c.n)}</span>
               <span className="row-meta">{t.review.changeOn(c.project_title)} · {t.review.by(c.actor, t.ago(c.created_at))}</span>
               <div className="actions">
@@ -285,7 +233,6 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
           <p className="muted small">{t.review.linkCount(links.length)}</p>
           {links.map(l => (
             <article key={l.id} className={`row static review-item${l.type === "contradicts" ? " contra" : ""}`} data-testid="review-link">
-              {checkbox("link:" + l.id, l.from_summary)}
               <span className="row-title">{l.from_summary}</span>
               <span className="link-kind">{t.links.out[l.type]}</span>
               <span className="row-title">{l.to_summary}</span>
@@ -299,7 +246,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
         </div>
       )}
       <DreamsSection paused={me.settings.paused} onChange={onChange} dreams={proposals} onLoaded={setDreams}
-        hidden={!!(app || kind) && !proposals.length} checkbox={checkbox} />
+        hidden={!!(app || kind) && !proposals.length} />
 
       <div className="card review-settings" data-testid="review-settings">
         <div className="card-top">

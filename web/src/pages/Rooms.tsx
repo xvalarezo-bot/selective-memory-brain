@@ -51,14 +51,7 @@ export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
       {live && <RoomDetail key={live.id} id={live.id} appBlocked={appBlocked} onClosed={onClosed} onGone={load} />}
       {rooms && !live && <>
         {closed && <p className="ok" role="status">{t.rooms.closedNote(t.ago(closed.closed_at), closed.closed_by)}</p>}
-        <div className="card stack">
-          <div className="card-top"><h2>{t.rooms.open}</h2><span className="pill">{t.rooms.preview}</span></div>
-          <div className="row-form">
-            <input maxLength={200} placeholder={t.rooms.topic} aria-label={t.rooms.topic} aria-describedby="open-hint" />
-            <button className="btn primary" disabled>{t.rooms.open}</button>
-          </div>
-          <p className="muted small" id="open-hint">{t.rooms.emptyBody}</p>
-        </div>
+        <p className="muted">{t.rooms.emptyBody}</p>
       </>}
       {past.length > 0 && <details className="past card">
         <summary>{t.rooms.past} <span className="pill">{past.length}</span></summary>
