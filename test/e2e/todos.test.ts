@@ -158,7 +158,7 @@ test("a read-only connection can list to-dos but not add or complete them", asyn
   assert.ok(names.includes("brain_todo_list"));
   assert.ok(!names.includes("brain_todo_add") && !names.includes("brain_todo_complete"), "mutating tools aren't offered");
   assert.match((await ro.call("brain_todo_list")).text, /send the birthday card/);
-  assert.match((await ro.call("brain_wake")).text, /open to-dos:\n.*send the birthday card/);
+  assert.match((await ro.call("brain_wake")).text, /open to-dos:\n<<<to-do data: [^\n]*>>>\n.*send the birthday card\n<<<end to-do data>>>/);
   for (const [tool, args] of [["brain_todo_add", { text: "Synthetic: x" }], ["brain_todo_complete", { id }]] as const) {
     const r = await ro.call(tool, args as Record<string, unknown>).catch((e: Error) => ({ isError: true, text: e.message }));
     assert.equal(r.isError, true, `${tool} must be refused`);

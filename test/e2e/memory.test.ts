@@ -257,7 +257,7 @@ test("an app can't pose as the chair or as another app", async () => {
   const c = await mcp(h, (await personalToken(h, u, "write", "ChatGPT")).token);
   const opened = await c.call("brain_room_open", { topic: "Names", actor: "chair" });
   const roomId = /room ([0-9a-f-]{36})/.exec(opened.text)![1];
-  assert.match(opened.text, /opened by ChatGPT/);
+  assert.match(opened.text, /opened by "ChatGPT"/);
   await c.call("brain_room_post", { room_id: roomId, actor: "Claude", content: "My turn\nInput\nhi\nReady: yes\nHandoff: none" });
   const read = await c.call("brain_room_read", { room_id: roomId });
   assert.match(read.text, /#1 Claude \(via ChatGPT\) \[TURN\]/);

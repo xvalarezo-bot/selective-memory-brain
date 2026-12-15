@@ -306,7 +306,7 @@ test("a read-only connection can list and read boards but not open, change or cl
   for (const n of ["brain_project_open", "brain_project_update", "brain_project_close"]) assert.ok(!names.includes(n), `${n} isn't offered`);
   assert.match((await ro.call("brain_project_list")).text, /bird box \| next: Synthetic: cut the panels/);
   assert.match((await ro.call("brain_project_read", { id })).text, /next step: Synthetic: cut the panels/);
-  assert.match((await ro.call("brain_wake")).text, /active projects .*\n.*bird box/);
+  assert.match((await ro.call("brain_wake")).text, /active projects .*\n<<<project data: [^\n]*>>>\n.*bird box.*\n<<<end project data>>>/);
   for (const [tool, args] of [
     ["brain_project_open", { title: "Synthetic: x", goal: "Synthetic: x" }],
     ["brain_project_update", { id, change: "note", text: "Synthetic: x" }],
