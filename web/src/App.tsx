@@ -180,7 +180,7 @@ function Shell() {
           {path.startsWith("/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing} />}
           {path.startsWith("/friends") && <FriendsPage me={me} onChange={refreshMe} />}
           {path.startsWith("/shared") && <SharedPage me={me} onChange={refreshMe} />}
-          {path.startsWith("/todos") && <TodosPage me={me} onChange={refreshMe} />}
+          {path.startsWith("/todos") && <TodosPage key={session.user.id} me={me} onChange={refreshMe} />}
           {path.startsWith("/projects") && <ProjectsPage me={me} onChange={refreshMe} />}
           {path.startsWith("/review") && <ReviewPage me={me} onChange={refreshMe} />}
           {path.startsWith("/status") && <StatusPage me={me} onChange={refreshMe} />}

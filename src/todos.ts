@@ -6,11 +6,14 @@
 // service role and filters by this.ownerId itself.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { z } from "zod";
 import { BrainError, isUuid, type Brain } from "./brain.js";
 import { safeLine, TODO_FENCE } from "./text.js";
 
 export const TODO_TEXT_MAX = 500;
 export const TODO_COLUMNS = "id, text, due_on, status, added_by, completed_by, created_at, completed_at";
+const WEB_LIMIT = 200;
+const displayOrder = z.strictObject({ ids: z.array(z.string().refine(isUuid).toLowerCase()).min(1).max(WEB_LIMIT) });
 
 export interface Todo {
   id: string;
@@ -118,7 +121,7 @@ export class TodoList {
   /** Open to-dos first (soonest due, then oldest), then the most recently
    *  completed. Both parts are bounded and say when there is more. */
   async list(opts: { openLimit?: number; doneLimit?: number } = {}): Promise<TodoListing> {
-    const openLimit = Math.min(Math.max(opts.openLimit ?? 50, 1), 200);
+    const openLimit = Math.min(Math.max(opts.openLimit ?? 50, 1), WEB_LIMIT);
     const doneLimit = Math.min(Math.max(opts.doneLimit ?? 10, 0), 50);
     const { data: open, error: oErr, count } = await this.db.from("todos")
       .select(TODO_COLUMNS, { count: "exact" }).eq("owner_id", this.ownerId).eq("status", "open")
@@ -138,6 +141,40 @@ export class TodoList {
       done: done.slice(0, doneLimit), done_more: done.length > doneLimit,
       staged: await this.stagedCount(),
     };
+  }
+
+  /** Keep open in due order. Only the web view gets this second ordering.
+   * Completed cards disappear and new cards follow the ranked ones. */
+  async webList(doneLimit: number) {
+    const [list, { data, error }] = await Promise.all([
+      this.list({ openLimit: WEB_LIMIT, doneLimit }),
+      this.db.from("brain_settings").select("todo_display_order").eq("owner_id", this.ownerId).maybeSingle(),
+    ]);
+    fail("read to-do order", error);
+    const remaining = new Set(list.open.map(t => t.id));
+    const saved: string[] = data?.todo_display_order ?? [];
+    return { ...list, display_order: [...saved.filter(id => remaining.delete(id)), ...remaining] };
+  }
+
+  /** Only accept a permutation of this owner's visible open cards. Check
+   * against the same due-first window even if there are more than 200. */
+  async setDisplayOrder(body: unknown) {
+    const parsed = displayOrder.safeParse(body);
+    if (!parsed.success || new Set(parsed.data.ids).size !== parsed.data.ids.length)
+      throw new BrainError("Expected a list of distinct to-do IDs.");
+    const { ids } = parsed.data;
+    await this.assertNotPaused("the to-do order was not changed");
+    const { data, error } = await this.db.from("todos").select("id")
+      .eq("owner_id", this.ownerId).eq("status", "open")
+      .order("due_on", { ascending: true, nullsFirst: false }).order("created_at").order("id").limit(WEB_LIMIT);
+    fail("check open to-dos", error);
+    const open = new Set(data?.map(t => t.id));
+    if (open.size !== ids.length || ids.some(id => !open.has(id)))
+      throw new BrainError("Open to-dos changed. Refresh and try again.", 409);
+    const { error: writeErr } = await this.db.from("brain_settings").upsert({
+      owner_id: this.ownerId, todo_display_order: ids, updated_at: new Date().toISOString(),
+    }, { onConflict: "owner_id" });
+    fail("save to-do order", writeErr);
   }
 
   /** Complete one open to-do. Completing it again changes nothing and says

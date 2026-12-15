@@ -114,7 +114,7 @@ export interface Todo {
   id: string; text: string; due_on: string | null; status: "open" | "done" | "staged";
   added_by: string; completed_by: string | null; created_at: string; completed_at: string | null;
 }
-export interface TodoListing { open: Todo[]; open_total: number; open_more: boolean; done: Todo[]; done_more: boolean; staged: number }
+export interface TodoListing { open: Todo[]; display_order: string[]; open_total: number; open_more: boolean; done: Todo[]; done_more: boolean; staged: number }
 export interface Step { n: number; text: string; done: boolean; done_by: string | null; done_at: string | null }
 export interface Blocker { n: number; text: string; by: string; at: string }
 export interface Decision { text: string; by: string; at: string }

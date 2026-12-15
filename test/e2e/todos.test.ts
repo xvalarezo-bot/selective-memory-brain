@@ -317,3 +317,59 @@ test("to-dos are not memories: sweep, recall and search never return them, and s
   assert.match((await c.call("brain_wake")).text, /buy the oat milk for the camping trip/);
   await c.close();
 });
+
+test("web priority persists per account, but never pushes a due date out of wake's first ten", async () => {
+  const u = await signUp();
+  const other = await signUp({ review: "default" });
+  const add = async (user: User, text: string, due?: string): Promise<string> => {
+    const r = await web(h, user, "/todos", { body: { text, due } });
+    assert.equal(r.status, 201);
+    return r.body.id;
+  };
+  const put = (user: User | null, ids: string[]) => web(h, user, "/todos/order", { method: "PUT", body: { ids } });
+  const list = async (user: User) => (await web(h, user, "/todos")).body;
+  const first = await add(u, "Synthetic: earliest", "2099-01-01");
+  const second = await add(u, "Synthetic: later", "2099-02-01");
+  for (let i = 0; i < 10; i++) await add(u, "Synthetic: undated " + i);
+  const dueOrder: string[] = (await list(u)).open.map((t: { id: string }) => t.id);
+  assert.deepEqual(dueOrder.slice(0, 2), [first, second]);
+  const priority = [...dueOrder].reverse();
+  assert.equal((await put(u, priority)).status, 204);
+  assert.deepEqual((await list(u)).display_order, priority);
+  assert.deepEqual((await list(u)).open.map((t: { id: string }) => t.id), dueOrder);
+  const client = await app(u, "Claude", "read");
+  try {
+    for (const name of ["brain_wake", "brain_todo_list"]) {
+      const result = await client.call(name);
+      assert.deepEqual(idsIn(result.text).slice(0, 2), [first, second], result.text);
+    }
+  } finally { await client.close(); }
+
+  const foreign = await add(other, "Synthetic: private");
+  const another = await add(other, "Synthetic: other");
+  assert.equal((await put(other, [another, foreign])).status, 204);
+  assert.equal((await web(h, other, "/me")).body.settings.review_writes, true);
+  assert.equal((await put(null, priority)).status, 401);
+  const pat = await personalToken(h, u, "write");
+  assert.equal((await put({ ...u, jwt: pat.token }, priority)).status, 401);
+  assert.equal((await put(other, [another, first])).status, 409);
+  const missing = "00000000-0000-4000-8000-000000000001";
+  assert.deepEqual(await put(u, [foreign, ...priority.slice(1)]), await put(u, [missing, ...priority.slice(1)]));
+  assert.equal((await put(u, [foreign, ...priority.slice(1)])).status, 409);
+  assert.equal((await put(u, priority.slice(1))).status, 409);
+  for (const ids of [[], ["bad"], [first, first.toUpperCase()], Array(201).fill(first)])
+    assert.equal((await put(u, ids)).status, 400);
+  assert.equal((await web(h, u, "/todos/order", { method: "PUT", body: { ids: priority, owner_id: other.id } })).status, 400);
+  assert.deepEqual((await list(other)).display_order, [another, foreign]);
+  assert.deepEqual((await list(u)).display_order, priority);
+
+  const extra = await add(u, "Synthetic: new", "2098-12-30");
+  assert.equal((await put(u, priority)).status, 409, "a stale tab cannot drop a new card");
+  assert.deepEqual((await list(u)).display_order, [...priority, extra]);
+  assert.equal((await web(h, u, "/todos/" + second + "/complete", { method: "POST" })).status, 200);
+  assert.equal((await put(u, priority)).status, 409, "completed cards cannot be ranked");
+  const current = [...priority.filter(id => id !== second), extra];
+  await web(h, u, "/settings", { method: "PATCH", body: { paused: true } });
+  assert.equal((await put(u, [...current].reverse())).status, 423);
+  assert.deepEqual((await list(u)).display_order, current);
+});
