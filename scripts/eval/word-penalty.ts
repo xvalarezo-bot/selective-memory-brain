@@ -23,11 +23,26 @@
 // --expect-active stops the run, before anything else, when the account's
 // active memory count is not within the tolerance of the number given.
 //
+// Expected ids. A question names its expected memory by smb_memory_id (a live
+// id) and/or xv_memory_id (the old brain's id). The local copy gets new ids on
+// import, so each expected id is resolved in this order: the same id in the
+// copy; the copy's migration_map row for xv_memory_id; then, with
+// --bridge <file>, the live id's source id from the bridge (ids only, made from
+// the live migration_map; see bridge.ts) and the copy's migration_map row for
+// that source id. --stop-if-unresolved stops the run after printing how the ids
+// resolved when any is left unresolved, or when the bridge leads one question
+// to more than one memory in the copy (ambiguous).
+//
+// --coverage-only reads the questions and the bridge and prints how many
+// expected ids the bridge covers, then exits. It needs no database, no model
+// and no --owner.
+//
 // questions.json: { items: [{ id, category: general|guardrail|off_topic, question,
 //   expected?: { smb_memory_id?, xv_memory_id? } }] }
 import { readFileSync } from "node:fs";
 import { createEmbedder } from "../../src/embeddings.js";
 import { normalizeText } from "../../src/text.js";
+import { bridgeRowsFor, coverage, parseBridge, type BridgeRow } from "./bridge.js";
 
 const arg = (name: string, fallback?: string) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -35,8 +50,9 @@ const arg = (name: string, fallback?: string) => {
   if (v === undefined) throw new Error(`--${name} is required`);
   return v;
 };
-const owner = arg("owner");
-if (!/^[0-9a-f-]{36}$/i.test(owner)) throw new Error("--owner must be an account id");
+const coverageOnly = process.argv.includes("--coverage-only");
+const stopIfUnresolved = process.argv.includes("--stop-if-unresolved");
+const bridgeFile = process.argv.includes("--bridge") ? arg("bridge") : null;
 const threshold = Number(arg("threshold", "0.4"));
 const sweepLimit = Number(arg("sweep-limit", "5"));
 if (!(threshold > 0 && threshold < 1)) throw new Error("--threshold must be between 0 and 1");
@@ -51,6 +67,16 @@ if (provider !== "local" && provider !== "hash") throw new Error("EMBED_PROVIDER
 interface Item { id: string; category: string; question: string; expected?: { smb_memory_id?: string | null; xv_memory_id?: string | null } | null }
 const items = (JSON.parse(readFileSync(arg("questions"), "utf8")).items ?? []) as Item[];
 if (!items.length) throw new Error("no questions");
+const bridge: BridgeRow[] = bridgeFile ? parseBridge(readFileSync(bridgeFile, "utf8"), bridgeFile) : [];
+
+if (coverageOnly) {
+  // Counts only, no ids or text.
+  const c = coverage(items, bridge);
+  for (const [k, v] of Object.entries(c)) process.stdout.write(`${k}: ${v}\n`);
+  process.exit(0);
+}
+const owner = arg("owner");
+if (!/^[0-9a-f-]{36}$/i.test(owner)) throw new Error("--owner must be an account id");
 
 // A score in buckets against the threshold: at or above it, then three steps
 // below it, then the rest. Null means the memory has no embedded cue.
@@ -74,14 +100,42 @@ do $$ declare n bigint; begin
   end if;
 end $$;`);
 out.push(
-  `create temp table q (id text primary key, category text, msg text, msg_norm text, emb extensions.vector(384), expected uuid, xv_id text);`);
+  `create temp table q (id text primary key, category text, msg text, msg_norm text, emb extensions.vector(384), expected uuid, xv_id text, live uuid, how text);`,
+  `create temp table bridge (live uuid, xv text);`);
 items.forEach((it, k) => out.push(`insert into q values (${lit(it.id)}, ${lit(it.category)}, ${lit(it.question)}, ${lit(normalizeText(it.question))}, ` +
-  `'[${vectors[k].map(x => x.toFixed(7)).join(",")}]', ${lit(it.expected?.smb_memory_id ?? null)}::uuid, ${lit(it.expected?.xv_memory_id ?? null)});`));
+  `'[${vectors[k].map(x => x.toFixed(7)).join(",")}]', null, ${lit(it.expected?.xv_memory_id ?? null)}, ${lit(it.expected?.smb_memory_id ?? null)}::uuid, null);`));
+bridgeRowsFor(items, bridge).forEach(b => out.push(`insert into bridge values (${lit(b.memory_id)}::uuid, ${lit(b.source_id)});`));
 out.push(`
--- Fall back to the import's map when an expected id isn't in this copy.
-update q set expected = coalesce((select m.id from memories m where m.id = q.expected and m.owner_id = '${owner}'),
-  (select mm.memory_id from migration_map mm where mm.owner_id = '${owner}' and mm.source_id = q.xv_id order by mm.memory_id limit 1))
-where category <> 'off_topic';
+-- Resolve each expected id to a memory in this copy: the same id, then the
+-- copy's migration_map row for the question's xv id, then the bridge (live id
+-- -> source id) and the copy's migration_map row for that source id.
+update q set expected = q.live, how = 'same id' where category <> 'off_topic'
+  and exists (select 1 from memories m where m.id = q.live and m.owner_id = '${owner}');
+update q set expected = (select min(mm.memory_id::text)::uuid from migration_map mm
+    where mm.owner_id = '${owner}' and mm.source_id = q.xv_id and mm.memory_id is not null), how = 'xv id'
+  where category <> 'off_topic' and how is null and exists (select 1 from migration_map mm
+    where mm.owner_id = '${owner}' and mm.source_id = q.xv_id and mm.memory_id is not null);
+create temp table via_bridge as
+  select q.id, count(distinct mm.memory_id) as n, min(mm.memory_id::text)::uuid as memory_id
+  from q join bridge b on b.live = q.live
+  join migration_map mm on mm.owner_id = '${owner}' and mm.source_id = b.xv and mm.memory_id is not null
+  where q.category <> 'off_topic' and q.how is null
+  group by q.id;
+update q set expected = vb.memory_id, how = case when vb.n > 1 then 'bridge (ambiguous)' else 'bridge' end
+  from via_bridge vb where vb.id = q.id;
+update q set how = case
+    when q.live is null and q.xv_id is null then 'unresolved: no expected id'
+    when exists (select 1 from bridge b where b.live = q.live) then 'unresolved: source id not in this copy'
+    when q.live is not null and ${bridgeFile ? "true" : "false"} then 'unresolved: live id not in the bridge'
+    else 'unresolved' end
+  where category <> 'off_topic' and how is null;
+
+\\echo '== how expected ids resolved (counts)'
+select coalesce(how, 'off_topic (none needed)') as how, count(*) as questions from q group by 1 order by 1;
+${stopIfUnresolved ? `do $$ declare n bigint; begin
+  select count(*) into n from q where category <> 'off_topic' and (expected is null or how = 'bridge (ambiguous)');
+  if n > 0 then raise exception 'unresolved or ambiguous expected ids: %; stopping', n; end if;
+end $$;` : ""}
 
 -- The live matcher with the identifier penalty switched off, for this session only.
 do $$ declare d text; begin
