@@ -7,9 +7,21 @@
 // that session. It prints counts and question ids, never memory or question
 // text.
 //
+// It ends with a miss diagnosis for the live sweep (words, penalty on): for
+// each general or guardrail question it missed, the question id and category,
+// where the expected memory stood (ranked just below the top N among the
+// candidates the sweep scores, woke but further down, or never woke), its
+// activation and its best cue similarity in buckets against the threshold,
+// and how many of the question's rare terms its cues share. Counts, ids and
+// buckets only.
+//
 //   EMBED_PROVIDER=local npx tsx scripts/eval/word-penalty.ts \
 //     --questions questions.json --owner <account id> [--threshold 0.4] [--sweep-limit 5] \
+//     [--expect-active 922 [--active-tolerance 5]] \
 //     | psql "$LOCAL_DB_URL" -X -q
+//
+// --expect-active stops the run, before anything else, when the account's
+// active memory count is not within the tolerance of the number given.
 //
 // questions.json: { items: [{ id, category: general|guardrail|off_topic, question,
 //   expected?: { smb_memory_id?, xv_memory_id? } }] }
@@ -27,6 +39,12 @@ const owner = arg("owner");
 if (!/^[0-9a-f-]{36}$/i.test(owner)) throw new Error("--owner must be an account id");
 const threshold = Number(arg("threshold", "0.4"));
 const sweepLimit = Number(arg("sweep-limit", "5"));
+if (!(threshold > 0 && threshold < 1)) throw new Error("--threshold must be between 0 and 1");
+if (!Number.isInteger(sweepLimit) || sweepLimit < 1 || sweepLimit > 16) throw new Error("--sweep-limit must be a whole number from 1 to 16");
+const expectActive = process.argv.includes("--expect-active") ? Number(arg("expect-active")) : null;
+const activeTolerance = Number(arg("active-tolerance", "5"));
+if (expectActive !== null && !(Number.isInteger(expectActive) && expectActive > 0)) throw new Error("--expect-active must be a whole number");
+if (!(Number.isInteger(activeTolerance) && activeTolerance >= 0)) throw new Error("--active-tolerance must be a whole number");
 const provider = (process.env.EMBED_PROVIDER ?? "local") as "local" | "hash";
 if (provider !== "local" && provider !== "hash") throw new Error("EMBED_PROVIDER must be local (or hash for a dry run)");
 
@@ -34,11 +52,28 @@ interface Item { id: string; category: string; question: string; expected?: { sm
 const items = (JSON.parse(readFileSync(arg("questions"), "utf8")).items ?? []) as Item[];
 if (!items.length) throw new Error("no questions");
 
+// A score in buckets against the threshold: at or above it, then three steps
+// below it, then the rest. Null means the memory has no embedded cue.
+const bucket = (col: string) => {
+  const t = threshold, f = (x: number) => Math.max(0, x).toFixed(2);
+  return `case when ${col} is null then 'none' when ${col} >= ${t} then '>= ${f(t)}' ` +
+    `when ${col} >= ${t - 0.05} then '${f(t - 0.05)}-${f(t)}' when ${col} >= ${t - 0.1} then '${f(t - 0.1)}-${f(t - 0.05)}' ` +
+    `when ${col} >= ${t - 0.2} then '${f(t - 0.2)}-${f(t - 0.1)}' else '< ${f(t - 0.2)}' end`;
+};
 const lit = (s: string | null | undefined) => (s == null ? "null" : `'${String(s).replace(/'/g, "''")}'`);
 const vectors = await createEmbedder(provider).embedMany(items.map(i => i.question));
 
 const out: string[] = [];
-out.push(`\\set ON_ERROR_STOP on`, `begin;`, `set local search_path = public, extensions;`,
+out.push(`\\set ON_ERROR_STOP on`, `begin;`, `set local search_path = public, extensions;`);
+if (expectActive !== null) out.push(`
+-- Stop point: the copy must hold about the number of active memories expected.
+do $$ declare n bigint; begin
+  select count(*) into n from memories where owner_id = '${owner}' and status = 'active';
+  if abs(n - ${expectActive}) > ${activeTolerance} then
+    raise exception 'active memories: %, expected ${expectActive} +/- ${activeTolerance}; stopping', n;
+  end if;
+end $$;`);
+out.push(
   `create temp table q (id text primary key, category text, msg text, msg_norm text, emb extensions.vector(384), expected uuid, xv_id text);`);
 items.forEach((it, k) => out.push(`insert into q values (${lit(it.id)}, ${lit(it.category)}, ${lit(it.question)}, ${lit(normalizeText(it.question))}, ` +
   `'[${vectors[k].map(x => x.toFixed(7)).join(",")}]', ${lit(it.expected?.smb_memory_id ?? null)}::uuid, ${lit(it.expected?.xv_memory_id ?? null)});`));
@@ -69,6 +104,8 @@ insert into r select 'words', q.id, (select array_agg(memory_id order by score d
 insert into r select 'no_penalty', q.id, (select array_agg(memory_id order by score desc, memory_id) from (
   select x.memory_id, x.activation * (0.85 + 0.15 * x.strength * power(0.5, greatest(0, extract(epoch from now() - coalesce(x.last_fired_at, x.created_at)) / 86400) / 90)) + 0.05 * x.salience as score
   from pg_temp.match_no_penalty('${owner}', q.emb, q.msg_norm, ${threshold}, ${sweepLimit * 3}, null, q.msg) x) s) from q;
+-- Every candidate the sweep scores, in order, kept for the miss diagnosis.
+create temp table r_all as select variant, id, top from r;
 update r set top = top[1:${sweepLimit}];
 
 create temp view v as
@@ -101,5 +138,76 @@ where w.variant = 'words' and w.category <> 'off_topic' and w.hit and not m.hit 
 \\echo '== top-5 slots that differ between penalty on and off'
 select count(*) as questions_with_a_different_top5 from v a join v b on b.id = a.id and b.variant = 'no_penalty'
 where a.variant = 'words' and a.top is distinct from b.top;
+
+-- Miss diagnosis for the live sweep (words, penalty on). The matcher caps its
+-- rows at 50; this session-only copy has no cap, so the expected memory's own
+-- row can be read whatever its rank. With a threshold of -1 every memory that
+-- has an embedded cue is a candidate; a memory's activation does not depend on
+-- which others are candidates.
+do $$ declare d text; begin
+  d := pg_get_functiondef('public.brain_match_cues(uuid, extensions.vector, text, double precision, integer, uuid, text)'::regprocedure);
+  if position('limit greatest(1, least(p_limit, 50))' in d) = 0 then
+    raise exception 'expected the 50-row cap in brain_match_cues';
+  end if;
+  d := replace(replace(d, 'limit greatest(1, least(p_limit, 50))', 'limit greatest(1, p_limit)'),
+               'FUNCTION public.brain_match_cues(', 'FUNCTION pg_temp.match_wide(');
+  execute d;
+end $$;
+
+create temp table miss as
+  select q.id, q.category, q.expected, q.emb, q.msg_norm, q.msg
+  from v join q using (id)
+  where v.variant = 'words' and v.category <> 'off_topic' and not v.hit;
+
+create temp table miss_row as
+  select m.id, x.exact, x.best_similarity, x.activation
+  from miss m left join lateral (
+    select w.exact, w.best_similarity, w.activation
+    from pg_temp.match_wide('${owner}', m.emb, m.msg_norm, -1, 1000000, null, m.msg) w
+    where w.memory_id = m.expected) x on true;
+
+-- Rare terms as the matcher counts them: the question's terms that appear in at
+-- most 10% of the account's active memories.
+create temp table miss_terms as
+  with n as (select count(*)::double precision as n from memories where owner_id = '${owner}' and status = 'active'),
+  t as (select distinct m.id, m.expected, u.term from miss m cross join lateral unnest(public.brain_lex_terms(m.msg)) as u(term)),
+  df as (
+    select t.id, t.expected, t.term, count(distinct c.memory_id) as df
+    from t join memory_cues c on c.owner_id = '${owner}' and c.kind = 'semantic' and t.term = any (c.lex_terms)
+    join memories a on a.id = c.memory_id and a.owner_id = '${owner}' and a.status = 'active'
+    group by t.id, t.expected, t.term)
+  select df.id, df.term,
+         exists (select 1 from memory_cues c where c.memory_id = df.expected and c.owner_id = '${owner}'
+                 and c.kind = 'semantic' and df.term = any (c.lex_terms)) as shared
+  from df cross join n where df.df <= 0.1 * n.n;
+
+create temp view miss_v as
+  select m.category, m.id,
+    case
+      when m.expected is null then 'unresolved'
+      when not exists (select 1 from memories e where e.id = m.expected and e.owner_id = '${owner}' and e.status = 'active') then 'not active'
+      when array_position(a.top, m.expected) between 1 and ${sweepLimit} then 'top ${sweepLimit} (check)'
+      when array_position(a.top, m.expected) is not null then 'rank ${sweepLimit + 1}-${sweepLimit * 3}'
+      when x.exact or x.best_similarity >= ${threshold} then 'woke, beyond ${sweepLimit * 3}'
+      else 'never woke'
+    end as rank_bucket,
+    ${bucket("x.activation")} as activation_bucket,
+    ${bucket("x.best_similarity")} as similarity_bucket,
+    coalesce(x.exact, false) as exact_cue,
+    (select count(*) from miss_terms t where t.id = m.id) as rare_terms_in_question,
+    (select count(*) from miss_terms t where t.id = m.id and t.shared) as rare_terms_shared
+  from miss m
+  join r_all a on a.id = m.id and a.variant = 'words'
+  left join miss_row x on x.id = m.id;
+
+\\echo '== misses (live sweep: words, penalty on): count per category'
+select category, count(*) as misses from miss_v group by category order by category;
+\\echo '== misses by where the expected memory stood'
+select category, rank_bucket, count(*) as misses from miss_v group by 1, 2 order by 1, 2;
+\\echo '== misses by expected memory activation and best cue similarity (wake gate: similarity >= ${threshold.toFixed(2)} or an exact cue)'
+select category, activation_bucket, similarity_bucket, count(*) as misses from miss_v group by 1, 2, 3 order by 1, 2, 3;
+\\echo '== each miss (question id and category only)'
+select category, id, rank_bucket, activation_bucket, similarity_bucket, exact_cue, rare_terms_in_question, rare_terms_shared
+from miss_v order by category, id;
 rollback;`);
 process.stdout.write(out.join("\n") + "\n");
