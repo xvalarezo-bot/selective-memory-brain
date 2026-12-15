@@ -509,18 +509,22 @@ export class Brain {
     }
     // The matcher leaves out what this chat has already seen before its limit,
     // so a long chat keeps finding later matches once the top ones were shown.
-    const match = (session: string | null) => this.db.rpc("brain_match_cues", {
+    // The matcher also weighs the rare words the message shares with a memory.
+    const match = (session: string | null, words: boolean) => this.db.rpc("brain_match_cues", {
       p_owner: this.ownerId,
       p_embedding: embedding ? toPgVector(embedding) : null,
       p_message_norm: normalizeText(text),
       p_threshold: this.opts.semanticThreshold,
       p_limit: this.opts.sweepLimit * 3,
       ...(session ? { p_session: session } : {}),
+      ...(words ? { p_message: text } : {}),
     });
-    let { data, error } = await match(validSession);
-    // A database not yet migrated has no p_session: match as before. The
-    // filter below still keeps repeats out.
-    if (error && validSession && (error as { code?: string }).code === "PGRST202") ({ data, error } = await match(null));
+    let { data, error } = await match(validSession, true);
+    // A database not yet migrated has no p_message (and an older one no
+    // p_session either): match as before. The filter below still keeps
+    // repeats out.
+    if (error && (error as { code?: string }).code === "PGRST202") ({ data, error } = await match(validSession, false));
+    if (error && validSession && (error as { code?: string }).code === "PGRST202") ({ data, error } = await match(null, false));
     fail("match cues", error);
 
     let hits: RecallHit[] = (data ?? []).map((r: any) => {
@@ -652,10 +656,14 @@ export class Brain {
     if (!q) return [];
     const byId = new Map<string, RecallHit>();
     const [vec] = await this.embedder.embedMany([q]).catch(() => [null as unknown as number[]]);
-    const { data, error } = await this.db.rpc("brain_match_cues", {
+    const searchCues = (words: boolean) => this.db.rpc("brain_match_cues", {
       p_owner: this.ownerId, p_embedding: vec ? toPgVector(vec) : null,
       p_message_norm: normalizeText(q), p_threshold: Math.max(0.2, this.opts.semanticThreshold - 0.15), p_limit: limit,
+      ...(words ? { p_message: q } : {}),
     });
+    let { data, error } = await searchCues(true);
+    // A database not yet migrated has no p_message: search on meaning and exact cues as before.
+    if (error && (error as { code?: string }).code === "PGRST202") ({ data, error } = await searchCues(false));
     fail("search cues", error);
     for (const r of (data ?? []) as any[]) byId.set(r.memory_id, {
       id: r.memory_id, summary: r.summary, type: r.type, actor: r.actor, matched_cue: r.cue_text,
