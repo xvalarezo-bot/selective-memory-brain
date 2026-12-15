@@ -53,7 +53,8 @@ before(async () => {
   projectId = (await web<{ id: string }>(h, user, "/projects", { body: { title: "Tokyo in March", goal: "Two weeks booked." } })).body.id;
   await web(h, user, `/projects/${projectId}/update`, { body: { kind: "add_step", text: "Book the flights" } });
   await web(h, user, `/projects/${projectId}/update`, { body: { kind: "add_blocker", text: "Passport renewal" } });
-  await web(h, user, "/todos", { body: { text: "Renew the passport" } });
+  await web(h, user, "/todos", { body: { text: "Renew the passport", due: "2099-04-15" } });
+  await web(h, user, "/todos", { body: { text: "Pack the camera" } });
   await web(h, user, "/settings", { method: "PATCH", body: { review_writes: true } });
   await c.call("brain_write", { memories: [{ summary: "Switched to oat milk in coffee", cues: ["coffee", "oat milk"] }] });
   await c.close();
@@ -269,6 +270,38 @@ test("with reduced motion the landing web and the memories graph hold still", { 
   await page.waitForTimeout(700);
   assert.equal(await graph(), woke, "woken memories glow without pulsing");
   await page.getByRole("button", { name: "List", exact: true }).click();
+  assert.deepEqual(problems, []);
+  await ctx.close();
+});
+
+test("to-do cards drag, persist after reload and keep a separate due view", { skip, timeout: 60_000 }, async () => {
+  const { ctx, page, problems } = await context(DESKTOP);
+  await signIn(page);
+  await open(page, "/todos");
+  const grips = page.locator(".todo-grip");
+  const first = page.locator(".todo-item .row-title").first();
+  const top = await grips.first().boundingBox();
+  const bottom = await grips.last().boundingBox();
+  assert.ok(top && bottom);
+  const save = () => page.waitForResponse(r => r.url().endsWith("/api/todos/order") && r.request().method() === "PUT");
+  const saved = save();
+  await page.mouse.move(bottom.x + 15, bottom.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(top.x + 15, top.y + 5, { steps: 6 });
+  await page.mouse.up();
+  assert.equal((await saved).status(), 204);
+  await page.reload();
+  assert.equal(await first.innerText(), "Pack the camera");
+  assert.match(await page.locator(".todo-deadline").innerText(), /Renew the passport/);
+  await page.getByRole("button", { name: "Due date", exact: true }).click();
+  assert.equal(await first.innerText(), "Renew the passport");
+  assert.equal(await grips.count(), 0);
+  await page.getByRole("button", { name: "Priority", exact: true }).click();
+  assert.equal(await first.innerText(), "Pack the camera");
+  const keyboard = save();
+  await grips.first().press("ArrowDown");
+  assert.equal((await keyboard).status(), 204);
+  assert.equal(await first.innerText(), "Renew the passport");
   assert.deepEqual(problems, []);
   await ctx.close();
 });
