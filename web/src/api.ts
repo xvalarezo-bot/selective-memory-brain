@@ -148,6 +148,7 @@ export type { Session };
 
 /** A dream: a guess that two memories belong together, waiting for the owner. */
 export interface Dream {
+  bulk_eligible: boolean;
   id: string; a_id: string; b_id: string; kind: "related" | "duplicate"; score: number; reason: string;
   status: "pending" | "approved" | "rejected"; created_by: string; created_at: string;
   a: { id: string; summary: string; status: string }; b: { id: string; summary: string; status: string };

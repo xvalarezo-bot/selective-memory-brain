@@ -13,7 +13,7 @@
 // this.ownerId itself; the database functions take the same owner id.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { BrainError, isUuid, type Brain } from "./brain.js";
+import { BrainError, isUuid, pageAll, type Brain } from "./brain.js";
 import { LINKS_PER_MEMORY, type LinkRow } from "./neighbors.js";
 import type { DreamConfig } from "./config.js";
 
@@ -35,6 +35,7 @@ export interface DreamProposal {
 
 /** A proposal as the Review inbox shows it: both memories, marked when archived. */
 export interface DreamView extends DreamProposal {
+  bulk_eligible: boolean;
   a: { id: string; summary: string; status: string };
   b: { id: string; summary: string; status: string };
 }
@@ -111,10 +112,21 @@ export class Dreams {
       fail("read dreamt memories", mErr);
       for (const m of ms ?? []) mems.set(m.id, m as any);
     }
+    // Check even staged links outside the Review page or current filter.
+    // review_bulk repeats this check under lock before any writes.
+    const staged = rows.length ? await pageAll<{ from_id: string; to_id: string }>((from, to) =>
+      this.db.from("memory_links").select("from_id, to_id")
+        .eq("owner_id", this.ownerId).eq("status", "staged").eq("type", "related")
+        .in("from_id", [...new Set(rows.map(p => p.a_id))]).order("id").range(from, to),
+      "check staged dream links") : [];
+    const conflicts = new Set(staged.map(l => l.from_id + ":" + l.to_id));
     const out: DreamView[] = [];
     for (const p of rows) {
       const a = mems.get(p.a_id), b = mems.get(p.b_id);
-      if (a && b) out.push({ ...p, score: Number(p.score), a, b });
+      if (a && b) out.push({
+        ...p, score: Number(p.score), a, b,
+        bulk_eligible: (p.kind === "related" || p.kind === "duplicate") && !conflicts.has(p.a_id + ":" + p.b_id),
+      });
     }
     return out;
   }
