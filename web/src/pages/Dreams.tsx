@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, type Dream, type DreamPass } from "../api";
 import { ErrorNote, navigate } from "../ui";
 import { useT } from "../i18n";
@@ -6,9 +6,9 @@ import { useT } from "../i18n";
 /** Dreams in the Review inbox: guesses that two memories belong together.
  *  The owner runs a pass here and approves or rejects each guess; only an
  *  approval makes a link, and nothing is ever merged or deleted. */
-export function DreamsSection({ paused, onChange, dreams, onLoaded, hidden }: {
+export function DreamsSection({ paused, onChange, dreams, onLoaded, hidden, checkbox }: {
   paused: boolean; onChange: () => void; dreams: Dream[]; onLoaded: (items: Dream[]) => void;
-  hidden: boolean;
+  hidden: boolean; checkbox: (id: string, title: string) => ReactNode;
 }) {
   const { t } = useT();
   const [loaded, setLoaded] = useState(false);
@@ -69,6 +69,7 @@ export function DreamsSection({ paused, onChange, dreams, onLoaded, hidden }: {
       {dreams.length > 0 && <p className="muted small">{t.dreams.count(dreams.length)}</p>}
       {dreams.map(d => (
         <article key={d.id} className="row static review-item dream" data-testid="review-dream">
+          {checkbox("dream:" + d.id, d.a.summary)}
           <span className="dream-head">
             <span className="pill guess">{t.dreams.guess}</span>
             <span className="link-kind">{d.kind === "duplicate" ? t.dreams.duplicate : t.dreams.related}</span>

@@ -822,9 +822,20 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
 .review-filters select { text-overflow: ellipsis; }
 .page-filters summary { color: var(--link); }
 .page-filters[open] { margin-bottom: .5rem; }
+.batch-tools { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: .75rem; }
+.batch-tools p { margin: 0 0 .75rem; }
+.batch-row { display: flex; align-items: start; }
+.batch-row:has(.individual) { flex-direction: column; gap: .35rem; }
+.batch-row .individual { align-self: flex-start; }
+.batch-mode .review-item .actions, .batch-mode [data-testid="dream-run"] { display: none; }
+.batch-row:has(:checked) .review-pick, .review-item:has(:checked) { box-shadow: inset 4px 0 var(--select); }
+.batch-row .review-pick { flex: 1; min-width: 0; }
+.batch-check { cursor: pointer; min-width: var(--tap); min-height: var(--tap); justify-content: center; align-items: center; align-self: flex-start; }
 @media (max-width: 600px) {
   .review-filters label { flex-basis: 40%; }
-  .review-filters .btn { flex: 1 1 auto; }
+  .review-filters .btn, .batch-tools .btn { flex: 1 1 auto; }
+}
+@media (max-width: 600px) {
   .room .actions .spacer { display: none; }
   .room .actions .btn, .room .row-form .btn { flex: 1 1 auto; }
 }

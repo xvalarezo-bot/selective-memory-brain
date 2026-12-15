@@ -8,7 +8,8 @@
 // access token and a refresh token at /oauth/token. Tokens are stored hashed.
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import type { Request, Response, Router } from "express";
+import { limiter } from "./limiter.js";
+import type { Response, Router } from "express";
 import express from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AppConfig } from "./config.js";
@@ -78,20 +79,6 @@ export function resourceOk(cfg: AppConfig, resource: unknown): boolean {
 
 function tokenError(res: Response, error: string, description: string, status = 400) {
   res.status(status).set("Cache-Control", "no-store").json({ error, error_description: description });
-}
-
-/** Simple fixed-window limiter per client IP, kept in memory. */
-function limiter(max: number, windowMs: number) {
-  const hits = new Map<string, { n: number; reset: number }>();
-  return (req: Request, res: Response, next: () => void) => {
-    const now = Date.now();
-    const key = req.ip ?? "unknown";
-    const h = hits.get(key);
-    if (!h || h.reset < now) hits.set(key, { n: 1, reset: now + windowMs });
-    else if (++h.n > max) { res.status(429).json({ error: "too_many_requests" }); return; }
-    if (hits.size > 10_000) for (const [k, v] of hits) if (v.reset < now) hits.delete(k);
-    next();
-  };
 }
 
 export interface ClientRow { client_id: string; client_name: string; redirect_uris: string[] }
