@@ -56,7 +56,7 @@ export function SharedPage({ me, onChange }: { me: Me; onChange: () => void }) {
               {(o.status === "held" || o.status === "waiting") && <div className="actions">
                 {o.status === "held" && <button className="btn small primary" data-testid="share-release"
                   onClick={() => act(() => api(`/shares/${o.id}/release`, { body: {} }))}>{t.shared.release}</button>}
-                <button className="btn small ghost" onClick={() => act(() => api(`/shares/${o.id}/cancel`, { body: {} }))}>{t.shared.takeBack}</button>
+                <button className="btn small ghost" data-testid={o.status === "held" ? "share-deny" : "share-take-back"} onClick={() => act(() => api(`/shares/${o.id}/cancel`, { body: {} }))}>{o.status === "held" ? t.shared.deny : t.shared.takeBack}</button>
               </div>}
             </article>)}
           </div>

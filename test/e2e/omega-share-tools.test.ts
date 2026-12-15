@@ -50,6 +50,8 @@ test("an app can't accept a friendship, even by sending a request back", async (
   await refused(c.call("brain_friend_accept", { id: "x" }));
   const back = await c.call("brain_friend_request", { username: ana.name, user_confirmed: true });
   assert.equal(back.isError, false, back.text);
+  assert.match(back.text, /waiting for the owner's approval .*nothing was sent/);
+  assert.equal((await web(h, ana.u, "/friends")).body.incoming.length, 0, "nothing reached Ana: Ben's ask waits for Ben");
   assert.equal((await web(h, ben.u, "/friends")).body.friends.length, 0, "still not friends");
   assert.equal((await web(h, ben.u, "/friends")).body.incoming.length, 1, "Ana's request still waits for Ben in the web app");
   await c.close();
@@ -66,8 +68,15 @@ test("every share step needs the user's yes, one id at a time", async () => {
   assert.equal((await web(h, ben.u, "/shares")).body.incoming.length, 0);
   const sent = await c.call("brain_share_send", { friend: `@${ben.name}`, memory_id: m.id, user_confirmed: true });
   assert.equal(sent.isError, false, sent.text);
-  assert.match(sent.text, /once they do, it can't be taken back/);
+  // Review is off, and it still waits: an app's send never goes on its own word.
+  assert.match(sent.text, /held for the owner .*nothing was sent/);
+  assert.match(sent.text, /can't be taken back/);
   await c.close();
+  assert.equal((await web(h, ben.u, "/shares")).body.incoming.length, 0, "nothing reaches Ben until Ana approves it");
+  const out = (await web(h, ana.u, "/shares")).body.outgoing[0];
+  assert.equal(out.status, "held");
+  assert.equal((await web(h, ana.u, "/me")).body.share_held_count, 1);
+  assert.equal((await web(h, ana.u, `/shares/${out.id}/release`, { body: {} })).status, 204);
   const b = await app(ben.u);
   const id = (await web(h, ben.u, "/shares")).body.incoming[0].id;
   await refused(b.call("brain_share_accept", { id }));
@@ -103,12 +112,12 @@ test("an app on an account with review on can't send or accept on its own: both 
   assert.match(staged.text, /staged for the owner/);
   assert.equal((await copies(ben.u, m.summary)).length, 0, "no copy until the owner approves");
   assert.equal((await web(h, ben.u, "/shares")).body.incoming[0].status, "staged");
-  // Under review the app can't throw a staged share away either, or send a
-  // friend request: those are the owner's.
+  // Under review the app can't throw a staged share away either; a friend
+  // request it asks for waits for the owner, as it does with review off.
   assert.match(await refused(b.call("brain_share_decline", { id, user_confirmed: true })), /review/);
   assert.equal((await web(h, ben.u, "/shares")).body.incoming[0].status, "staged", "still waiting for the owner");
   const cal = await named();
-  assert.match(await refused(b.call("brain_friend_request", { username: cal.name, user_confirmed: true })), /review/);
+  assert.match((await b.call("brain_friend_request", { username: cal.name, user_confirmed: true })).text, /waiting for the owner's approval/);
   assert.equal((await web(h, cal.u, "/friends")).body.incoming.length, 0);
   await b.close();
   const approved = await web(h, ben.u, `/shares/${id}/accept`, { body: {} });

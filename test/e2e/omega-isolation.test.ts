@@ -64,8 +64,9 @@ async function rest(key: string, path: string, init: { method?: string; body?: u
   return { status: res.status, body: text ? JSON.parse(text) : null };
 }
 
-const OMEGA_TABLES = ["profiles", "username_holds", "friendships", "blocks", "friend_requests", "friend_sent", "social_attempts", "friend_invites", "memory_shares", "memory_provenance"];
+const OMEGA_TABLES = ["profiles", "username_holds", "friendships", "blocks", "friend_requests", "friend_sent", "social_attempts", "friend_invites", "memory_shares", "memory_provenance", "friend_holds"];
 const OMEGA_RPCS: [string, Record<string, unknown>][] = [
+  ["friend_hold_create", { p_owner: "00000000-0000-0000-0000-000000000000", p_target: "abc", p_asked_by: "x", p_cap: 1 }],
   ["share_send", { p_sender: "00000000-0000-0000-0000-000000000000", p_recipient: "00000000-0000-0000-0000-000000000000", p_memory: "00000000-0000-0000-0000-000000000000", p_status: "pending", p_sent_by: "x", p_daily: 1, p_pending_cap: 1 }],
   ["share_release", { p_sender: "00000000-0000-0000-0000-000000000000", p_share: "00000000-0000-0000-0000-000000000000" }],
   ["share_accept", { p_owner: "00000000-0000-0000-0000-000000000000", p_share: "00000000-0000-0000-0000-000000000000", p_actor: "x", p_stage: false, p_announce: false, p_summary: "x", p_summary_norm: "x", p_body: null, p_salience: 0.5, p_cues: [], p_max: 0 }],

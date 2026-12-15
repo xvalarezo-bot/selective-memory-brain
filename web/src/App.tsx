@@ -120,8 +120,10 @@ function Shell() {
     const id = (name: string) => tab ? undefined : name;
     if (key === "review" && waiting > 0) return <span className="badge" aria-label={t.shell.waiting(waiting)} data-testid={id("review-badge")}>{waiting}</span>;
     if (key === "todos" && me.todo_open_count > 0) return <span className="badge" aria-label={t.shell.openTodos(me.todo_open_count)} data-testid={id("todos-badge")}>{me.todo_open_count}</span>;
-    if (key === "friends" && (me.friend_request_count ?? 0) > 0) return <span className="badge" aria-label={t.shell.friendsWaiting(me.friend_request_count!)} data-testid={id("friends-badge")}>{me.friend_request_count}</span>;
-    if (key === "shared" && (me.share_waiting_count ?? 0) > 0) return <span className="badge" aria-label={t.shell.sharesWaiting(me.share_waiting_count!)} data-testid={id("shared-badge")}>{me.share_waiting_count}</span>;
+    const friendsN = (me.friend_request_count ?? 0) + (me.friend_held_count ?? 0);
+    const sharedN = (me.share_waiting_count ?? 0) + (me.share_held_count ?? 0);
+    if (key === "friends" && friendsN > 0) return <span className="badge" aria-label={t.shell.friendsWaiting(friendsN)} data-testid={id("friends-badge")}>{friendsN}</span>;
+    if (key === "shared" && sharedN > 0) return <span className="badge" aria-label={t.shell.sharesWaiting(sharedN)} data-testid={id("shared-badge")}>{sharedN}</span>;
     if (key === "projects" && me.project_active_count > 0) return <span className="badge" aria-label={t.shell.activeProjects(me.project_active_count)} data-testid={id("projects-badge")}>{me.project_active_count}</span>;
     return null;
   };

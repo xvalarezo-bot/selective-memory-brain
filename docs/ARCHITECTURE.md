@@ -343,10 +343,11 @@ the owner blocked: the same preview, the same "request sent", and nothing reache
 
 **Sharing a memory** (only with `MEMORY_SHARING=on`). Sending needs a friendship and the owner's
 yes: an app passes `user_confirmed` and one memory id per call, a read-only connection can't send,
-and with review on the share waits in the owner's web app before it goes. 20 shares a day and 50
+and every share an app sends waits in the owner's web app before it goes, whatever the review
+setting (see **Outbound hold** below). 20 shares a day and 50
 waiting per sender. The memory's text is copied into the share when it is sent, so later edits
 don't change what the friend gets. A share the friend declines stays "waiting" to its sender, with
-the same answers to sending again and taking back, until it would have run out. With review on, a
+the same answers to sending again and taking back, until it would have run out. A
 share an app sends is held, and the owner sees its whole text, cues and which app sent it before
 letting it go; nothing goes while memory is paused. Until the friend accepts, wake and the lists show only who sent
 it (their @handle and the recipient's own nickname), what kind it is and when it runs out, at most
@@ -361,7 +362,18 @@ becomes empty and the copy stays, shown as from a deleted account. Accepting twi
 An app can accept only one share id after the user's yes; when an app accepts, the next wake says
 so loudly ("@x added via ChatGPT, undo?") and counts it as told only after that text is built.
 An accept the app then undid is still told ("added, then removed"). With review on the copy waits
-for the owner's approval, and an app can't decline, undo or send a friend request either.
+for the owner's approval, and an app can't decline or undo either.
+
+**Outbound hold.** Nothing an app sends to another person goes on the app's word. Every friend
+request an app asks for (`brain_friend_request`) becomes a row in `friend_holds`, and every memory
+share an app sends is a `held` row of `memory_shares`, whatever the review setting. The owner
+approves each one once, or denies it, in the web app (Friends and Shared screens); approving a
+friend request sends it through the same path as typing the username, with the same daily limit
+and the same answer whether or not the account exists. There is no always-allow, no per-app
+trust and no per-kind skip, and `user_confirmed` is never that approval. A hold names only the
+username the app typed and looks nothing up; one waits per username, at most 20 at once, for 7
+days. Only a signed-in web session reaches the approve routes; no AI app token does. Wake says how
+many sends wait for the owner, as counts only.
 Undo works for 7 days after accepting and only while the copy is still active, unchanged, not
 approved and not linked to another memory; it locks the copy first, so a change made at the same
 moment wins. After that it is an ordinary memory of the owner's. The copy is "shared by @x" only while it is still

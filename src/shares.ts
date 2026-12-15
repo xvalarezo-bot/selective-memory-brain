@@ -115,17 +115,20 @@ export class Shares {
   }
 
   // ------------------------------------------------------------------ send
-  /** Shares one active memory with one friend. From an AI app on an account
-   *  with review on, it is held for the owner to let go in the web app. */
+  /** Shares one active memory with one friend. From an AI app it is always
+   *  held for the owner to approve once in the web app, whatever the review
+   *  setting: an app can be steered by what it read, and a share can't be
+   *  taken back once accepted. Only the owner's own send from the web app
+   *  goes straight to the friend. */
   async send(friendRef: unknown, memoryId: unknown, by: Actor): Promise<{ id: string; status: "pending" | "held"; to: SharePerson }> {
-    const settings = await this.live(by);
+    await this.live(by);
     await this.social.requireUsername();
     const ref = typeof friendRef === "string" ? friendRef.trim() : "";
     const friend = ref ? await this.social.friend(ref) : null;
     if (!friend) throw new BrainError("You can only share with a friend. Add them as a friend first.", 404);
     const mid = typeof memoryId === "string" ? memoryId.trim() : "";
     if (!isUuid(mid)) throw new BrainError("memory_id must be the id of one of your memories");
-    const status = by.fromApp && settings.review_writes ? "held" : "pending";
+    const status = by.fromApp ? "held" : "pending";
     const { data, error } = await this.db.rpc("share_send", {
       p_sender: this.ownerId, p_recipient: friend.id, p_memory: mid, p_status: status,
       p_sent_by: oneLine(by.actor).slice(0, 80) || "app", p_daily: SHARES_PER_DAY, p_pending_cap: SHARE_PENDING_CAP,
@@ -152,6 +155,14 @@ export class Shares {
     fail("send held share", error);
     if (data === "not_friends") throw new BrainError("You're no longer friends, so the share was dropped.", 409);
     if (data !== "ok") throw new BrainError(SHARE_NOT_FOUND, 404);
+  }
+
+  /** How many shares apps sent wait for the owner's approval. */
+  async heldCount(): Promise<number> {
+    const { count, error } = await this.db.from("memory_shares").select("id", { count: "exact", head: true })
+      .eq("sender_id", this.ownerId).eq("status", "held").gt("expires_at", new Date().toISOString());
+    fail("count held shares", error);
+    return count ?? 0;
   }
 
   /** The sender takes back a share that hasn't been accepted. */

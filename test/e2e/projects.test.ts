@@ -61,7 +61,7 @@ test("one app opens and works a project, another reads the board at wake and car
 
   // A second app switches in: wake says what is in flight, the board says where it stands.
   const wake = await chatgpt.call("brain_wake");
-  assert.match(wake.text, /active projects \(read one with brain_project_read before carrying on\):\n- \[.*\] Synthetic: garden shed \| next: Synthetic: buy the timber/);
+  assert.match(wake.text, /active projects \(read one with brain_project_read before carrying on\):\n<<<project data: [^\n]*>>>\n- \[.*\] Synthetic: garden shed \| next: Synthetic: buy the timber/);
   const board = (await chatgpt.call("brain_project_read", { id })).text;
   const snapshotEnd = board.indexOf("log (newest last");
   assert.ok(snapshotEnd > 0, board);
@@ -210,9 +210,11 @@ test("wake lists at most ten active projects, newest change first, and says how 
   await c.call("brain_project_update", { id: ids[0], change: "next_step", text: "Synthetic: start here" });
   const lines = (await c.call("brain_wake")).text.split("\n");
   const start = lines.findIndex(l => l.startsWith("active projects"));
-  assert.match(lines[start + 1], /Synthetic: project 01 \| next: Synthetic: start here/, "the most recently changed comes first");
+  assert.match(lines[start + 1], /^<<<project data: /);
+  assert.match(lines[start + 2], /Synthetic: project 01 \| next: Synthetic: start here/, "the most recently changed comes first");
   assert.equal(lines.slice(start + 1).filter(l => l.startsWith("- [")).length, 10);
-  assert.equal(lines[start + 11], "(2 more active; brain_project_list shows them)");
+  assert.equal(lines[start + 12], "<<<end project data>>>");
+  assert.equal(lines[start + 13], "(2 more active; brain_project_list shows them)");
   await c.close();
 });
 
@@ -304,7 +306,7 @@ test("a read-only connection can list and read boards but not open, change or cl
   for (const n of ["brain_project_open", "brain_project_update", "brain_project_close"]) assert.ok(!names.includes(n), `${n} isn't offered`);
   assert.match((await ro.call("brain_project_list")).text, /bird box \| next: Synthetic: cut the panels/);
   assert.match((await ro.call("brain_project_read", { id })).text, /next step: Synthetic: cut the panels/);
-  assert.match((await ro.call("brain_wake")).text, /active projects .*\n.*bird box/);
+  assert.match((await ro.call("brain_wake")).text, /active projects .*\n<<<project data: [^\n]*>>>\n.*bird box.*\n<<<end project data>>>/);
   for (const [tool, args] of [
     ["brain_project_open", { title: "Synthetic: x", goal: "Synthetic: x" }],
     ["brain_project_update", { id, change: "note", text: "Synthetic: x" }],

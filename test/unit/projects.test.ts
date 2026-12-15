@@ -117,6 +117,6 @@ test("wake lists active projects with their next step, and nothing while paused"
     todos: { items: [], more: 0 }, projects: { items: [{ id: ID, title: "Synthetic: garden shed", next_step: "order timber" },
       { id: "p2", title: "Synthetic: tax folder", next_step: null }], more: 2 }, dreams_pending: 0, paused: false };
   const text = Brain.formatWake(base, null);
-  assert.match(text, /active projects .*:\n- \[.*\] Synthetic: garden shed \| next: order timber\n- \[p2\] Synthetic: tax folder \| next: \(not set\)\n\(2 more active/);
+  assert.match(text, /active projects .*:\n<<<project data: [^\n]*>>>\n- \[.*\] Synthetic: garden shed \| next: order timber\n- \[p2\] Synthetic: tax folder \| next: \(not set\)\n<<<end project data>>>\n\(2 more active/);
   assert.doesNotMatch(Brain.formatWake({ ...base, paused: true }, null), /project|shed/);
 });

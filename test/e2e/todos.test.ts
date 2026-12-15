@@ -42,7 +42,7 @@ test("one app adds a to-do, another sees it at wake and in the list, and complet
   await claude.call("brain_todo_add", { text: "Synthetic: call the plumber" });
 
   const wake = await chatgpt.call("brain_wake");
-  assert.match(wake.text, /open to-dos:\n- \[.*\] Synthetic: buy fish oil \(due 2099-03-01\)\n- \[.*\] Synthetic: call the plumber/);
+  assert.match(wake.text, /open to-dos:\n<<<to-do data: [^\n]*>>>\n- \[.*\] Synthetic: buy fish oil \(due 2099-03-01\)\n- \[.*\] Synthetic: call the plumber/);
 
   const list = await chatgpt.call("brain_todo_list");
   assert.match(list.text, /open to-dos \(2\):/);
@@ -158,7 +158,7 @@ test("a read-only connection can list to-dos but not add or complete them", asyn
   assert.ok(names.includes("brain_todo_list"));
   assert.ok(!names.includes("brain_todo_add") && !names.includes("brain_todo_complete"), "mutating tools aren't offered");
   assert.match((await ro.call("brain_todo_list")).text, /send the birthday card/);
-  assert.match((await ro.call("brain_wake")).text, /open to-dos:\n.*send the birthday card/);
+  assert.match((await ro.call("brain_wake")).text, /open to-dos:\n<<<to-do data: [^\n]*>>>\n.*send the birthday card\n<<<end to-do data>>>/);
   for (const [tool, args] of [["brain_todo_add", { text: "Synthetic: x" }], ["brain_todo_complete", { id }]] as const) {
     const r = await ro.call(tool, args as Record<string, unknown>).catch((e: Error) => ({ isError: true, text: e.message }));
     assert.equal(r.isError, true, `${tool} must be refused`);
@@ -250,10 +250,12 @@ test("wake shows open to-dos soonest due first, then oldest, at most ten, and sa
   const wake = (await c.call("brain_wake")).text;
   const lines = wake.split("\n");
   const start = lines.indexOf("open to-dos:");
-  const shown = lines.slice(start + 1, start + 11).map(l => l.replace(/^- \[[^\]]+\] /, ""));
+  assert.match(lines[start + 1], /^<<<to-do data: /);
+  const shown = lines.slice(start + 2, start + 12).map(l => l.replace(/^- \[[^\]]+\] /, ""));
   assert.deepEqual(shown, ["Synthetic: sooner errand (due 2099-05-01)", "Synthetic: later errand (due 2099-06-01)",
     ...Array.from({ length: 8 }, (_, i) => `Synthetic: chore ${String(i + 1).padStart(2, "0")}`)]);
-  assert.equal(lines[start + 11], "(4 more open; brain_todo_list shows them)");
+  assert.equal(lines[start + 12], "<<<end to-do data>>>");
+  assert.equal(lines[start + 13], "(4 more open; brain_todo_list shows them)");
   const list = (await c.call("brain_todo_list")).text;
   assert.match(list, /open to-dos \(14\):/);
   assert.doesNotMatch(list, /more open/, "the list holds up to fifty");

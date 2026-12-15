@@ -176,8 +176,9 @@ app before it applies.
   after you say yes; the next time an app wakes it says which app added it, even if it removed it
   again, so you can undo it within 7 days, while you haven't changed, approved, archived or linked
   it. Once you change it, its cues included, it no longer says it was shared by your friend, only that it started from their share.
-  With review on, a share you send waits for you, showing all of it, and one an app accepts waits
-  too; apps can't decline, undo or send friend requests for you. When you decline, the sender is
+  A friend request or share an app sends always waits for you to approve it once, showing all of
+  it, whatever your review setting; there is no always-allow. With review on, one an app accepts
+  waits too, and apps can't decline or undo for you. When you decline, the sender is
   never told: it looks to them like it is still waiting, until it runs out.
 - **Archive, restore, delete** any memory.
 - **Export** everything as JSON, and **import** it into another server. Export includes your

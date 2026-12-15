@@ -199,6 +199,9 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
       sharing: !!cfg.sharing,
       friend_request_count: (await socialFor(req.ownerId!).incoming()).length,
       share_waiting_count: cfg.sharing ? (await sharesFor(req.ownerId!).incoming()).length : 0,
+      // Outbound hold: what apps asked to send, waiting for the owner's approval.
+      friend_held_count: (await socialFor(req.ownerId!).held()).length,
+      share_held_count: cfg.sharing ? await sharesFor(req.ownerId!).heldCount() : 0,
       // Whether they have accepted the beta disclaimer the app shows now.
       disclaimer: await acceptStatus(db, req.ownerId!),
     });
@@ -231,7 +234,16 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   // and nowhere else: no AI app tool can do it.
   api.get("/friends", h(async (req, res) => {
     const s = socialFor(req.ownerId!);
-    res.json({ friends: await s.friends(), incoming: await s.incoming(), outgoing: await s.outgoing() });
+    res.json({ friends: await s.friends(), incoming: await s.incoming(), outgoing: await s.outgoing(), held: await s.held() });
+  }));
+  // Outbound hold: a friend request an AI app asked to send goes only when the
+  // owner approves it here, once. Only a signed-in web session reaches this
+  // router; no AI app token does.
+  api.post("/friends/held/:id/approve", h(async (req, res) => {
+    res.status(202).json(await socialFor(req.ownerId!).approveHeld(String(req.params.id)));
+  }));
+  api.post("/friends/held/:id/deny", h(async (req, res) => {
+    res.status((await socialFor(req.ownerId!).denyHeld(String(req.params.id))) ? 204 : 404).end();
   }));
   api.post("/friends/requests", h(async (req, res) => {
     res.status(202).json(await socialFor(req.ownerId!).sendRequest({ username: req.body?.username, email: req.body?.email }));
