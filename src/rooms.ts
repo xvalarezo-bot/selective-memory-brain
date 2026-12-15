@@ -8,7 +8,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { Brain, BrainError, isUuid, pageAll } from "./brain.js";
-import { oneLine, parseTurn, quoteBody, ROOM_FENCE, safeLine } from "./text.js";
+import { oneLine, parseTurn, quoteBody, quoted, ROOM_FENCE, ROOM_TOPIC_FENCE, safeLine } from "./text.js";
 
 export const ROOM_MAX_TURN_CHARS = 50_000;
 export const ROOM_MAX_TOTAL_CHARS = 1_500_000;
@@ -106,8 +106,10 @@ export class Rooms {
     const next = room.state === "closing"
       ? "The chair approved closing. Read all turns and check everyone is ready before brain_room_close."
       : "Join with brain_room_read, then brain_room_post.";
-    return `meeting room open: "${safeLine(room.topic)}" (room_id ${room.id}), ${fresh} new turn${fresh === 1 ? "" : "s"} for you.` +
-      ` ${next}`;
+    // The topic is whatever the opening app typed, so it comes after the
+    // server's own words, fenced as data, never inside the status line.
+    return [`meeting room open (room_id ${room.id}), ${fresh} new turn${fresh === 1 ? "" : "s"} for you. ${next} Its topic, as an app wrote it:`,
+      ...ROOM_TOPIC_FENCE.wrap([`| ${safeLine(room.topic)}`])].join("\n");
   }
 
   async open(actor: string, topic: string): Promise<{ room: Room; joined: boolean }> {
@@ -270,7 +272,7 @@ export class Rooms {
   }
 
   static formatRoom(room: Room): string {
-    return `room ${room.id}: "${safeLine(room.topic)}" | state: ${room.state} | opened by ${safeLine(room.opened_by)} at ${room.opened_at}`;
+    return `room ${room.id}: ${quoted(room.topic)} | state: ${room.state} | opened by ${quoted(room.opened_by)} at ${room.opened_at}`;
   }
 }
 

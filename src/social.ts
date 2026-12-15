@@ -42,6 +42,8 @@ export const FRIEND_PENDING_CAP = 50;
  *  can't tell the sender whether an account exists. */
 export const REQUEST_FLOOR_MS = 400;
 export const NICKNAME_MAX = 24;
+/** Friend requests an AI app may have waiting for the owner's approval at once. */
+export const FRIEND_HOLD_CAP = 20;
 /** QR codes and share links. */
 export const IN_PERSON_MINUTES = 15;
 export const LINK_MAX_DAYS = 7;
@@ -64,6 +66,9 @@ export function cleanNickname(raw: unknown): string | null {
   return [...v].slice(0, NICKNAME_MAX).join("").trim() || null;
 }
 
+/** Every held ask that isn't waiting any more answers this. */
+export const HELD_GONE = "That request isn't waiting for your approval any more. It may have run out.";
+
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** Someone else, as this account may see them: their username only. */
@@ -75,6 +80,10 @@ export interface IncomingRequest { id: string; from: Person; via: "username" | "
  *  cancelled, or the two become friends, whatever happened to it: whether the
  *  name exists, declined or blocked is never shown. Requests by email get no
  *  row. */
+/** A friend request an AI app asked to send, waiting for the owner to approve
+ *  it once or deny it in the web app. Only the username the app typed, never
+ *  anything looked up about that account. */
+export interface HeldRequest { id: string; to: { username: string }; asked_by: string; created_at: string; expires_at: string }
 export interface OutgoingRequest { id: string; to: { username: string | null }; via: "username" | "link"; status: "pending"; created_at: string; expires_at: string }
 
 export interface Profile {
@@ -210,6 +219,71 @@ export class Social {
       case "pending_cap": throw new BrainError(`You have ${FRIEND_PENDING_CAP} friend requests waiting. Cancel some, or wait for answers.`, 429);
       default: throw new Error(`friend request: unexpected outcome ${outcome}`);
     }
+  }
+
+  // ------------------------------------------------------------ outbound hold
+  /** An AI app asks to send a friend request. It never goes from here: it
+   *  waits for the owner to approve it once in the web app, whatever the
+   *  review setting, and nothing is looked up about the username until then.
+   *  Asking again for the same username while one waits gives that one. */
+  async holdRequest(rawUsername: unknown, askedBy: string): Promise<{ id: string; already: boolean }> {
+    const target = normalizeUsername(rawUsername);
+    if (!USERNAME_RE.test(target)) throw new BrainError(USERNAME_RULE);
+    await this.requireUsername();
+    const { data, error } = await this.db.rpc("friend_hold_create", {
+      p_owner: this.ownerId, p_target: target, p_asked_by: oneLine(askedBy).slice(0, 80) || "app", p_cap: FRIEND_HOLD_CAP,
+    });
+    fail("hold friend request", error);
+    const row = (data as { outcome: string; hold_id: string | null }[])[0];
+    switch (row?.outcome) {
+      case "held": return { id: row.hold_id!, already: false };
+      case "already": return { id: row.hold_id!, already: true };
+      case "cap": throw new BrainError(`${FRIEND_HOLD_CAP} friend requests from apps already wait for the owner's approval. They decide those in the web app first.`, 429);
+      default: throw new Error(`hold friend request: unexpected outcome ${row?.outcome}`);
+    }
+  }
+
+  /** Friend requests apps asked to send that still wait for the owner, newest first. */
+  async held(): Promise<HeldRequest[]> {
+    const { data, error } = await this.db.from("friend_holds").select("id, target, asked_by, created_at, expires_at")
+      .eq("owner_id", this.ownerId).eq("status", "held").gt("expires_at", new Date().toISOString())
+      .order("created_at", { ascending: false }).limit(FRIEND_HOLD_CAP);
+    fail("read held friend requests", error);
+    return (data ?? []).map(r => ({ id: r.id, to: { username: r.target }, asked_by: oneLine(r.asked_by).slice(0, 80), created_at: r.created_at, expires_at: r.expires_at }));
+  }
+
+  /** The owner approves one held request, once: it is sent now, exactly as if
+   *  they had typed the username on the Friends screen. Web app only. If the
+   *  send is refused (today's limit, too many waiting), the ask goes back to
+   *  waiting and the refusal is passed on. */
+  async approveHeld(id: string): Promise<{ sent: true }> {
+    const claimed = await this.decideHeld(id, "sent");
+    try {
+      return await this.sendRequest({ username: claimed.target });
+    } catch (e) {
+      await this.db.from("friend_holds").update({ status: "held", decided_at: null })
+        .eq("owner_id", this.ownerId).eq("id", claimed.id).eq("status", "sent");
+      throw e;
+    }
+  }
+
+  /** The owner denies one held request. Nothing is sent and nobody is told. */
+  async denyHeld(id: string): Promise<boolean> {
+    try { await this.decideHeld(id, "denied"); return true; } catch (e) {
+      if (e instanceof BrainError && e.status === 404) return false;
+      throw e;
+    }
+  }
+
+  /** Moves one waiting ask out of waiting, so it is decided exactly once. */
+  private async decideHeld(id: string, status: "sent" | "denied"): Promise<{ id: string; target: string }> {
+    if (!isUuid(id)) throw new BrainError(HELD_GONE, 404);
+    const { data, error } = await this.db.from("friend_holds").update({ status, decided_at: new Date().toISOString() })
+      .eq("owner_id", this.ownerId).eq("id", id).eq("status", "held").gt("expires_at", new Date().toISOString())
+      .select("id, target");
+    fail("decide held friend request", error);
+    if (!data?.length) throw new BrainError(HELD_GONE, 404);
+    return data[0] as { id: string; target: string };
   }
 
   async incoming(): Promise<IncomingRequest[]> {

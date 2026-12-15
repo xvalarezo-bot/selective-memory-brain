@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, type Friend, type FriendListing, type Invite, type Me, type Person, type Profile } from "../api";
+import { api, type Friend, type FriendListing, type HeldRequest, type Invite, type Me, type Person, type Profile } from "../api";
 import { UsernameForm } from "../Username";
 import { Qr } from "../Qr";
 import { CodeLine, Empty, ErrorNote, Loading } from "../ui";
@@ -58,6 +58,7 @@ export function FriendsPage({ onChange }: { me: Me; onChange: () => void }) {
         <UsernameForm profile={profile} onSaved={() => void changed()} />
       </div>}
       {profile?.username && list && <>
+        <HeldRequests held={list.held ?? []} act={act} />
         <Requests list={list} act={act} />
         <AddFriend />
         <FriendList friends={list.friends} act={act} />
@@ -119,6 +120,29 @@ function Requests({ list, act }: { list: FriendListing; act: (f: () => Promise<u
               </div>}
         </article>;
       })}
+    </div>
+  </>;
+}
+
+/** Friend requests an app asked to send. Nothing has gone: each one goes
+ *  only when the owner approves it here, once. There is no always-allow. */
+function HeldRequests({ held, act }: { held: HeldRequest[]; act: (f: () => Promise<unknown>) => Promise<void> }) {
+  const { t, lang } = useT();
+  if (!held.length) return null;
+  return <>
+    <h2>{t.friends.heldTitle}</h2>
+    <p className="notice warn">{t.friends.heldNote}</p>
+    <div className="list" data-testid="friends-held">
+      {held.map(h => <article key={h.id} className="row static" data-testid="friend-held">
+        <span className="row-title handle-big">@{h.to.username}</span>
+        <span className="row-meta">{t.friends.heldBy(h.asked_by)} · {t.friends.until(day(h.expires_at, lang))}</span>
+        <div className="actions">
+          <button className="btn primary small" data-testid="friend-held-approve"
+            onClick={() => act(() => api(`/friends/held/${h.id}/approve`, { body: {} }))}>{t.friends.approveOnce}</button>
+          <button className="btn small" data-testid="friend-held-deny"
+            onClick={() => act(() => api(`/friends/held/${h.id}/deny`, { body: {} }))}>{t.friends.deny}</button>
+        </div>
+      </article>)}
     </div>
   </>;
 }

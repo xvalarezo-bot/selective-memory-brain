@@ -118,3 +118,10 @@ test("pageAll reads every page past the 1000-row limit", async () => {
   assert.deepEqual(calls.map(c => c[0]), [0, PAGE_SIZE, PAGE_SIZE * 2]);
   await assert.rejects(pageAll(async () => ({ data: null, error: { message: "boom" } }), "read x"), /read x: boom/);
 });
+
+test("wake says what apps asked to send is waiting for the owner, and that nothing has gone", () => {
+  const lines = formatWakeNotices([], [], { items: [], more: 0 }, { friendRequests: 2, shares: 1 });
+  assert.deepEqual(lines, ["waiting for the owner's approval in the web app: 2 friend requests and 1 memory share that apps asked to send. Nothing has gone; the owner approves or denies each one there."]);
+  assert.match(formatWakeNotices([], [], { items: [], more: 0 }, { friendRequests: 1, shares: 0 })[0], /: 1 friend request that apps/);
+  assert.deepEqual(formatWakeNotices([], [], { items: [], more: 0 }, { friendRequests: 0, shares: 0 }), []);
+});

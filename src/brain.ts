@@ -6,7 +6,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Embedder } from "./embeddings.js";
 import { toPgVector } from "./embeddings.js";
-import { clampUnit, cueProblem, effectiveStrength, fence, humanGap, normalizeText, oneLine, quoteBody, safeLine } from "./text.js";
+import { PROJECT_FENCE, TODO_FENCE, clampUnit, cueProblem, effectiveStrength, fence, humanGap, normalizeText, oneLine, quoteBody, quoted, safeLine } from "./text.js";
 import {
   CLAIM_KINDS, clampSigned, cueHistogram, gradeDecay, mergedValence, normalizePrefix,
   type ArchiveReason, type ClaimKind, type ConsolidationPlan, type ConsolidationResult,
@@ -294,7 +294,7 @@ export class Brain {
         "memory is PAUSED by its owner: nothing will be recalled or saved until they resume it in the web app."].join("\n");
     const lines = [`now: ${w.now}`, `session_id: ${w.session_id}`];
     lines.push(w.last_session
-      ? `last session: ${humanGap(w.last_session.gap_seconds)} ago (${safeLine(w.last_session.actor)})`
+      ? `last session: ${humanGap(w.last_session.gap_seconds)} ago (${quoted(w.last_session.actor)})`
       : "last session: none, this is the first");
     lines.push(`memories: ${w.memory_count} active`);
     if (w.standing_rules.length) {
@@ -306,13 +306,15 @@ export class Brain {
       lines.push(...fence(w.reminders.map(r => `- [${r.id}] ${safeLine(r.summary)}`)));
     }
     if (w.todos.items.length) {
+      // Apps write to-dos and boards too, so what they wrote is fenced as
+      // data here, as brain_todo_list and brain_project_read fence it.
       lines.push("open to-dos:");
-      for (const t of w.todos.items) lines.push(`- [${t.id}] ${safeLine(t.text)}${t.due_on ? ` (due ${t.due_on})` : ""}`);
+      lines.push(...TODO_FENCE.wrap(w.todos.items.map(t => `- [${t.id}] ${safeLine(t.text)}${t.due_on ? ` (due ${t.due_on})` : ""}`)));
       if (w.todos.more) lines.push(`(${w.todos.more} more open; brain_todo_list shows them)`);
     }
     if (w.projects.items.length) {
       lines.push("active projects (read one with brain_project_read before carrying on):");
-      for (const p of w.projects.items) lines.push(`- [${p.id}] ${safeLine(p.title)} | next: ${p.next_step ? safeLine(p.next_step) : "(not set)"}`);
+      lines.push(...PROJECT_FENCE.wrap(w.projects.items.map(p => `- [${p.id}] ${safeLine(p.title)} | next: ${p.next_step ? safeLine(p.next_step) : "(not set)"}`)));
       if (w.projects.more) lines.push(`(${w.projects.more} more active; brain_project_list shows them)`);
     }
     if (w.dreams_pending)

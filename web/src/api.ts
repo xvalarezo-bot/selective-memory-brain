@@ -89,6 +89,7 @@ export interface Me {
   link_staged_count: number;
   dream_pending_count?: number;
   sharing?: boolean; friend_request_count?: number; share_waiting_count?: number;
+  friend_held_count?: number; share_held_count?: number;
   disclaimer?: { version: string; accepted: boolean; accepted_at: string | null };
 }
 export interface Person { id: string; username: string | null; previous_username: string | null }
@@ -96,7 +97,9 @@ export interface Person { id: string; username: string | null; previous_username
 export interface Friend extends Person { nickname: string | null; since: string }
 export interface IncomingRequest { id: string; from: Person; via: "username" | "email" | "link"; created_at: string; expires_at: string }
 export interface OutgoingRequest { id: string; to: { username: string | null }; via: "username" | "link"; status: "pending"; created_at: string; expires_at: string }
-export interface FriendListing { friends: Friend[]; incoming: IncomingRequest[]; outgoing: OutgoingRequest[] }
+/** A friend request an app asked to send. Nothing has gone until the owner approves it once. */
+export interface HeldRequest { id: string; to: { username: string }; asked_by: string; created_at: string; expires_at: string }
+export interface FriendListing { friends: Friend[]; incoming: IncomingRequest[]; outgoing: OutgoingRequest[]; held?: HeldRequest[] }
 export type InviteKind = "in_person" | "link";
 export interface Invite { id: string; kind: InviteKind; created_at: string; expires_at: string; used_at: string | null }
 export interface SharePerson extends Person { nickname: string | null }
