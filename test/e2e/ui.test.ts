@@ -295,8 +295,13 @@ test("the chair follows a meeting live, adds a note and closes it", async () => 
   await see("The outcome was saved as a memory");
   await see("Past meetings");
   assert.equal(document.querySelector("details.past")?.hasAttribute("open"), false);
-  await see("Ask a connected AI app");
-  assert.equal(button("Open meeting"), null);
+  await type("Meeting topic", "Synthetic: workshop invite");
+  await submit("Open meeting");
+  await see("Synthetic: workshop invite");
+  assert.match(await tool(token, "brain_wake", { actor: "Claude" }), /Synthetic: workshop invite/);
+  window.confirm = () => true;
+  await click("Discard");
+  await see("Meeting topic");
 });
 
 test("privacy: pause and resume, export is offered, delete needs the phrase", async () => {
@@ -426,7 +431,13 @@ test("staged review: an app's memories wait until the owner edits, approves or r
   await go("/memories");
   await go("/review");
   await see("2 memories waiting");
-  assert.equal(button("Bulk actions"), null);
+  await click("Bulk actions");
+  await click("Select eligible");
+  let question = "";
+  window.confirm = message => { question = String(message); return false; };
+  await click("Reject selected (2)");
+  assert.match(question, /Reject 2 selected items/);
+  await click("Exit selection");
   const filters = document.querySelectorAll<HTMLSelectElement>(".review-filters select");
   assert.equal(filters.length, 2);
   await setValue(filters[0], "Claude", "change");

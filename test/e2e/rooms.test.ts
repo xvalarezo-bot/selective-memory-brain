@@ -147,3 +147,28 @@ test("other accounts can't see or touch the room", async () => {
   await web(h, u, `/rooms/${roomId}`, { method: "DELETE" });
   await claude.close(); await o.close();
 });
+
+test("the web chair opens one owner-scoped meeting that apps see on wake", async () => {
+  const a = await signUp(), b = await signUp();
+  const body = { topic: "Synthetic: plan the workshop" };
+  assert.equal((await web(h, null, "/rooms", { body })).status, 401);
+  assert.equal((await web(h, a, "/rooms", { body: { topic: "  " } })).status, 400);
+  const first = await web(h, a, "/rooms", { body });
+  assert.equal(first.status, 201);
+  const room = first.body.room;
+  assert.equal(room.opened_by, "chair");
+  const again = await web(h, a, "/rooms", { body: { topic: "Another topic" } });
+  assert.equal(again.status, 200);
+  assert.equal(again.body.room.id, room.id);
+  assert.equal((await web(h, b, "/rooms", { body: { ...body, owner_id: a.id } })).status, 403);
+  assert.equal((await web(h, b, "/rooms/" + room.id)).status, 404);
+  assert.deepEqual((await web(h, b, "/rooms")).body.rooms, []);
+  const app = await mcp(h, (await personalToken(h, a)).token);
+  try {
+    const wake = await app.call("brain_wake", {});
+    assert.ok(wake.text.includes(body.topic) && wake.text.includes(room.id), wake.text);
+  } finally { await app.close(); }
+  for (let i = 0; i < 7; i++) assert.equal((await web(h, a, "/rooms", { body })).status, 200);
+  assert.equal((await web(h, a, "/rooms", { body })).status, 429);
+  assert.equal((await web(h, b, "/rooms", { body })).status, 201);
+});

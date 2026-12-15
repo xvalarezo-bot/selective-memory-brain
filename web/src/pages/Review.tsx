@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, type Dream, type LogEntry, type Me, type Memory, type Project, type ReviewDuplicate, type StagedLink, type Todo } from "../api";
+import { api, ApiError, type Dream, type LogEntry, type Me, type Memory, type Project, type ReviewDuplicate, type StagedLink, type Todo } from "../api";
 import { AppName, CueEditor, AppKindFilters, Empty, ErrorNote, Loading } from "../ui";
 import { Icon } from "../icons";
 import { useT } from "../i18n";
@@ -27,6 +27,10 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [dreams, setDreams] = useState<Dream[]>([]);
   const [app, setApp] = useState("");
   const [kind, setKind] = useState("");
+  const [bulk, setBulk] = useState(false);
+  const [selection, setSelection] = useState<string[]>([]);
+  const [individual, setIndividual] = useState(new Set<string>());
+  const [dreamReload, setDreamReload] = useState(0);
   const kinds = { ...t.typesShort, ...t.review.kinds };
   const apps = [...new Set([
     ...allItems.map(m => m.actor), ...allTodos.map(d => d.added_by), ...allProjects.map(p => p.opened_by),
@@ -43,6 +47,26 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const proposals = dreams.filter(d => matches(d.created_by, "dream"));
   const visible = items.length + todos.length + projects.length + changes.length + links.length + proposals.length;
 
+  // Keys include the kind so an id can never be submitted against the wrong table.
+  const eligible = new Set([
+    ...items.filter(m => memoryKind(m) === m.type && !individual.has(m.id)).map(m => "memory:" + m.id),
+    ...todos.map(d => "todo:" + d.id), ...projects.map(p => "project:" + p.id),
+    ...changes.map(c => "change:" + c.id), ...links.map(l => "link:" + l.id),
+    ...proposals.filter(d => d.kind === "related").map(d => "dream:" + d.id),
+  ]);
+  const selected = new Set(selection.filter(id => eligible.has(id)));
+  const blocked = me.settings.paused && [...selected].some(key => !/^(memory|todo):/.test(key));
+  function clearSelection() { setSelection([]); }
+  function checkbox(id: string, title: string) {
+    if (!bulk) return null;
+    if (!eligible.has(id)) return <span className="pill individual">{t.review.individual}</span>;
+    return <label className="batch-check">
+      <input type="checkbox" aria-label={t.review.select(title)} checked={selected.has(id)} disabled={!selected.has(id) && selected.size >= 50}
+        onChange={e => {
+          setSelection(e.target.checked ? [...selected, id] : [...selected].filter(key => key !== id));
+        }} />
+    </label>;
+  }
   // The memory looked over: the one picked, or the first still waiting.
   const current = items.find(m => m.id === pick) ?? items[0] ?? null;
 
@@ -53,8 +77,10 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
         api<{ todos: Todo[] }>("/todos/staged"),
         api<{ projects: Project[]; changes: (LogEntry & { project_title: string })[] }>("/projects/staged"),
         api<{ links: StagedLink[] }>("/links/staged"),
-        api<{ duplicates: ReviewDuplicate[] }>("/memories/review-duplicates"),
+        api<{ duplicates: ReviewDuplicate[]; individual: string[] }>("/memories/review-duplicates"),
       ]);
+      clearSelection();
+      setIndividual(new Set(dp.individual));
       setDups(new Map(dp.duplicates.map(d => [d.staged_id, d.memory])));
       setItems(r.memories); setTodos(td.todos); setProjects(pj.projects); setChanges(pj.changes); setLinks(ln.links); setError(null);
     } catch (e: any) { setError(e.message); }
@@ -63,6 +89,36 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   // Opening Review also refreshes the waiting count in the menu, so the badge
   // matches what is listed here.
   useEffect(() => { void load(); onChange(); }, [load, onChange]);
+
+  async function decide(action: "approve" | "reject") {
+    if (busy || !selected.size || (action === "approve" && blocked)) return;
+    const batch = [...selected].map(key => {
+      const [kind, id] = key.split(":");
+      return { kind, id };
+    });
+    const rules = items.some(m => m.type === "procedural" && selected.has("memory:" + m.id));
+    const question = action === "reject" ? t.review.rejectQuestion(batch.length)
+      : t.review.approveQuestion(batch.length) + (rules ? "\n" + t.review.ruleNote : "");
+    if (!confirm(question)) return;
+    setBusy("bulk"); setNotice(null); setError(null);
+    try {
+      const { count } = await api<{ count: number }>("/review/bulk", { body: { action, items: batch } });
+      setNotice(action === "approve" ? t.review.approvedMany(count) : t.review.rejectedMany(count));
+      setBulk(false);
+      setPick(null);
+      clearSelection();
+      await load();
+    } catch (e) {
+      clearSelection();
+      await load();
+      setError(e instanceof ApiError && [404, 409].includes(e.status) ? t.review.bulkConflict
+        : e instanceof ApiError && e.status === 429 ? t.rooms.rateError : t.review.bulkFailed);
+    } finally {
+      setDreamReload(n => n + 1);
+      onChange();
+      setBusy(null);
+    }
+  }
 
   async function toggle() {
     try { await api("/settings", { method: "PATCH", body: { review_writes: !on } }); onChange(); }
@@ -132,7 +188,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   }
 
   return (
-    <section>
+    <section className={bulk ? "batch-mode" : ""} inert={busy === "bulk"} aria-busy={busy === "bulk"}>
       <header className="page-head"><div>
         <h1>{t.review.title}</h1>
         <p className="muted">{t.review.lead}</p>
@@ -143,9 +199,26 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
 
       {loading && <Loading />}
       {!loading && (apps.length > 0 || app || kind) && (
-        <div className="card review-filters">
-          <AppKindFilters apps={apps} kinds={kinds} app={app} kind={kind} disabled={!!edit}
-            onChange={(a, k) => { setApp(a); setKind(k); }} />
+        <div className="card review-tools">
+          <div className="review-filters">
+            <AppKindFilters apps={apps} kinds={kinds} app={app} kind={kind} disabled={!!edit}
+              onChange={(a, k) => { setApp(a); setKind(k); clearSelection(); }} />
+            <button className="btn" aria-pressed={bulk} disabled={!!edit || !!busy} onClick={() => { setBulk(!bulk); clearSelection(); }}>
+              {bulk ? t.review.exitBulk : t.review.bulk}
+            </button>
+          </div>
+          {bulk && <div className="batch-tools">
+            <p className="muted small">{t.review.bulkHint}</p>
+            <div className="actions">
+              <button className="btn" disabled={!eligible.size || (!selected.size && eligible.size > 50)}
+                onClick={() => setSelection(selected.size ? [] : [...eligible])}>
+                {selected.size ? t.review.clear : t.review.selectAll}
+              </button>
+              <button className="btn primary" disabled={!selected.size || blocked} onClick={() => decide("approve")}>{t.review.approveMany(selected.size)}</button>
+              <button className="btn danger" disabled={!selected.size} onClick={() => decide("reject")}>{t.review.rejectMany(selected.size)}</button>
+              {blocked && <p className="muted small">{t.review.pausedSelection}</p>}
+            </div>
+          </div>}
         </div>
       )}
       {!loading && !visible && (app || kind ? <p role="status">{t.review.noMatch}</p>
@@ -156,18 +229,21 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
             <h2>{t.review.needs}</h2>
             <p className="muted small">{t.review.count(items.length)} · {t.review.pickHint}</p>
             {items.map(m => (
-              <button key={m.id} type="button" className={`row mem-card review-pick${m.id === current?.id ? " selected" : ""}`}
-                aria-current={m.id === current?.id ? "true" : undefined} data-testid="review-pick" onClick={() => { setPick(m.id); setEdit(null); }}>
-                <span className="mem-card-top">
-                  <span className="kind">{t.typesShort[m.type]}</span>
-                  <AppName actor={m.actor} />
-                  <span className="when">{t.ago(m.created_at)}</span>
-                </span>
-                <span className="row-title">{m.summary}</span>
-                {(m.staged_supersedes.length > 0 || dups.get(m.id)) && <span className="pill warn">
-                  {dups.get(m.id) ? t.review.replace : m.staged_reason === "MERGED" ? t.review.merges(m.staged_supersedes.length) : t.review.replaces(m.staged_supersedes.length)}
-                </span>}
-              </button>
+              <div className="batch-row" key={m.id}>
+                {checkbox("memory:" + m.id, m.summary)}
+                <button type="button" className={`row mem-card review-pick${m.id === current?.id ? " selected" : ""}`}
+                  aria-current={m.id === current?.id ? "true" : undefined} data-testid="review-pick" onClick={() => { setPick(m.id); setEdit(null); }}>
+                  <span className="mem-card-top">
+                    <span className="kind">{t.typesShort[m.type]}</span>
+                    <AppName actor={m.actor} />
+                    <span className="when">{t.ago(m.created_at)}</span>
+                  </span>
+                  <span className="row-title">{m.summary}</span>
+                  {(m.staged_supersedes.length > 0 || dups.get(m.id)) && <span className="pill warn">
+                    {dups.get(m.id) ? t.review.replace : m.staged_reason === "MERGED" ? t.review.merges(m.staged_supersedes.length) : t.review.replaces(m.staged_supersedes.length)}
+                  </span>}
+                </button>
+              </div>
             ))}
           </div>
           {current && <Proposed key={current.id} m={current} dup={dups.get(current.id)} edit={edit?.id === current.id ? edit : null} busy={busy === current.id}
@@ -181,6 +257,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
           <p className="muted small">{t.review.todoCount(todos.length)}</p>
           {todos.map(todo => (
             <article key={todo.id} className="row static review-item" data-testid="review-todo">
+              {checkbox("todo:" + todo.id, todo.text)}
               <span className="row-title">{todo.text}</span>
               <span className="row-meta">{todo.due_on ? `${t.review.todoDue(todo.due_on)} · ` : ""}{t.review.by(todo.added_by, t.ago(todo.created_at))}</span>
               <div className="actions">
@@ -198,6 +275,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
           <p className="muted small">{t.review.projectCount(projects.length)}</p>
           {projects.map(p => (
             <article key={p.id} className="row static review-item" data-testid="review-project">
+              {checkbox("project:" + p.id, p.title)}
               <span className="row-title">{p.title}</span>
               <span className="row-meta">{t.review.by(p.opened_by, t.ago(p.created_at))}</span>
               {p.goal && <p className="review-body">{p.goal}</p>}
@@ -216,6 +294,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
           <p className="muted small">{t.review.changeCount(changes.length)}</p>
           {changes.map(c => (
             <article key={c.id} className="row static review-item" data-testid="review-change">
+              {checkbox("change:" + c.id, t.projects.entry(c.kind, c.text, c.n))}
               <span className="row-title">{t.projects.entry(c.kind, c.text, c.n)}</span>
               <span className="row-meta">{t.review.changeOn(c.project_title)} · {t.review.by(c.actor, t.ago(c.created_at))}</span>
               <div className="actions">
@@ -233,6 +312,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
           <p className="muted small">{t.review.linkCount(links.length)}</p>
           {links.map(l => (
             <article key={l.id} className={`row static review-item${l.type === "contradicts" ? " contra" : ""}`} data-testid="review-link">
+              {checkbox("link:" + l.id, l.from_summary)}
               <span className="row-title">{l.from_summary}</span>
               <span className="link-kind">{t.links.out[l.type]}</span>
               <span className="row-title">{l.to_summary}</span>
@@ -245,8 +325,8 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
           ))}
         </div>
       )}
-      <DreamsSection paused={me.settings.paused} onChange={onChange} dreams={proposals} onLoaded={setDreams}
-        hidden={!!(app || kind) && !proposals.length} />
+      <DreamsSection key={dreamReload} paused={me.settings.paused} onChange={onChange} dreams={proposals} onLoaded={setDreams}
+        hidden={!!(app || kind) && !proposals.length} checkbox={checkbox} />
 
       <div className="card review-settings" data-testid="review-settings">
         <div className="card-top">

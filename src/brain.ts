@@ -830,29 +830,47 @@ export class Brain {
     return (await this.get(liveId))!;
   }
 
-  /** The owner turns a staged memory down. It never woke, so it is deleted. */
-  /** For memories waiting in Review: an active memory with the same summary
-   *  that an app wrote and the owner never approved, to show beside it. */
-  async reviewDuplicates(): Promise<ReviewDuplicate[]> {
-    const { data: staged, error } = await this.db.from("memories").select("id, summary_norm")
-      .eq("owner_id", this.ownerId).eq("status", "staged").limit(500);
-    fail("read staged memories", error);
-    const norms = [...new Set((staged ?? []).map(r => r.summary_norm as string))];
-    if (!norms.length) return [];
-    const { data: dups, error: dErr } = await this.db.from("memories")
-      .select("id, actor, type, summary, summary_norm, body, salience, created_at")
-      .eq("owner_id", this.ownerId).eq("status", "active").eq("owner_approved", false).in("summary_norm", norms);
-    fail("read duplicates", dErr);
-    const byNorm = new Map((dups ?? []).map(d => [d.summary_norm as string, d]));
-    return (staged ?? []).flatMap(s => {
-      const d = byNorm.get(s.summary_norm as string);
-      return d ? [{ staged_id: s.id as string, memory: {
-        id: d.id, actor: d.actor, type: d.type, summary: d.summary, body: d.body ?? null,
-        salience: Number(d.salience), created_at: d.created_at,
-      } }] : [];
-    });
+  /** Only an unapproved active match needs the replace comparison. All
+   * active or staged matches require individual decisions, even off-page. */
+  async reviewDuplicates() {
+    const staged = await pageAll<{ id: string; summary_norm: string }>((from, to) =>
+      this.db.from("memories").select("id, summary_norm").eq("owner_id", this.ownerId)
+        .eq("status", "staged").order("id").range(from, to), "read staged memories");
+    const duplicates: ReviewDuplicate[] = [];
+    const individual: string[] = [];
+    if (!staged.length) return { duplicates, individual };
+    const byNorm = new Map<string, string[]>();
+    for (const row of staged) {
+      const ids = byNorm.get(row.summary_norm) ?? [];
+      ids.push(row.id);
+      byNorm.set(row.summary_norm, ids);
+    }
+    // Keep normalized summaries out of PostgREST URLs. Only fetch comparison
+    // bodies for active matches that belong beside a staged item.
+    const active = await pageAll<{ id: string; summary_norm: string; owner_approved: boolean }>((from, to) =>
+      this.db.from("memories").select("id, summary_norm, owner_approved").eq("owner_id", this.ownerId)
+        .eq("status", "active").order("id").range(from, to), "read active summaries");
+    const matches = new Map(active.map(a => [a.summary_norm, a]));
+    const comparisons: string[] = [];
+    for (const [norm, ids] of byNorm) {
+      const match = matches.get(norm);
+      if (ids.length > 1 || match) individual.push(...ids);
+      if (match && !match.owner_approved) comparisons.push(match.id);
+    }
+    for (let i = 0; i < comparisons.length; i += 100) {
+      const { data, error } = await this.db.from("memories")
+        .select("id, actor, type, summary, summary_norm, body, salience, created_at")
+        .eq("owner_id", this.ownerId).eq("status", "active").eq("owner_approved", false)
+        .in("id", comparisons.slice(i, i + 100));
+      fail("read duplicates", error);
+      for (const { summary_norm, ...memory } of data ?? []) {
+        for (const staged_id of byNorm.get(summary_norm) ?? []) duplicates.push({ staged_id, memory });
+      }
+    }
+    return { duplicates, individual };
   }
 
+  /** The owner turns a staged memory down. It never woke, so it is deleted. */
   async reject(id: string): Promise<boolean> {
     if (!isUuid(id)) return false;
     const { data, error } = await this.db.from("memories").delete()

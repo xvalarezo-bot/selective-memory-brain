@@ -11,6 +11,8 @@ import { DISCLAIMER_VERSION, acceptProblem, acceptStatus, recordAccept, type Dis
 import type { AppConfig } from "./config.js";
 import { createEmbedder, type Embedder } from "./embeddings.js";
 import { Brain, BrainError } from "./brain.js";
+import { reviewBulk } from "./review.js";
+import { limiter } from "./limiter.js";
 import { Rooms } from "./rooms.js";
 import { TodoList } from "./todos.js";
 import { Projects } from "./projects.js";
@@ -326,7 +328,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   }));
   // Active memories an app wrote that match one waiting in Review.
   api.get("/memories/review-duplicates", h(async (req, res) => {
-    res.json({ duplicates: await brainFor(req.ownerId!).reviewDuplicates() });
+    res.json(await brainFor(req.ownerId!).reviewDuplicates());
   }));
   api.get("/memories/:id", h(async (req, res) => {
     const m = await brainFor(req.ownerId!).get(String(req.params.id));
@@ -350,6 +352,10 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     res.json(m);
   }));
   // Staged review: what AI apps wrote while review is on waits here.
+  const ownerKey = (req: Authed) => req.ownerId!;
+  api.post("/review/bulk", limiter(30, 60_000, ownerKey), h(async (req, res) => {
+    res.json(await reviewBulk(db, req.ownerId!, req.body, cfg.maxLinks));
+  }));
   api.post("/memories/:id/approve", h(async (req, res) => {
     res.json(await brainFor(req.ownerId!).approve(String(req.params.id), { replaceDuplicate: req.body?.replace === true }));
   }));
@@ -486,6 +492,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   }));
 
   // Meeting rooms, chaired by the signed-in owner.
+  api.post("/rooms", limiter(10, 60_000, ownerKey), h(async (req, res) => {
+    if (typeof req.body?.topic !== "string") throw new BrainError("Meeting topic required.");
+    if (Object.keys(req.body).some(k => k !== "topic")) throw new BrainError("Only a topic is accepted.", 403);
+    const opened = await roomsFor(req.ownerId!).open("chair", req.body.topic);
+    res.status(opened.joined ? 200 : 201).json(opened);
+  }));
   api.get("/rooms", h(async (req, res) => { res.json({ rooms: await roomsFor(req.ownerId!).list() }); }));
   api.get("/rooms/:id", h(async (req, res) => {
     const rooms = roomsFor(req.ownerId!);

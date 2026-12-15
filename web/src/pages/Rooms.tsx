@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, type Room, type Turn } from "../api";
+import { api, ApiError, type Room, type Turn } from "../api";
 import { useT, type Strings } from "../i18n";
 import { AppName, CueEditor, ErrorNote, Link } from "../ui";
 
@@ -13,6 +13,8 @@ export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
   const { t } = useT();
   const [rooms, setRooms] = useState<Room[] | null>(null);
   const [closed, setClosed] = useState<Room | null>(null);
+  const [topic, setTopic] = useState("");
+  const [opening, setOpening] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,6 +29,19 @@ export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
     void load();
   }, [load]);
   useEffect(() => { void load(); }, [load]);
+
+  async function openMeeting(e: FormEvent) {
+    e.preventDefault();
+    if (opening || !topic.trim()) return;
+    setOpening(true); setError(null);
+    try {
+      const { room } = await api<{ room: Room }>("/rooms", { body: { topic: topic.trim() } });
+      setRooms(previous => [room, ...(previous ?? []).filter(r => r.state === "closed")]);
+      setClosed(null); setTopic("");
+    } catch (e) {
+      setError(e instanceof ApiError && e.status === 429 ? t.rooms.rateError : t.rooms.openError);
+    } finally { setOpening(false); }
+  }
 
   async function removeCard(room: Room) {
     if (room.state !== "closed" || !confirm(t.rooms.removeConfirm(room.topic))) return;
@@ -51,7 +66,15 @@ export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
       {live && <RoomDetail key={live.id} id={live.id} appBlocked={appBlocked} onClosed={onClosed} onGone={load} />}
       {rooms && !live && <>
         {closed && <p className="ok" role="status">{t.rooms.closedNote(t.ago(closed.closed_at), closed.closed_by)}</p>}
-        <p className="muted">{t.rooms.emptyBody}</p>
+        <form className="card stack" onSubmit={openMeeting}>
+          <label htmlFor="meeting-topic">{t.rooms.topic}</label>
+          <div className="row-form">
+            <input id="meeting-topic" aria-label={t.rooms.topic} required maxLength={200} disabled={opening} value={topic}
+              onChange={e => setTopic(e.target.value)} aria-describedby="meeting-hint" />
+            <button className="btn primary" type="submit" disabled={opening || !topic.trim()}>{t.rooms.open}</button>
+          </div>
+          <p id="meeting-hint" className="muted small">{t.rooms.startHint}</p>
+        </form>
       </>}
       {past.length > 0 && <details className="past card">
         <summary>{t.rooms.past} <span className="pill">{past.length}</span></summary>
