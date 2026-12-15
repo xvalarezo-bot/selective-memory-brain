@@ -340,6 +340,38 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 .todo-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .todo-form input:not([type=date]) { flex: 1 1 14rem; min-width: 0; }
 .todo-form input[type=date] { width: auto; }
+.todo-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
+.todo-deadline { display: flex; align-items: center; gap: .5rem; }
+.todo-deadline time { flex: none; }
+.todo-deadline span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.todo-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; }
+.todo-item {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; padding: .9rem 1rem;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card);
+  box-shadow: var(--shadow); scroll-margin-block: 6rem;
+}
+.todo-item.dragging {
+  position: relative; z-index: 2; background: var(--select-soft); border-color: var(--select);
+  box-shadow: 0 10px 32px -10px rgb(14 25 44 / .45); user-select: none;
+}
+.todo-item .todo-grip {
+  color: var(--muted); cursor: grab; touch-action: none; user-select: none; -webkit-touch-callout: none;
+  font-variant-numeric: tabular-nums; gap: .35rem; min-width: var(--tap); padding-inline: .3rem;
+  scroll-margin-block: 6rem;
+}
+.todo-item .todo-grip:active { cursor: grabbing; }
+.todo-item .todo-grip[aria-expanded=true], .todo-item.dragging .todo-grip { color: var(--select-strong); background: var(--select-soft); }
+.todo-item .actions { flex-basis: 100%; }
+.todo-body { display: grid; flex: 1; min-width: 0; overflow-wrap: anywhere; gap: .3rem; }
+.todo-body .row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .65rem; }
+@media (max-width: 540px) {
+  .todo-form { padding: .75rem; }
+  .todo-form input:not([type=date]) { flex-basis: 100%; }
+  .todo-form input[type=date] { flex: 1; min-width: 0; }
+  .todo-item { gap: .45rem; padding: .8rem .65rem .8rem .3rem; align-items: flex-start; }
+  .todo-item:not(:has(.todo-grip)) { padding-left: .8rem; }
+  .todo-item .actions { padding-left: .5rem; }
+}
 .todo-done .row-title { text-decoration: line-through; color: var(--muted); }
 .project-board { display: grid; gap: 1rem; margin-bottom: 1rem; }
 .project-board .card { margin-bottom: 0; min-width: 0; }

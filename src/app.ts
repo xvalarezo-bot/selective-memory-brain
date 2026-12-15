@@ -402,7 +402,11 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   // and completing wait until they resume it, as they do for apps. What the
   // owner adds or completes here never needs review.
   api.get("/todos", h(async (req, res) => {
-    res.json(await todosFor(req.ownerId!).list({ openLimit: 200, doneLimit: Math.min(50, Number(req.query.done) || 20) }));
+    res.json(await todosFor(req.ownerId!).webList(Number(req.query.done) || 20));
+  }));
+  api.put("/todos/order", limiter(120, 60_000, ownerKey), h(async (req, res) => {
+    await todosFor(req.ownerId!).setDisplayOrder(req.body);
+    res.status(204).end();
   }));
   api.post("/todos", h(async (req, res) => {
     res.status(201).json(await todosFor(req.ownerId!).add("web", { text: req.body?.text, due: req.body?.due ?? null }));
