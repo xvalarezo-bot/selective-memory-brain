@@ -18,6 +18,18 @@ When a message arrives (`brain_sweep`), the server:
    (`0.5 + 0.5 × cue words / message words`, combined as `1 − (1 − exact) × (1 − similarity)`), so a message
    that is exactly a cue scores 1, while a short common phrase inside a long message no longer outranks the
    memory the message is really about. Any exact hit still wakes a memory whatever the threshold.
+   Rare words the message shares with a memory's cues also count, because the embedding model hears
+   "PR 9" and "PR 31" as nearly the same. Each cue keeps its terms (`lex_terms`, from
+   `brain_lex_terms`): its words, the parts of joined words, a word followed by a number as one
+   identifier (`pr 9`, `PR #9` and `pr9` all give `pr:9`) and the first seven characters of anything
+   that looks like a commit. How rare a term is comes only from the owner's own active memories,
+   so no other account affects anyone's ranking. A term counts when it is in at most 10% of those
+   memories, weighted `idf = ln((N − df + 0.5) / (df + 0.5) + 1)`; with `S` the summed weight of the
+   message's counting terms a memory has, the word score is `S / (S + 5)` and meaning becomes
+   `1 − (1 − similarity) × (1 − 0.5 × word score)` before the exact-hit step above. When the message
+   names an identifier of a kind (a PR, a phase, a commit) and a memory has identifiers of that kind
+   but not the one named, its activation is multiplied by 0.8. Words only re-rank: which memories
+   can wake is decided before they are counted, so a message that wakes nothing still wakes nothing.
 4. Leaves out memories already woken in this chat (inside `brain_match_cues`, before its limit, so
    a long chat keeps finding later matches), returns at most `SWEEP_LIMIT`, and marks them
    recalled.
