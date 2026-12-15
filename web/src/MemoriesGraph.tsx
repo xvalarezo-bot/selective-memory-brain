@@ -2,11 +2,11 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Keybo
 import { api, type Hit, type Memory, type MemoryLink } from "./api";
 import { cueLinks, degrees, fit, layoutEdges, realLinks, constellation, frameMatches, pinBox, strengthAlpha, woken } from "./graphLayout";
 import { GRAPH_SIZES, linkBatches, type GraphSize } from "./memoryPages";
+import { approach, DEPTH, skyLayer, starSprite } from "./memorySky";
 import type { Strings } from "./i18n";
 
-// A static canvas for the web, accessible buttons over its dots and a small
-// set of numbered pins for results. Only the pins pulse. No animation loop
-// redraws the background or moves thousands of hit targets at rest.
+// Canvas and accessible targets share the same camera and four depth offsets.
+// Only animate between pointer positions. The sky rests when the pointer rests.
 // Sleeping memories keep a quiet colour by type; waking is the only gold on the stage (styles.css --glow).
 const COLOR: Record<Memory["type"], string> = { semantic: "147, 197, 253", episodic: "134, 214, 176", procedural: "196, 181, 253" };
 const LIT = "255, 196, 92";
@@ -43,6 +43,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
   }, [outside]);
   const memories = useMemo(() => extra?.source === outside ? background.concat(extra.nodes) : background, [background, outside, extra]);
   const ids = useMemo(() => memories.map(m => m.id), [memories]);
+  const layers = useMemo(() => ids.map(skyLayer), [ids]);
   const links = useMemo(() => cueLinks(memories.map(m => ({ id: m.id, cues: userCues(m) }))), [memories]);
   const degree = useMemo(() => degrees(memories.length, links), [memories, links]);
   // Batch sequentially. A superseded view should stop asking for more rows.
@@ -85,6 +86,8 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
   const canvas = useRef<HTMLCanvasElement>(null);
   const preview = useRef<HTMLDivElement>(null);
   const dots = useRef<(HTMLButtonElement | null)[]>([]);
+  const planes = useRef<(HTMLDivElement | null)[]>([]);
+  const aim = useRef<(x: number, y: number) => void>(() => {});
   const pointer = useRef("mouse");
   const kick = useRef<(move?: boolean) => void>(() => {});
   // What the drawing needs from React, read on each frame.
@@ -118,24 +121,26 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
   function panBy(dx: number, dy: number) {
     const z = zoom.current;
     z.x += dx; z.y += dy;
-    kick.current(true);
+    kick.current();
   }
   function resetZoom() { Object.assign(zoom.current, { s: 1, x: 0, y: 0 }); kick.current(true); }
 
   useEffect(() => {
     const near = new Set<number>();
-    if (focus !== null) for (const l of edges) { if (l.a === focus) near.add(l.b); if (l.b === focus) near.add(l.a); }
+    const selected = focus ?? (highlight ? ids.indexOf(highlight) : -1);
+    for (const l of edges) { if (l.a === selected) near.add(l.b); if (l.b === selected) near.add(l.a); }
     view.current.focus = focus;
     view.current.near = near;
     kick.current();
-  }, [focus, pinned, edges]);
+  }, [focus, pinned, edges, highlight, ids]);
   useEffect(() => {
     view.current.pick = highlight ? ids.indexOf(highlight) : -1;
     const { pick, pos } = view.current;
     const { w, h } = zoom.current;
     if (pick >= 0 && (pos.px[pick] < 0 || pos.px[pick] > w || pos.py[pick] < 0 || pos.py[pick] > h)) resetZoom();
+    const changed = view.current.lit !== lit;
     view.current.lit = lit;
-    kick.current();
+    kick.current(changed);
   }, [highlight, lit, ids]);
 
   useEffect(() => {
@@ -153,6 +158,37 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
     const base = background.length;
     let w = 0, h = 0, frame = 0, visible = true;
     let dirty = true;
+    const motion = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+    let x = 0, y = 0, targetX = 0, targetY = 0, last = 0;
+    aim.current = (u, v) => {
+      if (!ctx || motion?.matches) return;
+      const limit = Math.min(10, w * .022);
+      targetX = Math.max(-1, Math.min(1, u)) * limit;
+      targetY = Math.max(-1, Math.min(1, v)) * limit;
+      if (targetX !== x || targetY !== y) kick.current();
+    };
+    const stopMotion = () => {
+      x = y = targetX = targetY = last = 0;
+      kick.current();
+    };
+    motion?.addEventListener?.("change", stopMotion);
+    const stars = ctx && {
+      semantic: starSprite(COLOR.semantic), episodic: starSprite(COLOR.episodic),
+      procedural: starSprite(COLOR.procedural), awake: starSprite(LIT, true),
+    };
+    const sky = memories.map((m, i) => {
+      const depth = DEPTH[layers[i]];
+      return { radius: radius(m) * (.38 + .47 * depth), alpha: strengthAlpha(m.strength) * (.72 + .28 * depth) };
+    });
+    const px = new Float64Array(n), py = new Float64Array(n);
+    const homeX = new Float64Array(n), homeY = new Float64Array(n);
+    view.current.pos = { px, py };
+    // Large fit views draw thousands of tiny lights per frame. Rasterize
+    // the sleeping layers once at fit or smaller. Zoomed-in views cull
+    // offscreen stars instead, so the buffers never grow with the zoom.
+    let skies: HTMLCanvasElement[] = [];
+    let scale = 1;
+    const sleepingRadius = (i: number) => Math.max(.78, sky[i].radius * scale);
     const size = () => {
       const r = box.getBoundingClientRect(), d = Math.min(window.devicePixelRatio || 1, 2);
       w = Math.max(1, r.width); h = Math.max(1, r.height); dirty = true;
@@ -165,7 +201,6 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
       const z = zoom.current;
       if (dirty) {
         const field = fit(layout, w, h - 86, PAD);
-        const px = new Float64Array(n), py = new Float64Array(n);
         px.set(field.px); py.set(field.py);
         for (let i = base; i < n; i++) {
           const a = (i - base) * 2.399963;
@@ -174,34 +209,62 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
         }
         if (isolated) frameMatches({ px, py }, view.current.lit.nodes, w, h - 86);
         for (let i = 0; i < n; i++) {
-          px[i] = (px[i] - w / 2) * z.s + w / 2 + z.x;
-          py[i] = (py[i] - (h - 86) / 2) * z.s + h / 2 + z.y;
+          homeX[i] = (px[i] - w / 2) * z.s + w / 2;
+          homeY[i] = (py[i] - (h - 86) / 2) * z.s + h / 2;
           const b = dots.current[i];
-          if (b) b.style.transform = `translate(${px[i]}px, ${py[i]}px)`;
+          if (b) { b.style.left = `${homeX[i]}px`; b.style.top = `${homeY[i]}px`; }
         }
-        view.current.pos = { px, py };
+        scale = Math.min(1, Math.sqrt(w * h / (Math.max(n, 1) * 2300)) * z.s);
+        skies = [];
+        if (stars && !isolated && n >= 2000 && z.s <= 1) {
+          // Bound the four buffers to about 24 MiB combined on large screens.
+          const d = Math.min(el.width / w, Math.sqrt(1_500_000 / (w * h)));
+          const buffers = DEPTH.map(() => {
+            const c = document.createElement("canvas");
+            c.width = Math.ceil(w * d); c.height = Math.ceil(h * d);
+            const g = c.getContext("2d");
+            g?.scale(c.width / w, c.height / h);
+            return g;
+          });
+          if (buffers.every(g => g !== null)) {
+            for (let i = 0; i < n; i++) {
+              if (view.current.lit.nodes.has(i)) continue;
+              const g = buffers[layers[i]], R = sleepingRadius(i) * 5;
+              g.globalAlpha = sky[i].alpha;
+              g.drawImage(stars[memories[i].type], homeX[i] - R, homeY[i] - R, R * 2, R * 2);
+            }
+            skies = buffers.map(g => g.canvas);
+          }
+        }
         dirty = false;
       }
-      const pos = view.current.pos;
+      // Move a handful of wrappers for pan and parallax, even in All.
+      planes.current.forEach((plane, k) => {
+        const depth = DEPTH[k % DEPTH.length];
+        if (plane) plane.style.transform = `translate(${z.x + x * depth}px, ${z.y + y * depth}px)`;
+      });
+      for (let i = 0; i < n; i++) {
+        px[i] = homeX[i] + z.x + x * DEPTH[layers[i]];
+        py[i] = homeY[i] + z.y + y * DEPTH[layers[i]];
+      }
       const f = view.current.focus, p = preview.current;
       if (p && f !== null && f < n) {
         // Keep the whole card inside the picture: above the dot if it fits, else below, else as close as it can.
-        const half = p.offsetWidth / 2 + 8, ph = p.offsetHeight, y = pos.py[f];
+        const half = p.offsetWidth / 2 + 8, ph = p.offsetHeight, y = py[f];
         const above = y - GAP - ph, below = y + GAP;
         const side = above >= 8 ? "above" : below + ph <= h - 8 ? "below" : above >= h - 8 - (below + ph) ? "above" : "below";
         const top = side === "above" ? Math.max(8, above) : Math.min(below, Math.max(8, h - 8 - ph));
-        p.style.left = `${Math.max(half, Math.min(w - half, pos.px[f]))}px`;
+        p.style.left = `${Math.max(half, Math.min(w - half, px[f]))}px`;
         p.style.top = `${top}px`;
         p.dataset.side = side;
       }
     };
 
     const paint = () => {
-      const { px, py } = view.current.pos;
       const { lit: wake, focus: f, near, pick } = view.current;
+      const selected = f ?? pick;
       const visibleNode = (i: number) => !isolated || wake.nodes.has(i);
-      const density = Math.min(1, Math.sqrt(w * h / (Math.max(n, 1) * 2300)) * zoom.current.s);
-      const dotRadius = (i: number) => wake.nodes.has(i) ? (i === pick ? 7 : 5) : Math.max(.8, radius(memories[i]) * density);
+      const dotRadius = (i: number) => wake.nodes.has(i) ? (i === pick ? 7 : 5) : sleepingRadius(i);
       const taken = [
         { x: 0, y: 0, width: w, height: 51 },
         { x: 0, y: h - 51, width: w, height: 51 },
@@ -221,34 +284,30 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
         pin.classList.toggle("compact", slot.width === 44);
         leaders.push({ i, x: slot.x + slot.width / 2, y: slot.y + slot.height / 2 });
       }
-      if (!ctx) return;
-      const quiet = wake.nodes.size > 0 || f !== null;    // something is lit: the rest goes dim
+      if (!ctx || !stars) return;
+      const quiet = wake.nodes.size > 0 || selected >= 0;    // something is lit: the rest goes dim
       ctx.clearRect(0, 0, w, h);
 
+      // Only reveal connections incident to the preview or selected result.
       ctx.setLineDash([2, 3]);
-      links.forEach((l, k) => {
-        if (!visibleNode(l.a) || !visibleNode(l.b)) return;
-        const hot = wake.links.has(k);
-        const touched = f !== null && (l.a === f || l.b === f);
-        ctx.lineWidth = hot ? 1.8 : touched ? 1.4 : 1;
-        ctx.strokeStyle = hot ? `rgba(${LIT}, 0.9)`
-          : touched ? "rgba(214, 224, 255, 0.75)"
-          : `rgba(100, 141, 165, ${quiet ? 0.31 : 0.48})`;
+      if (selected >= 0) links.forEach((l, k) => {
+        if ((l.a !== selected && l.b !== selected) || !visibleNode(l.a) || !visibleNode(l.b)) return;
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = wake.links.has(k) ? `rgba(${LIT}, .64)` : "rgba(170, 202, 255, .54)";
         ctx.beginPath(); ctx.moveTo(px[l.a], py[l.a]); ctx.lineTo(px[l.b], py[l.b]); ctx.stroke();
       });
       ctx.setLineDash([]);
 
       // Real links: solid, over the cue lines; contradicts in red and dashed;
       // an arrow at the far end when the link has a direction.
-      for (const l of real) {
-        const touched = f !== null && (l.a === f || l.b === f);
+      if (selected >= 0) for (const l of real) {
+        if (l.a !== selected && l.b !== selected) continue;
         if (!visibleNode(l.a) || !visibleNode(l.b)) continue;
         const hot = wake.nodes.has(l.a) && wake.nodes.has(l.b);
         const rgb = l.type === "contradicts" ? CONTRA : hot ? LIT : LINK;
-        const alpha = touched || hot ? 0.95 : quiet ? 0.35 : 0.7;
-        ctx.strokeStyle = `rgba(${rgb}, ${alpha})`;
+        ctx.strokeStyle = `rgba(${rgb}, .9)`;
         ctx.fillStyle = ctx.strokeStyle;
-        ctx.lineWidth = touched ? 2.2 : 1.6;
+        ctx.lineWidth = 1.7;
         ctx.setLineDash(l.type === "contradicts" ? [5, 4] : []);
         ctx.beginPath(); ctx.moveTo(px[l.a], py[l.a]); ctx.lineTo(px[l.b], py[l.b]); ctx.stroke();
         ctx.setLineDash([]);
@@ -271,39 +330,42 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
         ctx.beginPath(); ctx.moveTo(px[p.i], py[p.i]); ctx.lineTo(p.x, p.y); ctx.stroke();
       }
       function drawDot(i: number) {
-        if (!ctx || px[i] < -40 || py[i] < -40 || px[i] > w + 40 || py[i] > h + 40) return;
+        if (!ctx || !stars || px[i] < -40 || py[i] < -40 || px[i] > w + 40 || py[i] > h + 40) return;
         const m = memories[i];
         const r = dotRadius(i);
         const awake = wake.nodes.has(i);
-        if (awake) {
-          const R = r * 5;
-          const halo = ctx.createRadialGradient(px[i], py[i], 0, px[i], py[i], R);
-          halo.addColorStop(0, `rgba(${LIT}, 0.5)`);
-          halo.addColorStop(1, `rgba(${LIT}, 0)`);
-          ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(px[i], py[i], R, 0, Math.PI * 2); ctx.fill();
-        }
-        const dim = quiet && !awake && i !== f && !near.has(i);
-        // Strength shows as brightness: strong memories glow, fading ones dim.
-        const bright = strengthAlpha(m.strength);
-        if (!awake && m.strength >= 0.7) {
-          ctx.fillStyle = `rgba(${COLOR[m.type]}, 0.11)`;
-          ctx.beginPath(); ctx.arc(px[i], py[i], r * 2, 0, Math.PI * 2); ctx.fill();
-        }
-        ctx.fillStyle = awake ? `rgba(255, 214, 130, 1)` : `rgba(${COLOR[m.type]}, ${dim ? 0.75 * bright : bright})`;
-        ctx.beginPath(); ctx.arc(px[i], py[i], awake ? r + 1.5 : r, 0, Math.PI * 2); ctx.fill();
-        if (awake) {
-          ctx.fillStyle = "#fff7d9"; ctx.beginPath(); ctx.arc(px[i], py[i], r * .54, 0, Math.PI * 2); ctx.fill();
-        }
+        const dim = quiet && !awake && i !== selected && !near.has(i);
+        ctx.globalAlpha = awake || i === selected ? 1 : sky[i].alpha * (dim ? .54 : 1);
+        const R = r * 5;
+        ctx.drawImage(awake ? stars.awake : stars[m.type], px[i] - R, py[i] - R, 2 * R, 2 * R);
+        ctx.globalAlpha = 1;
         if (i === view.current.pick) { ctx.strokeStyle = awake ? "#ffdb95" : PICK; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(px[i], py[i], r + 5, 0, Math.PI * 2); ctx.stroke(); }
         if (i === f) { ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(px[i], py[i], r + 3.5, 0, Math.PI * 2); ctx.stroke(); }
       }
 
-      if (!isolated) for (let i = 0; i < n; i++) if (!wake.nodes.has(i)) drawDot(i);
+      if (skies.length) {
+        ctx.globalAlpha = quiet ? .54 : 1;
+        skies.forEach((sky, i) => ctx.drawImage(sky, zoom.current.x + x * DEPTH[i], zoom.current.y + y * DEPTH[i], w, h));
+        ctx.globalAlpha = 1;
+        const foreground = new Set(near);
+        foreground.add(selected); foreground.add(pick);
+        for (const i of foreground) if (i >= 0 && i < n && !wake.nodes.has(i)) drawDot(i);
+      } else if (!isolated) {
+        for (let i = 0; i < n; i++) if (!wake.nodes.has(i)) drawDot(i);
+      }
       for (const i of wake.nodes) drawDot(i);
     };
 
-    const render = () => {
+    const render = (now = 0) => {
       frame = 0;
+      if (x !== targetX || y !== targetY) {
+        const elapsed = last ? now - last : 16;
+        x = approach(x, targetX, elapsed);
+        y = approach(y, targetY, elapsed);
+        last = now;
+        if (x !== targetX || y !== targetY) kick.current();
+        else last = 0;
+      }
       place();
       paint();
     };
@@ -336,11 +398,13 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
     document.addEventListener("visibilitychange", update);
     return () => {
       cancelAnimationFrame(frame); frame = 1;   // nothing restarts it
+      motion?.removeEventListener?.("change", stopMotion);
+      aim.current = () => {};
       kick.current = () => {};
       resize?.disconnect(); io?.disconnect(); document.removeEventListener("visibilitychange", update);
       box.removeEventListener("wheel", wheel);
     };
-  }, [memories, links, layout, real, isolated, ids, background]);
+  }, [memories, links, layout, real, isolated, ids, background, layers]);
 
   const zoomAtRef = useRef(zoomAt);
   zoomAtRef.current = zoomAt;
@@ -388,7 +452,13 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
   }
   function move(e: PointerEvent<HTMLDivElement>) {
     const d = drag.current, was = d.pointers.get(e.pointerId);
-    if (!was) return;
+    if (!was) {
+      if (!d.pointers.size && (e.pointerType !== "touch" || e.isPrimary)) {
+        const { x, y } = local(e), { w, h } = zoom.current;
+        aim.current(2 * x / w - 1, 2 * y / h - 1);
+      }
+      return;
+    }
     const now = local(e);
     d.pointers.set(e.pointerId, now);
     if (d.pointers.size === 2) {
@@ -400,11 +470,15 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
     const dx = now.x - was.x, dy = now.y - was.y;
     if (!d.moved && Math.hypot(dx, dy) < 4) { d.pointers.set(e.pointerId, was); return; }   // not a drag yet
     d.moved = true;
+    // Touch drag supplies the tilt effect without requesting sensor access.
+    aim.current(2 * now.x / zoom.current.w - 1, 2 * now.y / zoom.current.h - 1);
     panBy(dx, dy);
   }
   function up(e: PointerEvent<HTMLDivElement>) {
     const d = drag.current;
-    if (!d.pointers.delete(e.pointerId)) return;
+    const held = d.pointers.delete(e.pointerId);
+    if (!d.pointers.size && e.pointerType === "touch") aim.current(0, 0);
+    if (!held) return;
     if (d.pointers.size === 0 && !d.moved && e.target === canvas.current) hide();
     if (d.pointers.size < 2) d.pinch = 0;
   }
@@ -436,10 +510,21 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
 
   // Delegate interactions to the wrapper. A hover or selection should
   // change two attributes, not reconcile 10,000 buttons and ref callbacks.
-  const targets = useMemo(() => memories.map((mem, i) => (!isolated || lit.nodes.has(i)) && (
-    <button key={mem.id} type="button" className={`mgraph-dot${lit.nodes.has(i) ? " woken" : ""}`}
-      ref={b => { dots.current[i] = b; }} data-index={i} tabIndex={-1} aria-label={mem.summary} />
-  )), [memories, isolated, lit]);
+  const targets = useMemo(() => {
+    // A second set of planes keeps all awakened targets above sleeping ones.
+    const groups = Array.from({ length: DEPTH.length * 2 }, () => [] as number[]);
+    memories.forEach((_, i) => {
+      if (!isolated || lit.nodes.has(i)) groups[layers[i] + (lit.nodes.has(i) ? DEPTH.length : 0)].push(i);
+    });
+    return groups.map((indices, k) => (
+      <div className="sky-plane" key={k} ref={el => { planes.current[k] = el; }}>
+        {indices.map(i => (
+          <button key={ids[i]} type="button" className={`mgraph-dot${lit.nodes.has(i) ? " woken" : ""}`}
+            ref={b => { dots.current[i] = b; }} data-index={i} tabIndex={-1} aria-label={memories[i].summary} />
+        ))}
+      </div>
+    ));
+  }, [memories, ids, layers, isolated, lit]);
   const dotIndex = (e: { target: EventTarget }) => Number((e.target as HTMLElement).dataset.index);
   useLayoutEffect(() => {
     const stop = dots.current[tabStop];
@@ -462,7 +547,8 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
         <button type="button" className="btn small" onClick={() => setLinksTry(n => n + 1)}>{t.graph.linksRetry}</button>
       </div>}
       <div className="mgraph-stage" ref={wrap} role="group" aria-label={t.graph.label}
-        onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}>
+        onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
+        onPointerLeave={() => { if (!drag.current.pointers.size) aim.current(0, 0); }}>
         <canvas ref={canvas} aria-hidden="true" />
         <div className="mgraph-tools" data-testid="graph-tools">
           {lit.nodes.size > 0 && <button type="button" className="btn small" data-testid="graph-focus"

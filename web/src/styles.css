@@ -730,7 +730,10 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
 .mgraph { gap: .6rem; }
 .mgraph-stage {
   aspect-ratio: auto; height: clamp(395px, 60dvh, 720px); box-shadow: inset 0 0 0 1px #344360;
-  background: radial-gradient(ellipse at 36% 42%, #192654, transparent 68%), radial-gradient(ellipse at 75% 91%, #211e44, #0b1329 72%);
+  background:
+    radial-gradient(ellipse at 32% 29%, #17376888, transparent 58%),
+    radial-gradient(ellipse at 82% 75%, #30265a70, transparent 52%),
+    radial-gradient(ellipse at 50% 57%, #0d2140, #050c20 80%);
 }
 .mgraph-tools, .graph-size, .mgraph-zoom { position: absolute; display: flex; z-index: 3; }
 .mgraph-tools { top: .7rem; right: .7rem; }
@@ -744,6 +747,8 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
   background: #352f61; color: #eeeaff; box-shadow: inset 0 0 0 1px #ac9eff;
 }
 .graph-targets { display: contents; }
+.sky-plane { position: absolute; inset: 0; pointer-events: none; }
+.sky-plane .mgraph-dot { pointer-events: auto; }
 .mgraph-dot.woken { z-index: 1; width: 30px; height: 30px; margin: -15px; }
 .graph-pin {
   position: absolute; top: 0; left: 0; z-index: 2; height: 44px; padding: 0; background: transparent;
