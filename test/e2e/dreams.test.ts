@@ -422,3 +422,55 @@ test("export holds every dream; import restores the rejections only", async () =
   const again = await web(h, u2, "/import", { body: exp });
   assert.equal(again.body.dream_rejections, 0);
 });
+
+// All ten pairs pass the hash embedder threshold. Six are duplicate guesses
+// and four (the longer fifth summary) are related guesses.
+async function tenGuesses(u: User) {
+  await seed(u, ["one", "two", "three", "four", "five with blue gloves and a long spade"]
+    .map(n => "Synthetic: the garden team meets at the north entrance on Saturday morning for session " + n));
+  assert.equal((await run(u)).body.created, 10);
+  const dreams = (await web(h, u, "/dreams")).body.dreams;
+  assert.equal(dreams.length, 10);
+  assert.equal(dreams.filter((d: any) => d.kind === "duplicate").length, 6);
+  assert.ok(dreams.every((d: any) => d.bulk_eligible));
+  return dreams.map((d: any) => ({ kind: "dream", id: d.id }));
+}
+
+test("bulk approval of ten dream guesses only creates ten related links", async () => {
+  const u = await signUp(), other = await signUp();
+  const items = await tenGuesses(u);
+  const snapshot = async () => {
+    const { data, error } = await admin.from("memories").select("*").eq("owner_id", u.id).order("id");
+    assert.ifError(error);
+    return data;
+  };
+  const before = await snapshot();
+  assert.deepEqual((await web(h, other, "/dreams")).body.dreams, []);
+  const body = { action: "approve", items };
+  assert.equal((await web(h, other, "/review/bulk", { body })).status, 404);
+  assert.deepEqual(await web(h, u, "/review/bulk", { body }), { status: 200, body: { count: 10 } });
+  assert.deepEqual(await snapshot(), before);
+  const links = await linkRows(u);
+  assert.equal(links.length, 10);
+  assert.ok(links.every(l => l.type === "related" && l.status === "active"));
+  assert.ok((await proposals(u)).every(p => p.status === "approved" &&
+    links.some(l => l.id === p.link_id && l.from_id === p.a_id && l.to_id === p.b_id)));
+  assert.deepEqual(await linkRows(other), []);
+});
+
+test("paused bulk approval matches single approval and bulk rejection suppresses both kinds on later passes", async () => {
+  const u = await signUp();
+  const items = await tenGuesses(u);
+  const pause = (paused: boolean) => web(h, u, "/settings", { method: "PATCH", body: { paused } });
+  await pause(true);
+  assert.equal((await web(h, u, `/dreams/${items[0].id}/approve`, { body: {} })).status, 423);
+  assert.equal((await web(h, u, "/review/bulk", { body: { action: "approve", items } })).status, 423);
+  assert.deepEqual(await web(h, u, "/review/bulk", { body: { action: "reject", items } }),
+    { status: 200, body: { count: 10 } });
+  await pause(false);
+  for (let i = 0; i < 2; i++) assert.equal((await run(u)).body.outcome, "nothing_new");
+  const rows = await proposals(u);
+  assert.equal(rows.length, 10);
+  assert.ok(rows.every(p => p.status === "rejected" && !p.link_id));
+  assert.deepEqual(await linkRows(u), []);
+});

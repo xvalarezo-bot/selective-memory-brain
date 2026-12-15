@@ -52,7 +52,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
     ...items.filter(m => memoryKind(m) === m.type && !individual.has(m.id)).map(m => "memory:" + m.id),
     ...todos.map(d => "todo:" + d.id), ...projects.map(p => "project:" + p.id),
     ...changes.map(c => "change:" + c.id), ...links.map(l => "link:" + l.id),
-    ...proposals.filter(d => d.kind === "related").map(d => "dream:" + d.id),
+    ...proposals.filter(d => d.bulk_eligible).map(d => "dream:" + d.id),
   ]);
   const selected = new Set(selection.filter(id => eligible.has(id)));
   const blocked = me.settings.paused && [...selected].some(key => !/^(memory|todo):/.test(key));
@@ -174,7 +174,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
       setNotice(what === "approve" ? t.review.linkApproved : t.review.linkRejected);
       setError(null); await load(); onChange();
     } catch (e: any) { setError(e.message); await load(); onChange(); }
-    finally { setBusy(null); }
+    finally { setDreamReload(n => n + 1); setBusy(null); }
   }
   async function saveEdit(e: FormEvent) {
     e.preventDefault();

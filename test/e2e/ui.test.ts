@@ -819,6 +819,21 @@ test("dreams: run a pass from Review, open a dreamt memory, approve one and reje
   assert.match(canoe!.textContent!, /dreamt by web/);
   await until("review badge", () => Number(document.querySelector('[data-testid="review-badge"]')?.textContent ?? 0) >= 2);
 
+  // Select eligible must include duplicate guesses, even though duplicate
+  // memory writes still need individual review.
+  await click("Bulk actions");
+  const guesses = document.querySelectorAll('[data-testid="review-dream"]');
+  assert.ok(guesses.length >= 2);
+  assert.ok([...guesses].some(card => card.textContent?.includes("Possibly the same thing?")));
+  assert.ok([...guesses].every(card => !card.textContent?.includes("Review individually")));
+  await click("Select eligible");
+  assert.equal(document.querySelectorAll('[data-testid="review-dream"] input:checked').length, guesses.length);
+  await see("Dream guesses only link memories.");
+  await click("ES");
+  await see("Los sueños solo enlazan recuerdos.");
+  await click("EN");
+  await click("Exit selection");
+
   // A dreamt memory opens in Memories.
   const open = await until("open button", () => canoe!.querySelector('[aria-label="Open memory: Synthetic: canoe paddles hang on garage wall hooks now"]') as HTMLButtonElement | null);
   await act(async () => { open.click(); });
