@@ -342,6 +342,24 @@ test("the Memories graph draws real memories, previews on hover, lights a recall
   for (let i = 0; i < 50 && drawn <= 100; i++) { await page.waitForTimeout(100); drawn = await painted(); }
   assert.ok(drawn > 100, `the graph is drawn (${drawn} pixels)`);
 
+  // Depth moves the actual hit targets. A live reduced motion change
+  // cancels easing and returns them to their original positions.
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(650);
+  const centres = () => stage.locator(".mgraph-dot").evaluateAll(els => els.map(el => el.getBoundingClientRect().x));
+  const resting = await centres();
+  const area = (await stage.boundingBox())!;
+  await page.mouse.move(area.x + area.width * .85, area.y + area.height * .5);
+  await page.waitForFunction(xs => [...document.querySelectorAll(".mgraph-dot")].some((el, i) =>
+    el.getBoundingClientRect().x > xs[i] + .25), resting);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.waitForFunction(xs => [...document.querySelectorAll(".mgraph-dot")].every((el, i) =>
+    el.getBoundingClientRect().x === xs[i]), resting);
+  await page.mouse.move(area.x + area.width * .15, area.y + area.height * .5);
+  await page.waitForTimeout(150);
+  assert.deepEqual(await centres(), resting);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+
   // Pointing at a memory previews it, inside the picture.
   const keys = page.locator('.mgraph-dot[aria-label="Lake house keys are with Ana"]');
   await page.waitForTimeout(1500);   // let the layout settle
@@ -375,16 +393,18 @@ test("the Memories graph draws real memories, previews on hover, lights a recall
   assert.equal(await page.locator(".hit.hot .hit-rank").innerText(), "2");
   await page.locator(".hit-select").first().click();
   assert.equal(await pins.first().getAttribute("aria-pressed"), "true");
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await button("Zoom in").click();
-  const camera = () => stage.locator(".mgraph-dot").evaluateAll(els => els.map(e => (e as HTMLElement).style.transform));
+  const camera = () => stage.locator(".mgraph-dot").evaluateAll(els => els.map(e => [e.getBoundingClientRect().x, e.getBoundingClientRect().y]));
   await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   const positions = await camera();
   await button("Focus").click();
   assert.equal(await stage.locator(".mgraph-dot").count(), 2);
   await stage.getByTestId("graph-focus").click();
   await page.waitForFunction(expected => JSON.stringify([...document.querySelectorAll(".mgraph-dot")].map(e =>
-    (e as HTMLElement).style.transform)) === JSON.stringify(expected), positions);
+    [e.getBoundingClientRect().x, e.getBoundingClientRect().y])) === JSON.stringify(expected), positions);
   await button("Fit").click();
+  await page.emulateMedia({ reducedMotion: "no-preference" });
 
   // With nothing woken and the layout settled, it stops drawing.
   await button("Clear").click();
@@ -453,13 +473,19 @@ test("a link made on a memory's detail shows on the graph, red and dashed for co
   await button("Web").click();
   await page.locator(".mgraph-stage canvas").waitFor();
   await see(/· 1 link$/);
-  await page.waitForTimeout(2500);   // the links arrive, and the layout settles again
-  const red = await page.evaluate(() => {
+  await page.mouse.move(5, 5);
+  const redPixels = () => page.evaluate(() => {
     const c = document.querySelector(".mgraph-stage canvas") as HTMLCanvasElement;
     const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
     let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 80 && d[i] > 200 && d[i + 1] < 160 && d[i + 2] < 160) n++;
     return n;
   });
+  await page.waitForTimeout(300);
+  assert.equal(await redPixels(), 0, "real links stay hidden until selection");
+  await page.locator('.mgraph-dot[aria-label="Lake house keys are with Ana"]').hover();
+  await page.getByTestId("graph-links").waitFor();
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  const red = await redPixels();
   assert.ok(red > 20, `the contradicts link is drawn in red (${red} pixels)`);
   await button("List").click();
   assert.deepEqual(problems, []);
