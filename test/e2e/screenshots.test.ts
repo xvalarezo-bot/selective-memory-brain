@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { createClient } from "@supabase/supabase-js";
-import { admin, mcp, personalToken, startServer, web, type Harness, type User } from "./harness.js";
+import { acceptDisclaimer, admin, mcp, personalToken, startServer, web, type Harness, type User } from "./harness.js";
 
 const CANDIDATES = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
   "/opt/google/chrome/chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
@@ -50,10 +50,11 @@ after(async () => {
 async function seed() {
   const { data, error } = await admin().auth.admin.createUser({ email, password, email_confirm: true });
   if (error || !data.user) throw new Error(`create user: ${error?.message}`);
+  await acceptDisclaimer(data.user.id);   // the server refuses the API until the beta notice is accepted
   const sb = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_ANON_KEY!, { auth: { persistSession: false } });
   const signed = await sb.auth.signInWithPassword({ email, password });
   if (signed.error || !signed.data.session) throw new Error(`sign in: ${signed.error?.message}`);
-  user = { id: data.user.id, email, jwt: signed.data.session.access_token };
+  user = { id: data.user.id, email, password, jwt: signed.data.session.access_token };
   const set = (body: object) => web(h, user, "/settings", { method: "PATCH", body });
   await set({ onboarded: true, review_writes: false });
 
