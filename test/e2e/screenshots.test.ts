@@ -161,7 +161,7 @@ async function signIn(ctx: BrowserContext) {
 
 async function graph(p: Page) {
   await p.goto(`${h.base}/memories`);
-  await p.getByRole("button", { name: "Web", exact: true }).click();
+  await p.getByRole("button", { name: "Sky", exact: true }).click();
   await p.locator(".mgraph-stage canvas").waitFor();
   await p.waitForTimeout(2500);   // the layout settles
   await p.getByLabel("Message to test").fill("Book my flight to Tokyo");
@@ -202,6 +202,7 @@ for (const [kind, device] of [["desktop", DESKTOP], ["phone", PHONE]] as const) 
       await signIn(ctx);
       await shoot(`memories-list-${tag}`, ctx, async p => {
         await p.goto(`${h.base}/memories`);
+        await p.getByRole("button", { name: "List", exact: true }).click();
         await p.getByTestId("memory-list").waitFor();
       });
       await shoot(`memory-open-${tag}`, ctx, openMemory);

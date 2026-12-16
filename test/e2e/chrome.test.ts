@@ -326,7 +326,7 @@ test("the Memories graph draws real memories, previews on hover, lights a recall
     await page.getByRole("form", { name: "Memory editor" }).waitFor({ state: "hidden" });
   }
   await see("3 active memories");
-  await button("Web").click();
+  await button("Sky").click();
   const stage = page.locator(".mgraph-stage");
   await stage.locator("canvas").waitFor();
   await see("3 memories · 1 cue link");
@@ -342,8 +342,8 @@ test("the Memories graph draws real memories, previews on hover, lights a recall
   for (let i = 0; i < 50 && drawn <= 100; i++) { await page.waitForTimeout(100); drawn = await painted(); }
   assert.ok(drawn > 100, `the graph is drawn (${drawn} pixels)`);
 
-  // Depth moves the actual hit targets. A live reduced motion change
-  // cancels easing and returns them to their original positions.
+  // The camera stops on input. Reduced motion freezes it at its current
+  // position, including when the OS preference changes during a flight.
   await page.mouse.move(5, 5);
   await page.waitForTimeout(650);
   const centres = () => stage.locator(".mgraph-dot").evaluateAll(els => els.map(el => el.getBoundingClientRect().x));
@@ -353,11 +353,12 @@ test("the Memories graph draws real memories, previews on hover, lights a recall
   await page.waitForFunction(xs => [...document.querySelectorAll(".mgraph-dot")].some((el, i) =>
     el.getBoundingClientRect().x > xs[i] + .25), resting);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.waitForFunction(xs => [...document.querySelectorAll(".mgraph-dot")].every((el, i) =>
-    el.getBoundingClientRect().x === xs[i]), resting);
+  await page.waitForFunction(() => document.querySelector<HTMLButtonElement>(".sky-motion")?.disabled);
+  await page.waitForTimeout(150);
+  const frozen = await centres();
   await page.mouse.move(area.x + area.width * .15, area.y + area.height * .5);
   await page.waitForTimeout(150);
-  assert.deepEqual(await centres(), resting);
+  assert.deepEqual(await centres(), frozen);
   await page.emulateMedia({ reducedMotion: "no-preference" });
 
   // Pointing at a memory previews it, inside the picture.
@@ -470,7 +471,7 @@ test("a link made on a memory's detail shows on the graph, red and dashed for co
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.locator('[data-testid="memory-reader"] .reader-close').click();
 
-  await button("Web").click();
+  await button("Sky").click();
   await page.locator(".mgraph-stage canvas").waitFor();
   await see(/· 1 link$/);
   await page.mouse.move(5, 5);

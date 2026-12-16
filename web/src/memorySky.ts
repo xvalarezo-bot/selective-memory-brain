@@ -24,12 +24,71 @@ export function starSprite(rgb: string, gold = false) {
   if (!ctx) return sprite;
   const light = ctx.createRadialGradient(48, 48, 0, 48, 48, 48);
   light.addColorStop(0, gold ? "#fffde2" : "#f5fbff");
-  light.addColorStop(.09, gold ? "#fff3b3" : `rgb(${rgb})`);
-  light.addColorStop(.17, `rgba(${rgb}, .96)`);
+  light.addColorStop(.06, gold ? "#fff3b3" : "#e2efff");
+  light.addColorStop(.11, `rgb(${rgb})`);
+  light.addColorStop(.16, `rgba(${rgb}, .71)`);
   light.addColorStop(.23, `rgba(${rgb}, ${gold ? .63 : .34})`);
   light.addColorStop(.48, `rgba(${rgb}, ${gold ? .25 : .095})`);
   light.addColorStop(1, `rgba(${rgb}, 0)`);
   ctx.fillStyle = light;
   ctx.fillRect(0, 0, 96, 96);
+  // A small diffraction cross, cached with the glow rather than drawn per frame.
+  const ray = ctx.createLinearGradient(0, 0, 96, 0);
+  ray.addColorStop(0, `rgba(${rgb}, 0)`);
+  ray.addColorStop(.5, "rgba(255,255,255,.6)");
+  ray.addColorStop(1, `rgba(${rgb}, 0)`);
+  ctx.fillStyle = ray;
+  ctx.fillRect(0, 47, 96, 2);
+  ctx.translate(96, 0); ctx.rotate(Math.PI / 2);
+  ctx.fillRect(0, 47, 96, 2);
   return sprite;
+}
+
+// The phase is elapsed *visible* flight time. Manual zoom and pan stay separate
+// so pausing, navigating and coming back never require a new layout or query.
+export const IDLE_MS = 30_000;
+export const LOOP_MS = 48_000;
+export const newCamera = () => ({ s: 1, x: 0, y: 0, w: 0, h: 0, phase: 0, resume: 0 });
+export type Camera = ReturnType<typeof newCamera>;
+
+export function smooth(n: number) {
+  const t = Math.max(0, Math.min(1, n));
+  return t * t * (3 - 2 * t);
+}
+
+export function advance(camera: Camera, now: number, delta: number) {
+  // Ease up to cruising speed after idle. Cap the step even on a stalled tab.
+  const speed = camera.resume ? smooth((now - camera.resume) / 1300) : 1;
+  camera.phase = (camera.phase + speed * Math.min(60, Math.max(0, delta))) % LOOP_MS;
+}
+
+// Pinhole projection of parallel planes. A closed camera path gives forward
+// travel and a slow return without recycling stars or losing their identities.
+export function project(phase: number, depth: number, width: number, height: number) {
+  const a = phase / LOOP_MS * Math.PI * 2;
+  const scale = 1 / (1 - .115 * depth * Math.sin(a));
+  const range = Math.min(1, width / 640, height / 440) * scale * depth;
+  return { scale, x: 21 * range * Math.sin(2 * a), y: 13 * range * Math.sin(3 * a) };
+}
+
+// Move the whole background toward the matches, retaining their relative
+// positions. The explicit Focus control can still isolate them completely.
+export function frameSky(x: Float64Array, y: Float64Array, matches: Set<number>, w: number, h: number) {
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+  for (const i of matches) {
+    left = Math.min(left, x[i]); right = Math.max(right, x[i]);
+    top = Math.min(top, y[i]); bottom = Math.max(bottom, y[i]);
+  }
+  const scale = Math.max(.6, Math.min(1.6, (w - 88) / Math.max(1, right - left), (h - 150) / Math.max(1, bottom - top)));
+  return { scale, x: (w - left - right) * scale / 2, y: (h - top - bottom) * scale / 2 };
+}
+
+// Fill a wide or tall sky without the hard oval boundary of a force diagram.
+// Preserve each axis's ordering (and therefore local neighbourhoods). Compute
+// ranks only on layout changes, never on camera movement or a recall.
+export function skyRanks(values: Float64Array) {
+  const sorted = Array.from(values.keys()).sort((a, b) => values[a] - values[b]);
+  const ranks = new Float64Array(values.length);
+  sorted.forEach((i, k) => { ranks[i] = (k + .5) / sorted.length; });
+  return ranks;
 }

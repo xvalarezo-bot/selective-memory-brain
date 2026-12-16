@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { SkyCameras, newCameras } from "./skyCamera";
+import { useMemo, useCallback, useEffect, useRef, useState } from "react";
 import { api, configured, supabase, type Me, type Profile, type Session } from "./api";
 import { Brand, LangToggle, Link, ThemeButton, initials, navigate, usePath } from "./ui";
 import { Icon, type IconName } from "./icons";
@@ -59,6 +60,7 @@ function Shell() {
   const { t, lang } = useT();
   const path = usePath();
   const [session, setSession] = useState<Session | null | undefined>(undefined);
+  const cameras = useMemo(newCameras, [session?.user.id]);
   const [me, setMe] = useState<Me | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
 
@@ -174,6 +176,7 @@ function Shell() {
             <Link to="/profile" className="avatar-link" aria-label={t.shell.openProfile(who)}>{avatar}</Link>
           </div>
         </header>
+        <SkyCameras.Provider key={session.user.id} value={cameras}>
         <main className="content">
           <p className="beta-banner" data-testid="beta-main"><DisclaimerText text={t.beta.main} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
           {path === "/add" && <AddFriendPage />}
@@ -191,6 +194,7 @@ function Shell() {
           {path === "/profile" && <ProfilePage me={me} onChange={refreshMe} />}
           {path === "/more" && <MorePage screens={screens.filter(n => !TABS.some(x => x.to === n.to)).map(n => ({ to: n.to, icon: n.icon, name: t.shell.nav[n.key], badge: badge(n.key, true) }))} />}
         </main>
+        </SkyCameras.Provider>
       </div>
       <nav className="tabbar" aria-label={t.shell.tabsLabel}>
         {TABS.map(x => {

@@ -236,6 +236,7 @@ test("every screen fits a phone and its controls are at least 44px to touch", { 
 
   // A memory opened from the list comes back to the same place in the list.
   await open(page, "/memories");
+  await page.getByRole("button", { name: "List", exact: true }).click();
   await page.locator('[data-testid="memory-list"] .row').last().click();
   await page.getByTestId("memory-reader").waitFor();
   assert.equal(await page.getByTestId("memory-list").isVisible(), false, "on a phone the memory takes the screen");
@@ -259,7 +260,8 @@ test("with reduced motion the landing web and the memories graph hold still", { 
   assert.equal(await landing(), first, "the landing web does not move");
 
   await signIn(page);
-  await page.getByRole("button", { name: "Web", exact: true }).click();
+  assert.equal(await page.getByRole("button", { name: "Sky", exact: true }).getAttribute("aria-pressed"), "true");
+  assert.ok(await page.getByTestId("sky-motion").isDisabled());
   await page.locator(".mgraph-stage canvas").waitFor();
   await page.getByLabel("Message to test").fill("Book my flight");
   await page.locator(".recall-form button[type=submit]").click();
@@ -302,6 +304,53 @@ test("to-do cards drag, persist after reload and keep a separate due view", { sk
   await grips.first().press("ArrowDown");
   assert.equal((await keyboard).status(), 204);
   assert.equal(await first.innerText(), "Renew the passport");
+  assert.deepEqual(problems, []);
+  await ctx.close();
+});
+
+test("Sky defaults to slow flight, waits 30 seconds after the last input and sleeps when hidden or switched off", { skip, timeout: 60_000 }, async () => {
+  const { ctx, page, problems } = await context({ ...DESKTOP, reducedMotion: "no-preference" });
+  await signIn(page);
+  await page.clock.install();
+  await open(page, "/memories");
+  const motion = page.getByTestId("sky-motion");
+  await motion.waitFor();
+  const planes = () => page.locator(".sky-plane").evaluateAll(els => els.map(el => (el as HTMLElement).style.transform));
+  const start = await planes();
+  await page.clock.runFor(350);
+  assert.notDeepEqual(await planes(), start, "the stars drift on entry");
+  await page.locator(".mgraph-stage").dispatchEvent("pointerdown", { pointerId: 22 });
+  await page.locator(".mgraph-stage").dispatchEvent("pointerup", { pointerId: 22 });
+  await page.clock.runFor(100);
+  const frozen = await planes();
+  await page.clock.fastForward(22_000);
+  await page.keyboard.press("Shift");
+  await page.clock.fastForward(29_000);
+  assert.deepEqual(await planes(), frozen, "a second interaction resets the timer");
+  await page.clock.fastForward(1500);
+  await page.clock.runFor(500);
+  assert.notDeepEqual(await planes(), frozen, "idle resumes flight");
+  const visibility = (hidden: boolean) => page.evaluate(v => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: v });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  await visibility(true);
+  const paused = await planes();
+  await page.clock.fastForward(60_000);
+  await page.clock.runFor(200);
+  assert.deepEqual(await planes(), paused);
+  await visibility(false);
+  await page.clock.runFor(500);
+  assert.notDeepEqual(await planes(), paused);
+  await motion.click();
+  await page.reload();
+  await motion.waitFor();
+  assert.equal(await motion.getAttribute("aria-pressed"), "false");
+  await page.clock.runFor(300);
+  const off = await planes();
+  await page.clock.fastForward(35_000);
+  await page.clock.runFor(400);
+  assert.deepEqual(await planes(), off);
   assert.deepEqual(problems, []);
   await ctx.close();
 });
