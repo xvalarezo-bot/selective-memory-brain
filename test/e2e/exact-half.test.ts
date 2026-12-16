@@ -136,6 +136,8 @@ test("an exact cue on a memory carrying another identifier is still marked down 
   const u = await signUp();
   const [wrong] = await remember(u, [
     { summary: "PR 31 deploy checklist", cue: "deploy checklist", sim: 0.45 },
+    // The account must know the named identifier for a conflict to count.
+    { summary: "PR 9 notes", cue: "pr 9 notes on rollout", sim: 0.1 },
     ...filler(),
   ]);
   // A second cue gives the memory the identifier pr:31.
