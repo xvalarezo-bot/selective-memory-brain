@@ -64,6 +64,16 @@ export async function currentSignIn(): Promise<SignInId | null> {
   return s && { userId: s.userId, sessionId: s.sessionId };
 }
 
+/** The account and sign-in session a protected step (export, delete, new token)
+ *  is bound to. Both must be known before anything is sent: signed out, or a
+ *  sign-in whose session can't be read, throws and nothing goes out. */
+export async function protectedSignIn(): Promise<SignInId> {
+  const as = await currentSignIn();
+  if (!as) throw new ApiError(words().signedOut, 401, "signedOut");
+  if (as.sessionId === null) throw new ApiError(words().refused, 401, "service");
+  return as;
+}
+
 /** The same account and the same sign-in session (a refreshed token still counts). */
 export const sameSignInId = (a: SignInId | null, b: SignInId | null) =>
   !!a && !!b && a.userId === b.userId && a.sessionId !== null && a.sessionId === b.sessionId;
@@ -252,9 +262,9 @@ const changedError = () => new ApiError(words().changed, 0, "changed");
  *  `live` says whether it is still wanted. Both are checked against the sign-in
  *  read at the moment of sending, after every wait, so a step is never sent on
  *  another sign-in, or once it was dropped (the screen that asked went away). */
-export interface Dispatch { as?: SignInId; live?: () => boolean }
+export interface Dispatch { as: SignInId; live?: () => boolean }
 
-type ApiInit = { method?: string; body?: unknown; headers?: Record<string, string> } & Dispatch;
+type ApiInit = { method?: string; body?: unknown; headers?: Record<string, string> } & Partial<Dispatch>;
 
 /** Throws, sending nothing, unless the sign-in about to be used is the one the step was bound to and it is still wanted. */
 function checkDispatch(init: ApiInit, now: SignIn | null) {

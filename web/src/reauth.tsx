@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ApiError, REAUTH_HEADER, type Dispatch, currentSignIn, reauthSignIn, sameSignInId, signInIdOf, supabase, type SignInId } from "./api";
+import { ApiError, REAUTH_HEADER, type Dispatch, currentSignIn, protectedSignIn, reauthSignIn, sameSignInId, signInIdOf, supabase, type SignInId } from "./api";
 import { useT } from "./i18n";
 import { ErrorNote, PasswordField } from "./ui";
 
@@ -62,15 +62,18 @@ export function useReauth() {
   }, []);
 
   async function run<T>(step: Step<T>): Promise<T | undefined> {
-    const as = await currentSignIn();
-    // Even the first try goes out only on the sign-in read here, and only while this screen is up.
-    try { return await step({ headers: {}, ...(as?.sessionId ? { as } : {}), live: () => mounted.current }); }
+    // The account and sign-in session must both be known before the first try:
+    // otherwise this throws and nothing is sent at all.
+    const as = await protectedSignIn();
+    if (!mounted.current) return undefined;
+    // Even the first try goes out only on that sign-in, and only while this screen is up.
+    try { return await step({ headers: {}, as, live: () => mounted.current }); }
     catch (err) {
       if (!(err instanceof ApiError) || err.code !== "reauth_required") throw err;
     }
-    // Only a step started on a known sign-in session, still in place, may wait for the password.
+    // Only a step whose sign-in is still in place may wait for the password.
     const now = await currentSignIn();
-    if (!as || as.sessionId === null || !mounted.current || !sameSignInId(now, as)) return undefined;
+    if (!mounted.current || !sameSignInId(now, as)) return undefined;
     close(undefined);
     setPassword(""); setError(null); setOpen(true);
     return new Promise<T | undefined>((resolve, reject) => {

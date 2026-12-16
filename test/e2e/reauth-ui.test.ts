@@ -217,8 +217,9 @@ async function storedSession(a: { email: string; password: string }): Promise<st
 
 /** After the password prompt's own sign-in, the app's reads of its stored sign-in go
  *  through `plan`, one entry per read: "pass" reads it as it is, "pause" holds that
- *  read until release(), and any other string is read in its place. */
-function trapReads(plan: string[]) {
+ *  read until release(), and any other string, or null, is read in its place.
+ *  With `now`, the plan starts at once instead. */
+function trapReads(plan: (string | null)[], opts: { now?: boolean } = {}) {
   const auth = appSupabase.auth;
   const real = auth.storage;
   let release!: () => void;
@@ -233,12 +234,12 @@ function trapReads(plan: string[]) {
       const step = plan[n++];
       if (step === "pass") return real.getItem(k);
       if (step === "pause") { paused(); return released.then(() => real.getItem(k)); }
-      return step;
+      return step;   // a stored sign-in read in its place, or null for none
     },
     setItem: (k: string, v: string) => real.setItem(k, v),
     removeItem: (k: string) => real.removeItem(k),
   };
-  onFreshSignIn = () => { armed = true; };
+  if (opts.now) armed = true; else onFreshSignIn = () => { armed = true; };
   return { pausedNow, release, done: () => { auth.storage = real; onFreshSignIn = null; } };
 }
 
@@ -277,6 +278,58 @@ test("a waiting export is never sent on another account that this page switched 
     await until("prompt dropped", () => !prompt());
     await act(async () => { await sleep(500); });
     assert.deepEqual(exports.slice(1), [], "the export bound to account a was not sent with account b's sign-in");
+  } finally { trap.done(); }
+  await act(async () => { await appSupabase.auth.signOut({ scope: "local" }); });
+});
+
+/** `stored`, a stored sign-in, with its access token's session_id claim taken out (as a token that names no sign-in session). */
+function withoutSessionId(stored: string): string {
+  const session = JSON.parse(stored);
+  const [head, payload] = session.access_token.split(".");
+  const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
+  delete claims.session_id;
+  session.access_token = `${head}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.synthetic`;
+  return JSON.stringify(session);
+}
+
+/** Opens Privacy with a fresh page state and no request yet. */
+async function openPrivacy() {
+  await go("/privacy");
+  await until("privacy", () => button("Export JSON"));
+  exports = [];
+}
+
+test("a protected step sends nothing at all when no sign-in can be read", async () => {
+  const a = await account();
+  await signInApp(a);
+  await openPrivacy();
+  // The page reads no sign-in when the export starts; a later read would find account a again.
+  const trap = trapReads([null], { now: true });
+  try {
+    await click("Export JSON");
+    await act(async () => { await sleep(1500); });
+    assert.deepEqual(exports, [], "nothing was sent, not even a first try");
+    await until("the export says the sign-in ended", () => text().includes("Your sign-in ended."));
+    assert.equal(prompt(), null, "no password prompt either");
+  } finally { trap.done(); }
+  await act(async () => { await appSupabase.auth.signOut({ scope: "local" }); });
+});
+
+test("a protected step sends nothing when the sign-in names no session, even if another account signs in right after", async () => {
+  const a = await account();
+  const b = await account();
+  const bStored = await storedSession(b);
+  await signInApp(a);
+  await openPrivacy();
+  const aNoSession = withoutSessionId(appSupabase.auth.storage.getItem(appSupabase.auth.storageKey));
+  // The export starts on account a with no session id; as the request would go out, account b is signed in.
+  const trap = trapReads([aNoSession, bStored], { now: true });
+  try {
+    await click("Export JSON");
+    await act(async () => { await sleep(1500); });
+    assert.deepEqual(exports, [], "nothing was sent, for either account");
+    await until("the export was refused on the page", () => text().includes("The server didn't accept your sign-in just now."));
+    assert.equal(prompt(), null);
   } finally { trap.done(); }
   await act(async () => { await appSupabase.auth.signOut({ scope: "local" }); });
 });
