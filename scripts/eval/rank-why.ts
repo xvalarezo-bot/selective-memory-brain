@@ -28,8 +28,8 @@
 // The activation parts are taken in that order, from the expected memory's
 // values to the wrong one's, so with several differences the split depends on
 // the order; the total does not. It then counts top-1 and top-N hits with the
-// exact-cue bonus at 75/50/25/0% of its lift and with one other part switched
-// off at a time (measurement only), and lists each question whose top-1 or
+// exact-cue bonus at 75/50/25/0% of its lift, salience at 50% and 0%, and with
+// one other part switched off at a time (measurement only), and lists each question whose top-1 or
 // top-N result changes. Which memories clear the gate never changes under
 // these, so off_topic wakes are the same throughout.
 //
@@ -226,13 +226,14 @@ insert into cf select 'live (exact 100%)', 0, ${L}, id, memory_id, act, score fr
 ${EXACT.map((f, k) => `insert into cf select 'exact ${Math.round(f * 100)}%', ${k + 1}, ${L}, id, memory_id, a, a * (0.85 + 0.15 * eff) + 0.05 * sal
   from (select w.*, pg_temp.act(sim, lex, ${f} * ec, pen) as a from w where eligible) v;`).join("\n")}
 insert into cf select 'activation only', 11, ${L}, id, memory_id, act, act from w where eligible;
-insert into cf select 'no salience', 12, ${L}, id, memory_id, act, act * (0.85 + 0.15 * eff) from w where eligible;
-insert into cf select 'no strength/recency', 13, ${L}, id, memory_id, act, act + 0.05 * sal from w where eligible;
-insert into cf select 'no identifier penalty', 14, ${L}, id, memory_id, a, a * (0.85 + 0.15 * eff) + 0.05 * sal
+insert into cf select 'salience 50%', 12, ${L}, id, memory_id, act, act * (0.85 + 0.15 * eff) + 0.025 * sal from w where eligible;
+insert into cf select 'no salience (0%)', 13, ${L}, id, memory_id, act, act * (0.85 + 0.15 * eff) from w where eligible;
+insert into cf select 'no strength/recency', 14, ${L}, id, memory_id, act, act + 0.05 * sal from w where eligible;
+insert into cf select 'no identifier penalty', 15, ${L}, id, memory_id, a, a * (0.85 + 0.15 * eff) + 0.05 * sal
   from (select w.*, pg_temp.act(sim, lex, ec, false) as a from w where eligible) v;
-insert into cf select 'no word weighting', 15, ${L}, id, memory_id, a, a * (0.85 + 0.15 * eff) + 0.05 * sal
+insert into cf select 'no word weighting', 16, ${L}, id, memory_id, a, a * (0.85 + 0.15 * eff) + 0.05 * sal
   from (select w.*, pg_temp.act(sim, 0.0, ec, pen) as a from w where eligible) v;
-insert into cf select 'no matcher cap', 16, 1000000, id, memory_id, act, score from w where eligible;
+insert into cf select 'no matcher cap', 17, 1000000, id, memory_id, act, score from w where eligible;
 create temp table cfr as
   select variant, ord, id, memory_id, r2 from (
     select c.*, row_number() over (partition by variant, id order by s desc, memory_id) as r2 from (
@@ -274,6 +275,21 @@ where c.ord <> 0 and c.category <> 'off_topic'
   and ((coalesce(c.rank, 999) <= ${N}) <> (coalesce(l.rank, 999) <= ${N}) or (c.rank = 1) is distinct from (l.rank = 1))
   and (coalesce(c.rank, 999) <= ${N} or coalesce(l.rank, 999) <= ${N})
 order by c.ord, c.category, c.id;
+
+-- The exact-cue cases: guardrail and general hits where an exact-cue lift was
+-- the largest part putting a wrong memory above the expected one, and live
+-- hits whose expected memory itself has an exact cue (where turning the bonus
+-- down could cost a hit).
+create temp table xc as
+  select distinct ex.category, ex.id, 'hit, wrong memory above it led by exact' as kind from pr join ex using (id)
+  where pr.stage = 'hit' and pr.main = 'exact'
+  union
+  select ex.category, ex.id, 'hit, expected has an exact cue' from ex where ex.stage = 'hit' and ex.exact;
+\\echo '== exact-cue cases: top 1 and top ${N} per exact level'
+select xc.category, xc.kind, count(distinct xc.id) as questions,
+${[0, ...EXACT.map((_, k) => k + 1)].map(o => `       count(*) filter (where c.ord = ${o} and c.rank = 1) || ' / ' || count(*) filter (where c.ord = ${o} and c.rank <= ${N}) as ${o === 0 ? "exact100" : "exact" + Math.round(EXACT[o - 1] * 100)}_top1_top${N}`).join(",\n")}
+from xc join cfq c on c.id = xc.id and c.ord between 0 and ${EXACT.length}
+group by 1, 2 order by 1, 2;
 
 -- Deliberate recall: brain_recall with a query (Brain.search), replayed with
 -- each question as the query. The matcher at the lower recall threshold
