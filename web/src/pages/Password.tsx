@@ -85,11 +85,12 @@ function sendResetToMe(email: string) {
 }
 
 /**
- * Shown signed in when the page was opened from an email link that didn't work
- * (expired, already used, opened in another browser): says so, and offers a new
- * reset link to this account, so an old reset link is never a silent dead end.
+ * Shown signed in when the page was opened from a link that didn't work (expired,
+ * already used, opened in another browser, or refused because it tried to hand
+ * over a session): says so, and offers a new reset link to this account, so a
+ * link is never a silent dead end.
  */
-export function LinkProblemNote({ problem, email, onDismiss }: { problem: Exclude<LinkProblem, "refused">; email: string; onDismiss: () => void }) {
+export function LinkProblemNote({ problem, email, onDismiss }: { problem: LinkProblem; email: string; onDismiss: () => void }) {
   const { t } = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

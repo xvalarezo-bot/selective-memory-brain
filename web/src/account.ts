@@ -41,14 +41,22 @@ export function authKind(err: unknown): AuthKind {
 
 /**
  * Whether a sign-in link or reset request should answer as if it went through.
- * An address with no account, and a rate limit or resend cooldown (which only
- * an address with an account runs into), get the same words as a sent link, so
- * the answer never says which addresses have accounts. Everywhere else a rate
- * limit is shown as one.
+ * Any answer the auth server gave does: an address with no account, a rate limit
+ * or resend cooldown (which only an address with an account runs into), and a
+ * server error while sending (which can happen only where there was an email to
+ * send). They all get the same words as a sent link, so the answer never says
+ * which addresses have accounts. Only a request that never reached the server
+ * (the network failed, so the server said nothing about the address) is told
+ * apart, as a connection problem. Everywhere else errors are shown as they are.
  */
 export function hidesAccount(err: unknown): boolean {
-  const kind = authKind(err);
-  return kind === "no-account" || kind === "rate";
+  return !noAnswer(err);
+}
+
+/** The request never reached the auth server: auth-js reports a failed fetch as status 0. */
+export function noAnswer(err: unknown): boolean {
+  const e = (err ?? {}) as { status?: unknown; name?: unknown };
+  return e.status === 0 && e.name === "AuthRetryableFetchError";
 }
 
 /**

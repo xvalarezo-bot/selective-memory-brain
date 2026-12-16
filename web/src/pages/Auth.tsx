@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { linkProblem, supabase } from "../api";
 import type { LinkProblem } from "../auth-url";
 import { Brand, ErrorNote, LangToggle, PasswordField } from "../ui";
-import { NEW_PASSWORD_MIN, authKind, hidesAccount, returnUrl, signUpOutcome, suggestEmail } from "../account";
+import { NEW_PASSWORD_MIN, authKind, hidesAccount, noAnswer, returnUrl, signUpOutcome, suggestEmail } from "../account";
 import { MemoryGraph } from "../MemoryGraph";
 import { useT } from "../i18n";
 import { ACCESSIBILITY_PATH, DisclaimerText, PRIVACY_PATH, TERMS_PATH, legalHref, rememberSigninAccept } from "../disclaimer";
@@ -90,9 +90,9 @@ export function AuthPage({ intro, note: waiting }: { intro?: boolean; note?: str
       email: typed, options: { shouldCreateUser: false, emailRedirectTo: returnUrl(window.location.href) },
     });
     setBusy(false);
-    // An address with no account, or one still waiting out a resend cooldown, gets the
-    // same words as any other: only addresses with an account have a cooldown.
-    if (error && !hidesAccount(error)) setError(say(error));
+    // An address with no account, a resend cooldown or a server error while sending gets
+    // the same words as a sent link: only addresses with an account can hit the last two.
+    if (error && !hidesAccount(error)) setError(noAnswer(error) ? t.auth.noConnection : say(error));
     else setOutcome({ kind: "link", email: typed });
   }
 
@@ -101,7 +101,7 @@ export function AuthPage({ intro, note: waiting }: { intro?: boolean; note?: str
     setBusy(true); setError(null); setOutcome(null);
     const { error } = await supabase.auth.resetPasswordForEmail(typed, { redirectTo: returnUrl(window.location.href) });
     setBusy(false);
-    if (error && !hidesAccount(error)) setError(say(error));
+    if (error && !hidesAccount(error)) setError(noAnswer(error) ? t.auth.noConnection : say(error));
     else setOutcome({ kind: "reset", email: typed });
   }
 

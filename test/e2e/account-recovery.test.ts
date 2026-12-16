@@ -15,7 +15,7 @@ let h: Harness;
 let root: { render(n: unknown): void; unmount(): void };
 let appSupabase: any;
 /** Answers an auth server call in place of the server, to stand in for a rate limit. */
-let answer: ((url: string) => Response | undefined) | null = null;
+let answer: ((url: string) => Response | "network" | undefined) | null = null;
 
 before(async () => {
   h = await startServer();
@@ -23,6 +23,7 @@ before(async () => {
   globalThis.fetch = ((input: any, init?: any) => {
     const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
     const stubbed = answer?.(url);
+    if (stubbed === "network") return Promise.reject(new TypeError("fetch failed"));
     if (stubbed) return Promise.resolve(stubbed);
     return nodeFetch(typeof input === "string" && input.startsWith("/") ? `${h.base}${input}` : input, init);
   }) as typeof fetch;
@@ -103,6 +104,18 @@ function cooldown(path: string) {
     ? new Response(JSON.stringify({ code: 429, error_code: "over_email_send_rate_limit", msg: "For security purposes, you can only request this after 37 seconds." }),
       { status: 429, headers: { "Content-Type": "application/json" } })
     : undefined;
+}
+/** The auth server failing while it sends the email (a 500 with a JSON body, or a 502 page). */
+function sendFails(path: string, status: 500 | 502) {
+  return (url: string) => url.includes(`/auth/v1/${path}`)
+    ? (status === 500
+      ? new Response(JSON.stringify({ code: 500, error_code: "unexpected_failure", msg: "Error sending recovery email" }), { status, headers: { "Content-Type": "application/json" } })
+      : new Response("<html>Bad Gateway</html>", { status, statusText: "Bad Gateway", headers: { "Content-Type": "text/html" } }))
+    : undefined;
+}
+/** The request never reaching the auth server. */
+function offline(path: string) {
+  return (url: string) => url.includes(`/auth/v1/${path}`) ? "network" as const : undefined;
 }
 /** The app as a reload starts it: a fresh render, with what this tab kept. */
 async function reload() {
@@ -372,6 +385,39 @@ test("a resend cooldown reads the same as any other request on reset and sign-in
     const link = await until("link note", () => byTestId("link-note"));
     assert.match(link.textContent ?? "", /If an account uses .+, a sign-in link is on its way/);
     assert.doesNotMatch(text(), /Too many tries|37 seconds|security purposes/);
+  } finally { answer = null; }
+});
+
+test("a server error while sending reads the same as a sent link on reset and sign-in link", async () => {
+  const someone = syntheticEmail("send-error");
+  try {
+    for (const status of [500, 502] as const) {
+      answer = sendFails("recover", status);
+      await click("Forgot your password?");
+      await until("reset form", () => byTestId("reset-form"));
+      await type("Email", someone);
+      await submit("Email me a reset link");
+      const reset = await until("reset note", () => byTestId("reset-note"));
+      assert.match(reset.textContent ?? "", /If an account uses .+, a reset link is on its way/);
+      assert.doesNotMatch(text(), /Error sending|Bad Gateway|unexpected_failure|Something went wrong/i);
+      await click("Back to sign in");
+
+      answer = sendFails("otp", status);
+      await type("Email", someone);
+      await tick();
+      await click("Email me a sign-in link");
+      const link = await until("link note", () => byTestId("link-note"));
+      assert.match(link.textContent ?? "", /If an account uses .+, a sign-in link is on its way/);
+      assert.doesNotMatch(text(), /Error sending|Bad Gateway|unexpected_failure|Something went wrong/i);
+    }
+
+    // A request that never reached the server says nothing about the address, so it is told as a connection problem.
+    answer = offline("otp");
+    await type("Email", someone);
+    await tick();
+    await click("Email me a sign-in link");
+    await until("connection note", () => text().includes("Couldn't reach the server, so nothing was sent."));
+    assert.equal(byTestId("link-note"), null);
   } finally { answer = null; }
 });
 

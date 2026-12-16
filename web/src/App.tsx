@@ -213,7 +213,7 @@ function Shell() {
         <SkyCameras.Provider key={session.user.id} value={cameras}>
         <main className="content">
           <p className="beta-banner" data-testid="beta-main"><DisclaimerText text={t.beta.main} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
-          {problem && problem !== "refused" && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
+          {problem && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
           {path === "/add" && <AddFriendPage />}
           {path.startsWith("/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing} />}
           {path.startsWith("/friends") && <FriendsPage me={me} onChange={refreshMe} />}

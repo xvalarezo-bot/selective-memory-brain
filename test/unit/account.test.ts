@@ -2,7 +2,7 @@
 // and the mistyped-address check. Synthetic addresses only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NEW_PASSWORD_MIN, authKind, hidesAccount, returnUrl, signUpOutcome, suggestEmail } from "../../web/src/account.js";
+import { NEW_PASSWORD_MIN, authKind, hidesAccount, noAnswer, returnUrl, signUpOutcome, suggestEmail } from "../../web/src/account.js";
 
 test("auth errors are read by their code, not their English words", () => {
   assert.equal(authKind({ code: "invalid_credentials", message: "x" }), "invalid");
@@ -65,7 +65,15 @@ test("a sign-in link or reset hides a missing account and a cooldown alike, and 
   assert.equal(hidesAccount({ code: "otp_disabled" }), true);
   assert.equal(hidesAccount({ code: "over_email_send_rate_limit", status: 429, message: "For security purposes, you can only request this after 37 seconds." }), true);
   assert.equal(hidesAccount({ status: 429 }), true);
-  assert.equal(hidesAccount({ code: "unexpected_failure", status: 500 }), false);
-  assert.equal(hidesAccount({ code: "weak_password" }), false);
-  assert.equal(hidesAccount(null), false);
+  // A server error while sending can only happen where there was an email to send.
+  assert.equal(hidesAccount({ code: "unexpected_failure", status: 500 }), true);
+  assert.equal(hidesAccount({ name: "AuthRetryableFetchError", status: 503, message: "Service Unavailable" }), true);
+  assert.equal(hidesAccount({ name: "AuthUnknownError", message: "Unexpected token < in JSON" }), true);
+  assert.equal(hidesAccount({ code: "validation_failed", status: 400 }), true);
+  assert.equal(hidesAccount(null), true);
+  // Only a request that never reached the server is told apart.
+  assert.equal(hidesAccount({ name: "AuthRetryableFetchError", status: 0, message: "fetch failed" }), false);
+  assert.equal(noAnswer({ name: "AuthRetryableFetchError", status: 0 }), true);
+  assert.equal(noAnswer({ name: "AuthApiError", status: 0 }), false);
+  assert.equal(noAnswer({ status: 500 }), false);
 });
