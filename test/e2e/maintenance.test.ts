@@ -250,6 +250,7 @@ test("checkpoints replace what they correct, deep recall shows the history, time
   assert.match((await c.call("brain_timeline", { around: "2026-05-12", window_days: 3 })).text, /empty window/);
   const t = await web(h, u, "/timeline?around=2026-03-12&days=3");
   assert.deepEqual(t.body.rows.map((r: any) => r.id), [newId]);
+  assert.equal(t.body.total, 1, "the window's own count, apart from the rows listed");
   await c.close();
 });
 

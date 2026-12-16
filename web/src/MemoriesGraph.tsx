@@ -12,6 +12,8 @@ import type { Strings } from "./i18n";
 const COLOR: Record<Memory["type"], string> = { semantic: "147, 197, 253", episodic: "134, 214, 176", procedural: "196, 181, 253" };
 const LIT = "255, 196, 92";
 const LINK = "226, 232, 240";
+const CUE = "170, 202, 255";
+const REST_LINKS = 6000;   // above this many threads, only the selected neighbourhood draws
 const CONTRA = "248, 113, 113";
 const PICK = "#bbaaff";   // the selection colour, bright enough on the night sky
 const PAD = 28;
@@ -25,25 +27,34 @@ interface Props {
   memories: Memory[]; total: number; t: Strings; onOpen: (id: string) => void;
   hits: Hit[] | null; highlight: string | null; onPick: (id: string) => void;
   size: GraphSize; onSize: (size: GraphSize) => void; loading: boolean;
+  /** A memory to find: it is added if the loaded set lacks it, and opens with its card. */
+  spot?: string | null;
 }
 
-export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories: background, total, t, onOpen, hits, highlight, onPick, size, onSize, loading }: Props) {
-  // A match can predate the newest page. Load its actual details, never infer
-  // a cue from the query. Keep the result list available if a read fails.
+export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories: background, total, t, onOpen, hits, highlight, onPick, size, onSize, loading, spot = null }: Props) {
+  // A match (or the memory to find) can predate the newest page. Load its
+  // actual details, never infer a cue from the query. Keep the result list
+  // available if a read fails.
   const outside = useMemo(() => {
     const known = new Set(background.map(m => m.id));
     return hits?.filter(h => !known.has(h.id)) ?? [];
   }, [hits, background]);
-  const [extra, setExtra] = useState<{ source: Hit[]; nodes: Memory[] } | null>(null);
+  const missing = useMemo(() => {
+    const ids = outside.map(h => h.id);
+    if (spot && !ids.includes(spot) && !background.some(m => m.id === spot)) ids.push(spot);
+    return ids;
+  }, [outside, spot, background]);
+  const [extra, setExtra] = useState<{ source: string[]; nodes: Memory[] } | null>(null);
   useEffect(() => {
-    if (!outside.length) return;
+    if (!missing.length) return;
     let live = true;
-    Promise.all(outside.map(h => api<Memory>(`/memories/${h.id}`).catch(() => null))).then(rows => {
-      if (live) setExtra({ source: outside, nodes: rows.filter((m): m is Memory => m?.status === "active") });
+    const kept = scene === "archived" ? "archived" : "active";
+    Promise.all(missing.map(id => api<Memory>(`/memories/${id}`).catch(() => null))).then(rows => {
+      if (live) setExtra({ source: missing, nodes: rows.filter((m): m is Memory => m?.status === kept) });
     });
     return () => { live = false; };
-  }, [outside]);
-  const memories = useMemo(() => extra?.source === outside ? background.concat(extra.nodes) : background, [background, outside, extra]);
+  }, [missing, scene]);
+  const memories = useMemo(() => extra?.source === missing ? background.concat(extra.nodes) : background, [background, missing, extra]);
   const ids = useMemo(() => memories.map(m => m.id), [memories]);
   const layers = useMemo(() => ids.map(skyLayer), [ids]);
   const links = useMemo(() => cueLinks(memories.map(m => ({ id: m.id, cues: userCues(m) }))), [memories]);
@@ -94,10 +105,13 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
   const pointer = useRef("mouse");
   const kick = useRef<(move?: boolean) => void>(() => {});
   // What the drawing needs from React, read on each frame.
-  const view = useRef({ lit, focus: null as number | null, pick: -1, near: new Set<number>(), pos: { px: new Float64Array(0), py: new Float64Array(0) } as { px: Float64Array; py: Float64Array } });
+  const view = useRef({ lit, focus: null as number | null, pinned: false, pick: -1, near: new Set<number>(), pos: { px: new Float64Array(0), py: new Float64Array(0) } as { px: Float64Array; py: Float64Array } });
   // Zoom and pan: s is the scale about the picture's middle, then (x, y) moves it.
+  // The flight (phase) carries on from the last visit; zoom and pan never do:
+  // every Sky opens fitted, so a zoom from another screen can't hide the stars.
   const cameras = useContext(SkyCameras);
-  const zoom = useRef(cameras?.[scene] ?? newCamera());
+  const zoom = useRef<ReturnType<typeof newCamera>>(null!);
+  if (!zoom.current) zoom.current = Object.assign(cameras?.[scene] ?? newCamera(), { s: 1, x: 0, y: 0 });
   const motion = useSkyMotion();
   const arrival = useRef(0);
   const framing = useRef(false);
@@ -134,12 +148,22 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
     kick.current();
   }
   function resetZoom() { Object.assign(zoom.current, { s: 1, x: 0, y: 0 }); kick.current(true); }
+  /** Fit: the whole sky, as it first opens. Not the view before Focus, and not the framing of a wake. */
+  function fitAll() {
+    hide();
+    framing.current = false;
+    arrival.current = 0;
+    aim.current(0, 0);
+    if (onlyHits) setOnlyHits(false);
+    resetZoom();
+  }
 
   useEffect(() => {
     const near = new Set<number>();
     const selected = focus ?? (highlight ? ids.indexOf(highlight) : -1);
     for (const l of edges) { if (l.a === selected) near.add(l.b); if (l.b === selected) near.add(l.a); }
     view.current.focus = focus;
+    view.current.pinned = pinned;
     view.current.near = near;
     kick.current();
   }, [focus, pinned, edges, highlight, ids]);
@@ -282,6 +306,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
         }
       }
       for (const layer of transforms) { layer.x += z.x; layer.y += z.y; }
+      box.dataset.zoom = z.s.toFixed(2);
       // Keep the touch selection between the top controls and the sheet.
       // Offset the shared projection without changing the saved pan/zoom.
       const f = view.current.focus, p = preview.current;
@@ -347,13 +372,29 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
       const quiet = wake.nodes.size > 0 || selected >= 0;    // something is lit: the rest goes dim
       ctx.clearRect(0, 0, w, h);
 
-      // Reveal existing connections between results, plus the selected neighbourhood.
+      // Every shared cue and link shows as a faint thread at rest (one path,
+      // so a few thousand cost one stroke). A very dense sky keeps only the
+      // threads around what is selected or awake, below.
+      if (!isolated && links.length + real.length <= REST_LINKS) {
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 3]);
+        ctx.strokeStyle = `rgba(${CUE}, ${quiet ? .16 : .3})`;
+        ctx.beginPath();
+        for (const l of links) { ctx.moveTo(px[l.a], py[l.a]); ctx.lineTo(px[l.b], py[l.b]); }
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = `rgba(${LINK}, ${quiet ? .2 : .36})`;
+        ctx.beginPath();
+        for (const l of real) { ctx.moveTo(px[l.a], py[l.a]); ctx.lineTo(px[l.b], py[l.b]); }
+        ctx.stroke();
+      }
+      // Brighter around the selection and between memories that woke together.
       ctx.setLineDash([2, 3]);
       if (selected >= 0 || wake.nodes.size) links.forEach((l, k) => {
         if (l.a !== selected && l.b !== selected && !(wake.nodes.has(l.a) && wake.nodes.has(l.b))) return;
         if (!visibleNode(l.a) || !visibleNode(l.b)) return;
-        ctx.lineWidth = 1.2;
-        ctx.strokeStyle = wake.links.has(k) ? `rgba(${LIT}, .64)` : "rgba(170, 202, 255, .54)";
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = wake.links.has(k) ? `rgba(${LIT}, .72)` : `rgba(${CUE}, .72)`;
         ctx.beginPath(); ctx.moveTo(px[l.a], py[l.a]); ctx.lineTo(px[l.b], py[l.b]); ctx.stroke();
       });
       ctx.setLineDash([]);
@@ -434,7 +475,8 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
         (animate && !flying && framing.current && !exploring.current && !isolated && view.current.lit.nodes.size > 0 && arrival.current < 1);
     };
     const driver = driveSky(box, camera, animate && !isolated, render, () => {
-      if (view.current.focus !== null && pointer.current !== "keyboard") hide();
+      // A hover preview gives way when the sky moves on; an opened card stays until it's closed.
+      if (view.current.focus !== null && !view.current.pinned && pointer.current !== "keyboard") hide();
     });
     hold.current = driver.hold;
     kick.current = (move = false) => {
@@ -472,12 +514,27 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
   zoomAtRef.current = zoomAt;
 
   // A new set of memories can leave the preview pointing past the end.
+  const spotted = useRef<string | null>(null);   // the memory last found for Show it in Memory Sky
   const lastBackground = useRef(background);
   useEffect(() => {
     setFocus(null); setPinned(false); setActive(0);
+    spotted.current = null;   // a memory being found opens again in the new set
     if (lastBackground.current !== background) resetZoom();
     lastBackground.current = background;
   }, [background]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Show it in Memory Sky: once the memory is in the sky, bring the sky into
+  // view and open its card, the same card a tap opens.
+  useEffect(() => {
+    if (!spot) { spotted.current = null; return; }
+    const i = ids.indexOf(spot);
+    if (i < 0 || spotted.current === spot) return;
+    spotted.current = spot;
+    if (onlyHits) setOnlyHits(false);
+    resetZoom();
+    setFocus(i); setActive(i); setPinned(true);
+    wrap.current?.scrollIntoView?.({ block: "nearest" });
+  }, [spot, ids]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Full screen: Esc closes it (after closing an open preview), the page
   // behind stops scrolling, and focus moves in and back out.
@@ -622,7 +679,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
   return (
     <div className={`mgraph${expanded ? " expanded" : ""}`} data-testid="memory-graph"
       {...(expanded ? { role: "dialog", "aria-modal": true, "aria-label": t.graph.expanded } : {})}>
-      {extra?.source === outside && extra.nodes.length < outside.length &&
+      {extra?.source === missing && extra.nodes.length < missing.length &&
         <p className="error" role="alert">{t.graph.missing}</p>}
       {linksError && <div className="error row-with-action" role="alert" data-testid="links-error">
         <span>{t.graph.linksError(linksError)}</span>
@@ -655,7 +712,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
         </button>
         <div className="mgraph-zoom">
           <button type="button" className="btn small" aria-label={t.graph.zoomOut} title={t.graph.zoomOut} onClick={() => zoomAt(1 / ZOOM_STEP)}>−</button>
-          <button type="button" className="btn small" onClick={() => { framing.current = false; resetZoom(); }}>{t.graph.zoomReset}</button>
+          <button type="button" className="btn small" data-testid="graph-fit" onClick={fitAll}>{t.graph.zoomReset}</button>
           <button type="button" className="btn small" aria-label={t.graph.zoomIn} title={t.graph.zoomIn} onClick={() => zoomAt(ZOOM_STEP)}>+</button>
         </div>
         <div className="graph-targets"

@@ -257,7 +257,7 @@ export function FriendList({ friends, act }: { friends: Friend[]; act: (f: () =>
   return <>
     <h2>{t.friends.listTitle}</h2>
     {friends.length === 0
-      ? <Empty title={t.friends.listTitle}>{t.friends.none}</Empty>
+      ? <p className="muted" data-testid="friends-none">{t.friends.none}</p>
       : <div className="list" data-testid="friends-list">{friends.map(f => <FriendRow key={f.username ?? ""} f={f} act={act} />)}</div>}
   </>;
 }

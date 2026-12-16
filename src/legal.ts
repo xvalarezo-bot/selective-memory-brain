@@ -15,6 +15,12 @@ export const LEGAL_DOCS = {
 } as const;
 export type LegalDoc = keyof typeof LEGAL_DOCS;
 export type LegalLang = "en" | "es";
+/** The look picked in the app (Light or Dark), passed in the link as ?theme=.
+ *  No choice follows the device. The page stays free of scripts and cookies. */
+export type LegalTheme = "light" | "dark" | null;
+export function legalTheme(query: unknown): LegalTheme {
+  return query === "light" || query === "dark" ? query : null;
+}
 
 /** ?lang= wins; otherwise Spanish when the browser asks for Spanish first. */
 export function legalLang(query: unknown, acceptLanguage: string | undefined): LegalLang {
@@ -104,7 +110,9 @@ export function renderMarkdown(md: string): string {
 
 const STYLE = `
 :root{color-scheme:light dark;--bg:#eef1f2;--panel:#fbfcfc;--ink:#172338;--muted:#4d5a6e;--line:#d3dade}
-@media (prefers-color-scheme:dark){:root{--bg:#111b2b;--panel:#172437;--ink:#e8edf4;--muted:#a6b3c6;--line:#2a3a52}}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#111b2b;--panel:#172437;--ink:#e8edf4;--muted:#a6b3c6;--line:#2a3a52}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#111b2b;--panel:#172437;--ink:#e8edf4;--muted:#a6b3c6;--line:#2a3a52}
+:root[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
 header,main,footer{max-width:46rem;margin:0 auto;padding:1rem 1.25rem}
 header{display:flex;flex-wrap:wrap;gap:.75rem 1.25rem;justify-content:space-between;align-items:center}
@@ -124,13 +132,17 @@ const UI = {
   es: { back: "Volver a Selective Memory", other: "Read in English", docs: "Páginas legales" },
 } as const;
 
-export function legalPage(docsDir: string, doc: LegalDoc, lang: LegalLang): string {
+export function legalPage(docsDir: string, doc: LegalDoc, lang: LegalLang, theme: LegalTheme = null): string {
   const ui = UI[lang];
   const other: LegalLang = lang === "en" ? "es" : "en";
+  // Moving between the legal pages keeps the look the app passed in.
+  const keep = theme ? `&amp;theme=${theme}` : "";
   const links = (Object.keys(LEGAL_DOCS) as LegalDoc[]).map(d =>
-    `<a href="/legal/${d}?lang=${lang}"${d === doc ? ' aria-current="page"' : ""}>${esc(LEGAL_DOCS[d].title[lang])}</a>`).join("");
+    `<a href="/legal/${d}?lang=${lang}${keep}"${d === doc ? ' aria-current="page"' : ""}>${esc(LEGAL_DOCS[d].title[lang])}</a>`).join("");
+  const body = renderMarkdown(legalMarkdown(docsDir, doc, lang))
+    .replace(/href="(\/legal\/[a-z]+\?lang=(?:en|es))"/g, `href="$1${keep}"`);
   return `<!doctype html>
-<html lang="${lang}">
+<html lang="${lang}"${theme ? ` data-theme="${theme}"` : ""}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -140,10 +152,10 @@ export function legalPage(docsDir: string, doc: LegalDoc, lang: LegalLang): stri
 <body>
 <header>
 <a href="/">${esc(ui.back)}</a>
-<a href="/legal/${doc}?lang=${other}" lang="${other}" hreflang="${other}">${esc(ui.other)}</a>
+<a href="/legal/${doc}?lang=${other}${keep}" lang="${other}" hreflang="${other}">${esc(ui.other)}</a>
 </header>
 <main>
-${renderMarkdown(legalMarkdown(docsDir, doc, lang))}
+${body}
 </main>
 <footer><nav aria-label="${esc(ui.docs)}">${links}</nav></footer>
 </body>

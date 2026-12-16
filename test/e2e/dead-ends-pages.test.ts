@@ -161,11 +161,13 @@ test("an archive or a delete that fails says so on the screen", async () => {
   await go("/memories");
   const card = await until("card", () => document.querySelector(`[data-memory="${m.id}"]`));
   await click(card);
+  await click(await until("more actions", () => document.querySelector('[aria-label="More actions"]')));
   await click(await until("archive", () => button("Archive")));
   await until("archive error", () => alertText().includes("archive failed here"));
   assert.ok(document.querySelector(`[data-memory="${m.id}"]`), "the memory is still listed");
 
   await click(document.querySelector(`[data-memory="${m.id}"]`));
+  await click(await until("more actions", () => document.querySelector('[aria-label="More actions"]')));
   await click(await until("delete", () => button("Delete")));
   await until("delete error", () => alertText().includes("delete failed here"));
   assert.ok(document.querySelector(`[data-memory="${m.id}"]`), "the memory is still listed");

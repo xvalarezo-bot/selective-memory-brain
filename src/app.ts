@@ -6,7 +6,7 @@ import express from "express";
 import type { NextFunction, Request, Response } from "express";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { LEGAL_DOCS, legalLang, legalPage, type LegalDoc } from "./legal.js";
+import { LEGAL_DOCS, legalLang, legalPage, legalTheme, type LegalDoc } from "./legal.js";
 import { AcceptCache, DISCLAIMER_REQUIRED, DISCLAIMER_VERSION, acceptProblem, acceptStatus, recordAccept, type DisclaimerLang, type DisclaimerScreen } from "./disclaimer.js";
 import { DEFAULT_RATE_LIMITS, type AppConfig } from "./config.js";
 import { createEmbedder, type Embedder } from "./embeddings.js";
@@ -136,7 +136,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     if (!Object.hasOwn(LEGAL_DOCS, doc)) return void res.status(404).type("text/plain").send("not found");
     const lang = legalLang(req.query.lang, req.get("accept-language"));
     let html: string;
-    try { html = legalPage(docsDir, doc as LegalDoc, lang); } catch { return void res.status(404).type("text/plain").send("not found"); }
+    try { html = legalPage(docsDir, doc as LegalDoc, lang, legalTheme(req.query.theme)); } catch { return void res.status(404).type("text/plain").send("not found"); }
     res.type("html").set({ "Content-Language": lang, "Cache-Control": "public, max-age=300", Vary: "Accept-Language" }).send(html);
   });
 

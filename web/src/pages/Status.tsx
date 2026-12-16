@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type BrainStatus, type CueAudit, type Me } from "../api";
-import { CueEditor, ErrorNote, Link } from "../ui";
+import { CueEditor, ErrorNote, Link, Loading } from "../ui";
 import { useT } from "../i18n";
 
 const BUCKETS = ["0", "1", "2", "3", "4", "5+"] as const;
@@ -52,6 +52,7 @@ export function StatusPage({ me, onChange }: { me: Me; onChange: () => void }) {
       </header>
       <ErrorNote error={error} />
       {notice && <p className="ok" role="status">{notice}</p>}
+      {!s && !error && <Loading />}
 
       {s && <div className="status-grid">
         <div className="card stack">

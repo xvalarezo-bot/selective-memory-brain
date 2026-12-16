@@ -5,19 +5,22 @@
 import type { ReactNode } from "react";
 import { api, disclaimerVersion } from "./api";
 import type { Lang } from "./i18n";
+import { savedTheme, useTheme } from "./theme";
 
 export const PRIVACY_PATH = "/legal/privacy";
 export const TERMS_PATH = "/legal/terms";
 export const ACCESSIBILITY_PATH = "/legal/accessibility";
-/** A legal page in the language the app shows now (the server renders it). */
-export const legalHref = (path: string, lang: Lang) => `${path}?lang=${lang}`;
+/** A legal page in the language and look the app shows now (the server renders it). */
+export const legalHref = (path: string, lang: Lang, theme = savedTheme()) =>
+  `${path}?lang=${lang}${theme === "system" ? "" : `&theme=${theme}`}`;
 
 /** The disclaimer text with the privacy and terms names turned into links.
  *  The words stay exactly as approved; only the last mention of each name
  *  becomes a link. */
 export function DisclaimerText({ text, privacy, terms, lang }: { text: string; privacy: string; terms: string; lang: Lang }) {
+  const [theme] = useTheme();   // the links follow a change of look at once
   const parts: ReactNode[] = [];
-  const marks = [{ word: privacy, href: legalHref(PRIVACY_PATH, lang) }, { word: terms, href: legalHref(TERMS_PATH, lang) }]
+  const marks = [{ word: privacy, href: legalHref(PRIVACY_PATH, lang, theme) }, { word: terms, href: legalHref(TERMS_PATH, lang, theme) }]
     .map(m => ({ ...m, at: text.lastIndexOf(m.word) }))
     .filter(m => m.at >= 0)
     .sort((a, b) => a.at - b.at);

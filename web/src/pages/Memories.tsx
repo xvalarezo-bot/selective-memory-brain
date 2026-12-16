@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type TimelineRow } from "../api";
 import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Loading } from "../ui";
 import { Icon } from "../icons";
@@ -49,6 +49,12 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
   const [query, setQuery] = useState("");
   const [memories, setMemories] = useState<Memory[]>([]);
   const [total, setTotal] = useState(0);
+  // Which view and tab the memories above were loaded for. The list and the
+  // Sky never draw what was loaded for the other one (a list page is not "the newest 200").
+  const [loadedFor, setLoadedFor] = useState("");
+  // A memory to find in the Sky, from "Show it in Memory Sky".
+  const [spot, setSpot] = useState<string | null>(null);
+  const [searched, setSearched] = useState<"empty" | null>(null);
   const [counts, setCounts] = useState<{ active: number; archived: number } | null>(null);
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [draft, setDraftState] = useState<Draft | null>(null);
@@ -92,6 +98,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
       // A page past the end (memories deleted meanwhile) moves back to the last one.
       if (view !== "graph" && r.memories.length === 0 && page > 0 && r.total > 0) { setPage(clampPage(page, r.total)); return; }
       setMemories(r.memories); setTotal(r.total); setError(null); setLoadFailed(false);
+      setLoadedFor(`${view}:${status}`);
       setCounts(c => ({ ...(c ?? { active: 0, archived: 0 }), [status]: r.total, ...(o ? { [other]: o.total } : {}) }));
     } catch (e: any) { if (n === latest.current) { setError(e.message); setLoadFailed(true); } }
     finally { if (n === latest.current) { setLoading(false); setProgress(null); } }
@@ -160,6 +167,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
 
   /** Opens a memory beside the list, and puts it in the address so Back closes it. */
   function open(id: string) {
+    setSpot(null);
     // On a narrow screen the list hides while you read: remember where it was,
     // once, from the list itself (not when following a link from one memory to another).
     if (narrow() && !reading) listPlace.current = { y: window.scrollY, id };
@@ -185,7 +193,8 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
 
   async function search(e: FormEvent) {
     e.preventDefault();
-    if (!query.trim()) { setHits(null); return; }
+    if (!query.trim()) { setHits(null); setSearched("empty"); searchBox.current?.focus(); return; }
+    setSearched(null);
     try { setHits((await api<{ hits: Hit[] }>(`/search?q=${encodeURIComponent(query)}`)).hits); setError(null); }
     catch (err: any) { setError(err.message); }
   }
@@ -219,7 +228,11 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
   const [[app, kind], setFilters] = useState(["", ""]);
   useEffect(() => { setFilters(["", ""]); }, [status, page, view]);
   const filtered = memories.filter(m => (!app || m.actor === app) && (!kind || m.type === kind));
-  const shown = hits || view === "timeline" ? null : memories;
+  // Usable only for the view and tab they were loaded for. While another Sky
+  // size loads, the Sky keeps what it draws and says so; a list page never
+  // stands in for the Sky, nor the Sky for a list page.
+  const usable = loadedFor.startsWith(`${view}:${status}`);
+  const shown = hits || view === "timeline" || !usable ? null : memories;
   const openId = opened?.m.id ?? null;
   const card = (m: Memory) => (
     <button key={m.id} className={`row mem-card${m.id === openId ? " selected" : ""}`} aria-current={m.id === openId ? "true" : undefined}
@@ -227,7 +240,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
       <span className="mem-card-top">
         <span className="kind">{t.typesShort[m.type]}</span>
         <AppName actor={m.actor} />
-        <span className="when">{t.ago(m.last_fired_at ?? m.created_at)}</span>
+        <span className="when" title={t.memories.madeAt(m.created_at)}>{t.ago(m.created_at)}</span>
       </span>
       <span className="row-title">{m.summary}</span>
       <span className="chips">
@@ -240,7 +253,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
   const reader = opened
     ? <Reader key={opened.m.id} open={opened} sharing={sharing} titleRef={readerTitle} onClose={close} onEdit={() => edit(opened)} onOpen={open}
         onArchive={id => void setMemoryStatus(id, "archived")} onRestore={id => void setMemoryStatus(id, "active")} onDelete={id => void remove(id)}
-        onWeb={() => { setHits(null); setView("graph"); }} />
+        onWeb={() => { const id = opened.m.id; setHits(null); setQuery(""); setView("graph"); close(); setSpot(id); }} />
     : opening ? <section className="reader" data-testid="memory-opening">
         <button type="button" className="btn ghost" onClick={close}>{t.reader.back}</button>
         <Loading />
@@ -256,8 +269,8 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
           {view !== "graph" && <p className="muted">{t.memories.lead}</p>}
         </div>
         <div className="seg" role="group" aria-label={t.memories.view}>
-          <button aria-pressed={view === "list"} className={view === "list" ? "active" : ""} onClick={() => setView("list")}>{t.memories.list}</button>
-          <button aria-pressed={view === "graph"} className={view === "graph" ? "active" : ""} onClick={() => { setHits(null); setQuery(""); setView("graph"); }}>{t.memories.graph}</button>
+          <button aria-pressed={view === "list"} className={view === "list" ? "active" : ""} onClick={() => { setSpot(null); setView("list"); }}>{t.memories.list}</button>
+          <button aria-pressed={view === "graph"} className={view === "graph" ? "active" : ""} onClick={() => { setHits(null); setQuery(""); setSpot(null); setView("graph"); }}>{t.memories.graph}</button>
           <button aria-pressed={view === "timeline"} className={view === "timeline" ? "active" : ""} onClick={() => { setView("timeline"); setHits(null); }}>{t.memories.timeline}</button>
         </div>
         <button className="btn primary" onClick={() => setDraft({ ...blank })}><Icon name="plus" className="btn-icon" />{t.memories.add}</button>
@@ -268,15 +281,17 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
           <span className="search-field">
             <Icon name="search" className="" />
             <input ref={searchBox} type="search" placeholder={`${t.memories.searchPlaceholder}  /`} value={query} aria-label={t.memories.searchLabel}
-              aria-keyshortcuts="/" onChange={e => { setQuery(e.target.value); if (!e.target.value) setHits(null); }} />
+              aria-keyshortcuts="/" onChange={e => { setQuery(e.target.value); setSearched(null); if (!e.target.value) setHits(null); }}
+              aria-describedby={searched ? "search-note" : undefined} />
           </span>
           <button className="btn" type="submit">{t.memories.search}</button>
         </form>
+        {searched === "empty" && <p className="muted small" id="search-note" role="status" data-testid="search-empty">{t.memories.searchEmpty}</p>}
       </div>}
       {view !== "timeline" && !hits && <div className="status-tabs">
         <div className="tabs" role="group" aria-label={t.memories.tabsLabel}>
           {(["active", "archived"] as const).map(s => (
-            <button key={s} aria-pressed={status === s} className={status === s ? "active" : ""} onClick={() => { setStatus(s); setHits(null); }}>
+            <button key={s} aria-pressed={status === s} className={status === s ? "active" : ""} onClick={() => { setStatus(s); setHits(null); setSpot(null); }}>
               {s === "active" ? t.memories.active : t.memories.archived}
               {counts && <span className="count">{counts[s]}</span>}
             </button>
@@ -291,7 +306,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
         <div className="mem-list-col">
           {hits && (
             <div className="list" data-testid="search-results">
-              <p className="muted small">{t.memories.matches(hits.length, query)} <button className="linklike" onClick={() => { setHits(null); setQuery(""); }}>{t.memories.clear}</button></p>
+              <p className="muted small" role="status">{t.memories.matches(hits.length, query)} <button className="linklike" onClick={() => { setHits(null); setQuery(""); }}>{t.memories.clear}</button></p>
               {hits.map(h => (
                 <button key={h.id} className={`row mem-card${h.id === openId ? " selected" : ""}`} aria-current={h.id === openId ? "true" : undefined} data-memory={h.id} onClick={() => open(h.id)}>
                   <span className="mem-card-top"><span className="kind">{t.typesShort[h.type]}</span><AppName actor={h.actor} /></span>
@@ -302,7 +317,8 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
             </div>
           )}
 
-          {loading && memories.length === 0 && !hits && <Loading />}
+          {hits && hits.length === 0 && <Empty title={t.memories.noMatchTitle}>{t.memories.noMatchBody}</Empty>}
+          {view !== "timeline" && !hits && !loadFailed && !usable && !progress && <Loading />}
           {progress && <p className="muted small" role="status" data-testid="graph-progress">{t.memories.loadingSome(progress[0], progress[1])}</p>}
           {shown && !loading && !loadFailed && shown.length === 0 && (
             status === "active"
@@ -311,7 +327,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
           )}
           {shown && shown.length > 0 && view === "graph" && (
             <RecallWorkspace key={status} library={status} web={{ memories: shown, total }} size={graphSize} onSize={setGraphSize}
-              loading={loading} onOpen={open} reading={openId} editing={!!draft} inputRef={searchBox} />
+              loading={loading} onOpen={open} reading={openId} editing={!!draft} inputRef={searchBox} spot={spot} />
           )}
           {shown && shown.length > 0 && view === "list" && (
             <div className="list" data-testid="memory-list">
@@ -334,7 +350,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
               {total > LIST_PAGE && <Pager page={page} total={total} onPage={p => { setPage(p); window.scrollTo?.({ top: 0 }); }} disabled={loading} bottom />}
             </div>
           )}
-          {view === "timeline" && !hits && <Timeline onOpen={open} reloads={reloads} openId={openId} />}
+          {view === "timeline" && !hits && <Timeline onOpen={open} reloads={reloads} openId={openId} allActive={counts?.active ?? null} />}
         </div>
         {(view !== "graph" || reading) && reader}
       </div>
@@ -355,9 +371,7 @@ function Reader({ open, sharing, titleRef, onClose, onEdit, onOpen, onArchive, o
   const { t } = useT();
   const { m, deep } = open;
   const [links, setLinks] = useState<LinkListing | null>(null);
-  const menu = useRef<HTMLDetailsElement>(null);
   const cues = m.cues.filter(c => c.kind === "semantic" && !c.auto);
-  const shut = () => { if (menu.current) menu.current.open = false; };
   return (
     <section className="reader" aria-labelledby="reader-title" data-testid="memory-reader">
       <div className="reader-head">
@@ -368,14 +382,11 @@ function Reader({ open, sharing, titleRef, onClose, onEdit, onOpen, onArchive, o
         <AppName actor={m.actor} />
         <span className="spacer" />
         <button type="button" className="btn small" onClick={onEdit}>{t.reader.edit}</button>
-        <details className="menu" ref={menu}>
-          <summary className="btn small icon-btn" aria-label={t.reader.more} title={t.reader.more}><Icon name="dots" className="" /></summary>
-          <div className="menu-pop">
-            {m.status === "active" && <button type="button" className="btn ghost small" onClick={() => { shut(); onArchive(m.id); }}>{t.editor.archive}</button>}
-            {m.status === "archived" && <button type="button" className="btn ghost small" onClick={() => { shut(); onRestore(m.id); }}>{t.editor.restore}</button>}
-            <button type="button" className="btn ghost small danger" onClick={() => { shut(); onDelete(m.id); }}>{t.editor.delete}</button>
-          </div>
-        </details>
+        <MoreMenu label={t.reader.more}>{shut => <>
+          {m.status === "active" && <button type="button" role="menuitem" className="btn ghost small" onClick={() => { shut(); onArchive(m.id); }}>{t.editor.archive}</button>}
+          {m.status === "archived" && <button type="button" role="menuitem" className="btn ghost small" onClick={() => { shut(); onRestore(m.id); }}>{t.editor.restore}</button>}
+          <button type="button" role="menuitem" className="btn ghost small danger" onClick={() => { shut(); onDelete(m.id); }}>{t.editor.delete}</button>
+        </>}</MoreMenu>
         <button type="button" className="btn ghost small icon-btn reader-close" onClick={onClose} aria-label={t.reader.close} title={t.reader.close}>✕</button>
       </div>
 
@@ -400,6 +411,52 @@ function Reader({ open, sharing, titleRef, onClose, onEdit, onOpen, onArchive, o
       {deep && <About m={deep} />}
       {sharing && m.status === "active" && <ShareSection id={m.id} />}
     </section>
+  );
+}
+
+/** A small menu of actions. It opens over the page, not inside the panel that
+ *  holds its button, so a scrolling or narrow panel can't cut it off, and it
+ *  always fits on the screen: below the button, or above it when there's no room. */
+function MoreMenu({ label, children }: { label: string; children: (close: () => void) => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
+  const close = useCallback((focusButton = false) => { setOpen(false); if (focusButton) button.current?.focus(); }, []);
+  useLayoutEffect(() => {
+    const b = button.current, p = pop.current;
+    if (!open || !b || !p) return;
+    const r = b.getBoundingClientRect(), w = p.offsetWidth, h = p.offsetHeight;
+    const vw = document.documentElement.clientWidth || window.innerWidth, vh = window.innerHeight;
+    const below = r.bottom + 6, above = r.top - 6 - h;
+    p.style.top = `${below + h <= vh - 8 || above < 8 ? Math.max(8, Math.min(below, vh - 8 - h)) : above}px`;
+    p.style.left = `${Math.max(8, Math.min(r.right - w, vw - 8 - w))}px`;
+    p.querySelector<HTMLElement>("[role=menuitem]")?.focus();
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: Event) => {
+      const el = e.target as Node;
+      if (!pop.current?.contains(el) && !button.current?.contains(el)) close();
+    };
+    const key = (e: globalThis.KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); close(true); } };
+    const moved = (e: Event) => { if (!pop.current?.contains(e.target as Node)) close(); };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", key);
+    window.addEventListener("scroll", moved, true);
+    window.addEventListener("resize", moved);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", key);
+      window.removeEventListener("scroll", moved, true);
+      window.removeEventListener("resize", moved);
+    };
+  }, [open, close]);
+  return (
+    <div className="menu">
+      <button ref={button} type="button" className="btn small icon-btn" aria-label={label} title={label}
+        aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(o => !o)}><Icon name="dots" className="" /></button>
+      {open && <div ref={pop} className="menu-pop" role="menu" aria-label={label} data-testid="menu-pop">{children(() => close(true))}</div>}
+    </div>
   );
 }
 
@@ -729,20 +786,24 @@ function LinksSection({ id, staged, onOpen, title, onLoaded }: {
 }
 
 /** Active memories laid out by the day they were made, around a chosen date. */
-function Timeline({ onOpen, reloads, openId }: { onOpen: (id: string) => void; reloads: number; openId?: string | null }) {
+function Timeline({ onOpen, reloads, openId, allActive }: { onOpen: (id: string) => void; reloads: number; openId?: string | null; allActive: number | null }) {
   const { t, lang } = useT();
   const [around, setAround] = useState(() => new Date().toISOString().slice(0, 10));
   const [days, setDays] = useState(7);
   const [rows, setRows] = useState<TimelineRow[] | null>(null);
+  const [inWindow, setInWindow] = useState(0);
   const [more, setMore] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     const at = new Date(`${around}T12:00:00`);
     if (Number.isNaN(at.getTime())) return;
-    api<{ rows: TimelineRow[]; more: boolean }>(`/timeline?around=${encodeURIComponent(at.toISOString())}&days=${days}`)
-      .then(r => { if (live) { setRows(r.rows); setMore(r.more); setError(null); } })
-      .catch(e => { if (live) setError(e.message); });
+    setLoading(true);
+    api<{ rows: TimelineRow[]; more: boolean; total?: number }>(`/timeline?around=${encodeURIComponent(at.toISOString())}&days=${days}`)
+      .then(r => { if (live) { setRows(r.rows); setMore(r.more); setInWindow(r.total ?? r.rows.length); setError(null); } })
+      .catch(e => { if (live) setError(e.message); })
+      .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [around, days, reloads]);
 
@@ -762,8 +823,12 @@ function Timeline({ onOpen, reloads, openId }: { onOpen: (id: string) => void; r
         </label>
       </div>
       <ErrorNote error={error} />
-      <p className="muted small">{t.timeline.lead}{rows ? ` ${t.timeline.count(rows.length)}.` : ""}</p>
-      {rows && rows.length === 0 && <Empty title={t.timeline.empty} />}
+      <p className="muted small">{t.timeline.lead}</p>
+      {loading && <Loading />}
+      {rows && !loading && <p className="muted small" role="status" data-testid="timeline-count">
+        {more ? t.timeline.countSome(rows.length, inWindow) : t.timeline.count(inWindow)}{allActive !== null && ` ${t.timeline.ofAll(allActive)}`}
+      </p>}
+      {rows && !loading && rows.length === 0 && <Empty title={t.timeline.empty} />}
       <ol className="days">
         {[...groups].map(([day, items]) => (
           <li key={day}>
