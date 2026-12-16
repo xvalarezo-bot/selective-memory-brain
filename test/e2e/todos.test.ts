@@ -255,11 +255,124 @@ test("wake shows open to-dos soonest due first, then oldest, at most ten, and sa
   assert.deepEqual(shown, ["Synthetic: sooner errand (due 2099-05-01)", "Synthetic: later errand (due 2099-06-01)",
     ...Array.from({ length: 8 }, (_, i) => `Synthetic: chore ${String(i + 1).padStart(2, "0")}`)]);
   assert.equal(lines[start + 12], "<<<end to-do data>>>");
-  assert.equal(lines[start + 13], "(4 more open; brain_todo_list shows them)");
+  assert.equal(lines[start + 13], "(4 more open; brain_todo_list shows them, a page at a time)");
   const list = (await c.call("brain_todo_list")).text;
   assert.match(list, /open to-dos \(14\):/);
   assert.doesNotMatch(list, /more open/, "the list holds up to fifty");
   await c.close();
+});
+
+test("wake lifts overdue and due-soon to-dos above the owner's order; the list keeps the owner's order", async () => {
+  const u = await signUp();
+  const day = (offset: number) => {
+    const d = new Date();
+    return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + offset)).toISOString().slice(0, 10);
+  };
+  const add = async (text: string, due?: string): Promise<string> => {
+    const r = await web(h, u, "/todos", { body: { text, due } });
+    assert.equal(r.status, 201);
+    return r.body.id;
+  };
+  const undated = await add("Synthetic: undated");
+  const far = await add("Synthetic: far off", "2099-01-01");
+  const late = await add("Synthetic: overdue", day(-1));
+  const soon = await add("Synthetic: due in two days", day(2));
+  const notSoon = await add("Synthetic: due in three days", day(3));
+  const byDue = (await web(h, u, "/todos")).body.open.map((t: { id: string }) => t.id);
+  assert.deepEqual(byDue, [late, soon, notSoon, far, undated]);
+  // The owner ranks the urgent ones last.
+  const owner = [undated, far, notSoon, soon, late];
+  assert.equal((await web(h, u, "/todos/order", { method: "PUT", body: { ids: owner } })).status, 204);
+  const fresh = await add("Synthetic: added after the owner moved cards");
+
+  const client = await app(u, "Claude", "read");
+  try {
+    const listed = (await client.call("brain_todo_list")).text;
+    assert.deepEqual(idsIn(listed), [...owner, fresh], "the owner's order, then what they haven't placed");
+    const wake = (await client.call("brain_wake")).text;
+    assert.deepEqual(idsIn(wake).slice(0, 6), [late, soon, undated, far, notSoon, fresh],
+      "overdue and due within two days lead, soonest due first; then the owner's order");
+  } finally { await client.close(); }
+
+  // Completing a card drops it from both, and the rest keep their places.
+  assert.equal((await web(h, u, "/todos/" + late + "/complete", { method: "POST" })).status, 200);
+  const c2 = await app(u, "Claude", "read");
+  try {
+    assert.deepEqual(idsIn((await c2.call("brain_wake")).text).slice(0, 5), [soon, undated, far, notSoon, fresh]);
+    const open = (await c2.call("brain_todo_list")).text.split("recently completed:")[0];
+    assert.deepEqual(idsIn(open), [undated, far, notSoon, soon, fresh]);
+  } finally { await c2.close(); }
+});
+
+test("a card the owner ranked stays in place for apps and the web after 200 sooner due to-dos push it past the soonest due", async () => {
+  const u = await signUp();
+  const add = async (text: string): Promise<string> => {
+    const r = await web(h, u, "/todos", { body: { text } });
+    assert.equal(r.status, 201);
+    return r.body.id;
+  };
+  const put = (ids: string[]) => web(h, u, "/todos/order", { method: "PUT", body: { ids } });
+  const top = await add("Synthetic: ranked first, no due day");
+  const next = await add("Synthetic: ranked second, no due day");
+  assert.equal((await put([top, next])).status, 204);
+  // 200 to-dos due sooner than an undated one: both ranked cards now sit
+  // past the 200 soonest due.
+  const filler = Array.from({ length: 200 }, (_, i) => ({ owner_id: u.id, text: `Synthetic: filler ${i}`, due_on: "2099-01-01", status: "open", added_by: "web" }));
+  const { error } = await (admin.from("todos") as any).insert(filler);
+  assert.ifError(error);
+
+  const view = (await web(h, u, "/todos")).body;
+  assert.deepEqual(view.display_order.slice(0, 2), [top, next], "the web keeps the owner's first two");
+  assert.equal(view.display_order.length, 200, "the rankable cards stay within the saved order's limit");
+  const shown = new Set(view.open.map((t: { id: string }) => t.id));
+  assert.ok(view.display_order.every((id: string) => shown.has(id)), "every ranked card has its card in the web view");
+  assert.equal(view.open_total, 202);
+  assert.equal((await put(view.display_order)).status, 204, "the order the web shows can be saved back");
+  assert.equal((await put(view.display_order.slice(1))).status, 409);
+
+  const client = await app(u, "Claude", "read");
+  try {
+    const listed = (await client.call("brain_todo_list")).text;
+    assert.deepEqual(idsIn(listed).slice(0, 2), [top, next], listed.slice(0, 400));
+    const wake = (await client.call("brain_wake")).text;
+    assert.deepEqual(idsIn(wake).slice(0, 2), [top, next]);
+    assert.match(wake, /\(192 more open; brain_todo_list shows them, a page at a time\)/);
+  } finally { await client.close(); }
+});
+
+test("brain_todo_list pages through every open to-do in the owner's order, so an urgent card past the first page is reachable; wake leads with it", async () => {
+  const u = await signUp();
+  const yesterday = (() => {
+    const d = new Date();
+    return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - 1)).toISOString().slice(0, 10);
+  })();
+  const rows = Array.from({ length: 60 }, (_, i) => ({ owner_id: u.id, text: `Synthetic: placed ${i}`, status: "open", added_by: "web" }));
+  const { error } = await (admin.from("todos") as any).insert(rows);
+  assert.ifError(error);
+  const ranked: string[] = [...(await web(h, u, "/todos")).body.display_order].reverse();
+  assert.equal(ranked.length, 60);
+  assert.equal((await web(h, u, "/todos/order", { method: "PUT", body: { ids: ranked } })).status, 204);
+  const late = (await web(h, u, "/todos", { body: { text: "Synthetic: overdue, not placed", due: yesterday } })).body.id as string;
+
+  const client = await app(u, "Claude", "read");
+  try {
+    const first = (await client.call("brain_todo_list")).text;
+    assert.match(first, /^open to-dos \(61\):/);
+    assert.deepEqual(idsIn(first), ranked.slice(0, 50));
+    assert.match(first, /\(11 more open; call brain_todo_list with offset 50 for the next ones\)/);
+    const second = (await client.call("brain_todo_list", { offset: 50 })).text;
+    assert.match(second, /^open to-dos 51-61 of 61:/);
+    assert.deepEqual(idsIn(second), [...ranked.slice(50), late], "the unplaced urgent card is on the second page, after the owner's order");
+    assert.doesNotMatch(second, /more open/);
+    assert.deepEqual([...idsIn(first), ...idsIn(second)], [...ranked, late], "the pages hold every open to-do once");
+    assert.match((await client.call("brain_todo_list", { offset: 61 })).text, /^no open to-dos at offset 61; there are 61 open/);
+    const bad = await client.call("brain_todo_list", { offset: -1 }).catch((e: Error) => ({ isError: true, text: e.message }));
+    assert.equal(bad.isError, true, "a negative offset is refused");
+
+    const wake = (await client.call("brain_wake")).text;
+    assert.deepEqual(idsIn(wake).slice(0, 10), [late, ...ranked.slice(0, 9)], "overdue first, then the owner's order");
+    assert.match(wake, /\(51 more open; brain_todo_list shows them, a page at a time\)/);
+  } finally { await client.close(); }
 });
 
 test("each account has a cap on open to-dos; completing one makes room", async () => {
@@ -318,7 +431,7 @@ test("to-dos are not memories: sweep, recall and search never return them, and s
   await c.close();
 });
 
-test("web priority persists per account, but never pushes a due date out of wake's first ten", async () => {
+test("web priority persists per account and is the order apps read", async () => {
   const u = await signUp();
   const other = await signUp({ review: "default" });
   const add = async (user: User, text: string, due?: string): Promise<string> => {
@@ -337,12 +450,15 @@ test("web priority persists per account, but never pushes a due date out of wake
   assert.equal((await put(u, priority)).status, 204);
   assert.deepEqual((await list(u)).display_order, priority);
   assert.deepEqual((await list(u)).open.map((t: { id: string }) => t.id), dueOrder);
+  // The owner's order reaches the apps. Nothing here is due soon, so wake
+  // shows the owner's first ten and the list shows all twelve in that order.
   const client = await app(u, "Claude", "read");
   try {
-    for (const name of ["brain_wake", "brain_todo_list"]) {
-      const result = await client.call(name);
-      assert.deepEqual(idsIn(result.text).slice(0, 2), [first, second], result.text);
-    }
+    const wake = (await client.call("brain_wake")).text;
+    assert.deepEqual(idsIn(wake).slice(0, 10), priority.slice(0, 10), wake);
+    assert.match(wake, /\(2 more open; brain_todo_list shows them, a page at a time\)/);
+    const listed = (await client.call("brain_todo_list")).text;
+    assert.deepEqual(idsIn(listed), priority, listed);
   } finally { await client.close(); }
 
   const foreign = await add(other, "Synthetic: private");

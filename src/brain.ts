@@ -13,6 +13,8 @@ import {
   type CueAudit, type DecayResult, type DeepMemory, type SleepResult, type StatusReport,
 } from "./maintenance.js";
 import { LINK_TYPES, LINKS_PER_MEMORY, SYMMETRIC_LINK_TYPES, capNeighbors, formatNeighbors, linkedNeighbors, type LinkedNeighbor } from "./neighbors.js";
+import { wakeOrder } from "./todo-order.js";
+import { openTodoIndex, openTodosById, savedTodoOrder } from "./todo-index.js";
 
 const LINK_TYPE_SET: ReadonlySet<string> = new Set(LINK_TYPES);
 const SYMMETRIC: ReadonlySet<string> = SYMMETRIC_LINK_TYPES;
@@ -121,7 +123,9 @@ export interface WakeResult {
   memory_count: number | null;
   standing_rules: { id: string; summary: string }[];
   reminders: Reminder[];
-  /** Open to-dos, soonest due then oldest, and how many more are open. Empty while paused. */
+  /** Open to-dos: overdue and due-soon first (soonest due), then the owner's
+   *  saved order, then the rest soonest due, then oldest; and how many more
+   *  are open. Empty while paused. */
   todos: { items: WakeTodo[]; more: number };
   /** Active projects, most recently changed first, and how many more are active. Empty while paused. */
   projects: { items: WakeProject[]; more: number };
@@ -258,12 +262,13 @@ export class Brain {
         { onConflict: "session_id,memory_id", ignoreDuplicates: true });
       fail("note session recalls", recErr);
     }
-    // To-dos are not memories: they are listed, never woken by cues.
-    const { data: todos, error: todoErr, count: openTodos } = await this.db.from("todos")
-      .select("id, text, due_on", { count: "exact" }).eq("owner_id", this.ownerId).eq("status", "open")
-      .order("due_on", { ascending: true, nullsFirst: false }).order("created_at", { ascending: true }).order("id")
-      .limit(WAKE_TODO_LIMIT);
-    fail("read open to-dos", todoErr);
+    // To-dos are not memories: they are listed, never woken by cues. Overdue
+    // and due-soon ones first, then the order the owner saved in the web app,
+    // ranked over every open to-do so a card they ranked is never lost behind
+    // sooner due ones; text is read only for the ones shown.
+    const [todoIndex, todoOrder] = await Promise.all([openTodoIndex(this.db, this.ownerId), savedTodoOrder(this.db, this.ownerId)]);
+    const todos = await openTodosById<WakeTodo>(this.db, this.ownerId, "id, text, due_on",
+      wakeOrder(todoIndex, todoOrder, now).slice(0, WAKE_TODO_LIMIT).map(t => t.id));
     // Projects are not memories either: wake lists what is in flight.
     const { data: projects, error: projErr, count: activeProjects } = await this.db.from("projects")
       .select("id, title, next_step", { count: "exact" }).eq("owner_id", this.ownerId).in("status", ["active", "closing"])
@@ -281,7 +286,7 @@ export class Brain {
       memory_count: count ?? 0,
       standing_rules: (rules ?? []) as { id: string; summary: string }[],
       reminders,
-      todos: { items: (todos ?? []) as WakeTodo[], more: Math.max(0, (openTodos ?? 0) - (todos ?? []).length) },
+      todos: { items: todos, more: Math.max(0, todoIndex.length - todos.length) },
       projects: { items: (projects ?? []) as WakeProject[], more: Math.max(0, (activeProjects ?? 0) - (projects ?? []).length) },
       dreams_pending: await this.dreamsPending(),
       paused: false,
@@ -310,7 +315,7 @@ export class Brain {
       // data here, as brain_todo_list and brain_project_read fence it.
       lines.push("open to-dos:");
       lines.push(...TODO_FENCE.wrap(w.todos.items.map(t => `- [${t.id}] ${safeLine(t.text)}${t.due_on ? ` (due ${t.due_on})` : ""}`)));
-      if (w.todos.more) lines.push(`(${w.todos.more} more open; brain_todo_list shows them)`);
+      if (w.todos.more) lines.push(`(${w.todos.more} more open; brain_todo_list shows them, a page at a time)`);
     }
     if (w.projects.items.length) {
       lines.push("active projects (read one with brain_project_read before carrying on):");
