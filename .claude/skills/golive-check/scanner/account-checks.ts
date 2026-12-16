@@ -47,14 +47,25 @@ interface Ctx { o: AccountOptions; admin: SupabaseClient; base: string; uid: str
 
 async function api(c: Ctx, path: string, init: { method?: string; body?: unknown; jwt?: string | null } = {}) {
   const jwt = init.jwt === undefined ? c.jwt : init.jwt;
-  const res = await fetch(`${c.base}/api${path}`, {
-    method: init.method ?? (init.body === undefined ? "GET" : "POST"),
-    headers: { ...(jwt ? { Authorization: `Bearer ${jwt}` } : {}), ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}) },
-    body: init.body === undefined ? undefined : JSON.stringify(init.body),
-  });
-  const text = await res.text();
-  let body: any; try { body = text ? JSON.parse(text) : undefined; } catch { body = text; }
-  return { status: res.status, body };
+  const send = async (extra: Record<string, string>) => {
+    const res = await fetch(`${c.base}/api${path}`, {
+      method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+      headers: { ...extra, ...(jwt ? { Authorization: `Bearer ${jwt}` } : {}), ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+    });
+    const text = await res.text();
+    let body: any; try { body = text ? JSON.parse(text) : undefined; } catch { body = text; }
+    return { status: res.status, body };
+  };
+  const first = await send({});
+  // Export, delete and new tokens ask for a recent sign-in: sign the synthetic
+  // person in once more, as the web app does after asking for the password.
+  if (first.status === 403 && first.body?.code === "reauth_required" && jwt === c.jwt) {
+    const anon = createClient(c.o.supabaseUrl, c.o.anonKey, { auth: { persistSession: false } });
+    const s = await anon.auth.signInWithPassword({ email: c.email, password: c.password });
+    if (s.data.session) return send({ "X-Reauth": s.data.session.access_token });
+  }
+  return first;
 }
 
 async function mcpCall(base: string, token: string, name: string, args: Record<string, unknown> = {}) {
@@ -78,7 +89,7 @@ export class SyntheticAccount {
   get email() { return this.c.email; }
   get password() { return this.c.password; }
 
-  /** Makes the account and one of each kind of record, all synthetic. */
+  /** Makes the synthetic account and signs it in. */
   async setup() {
     const admin = createClient(this.o.supabaseUrl, this.o.serviceKey, { auth: { persistSession: false } });
     const email = `golive-${randomUUID()}@example.com`;
@@ -90,6 +101,11 @@ export class SyntheticAccount {
     const s = await anon.auth.signInWithPassword({ email, password });
     if (s.error || !s.data.session) throw new Error(`sign in synthetic user: ${s.error?.message}`);
     this.c = { o: this.o, admin, base: this.o.target.replace(/\/$/, ""), uid: data.user.id, email, password, jwt: s.data.session.access_token, token: "", tokenId: "", memoryIds: [] };
+  }
+
+  /** Makes one of each kind of record, all synthetic, once the beta notice
+   *  check has run: the server refuses the rest of the API until it's accepted. */
+  async fill() {
     const c = this.c;
     const step = async (what: string, p: Promise<{ status: number; body: any }>, ok = (s: number) => s < 300) => {
       const r = await p;
@@ -97,6 +113,10 @@ export class SyntheticAccount {
       if (!ok(r.status)) throw new Error(`${what} failed: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
       return r.body;
     };
+    // If the notice check couldn't accept it, accept it here, so the rest can run.
+    const me = await api(c, "/me");
+    if (me.body?.disclaimer && !me.body.disclaimer.accepted)
+      await step("accept the beta notice", api(c, "/disclaimer/accept", { body: { screen: "main", version: me.body.disclaimer.version, lang: "en" } }));
     // Onboarded, so a browser sign-in lands on the main screen and not the welcome tour.
     await step("review off, onboarded", api(c, "/settings", { method: "PATCH", body: { review_writes: false, onboarded: true } }));
     const made = [

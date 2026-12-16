@@ -20,7 +20,32 @@ export interface AppConfig {
   trustProxy: number;           // proxy hops in front of the server (0 = reached directly)
   /** Memory sharing between friends (MEMORY_SHARING=on). Off unless turned on. */
   sharing?: boolean;
+  /** Per-account request limits; DEFAULT_RATE_LIMITS when left out. */
+  rateLimits?: RateLimits;
+  /** How recent a sign-in must be for delete, full export and new tokens. Tests shorten it; the server uses REAUTH_WINDOW_MS. */
+  reauthWindowMs?: number;
 }
+
+/** Requests one account may make, whichever of its tokens or sessions makes
+ *  them. Counted in memory on each server instance, so with several instances
+ *  running an account can reach up to that many times these numbers. None of
+ *  them can be turned off: each is at least 1. */
+export interface RateLimits {
+  apiPerMinute: number;     // every /api request from the web app
+  mcpPerMinute: number;     // every /mcp request from AI apps
+  sweepPerMinute: number;   // brain_sweep calls and /api/sweep, together
+  wakePerMinute: number;    // brain_wake calls
+  importPerHour: number;    // /api/import uploads
+}
+
+export const DEFAULT_RATE_LIMITS: Readonly<RateLimits> = Object.freeze({
+  apiPerMinute: 600, mcpPerMinute: 600, sweepPerMinute: 120, wakePerMinute: 30, importPerHour: 10,
+});
+
+/** The default memory cap per account. A server with open sign-up must not be
+ *  unlimited by accident; MAX_MEMORIES_PER_ACCOUNT=0 still turns the cap off,
+ *  but only when someone sets it on purpose. */
+export const DEFAULT_MAX_MEMORIES = 10_000;
 
 /** How a dream pass judges and bounds itself. See src/dreams.ts. */
 export interface DreamConfig {
@@ -61,8 +86,21 @@ function count(name: string, fallback: number, min: number, max: number): number
  *  bad value is refused instead of meaning "no limit". */
 export function accountCaps(): { maxMemories: number; maxLinks: number } {
   return {
-    maxMemories: count("MAX_MEMORIES_PER_ACCOUNT", 0, 0, 10_000_000),
+    maxMemories: count("MAX_MEMORIES_PER_ACCOUNT", DEFAULT_MAX_MEMORIES, 0, 10_000_000),
     maxLinks: count("MAX_LINKS_PER_ACCOUNT", 5000, 0, 1_000_000),
+  };
+}
+
+/** Per-account request limits from the environment (RATE_LIMIT_*), each a
+ *  whole number of at least 1, so none can be turned off. */
+export function rateLimits(): RateLimits {
+  const d = DEFAULT_RATE_LIMITS;
+  return {
+    apiPerMinute: count("RATE_LIMIT_API_PER_MINUTE", d.apiPerMinute, 1, 100_000),
+    mcpPerMinute: count("RATE_LIMIT_MCP_PER_MINUTE", d.mcpPerMinute, 1, 100_000),
+    sweepPerMinute: count("RATE_LIMIT_SWEEP_PER_MINUTE", d.sweepPerMinute, 1, 100_000),
+    wakePerMinute: count("RATE_LIMIT_WAKE_PER_MINUTE", d.wakePerMinute, 1, 100_000),
+    importPerHour: count("RATE_LIMIT_IMPORT_PER_HOUR", d.importPerHour, 1, 10_000),
   };
 }
 
@@ -137,5 +175,6 @@ export function loadConfig(): AppConfig {
     webDir: process.env.WEB_DIR ?? null,
     trustProxy: num("TRUST_PROXY", 0, 0, 10),
     sharing: process.env.MEMORY_SHARING === "on",
+    rateLimits: rateLimits(),
   };
 }

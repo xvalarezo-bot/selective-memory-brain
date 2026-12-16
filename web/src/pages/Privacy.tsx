@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { api, signOut, type Me } from "../api";
+import { useReauth } from "../reauth";
 import { ErrorNote } from "../ui";
 import { useT } from "../i18n";
 
@@ -43,9 +44,12 @@ export function DataCard({ onChange }: { onChange: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const reauth = useReauth();
   async function exportAll() {
     try {
-      const data = await api("/export");
+      const data = await reauth.run(step => api("/export", step));
+      if (data === undefined) return;
+      setError(null);
       const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
       const a = Object.assign(document.createElement("a"), { href: url, download: `brain-export-${new Date().toISOString().slice(0, 10)}.json` });
       a.click(); URL.revokeObjectURL(url);
@@ -64,6 +68,7 @@ export function DataCard({ onChange }: { onChange: () => void }) {
       <p>{t.privacy.dataBody}</p>
       <ErrorNote error={error} />
       {notice && <p className="ok">{notice}</p>}
+      {reauth.prompt}
       <div className="actions">
         <button className="btn" onClick={exportAll}>{t.privacy.export}</button>
         <button className="btn" onClick={() => fileRef.current?.click()}>{t.privacy.import}</button>
@@ -79,9 +84,11 @@ export function DeleteCard() {
   const { t } = useT();
   const [error, setError] = useState<string | null>(null);
   const [confirmText, setConfirmText] = useState("");
+  const reauth = useReauth();
   async function deleteAccount() {
     try {
-      await api("/account", { method: "DELETE", body: { confirm: "delete my brain" } });
+      const done = await reauth.run(async step => { await api("/account", { ...step, method: "DELETE", body: { confirm: "delete my brain" } }); return true; });
+      if (!done) return;
       await signOut();
     } catch (e: any) { setError(e.message); }
   }
@@ -92,6 +99,7 @@ export function DeleteCard() {
       <ErrorNote error={error} />
       <label>{t.privacy.typeBefore} <code>{t.privacy.phrase}</code> {t.privacy.typeAfter}
         <input value={confirmText} onChange={e => setConfirmText(e.target.value)} aria-label={t.privacy.confirmLabel} /></label>
+      {reauth.prompt}
       <div><button className="btn danger" disabled={confirmText.trim().toLowerCase() !== t.privacy.phrase} onClick={deleteAccount}>{t.privacy.deleteAll}</button></div>
     </div>
   );

@@ -6,7 +6,9 @@
 //    (this.ownerId); nothing a request sends can name who is acting.
 //  - Other people are known by their username alone. No email, no display
 //    name, no memory, no count of anything ever crosses before both people
-//    have said yes, and then only what one of them chose to send.
+//    have said yes, and then only what one of them chose to send. Not their
+//    internal account id either: nothing this file returns carries one, and
+//    the web API names friends and blocked accounts by username.
 //  - Every step that touches two accounts runs in one database function that
 //    checks, in the same transaction, that they are friends and that neither
 //    has blocked the other (see the omega migrations).
@@ -71,8 +73,9 @@ export const HELD_GONE = "That request isn't waiting for your approval any more.
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** Someone else, as this account may see them: their username only. */
-export interface Person { id: string; username: string | null; previous_username: string | null }
+/** Someone else, as this account may see them: their username only, never
+ *  their internal account id. */
+export interface Person { username: string | null; previous_username: string | null }
 export interface Friend extends Person { nickname: string | null; since: string }
 export interface IncomingRequest { id: string; from: Person; via: "username" | "email" | "link"; created_at: string; expires_at: string }
 /** A row of this account's own list of what it sent: the username as it was
@@ -108,7 +111,7 @@ export class Social {
    *  the one before it while it is still held ("formerly @x"). Someone who
    *  isn't a friend never learns an old handle. */
   async people(ids: string[]): Promise<Map<string, Person>> {
-    const out = new Map<string, Person>(ids.map(id => [id, { id, username: null, previous_username: null }]));
+    const out = new Map<string, Person>(ids.map(id => [id, { username: null, previous_username: null }]));
     if (!ids.length) return out;
     const unique = [...new Set(ids)];
     const [{ data, error }, { data: fr, error: frErr }] = await Promise.all([
@@ -120,7 +123,7 @@ export class Social {
     const friends = new Set((fr ?? []).map(r => r.friend_id as string));
     const now = new Date();
     for (const p of data ?? []) out.set(p.owner_id, {
-      id: p.owner_id, username: p.username,
+      username: p.username,
       previous_username: friends.has(p.owner_id) && p.previous_until && new Date(p.previous_until) > now ? p.previous_username : null,
     });
     return out;
@@ -321,7 +324,7 @@ export class Social {
     fail("accept friend request", error);
     if (data !== "ok") throw new BrainError("That request isn't waiting any more.", 404);
     const { data: req } = await this.db.from("friend_requests").select("sender_id").eq("id", id).eq("recipient_id", this.ownerId).single();
-    return { friend: (await this.friends()).find(f => f.id === req!.sender_id)! };
+    return { friend: (await this.friendRows()).find(f => f.id === req!.sender_id)!.friend };
   }
 
   /** The recipient declines (the sender is not told) or the sender cancels. */
@@ -334,42 +337,53 @@ export class Social {
 
   // ------------------------------------------------------------ friends
   async friends(): Promise<Friend[]> {
+    return (await this.friendRows()).map(r => r.friend);
+  }
+
+  /** This account's friends with their account ids, for this file and the
+   *  share code only. The ids never leave the server. */
+  private async friendRows(): Promise<{ id: string; friend: Friend }[]> {
     const { data, error } = await this.db.from("friendships").select("friend_id, nickname, created_at")
       .eq("owner_id", this.ownerId).order("created_at", { ascending: true }).limit(1000);
     fail("read friends", error);
     const who = await this.people((data ?? []).map(r => r.friend_id));
-    return (data ?? []).map(r => ({ ...who.get(r.friend_id)!, nickname: r.nickname, since: r.created_at }));
+    return (data ?? []).map(r => ({ id: r.friend_id as string, friend: { ...who.get(r.friend_id)!, nickname: r.nickname, since: r.created_at } }));
   }
 
-  /** The friend this account calls by this username or account id. */
-  async friend(ref: string): Promise<Friend | null> {
+  /** The friend this account calls by this username (their current one), with
+   *  the account id for server-side use only. An account id is never accepted
+   *  as the name: callers know other people by username alone. */
+  async friend(ref: unknown): Promise<{ id: string; friend: Friend } | null> {
     const name = normalizeUsername(ref);
-    return (await this.friends()).find(f => f.id === ref || (!!f.username && f.username === name)) ?? null;
+    if (!USERNAME_RE.test(name)) return null;
+    return (await this.friendRows()).find(r => r.friend.username === name) ?? null;
   }
 
-  async setNickname(friendId: string, raw: unknown): Promise<Friend> {
-    if (!isUuid(friendId)) throw new BrainError("no friend with that id", 404);
+  async setNickname(username: unknown, raw: unknown): Promise<Friend> {
+    const f = await this.friend(username);
+    if (!f) throw new BrainError("no friend with that username", 404);
     const nickname = cleanNickname(raw);
     const { data, error } = await this.db.from("friendships").update({ nickname })
-      .eq("owner_id", this.ownerId).eq("friend_id", friendId).select("friend_id");
+      .eq("owner_id", this.ownerId).eq("friend_id", f.id).select("friend_id");
     fail("save nickname", error);
-    if (!data?.length) throw new BrainError("no friend with that id", 404);
-    return (await this.friend(friendId))!;
+    if (!data?.length) throw new BrainError("no friend with that username", 404);
+    return { ...f.friend, nickname };
   }
 
-  async removeFriend(friendId: string): Promise<boolean> {
-    if (!isUuid(friendId)) return false;
-    const { data, error } = await this.db.rpc("friend_remove", { p_owner: this.ownerId, p_friend: friendId });
+  async removeFriend(username: unknown): Promise<boolean> {
+    const f = await this.friend(username);
+    if (!f) return false;
+    const { data, error } = await this.db.rpc("friend_remove", { p_owner: this.ownerId, p_friend: f.id });
     fail("remove friend", error);
     return data === true;
   }
 
-  /** Blocks a friend by account id, or whoever sent this account a request,
+  /** Blocks a friend by username, or whoever sent this account a request,
    *  by the request's id. Never a row of this account's own sent list: that
    *  would tell the sender whether the name they typed exists. */
-  async block(ref: { friendId?: string; requestId?: string }): Promise<void> {
+  async block(ref: { friend?: unknown; requestId?: string }): Promise<void> {
     let target: string | null = null;
-    if (ref.friendId && isUuid(ref.friendId)) target = (await this.friend(ref.friendId))?.id ?? null;
+    if (ref.friend !== undefined) target = (await this.friend(ref.friend))?.id ?? null;
     if (ref.requestId && isUuid(ref.requestId)) {
       const { data, error } = await this.db.from("friend_requests").select("sender_id")
         .eq("id", ref.requestId).eq("recipient_id", this.ownerId).maybeSingle();
@@ -382,16 +396,24 @@ export class Social {
   }
 
   async blocked(): Promise<Person[]> {
+    return (await this.blockedRows()).map(r => r.person);
+  }
+
+  private async blockedRows(): Promise<{ id: string; person: Person }[]> {
     const { data, error } = await this.db.from("blocks").select("blocked_id").eq("owner_id", this.ownerId)
       .order("created_at", { ascending: false }).limit(500);
     fail("read blocks", error);
     const who = await this.people((data ?? []).map(r => r.blocked_id));
-    return (data ?? []).map(r => who.get(r.blocked_id)!);
+    return (data ?? []).map(r => ({ id: r.blocked_id as string, person: who.get(r.blocked_id)! }));
   }
 
-  async unblock(id: string): Promise<boolean> {
-    if (!isUuid(id)) return false;
-    const { data, error } = await this.db.from("blocks").delete().eq("owner_id", this.ownerId).eq("blocked_id", id).select("blocked_id");
+  /** Unblocks an account this one blocked, by its current username. */
+  async unblock(username: unknown): Promise<boolean> {
+    const name = normalizeUsername(username);
+    if (!USERNAME_RE.test(name)) return false;
+    const row = (await this.blockedRows()).find(r => r.person.username === name);
+    if (!row) return false;
+    const { data, error } = await this.db.from("blocks").delete().eq("owner_id", this.ownerId).eq("blocked_id", row.id).select("blocked_id");
     fail("unblock", error);
     return (data ?? []).length > 0;
   }

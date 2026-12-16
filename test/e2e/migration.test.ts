@@ -133,7 +133,7 @@ test("an import keeps claim, valence, archived state, author and date, and maps 
 });
 
 test("an export, imported again, keeps every carried field", async () => {
-  const [a, b] = await Promise.all([signUp(), signUp()]);
+  const [a, b] = await Promise.all([signUp({ disclaimer: "none" }), signUp({ disclaimer: "none" })]);
   await importInto(a);
   const accepted = await db.from("disclaimer_acceptances").insert({ owner_id: a.id, version: "2026-12-13", screen: "main", lang: "en" });
   assert.ifError(accepted.error);

@@ -121,8 +121,15 @@ uniqueness rule still applies.
 
 ## Limits for a shared server
 
-`MAX_MEMORIES_PER_ACCOUNT` caps active memories per account (0 = no cap). There is no billing in
-this project; the cap is there so a free tier can be offered later.
+`MAX_MEMORIES_PER_ACCOUNT` caps active memories per account. It defaults to 10000; only an explicit
+0 means no cap. There is no billing in this project; the cap keeps one account from filling the database.
+Each account also has rate limits, counted per server instance across all of its tokens and sessions:
+`RATE_LIMIT_API_PER_MINUTE` (600 web API requests), `RATE_LIMIT_MCP_PER_MINUTE` (600 MCP requests),
+`RATE_LIMIT_SWEEP_PER_MINUTE` (120 sweeps, from apps and the web app together),
+`RATE_LIMIT_WAKE_PER_MINUTE` (30 wakes) and `RATE_LIMIT_IMPORT_PER_HOUR` (10 imports). Each must be 1
+or more. With several instances, an account can reach the limit once on each.
+An account has at most 20 live personal tokens, with no two of the same name, and at most 50 live app
+connections. A new token is read-only unless write is chosen.
 `MAX_OPEN_TODOS_PER_ACCOUNT` caps open to-dos (and those waiting for review) per account. It
 defaults to 500; 0 means no cap.
 `MAX_ACTIVE_PROJECTS_PER_ACCOUNT` caps active project boards (and those closing or waiting for review) per

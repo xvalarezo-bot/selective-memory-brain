@@ -39,3 +39,43 @@ export async function acceptStatus(db: SupabaseClient, ownerId: string) {
   const last = data?.[0]?.accepted_at ?? null;
   return { version: DISCLAIMER_VERSION, accepted: !!last, accepted_at: last };
 }
+
+/** Whether this owner may use the brain now, checked on the server for every
+ *  /api and /mcp request rather than only in the web app's screens. The web
+ *  app needs an accept of the current version on the sign-in or main screen.
+ *  An AI app is let in by that too, or, for an OAuth connection, by an accept
+ *  of the current version on that very app's consent screen. */
+export async function accepted(db: SupabaseClient, ownerId: string, clientId: string | null = null): Promise<boolean> {
+  let q = db.from("disclaimer_acceptances").select("id").eq("owner_id", ownerId).eq("version", DISCLAIMER_VERSION);
+  // A client id is only ever this server's own form; anything else is left out of the filter.
+  q = clientId && /^smb_client_[0-9a-f-]{36}$/.test(clientId)
+    ? q.or(`screen.in.(signin,main),and(screen.eq.mcp_consent,client_id.eq.${clientId})`)
+    : q.in("screen", ["signin", "main"]);
+  const { data, error } = await q.limit(1);
+  if (error) throw new Error(`read disclaimer accepts: ${error.message}`);
+  return (data?.length ?? 0) > 0;
+}
+
+/** Remembers yes answers from accepted() for a few minutes, so each request
+ *  doesn't read the table. An accept is never taken back (a deleted account
+ *  can't sign in), and a new version is a new key, so only yes is kept: a no
+ *  is asked again every time, and an accept counts the moment it is made. */
+export class AcceptCache {
+  private yes = new Map<string, number>();
+  constructor(private db: SupabaseClient, private ttlMs = 5 * 60 * 1000) {}
+  async check(ownerId: string, clientId: string | null = null): Promise<boolean> {
+    const key = `${DISCLAIMER_VERSION}|${ownerId}|${clientId ?? ""}`;
+    const now = Date.now();
+    const until = this.yes.get(key);
+    if (until && until > now) return true;
+    const ok = await accepted(this.db, ownerId, clientId);
+    if (ok) {
+      if (this.yes.size > 10_000) for (const [k, v] of this.yes) if (v <= now) this.yes.delete(k);
+      this.yes.set(key, now + this.ttlMs);
+    } else this.yes.delete(key);
+    return ok;
+  }
+}
+
+/** What /api and /mcp answer when the current beta notice isn't accepted. */
+export const DISCLAIMER_REQUIRED = `Accept the current beta notice (version ${DISCLAIMER_VERSION}) in the web app first.`;

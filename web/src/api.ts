@@ -45,8 +45,74 @@ export async function checkPassword(email: string, password: string): Promise<bo
 export type ApiFailure = "http" | "timeout" | "network" | "session" | "signedOut" | "service" | "changed";
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly kind: ApiFailure = "http") { super(message); }
+  constructor(message: string, readonly status: number, readonly kind: ApiFailure = "http", readonly code: string | null = null) { super(message); }
 }
+
+/** A fresh sign-in made for one protected step (export, delete, a new token),
+ *  apart from this browser's own sign-in. Its token goes in the X-Reauth header.
+ *  The sign-in stays alive until end() is called, which the caller does in a
+ *  finally once the step has finished: ending it revokes it on the auth server,
+ *  and the server would then refuse the token. */
+export interface Reauth { token: string; end(): Promise<void> }
+
+/** Which account and sign-in session a page is running on (see SignIn). */
+export interface SignInId { userId: string; sessionId: string | null }
+
+/** The account and sign-in session this page runs on now, or null when signed out. */
+export async function currentSignIn(): Promise<SignInId | null> {
+  const s = signInOf(await readSession());
+  return s && { userId: s.userId, sessionId: s.sessionId };
+}
+
+/** The account and sign-in session a protected step (export, delete, new token)
+ *  is bound to. Both must be known before anything is sent: signed out, or a
+ *  sign-in whose session can't be read, throws and nothing goes out. */
+export async function protectedSignIn(): Promise<SignInId> {
+  const as = await currentSignIn();
+  if (!as) throw new ApiError(words().signedOut, 401, "signedOut");
+  if (as.sessionId === null) throw new ApiError(words().refused, 401, "service");
+  return as;
+}
+
+/** The same account and the same sign-in session (a refreshed token still counts). */
+export const sameSignInId = (a: SignInId | null, b: SignInId | null) =>
+  !!a && !!b && a.userId === b.userId && a.sessionId !== null && a.sessionId === b.sessionId;
+
+/** The account and sign-in session a stored session belongs to. */
+export const signInIdOf = (session: Session | null | undefined): SignInId | null =>
+  session ? { userId: session.user.id, sessionId: sessionIdOf(session.access_token) } : null;
+
+/** Signs in once more with the password of the account `as` names, apart from
+ *  this browser's sign-in, for one protected step. Gives null for a wrong
+ *  password. Refuses (ApiError "changed") if this page is no longer signed in
+ *  as `as`, or if the password signs in to another account. */
+export async function reauthSignIn(password: string, as: SignInId): Promise<Reauth | null> {
+  const session = await readSession();
+  if (!sameSignInId(signInIdOf(session), as)) throw changedError();
+  const email = session!.user.email;
+  if (!email) throw new ApiError(words().session, 0, "session");
+  const items = new Map<string, string>();
+  const probe = createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: {
+    persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: `reauth-${Date.now()}`,
+    storage: { getItem: k => items.get(k) ?? null, setItem: (k, v) => { items.set(k, v); }, removeItem: k => { items.delete(k); } },
+  } });
+  const { data, error } = await probe.auth.signInWithPassword({ email, password });
+  if (data.session) {
+    let ended = false;
+    const end = async () => {
+      if (ended) return;
+      ended = true;
+      await probe.auth.signOut({ scope: "local" }).catch(() => {});
+    };
+    if (data.session.user.id !== as.userId) { await end(); throw changedError(); }
+    return { token: data.session.access_token, end };
+  }
+  if (error && (error.code === "invalid_credentials" || /^Invalid login credentials$/i.test(error.message))) return null;
+  throw error ?? new Error("no answer");
+}
+
+/** The header that carries a fresh sign-in for a step that asks for one. */
+export const REAUTH_HEADER = "X-Reauth";
 
 /** How long a request (or reading the sign-in) may take before the app says it failed. Tests shorten it. */
 export const apiSettings = { timeoutMs: 20_000 };
@@ -191,8 +257,24 @@ async function endSignIn(original: SignIn): Promise<never> {
 
 const changedError = () => new ApiError(words().changed, 0, "changed");
 
-export async function api<T = any>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+/** For a step that must go out on one sign-in only (the password prompt's
+ *  steps): `as` is the account and sign-in session it was started on, and
+ *  `live` says whether it is still wanted. Both are checked against the sign-in
+ *  read at the moment of sending, after every wait, so a step is never sent on
+ *  another sign-in, or once it was dropped (the screen that asked went away). */
+export interface Dispatch { as: SignInId; live?: () => boolean }
+
+type ApiInit = { method?: string; body?: unknown; headers?: Record<string, string> } & Partial<Dispatch>;
+
+/** Throws, sending nothing, unless the sign-in about to be used is the one the step was bound to and it is still wanted. */
+function checkDispatch(init: ApiInit, now: SignIn | null) {
+  if (init.live && !init.live()) throw changedError();
+  if (init.as !== undefined && !sameSignInId(now && { userId: now.userId, sessionId: now.sessionId }, init.as)) throw changedError();
+}
+
+export async function api<T = any>(path: string, init: ApiInit = {}): Promise<T> {
   const original = signInOf(await readSession());
+  checkDispatch(init, original);
   const first = await send(path, init, original);
   if (first.status !== 401 || !original) return finish<T>(first);
   // A token whose sign-in session can't be told is never refreshed or resent for it, and nothing is signed out.
@@ -206,6 +288,7 @@ export async function api<T = any>(path: string, init: { method?: string; body?:
   // Sent again only as the same account and sign-in session, with its refreshed token.
   const now = signInOf(await readSession());
   if (!sameSignIn(now, original)) throw changedError();
+  checkDispatch(init, now);
   const again = await send(path, init, now);
   // Refreshed, and still refused: the server is having trouble, not the sign-in. Nothing is signed out.
   if (again.status === 401) throw new ApiError(words().refused, 401, "service");
@@ -214,7 +297,7 @@ export async function api<T = any>(path: string, init: { method?: string; body?:
 
 interface Answer { status: number; json: any; unreadable: boolean }
 
-async function send(path: string, init: { method?: string; body?: unknown }, as: SignIn | null): Promise<Answer> {
+async function send(path: string, init: ApiInit, as: SignIn | null): Promise<Answer> {
   const token = as?.token;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), apiSettings.timeoutMs);
@@ -224,6 +307,7 @@ async function send(path: string, init: { method?: string; body?: unknown }, as:
       res = await fetch(`/api${path}`, {
         method: init.method ?? (init.body === undefined ? "GET" : "POST"),
         headers: {
+          ...(init.headers ?? {}),
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
           ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
         },
@@ -250,7 +334,8 @@ function finish<T>(a: Answer): T {
   if (a.status === 204) return undefined as T;
   if (a.status < 200 || a.status >= 300) {
     if (a.status === 401) throw new ApiError(words().signedOut, 401, "signedOut");
-    throw new ApiError((!a.unreadable && a.json?.error) || `request failed (${a.status})`, a.status);
+    const code = !a.unreadable && typeof a.json?.code === "string" ? a.json.code : null;
+    throw new ApiError((!a.unreadable && a.json?.error) || `request failed (${a.status})`, a.status, "http", code);
   }
   // Every successful answer with a body is JSON: one that can't be read (cut off, broken) is a failure, never an empty success.
   if (a.unreadable) throw new ApiError(words().badAnswer, a.status, "http");
@@ -313,7 +398,8 @@ export interface Me {
   friend_held_count?: number; share_held_count?: number;
   disclaimer?: { version: string; accepted: boolean; accepted_at: string | null };
 }
-export interface Person { id: string; username: string | null; previous_username: string | null }
+/** Another account, named only by its handle: the server never sends their account id. */
+export interface Person { username: string | null; previous_username: string | null }
 /** Someone this account knows: their handle, and the name this account gave them. */
 export interface Friend extends Person { nickname: string | null; since: string }
 export interface IncomingRequest { id: string; from: Person; via: "username" | "email" | "link"; created_at: string; expires_at: string }

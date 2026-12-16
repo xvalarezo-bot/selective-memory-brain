@@ -124,19 +124,19 @@ export class Shares {
     await this.live(by);
     await this.social.requireUsername();
     const ref = typeof friendRef === "string" ? friendRef.trim() : "";
-    const friend = ref ? await this.social.friend(ref) : null;
-    if (!friend) throw new BrainError("You can only share with a friend. Add them as a friend first.", 404);
+    const found = ref ? await this.social.friend(ref) : null;
+    if (!found) throw new BrainError("You can only share with a friend. Add them as a friend first.", 404);
     const mid = typeof memoryId === "string" ? memoryId.trim() : "";
     if (!isUuid(mid)) throw new BrainError("memory_id must be the id of one of your memories");
     const status = by.fromApp ? "held" : "pending";
     const { data, error } = await this.db.rpc("share_send", {
-      p_sender: this.ownerId, p_recipient: friend.id, p_memory: mid, p_status: status,
+      p_sender: this.ownerId, p_recipient: found.id, p_memory: mid, p_status: status,
       p_sent_by: oneLine(by.actor).slice(0, 80) || "app", p_daily: SHARES_PER_DAY, p_pending_cap: SHARE_PENDING_CAP,
     });
     fail("share memory", error);
     const row = (data as { outcome: string; share_id: string | null }[])[0];
     switch (row?.outcome) {
-      case "sent": return { id: row.share_id!, status, to: (await this.who([friend.id])).get(friend.id)! };
+      case "sent": return { id: row.share_id!, status, to: (await this.who([found.id])).get(found.id)! };
       case "not_friends": throw new BrainError("You can only share with a friend. Add them as a friend first.", 404);
       case "not_found": throw new BrainError("no active memory with that id", 404);
       case "already": throw new BrainError("That memory is already waiting with this friend.", 409);

@@ -6,7 +6,7 @@ import { signUp, startServer, web, type Harness, type User } from "./harness.js"
 import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
 
 let h: Harness; let u: User;
-before(async () => { h = await startServer(); u = await signUp(); });
+before(async () => { h = await startServer(); u = await signUp({ disclaimer: "none" }); });
 after(async () => { await h.stop(); });
 
 test("the privacy policy, terms and accessibility statement are public pages, in English and Spanish", async () => {
@@ -96,7 +96,7 @@ test("the beta disclaimer accept is explicit, checked and recorded", async () =>
     { id: undefined, accepted_at: undefined, version: DISCLAIMER_VERSION, screen: "signin", lang: "es", client_id: null });
 
   // Another person sees none of it.
-  const other = await signUp();
+  const other = await signUp({ disclaimer: "none" });
   assert.deepEqual((await web(h, other, "/export")).body.disclaimer_acceptances, []);
   assert.equal((await web(h, other, "/me")).body.disclaimer.accepted, false);
 });

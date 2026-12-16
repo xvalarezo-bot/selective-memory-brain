@@ -68,7 +68,7 @@ test("no cold shares: only a friend can be sent a memory", async () => {
 
 test("a share shows who, what kind and until when; its text only in a preview; snapshotted at send", async () => {
   const [ana, ben] = await pair();
-  await web(h, ben.u, `/friends/${ana.u.id}`, { method: "PATCH", body: { nickname: "Sis" } });
+  await web(h, ben.u, `/friends/${ana.name}`, { method: "PATCH", body: { nickname: "Sis" } });
   const m = await remember(ana.u, { body: "The original body." });
   const sent = await share(ana.u, ben.name, m.id);
   assert.equal(sent.status, 201, JSON.stringify(sent.body));
@@ -152,7 +152,7 @@ test("a block committed before accepting stops the accept; a race leaves no half
   const [ana, ben] = await pair();
   const m = await remember(ana.u);
   const id = (await share(ana.u, ben.name, m.id)).body.id;
-  assert.equal((await web(h, ana.u, `/friends/${ben.u.id}/block`, { body: {} })).status, 204);
+  assert.equal((await web(h, ana.u, `/friends/${ben.name}/block`, { body: {} })).status, 204);
   const r = await web(h, ben.u, `/shares/${id}/accept`, { body: {} });
   assert.equal(r.status, 404);
   assert.deepEqual(r.body, { error: SHARE_NOT_FOUND });
@@ -164,7 +164,7 @@ test("a block committed before accepting stops the accept; a race leaves no half
     const sid = (await share(c.u, d.name, mm.id)).body.id;
     const [acc] = await Promise.all([
       web(h, d.u, `/shares/${sid}/accept`, { body: {} }),
-      web(h, c.u, `/friends/${d.u.id}/block`, { body: {} }),
+      web(h, c.u, `/friends/${d.name}/block`, { body: {} }),
     ]);
     const copies = await copiesOf(d.u, mm.summary);
     const { data: row } = await admin().from("memory_shares").select("status, copy_memory_id").eq("id", sid).single();
@@ -181,8 +181,8 @@ test("what's waiting dies both ways on block and on unfriend", async () => {
     const [ana, ben] = await pair();
     const a = await remember(ana.u); const b = await remember(ben.u);
     await share(ana.u, ben.name, a.id); await share(ben.u, ana.name, b.id);
-    if (end === "block") assert.equal((await web(h, ben.u, `/friends/${ana.u.id}/block`, { body: {} })).status, 204);
-    else assert.equal((await web(h, ben.u, `/friends/${ana.u.id}`, { method: "DELETE" })).status, 204);
+    if (end === "block") assert.equal((await web(h, ben.u, `/friends/${ana.name}/block`, { body: {} })).status, 204);
+    else assert.equal((await web(h, ben.u, `/friends/${ana.name}`, { method: "DELETE" })).status, 204);
     for (const u of [ana.u, ben.u]) {
       const l = await lists(u);
       assert.equal(l.incoming.length, 0, `${end}: nothing waits`);
@@ -196,7 +196,7 @@ test("an accepted copy survives unfriending and the sender deleting their accoun
   const m = await remember(ana.u);
   const id = (await share(ana.u, ben.name, m.id)).body.id;
   const copyId = (await web(h, ben.u, `/shares/${id}/accept`, { body: {} })).body.memory_id;
-  assert.equal((await web(h, ben.u, `/friends/${ana.u.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await web(h, ben.u, `/friends/${ana.name}`, { method: "DELETE" })).status, 204);
   assert.equal((await web(h, ben.u, `/memories/${copyId}`)).body.status, "active");
   assert.equal((await web(h, ana.u, "/account", { method: "DELETE", body: { confirm: "delete my brain" } })).status, 204);
   assert.equal((await web(h, ben.u, `/memories/${copyId}`)).body.status, "active");

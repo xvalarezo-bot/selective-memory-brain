@@ -13,7 +13,7 @@ import type { Response, Router } from "express";
 import express from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AppConfig } from "./config.js";
-import { hashToken, newToken, safeEqual } from "./auth.js";
+import { hashToken, newToken, requestedScope, safeEqual, storedScope } from "./auth.js";
 
 const CODE_TTL_MS = 10 * 60 * 1000;
 const MAX_REDIRECTS = 10;
@@ -122,17 +122,34 @@ function withParams(uri: string, params: Record<string, string | undefined>): st
   return u.toString();
 }
 
+/** Connected apps (OAuth connections) one account may have at once. */
+export const MAX_APP_CONNECTIONS = 50;
+
 /** Called by the web app once the signed-in user approves or denies. */
 export async function decide(db: SupabaseClient, cfg: AppConfig, ownerId: string, body: Record<string, unknown>, approve: boolean) {
   const checked = await checkAuthorize(db, cfg, { ...body, response_type: "code" });
   if ("error" in checked) return { status: 400, body: { error: checked.error } };
   const { params } = checked;
+  // Fail closed: access left out is read-only, and anything but exactly
+  // "read" or "write" is refused, never read as write.
+  const scope = requestedScope(body.access);
+  if (approve && !scope) return { status: 400, body: { error: 'access must be "read" or "write"' } };
+  if (approve) {
+    // A quick early answer for the consent screen. The binding check is made
+    // again, atomically, when the code is exchanged and the connection is made.
+    // Each live connection holds one live refresh token.
+    const { count, error: cErr } = await db.from("access_tokens").select("id", { count: "exact", head: true })
+      .eq("owner_id", ownerId).eq("kind", "refresh").is("revoked_at", null).gt("expires_at", new Date().toISOString());
+    if (cErr) throw new Error(`count connections: ${cErr.message}`);
+    if ((count ?? 0) >= MAX_APP_CONNECTIONS)
+      return { status: 409, body: { error: TOO_MANY_CONNECTIONS } };
+  }
   if (!approve) return { status: 200, body: { redirect_to: withParams(params.redirect_uri, { error: "access_denied", state: params.state }) } };
   const code = randomBytes(32).toString("base64url");
   const { error } = await db.from("oauth_codes").insert({
     code_hash: hashToken(code), client_id: params.client_id, owner_id: ownerId, redirect_uri: params.redirect_uri,
     code_challenge: params.code_challenge, resource: params.resource ?? null,
-    scope: body.access === "read" ? "read" : "write",
+    scope,
     expires_at: new Date(Date.now() + CODE_TTL_MS).toISOString(),
   });
   if (error) throw new Error(`save code: ${error.message}`);
@@ -153,6 +170,28 @@ async function issueTokens(db: SupabaseClient, cfg: AppConfig, ownerId: string, 
   if (error) throw new Error(`issue tokens: ${error.message}`);
   return { access_token: access, token_type: "Bearer", expires_in: cfg.accessTokenTtlSeconds, refresh_token: refresh, scope: "brain" };
 }
+
+/** The first tokens of a new connection (grant), made only while the account
+ *  has fewer than MAX_APP_CONNECTIONS live connections. The count and the
+ *  insert are one database step under the owner's lock, so connections made at
+ *  the same moment can't all pass the count. Refreshing an existing connection
+ *  uses issueTokens and is never refused by the cap. */
+async function issueNewGrant(db: SupabaseClient, cfg: AppConfig, ownerId: string, client: ClientRow, grantId: string, scope: "read" | "write") {
+  const access = newToken("oauth");
+  const refresh = newToken("refresh");
+  const now = Date.now();
+  const { data, error } = await db.rpc("oauth_grant_create", {
+    p_owner: ownerId, p_client: client.client_id, p_grant: grantId, p_name: `${client.client_name}`.slice(0, 100), p_scope: scope,
+    p_access_hash: hashToken(access), p_access_expires: new Date(now + cfg.accessTokenTtlSeconds * 1000).toISOString(),
+    p_refresh_hash: hashToken(refresh), p_refresh_expires: new Date(now + cfg.refreshTokenTtlSeconds * 1000).toISOString(),
+    p_max: MAX_APP_CONNECTIONS,
+  });
+  if (error) throw new Error(`issue tokens: ${error.message}`);
+  if (data !== "made") return null;
+  return { access_token: access, token_type: "Bearer", expires_in: cfg.accessTokenTtlSeconds, refresh_token: refresh, scope: "brain" };
+}
+
+const TOO_MANY_CONNECTIONS = `This account already has ${MAX_APP_CONNECTIONS} connected apps. Disconnect one in the web app first.`;
 
 /** Ends every token of one connection (one grant). */
 async function revokeGrant(db: SupabaseClient, grantId: string) {
@@ -239,9 +278,13 @@ export function oauthRouter(db: SupabaseClient, cfg: AppConfig): Router {
       if (!client) return tokenError(res, "invalid_client", "client no longer exists", 401);
       // Tokens are written before the code is claimed, so if two exchanges
       // race, the loser's revocation below also catches the winner's tokens.
-      const tokens = await issueTokens(db, cfg, row.owner_id, client, grantId, row.scope === "read" ? "read" : "write");
+      const codeScope = storedScope(row.scope);
+      if (!codeScope) return tokenError(res, "invalid_grant", "the code is unknown, used or expired");
+      const tokens = await issueNewGrant(db, cfg, row.owner_id, client, grantId, codeScope);
       const { data: claimed } = await db.from("oauth_codes").update({ used_at: new Date().toISOString() })
         .eq("code_hash", row.code_hash).is("used_at", null).select("code_hash");
+      // At the cap nothing was issued; the code is spent all the same, so it can't be tried again later.
+      if (!tokens) return tokenError(res, "invalid_grant", TOO_MANY_CONNECTIONS);
       if (!claimed?.length) {
         await revokeGrant(db, grantId);
         return tokenError(res, "invalid_grant", "the code was already used; the connection made with it was ended for safety");
@@ -267,7 +310,9 @@ export function oauthRouter(db: SupabaseClient, cfg: AppConfig): Router {
       // refreshes of one token race, exactly one spends it; the other ends the
       // whole grant, and because the winner's tokens already exist by then,
       // they end too. That is reuse detection: one refresh token, used twice.
-      const tokens = await issueTokens(db, cfg, row.owner_id, client, row.grant_id, row.scope === "read" ? "read" : "write");
+      const refreshScope = storedScope(row.scope);
+      if (!refreshScope) return tokenError(res, "invalid_grant", "refresh token is unknown, revoked or expired");
+      const tokens = await issueTokens(db, cfg, row.owner_id, client, row.grant_id, refreshScope);
       const { data: spent } = await db.from("access_tokens").update({ revoked_at: new Date().toISOString() })
         .eq("id", row.id).is("revoked_at", null).select("id");
       if (!spent?.length) {

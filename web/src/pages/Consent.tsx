@@ -32,7 +32,7 @@ export function ConsentPage({ session }: { session: Session | null }) {
 
   if (!session) return <AuthPage intro />;
 
-  async function decide(approve: boolean, access: "write" | "read" = "write") {
+  async function decide(approve: boolean, access: "write" | "read" = "read") {
     // Approving needs the beta notice accepted; saying no never does.
     if (approve && !accepted) { setNeedAccept(true); return; }
     setBusy(true);

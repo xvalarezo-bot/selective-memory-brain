@@ -93,6 +93,7 @@ export async function runScan(o: ScanOptions): Promise<{ findings: Finding[]; in
         await account.setup();
         // First, before anything else accepts the beta notice for this account.
         results["4.8"] = await account.disclaimerAccept();
+        await account.fill();
         results["4.2"] = await account.oauthConsent();
         results["11.4"] = await account.cancelIsNotDelete();
         results["11.2"] = await account.exportComplete();

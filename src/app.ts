@@ -7,12 +7,12 @@ import type { NextFunction, Request, Response } from "express";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { LEGAL_DOCS, legalLang, legalPage, type LegalDoc } from "./legal.js";
-import { DISCLAIMER_VERSION, acceptProblem, acceptStatus, recordAccept, type DisclaimerLang, type DisclaimerScreen } from "./disclaimer.js";
-import type { AppConfig } from "./config.js";
+import { AcceptCache, DISCLAIMER_REQUIRED, DISCLAIMER_VERSION, acceptProblem, acceptStatus, recordAccept, type DisclaimerLang, type DisclaimerScreen } from "./disclaimer.js";
+import { DEFAULT_RATE_LIMITS, type AppConfig } from "./config.js";
 import { createEmbedder, type Embedder } from "./embeddings.js";
 import { Brain, BrainError } from "./brain.js";
 import { reviewBulk } from "./review.js";
-import { limiter } from "./limiter.js";
+import { RateLimiter, limitWith, limiter } from "./limiter.js";
 import { Rooms } from "./rooms.js";
 import { TodoList } from "./todos.js";
 import { Projects } from "./projects.js";
@@ -21,13 +21,24 @@ import { Dreams } from "./dreams.js";
 import { Social } from "./social.js";
 import { Shares, SHARING_OFF, UNDO_DAYS } from "./shares.js";
 import { createMcpServer, SERVER_VERSION } from "./mcp.js";
-import { URL_TOKEN_MAX_DAYS, actorFromLabel, bearerFrom, hashToken, newToken, resolveBrainToken, resolveSupabaseUser } from "./auth.js";
+import { REAUTH_HEADER, REAUTH_WINDOW_MS, URL_TOKEN_MAX_DAYS, actorFromLabel, bearerFrom, hashToken, newToken, recentSignIn, requestedScope, resolveBrainToken, resolveSupabaseUser } from "./auth.js";
 import { checkClientName } from "./names.js";
 import { decide, getClient, checkAuthorize, oauthRouter } from "./oauth.js";
 
 export interface AppDeps { cfg: AppConfig; db?: SupabaseClient; embedder?: Embedder }
 
-type Authed = Request & { ownerId?: string; userEmail?: string | null };
+type Authed = Request & { ownerId?: string; userEmail?: string | null; signedInAt?: number | null };
+
+/** Live personal tokens one account may have at once. */
+export const MAX_PERSONAL_TOKENS = 20;
+
+/** Web API routes that work before the current beta notice is accepted: what
+ *  the app needs to show the notice and record the accept, the consent screen
+ *  for an AI app (which asks for its own accept), and the two ways out that
+ *  must never wait on it, exporting everything and deleting the account. */
+export const OPEN_BEFORE_ACCEPT: ReadonlySet<string> = new Set([
+  "GET /me", "POST /disclaimer/accept", "GET /export", "DELETE /account", "GET /oauth/client", "POST /oauth/decision",
+]);
 
 export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps) {
   const db = givenDb ?? createClient(cfg.supabaseUrl, cfg.supabaseServiceKey, {
@@ -48,6 +59,16 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     if (cfg.sharing) next(); else res.status(404).json({ error: SHARING_OFF });
   };
   const web = { actor: "web app", fromApp: false };
+
+  // Per-account limits, shared by every token and session of one account.
+  const limits = cfg.rateLimits ?? DEFAULT_RATE_LIMITS;
+  const apiLimit = new RateLimiter(limits.apiPerMinute, 60_000);
+  const mcpLimit = new RateLimiter(limits.mcpPerMinute, 60_000);
+  const sweepLimit = new RateLimiter(limits.sweepPerMinute, 60_000);
+  const wakeLimit = new RateLimiter(limits.wakePerMinute, 60_000);
+  const importLimit = new RateLimiter(limits.importPerHour, 60 * 60_000);
+  const accepts = new AcceptCache(db);
+  const reauthWindow = cfg.reauthWindowMs ?? REAUTH_WINDOW_MS;
 
   const supabaseOrigin = new URL(cfg.supabaseUrl).origin;
   const https = cfg.publicUrl.startsWith("https://");
@@ -144,6 +165,17 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     // less may be used that way. Longer ones must go in the header.
     if (!header && !caller.urlAllowed) return unauthorized(res,
       `Unauthorized: this token lasts more than ${URL_TOKEN_MAX_DAYS} days, so send it in the Authorization header, not in the address`);
+    // Per-account limits: every request, then sweeps and wakes on their own.
+    const calls = toolCalls(req.body);
+    const wait = mcpLimit.take(caller.ownerId)
+      || (calls.brain_sweep ? sweepLimit.take(caller.ownerId, calls.brain_sweep) : 0)
+      || (calls.brain_wake ? wakeLimit.take(caller.ownerId, calls.brain_wake) : 0);
+    if (wait) return void res.status(429).set("Retry-After", String(wait)).json({
+      jsonrpc: "2.0", error: { code: -32029, message: `Too many requests for this account; try again in ${wait} seconds` }, id: rpcId(req.body),
+    });
+    // The beta notice is checked here, not only in the web app's screens.
+    if (!(await accepts.check(caller.ownerId, caller.clientId).catch(() => false)))
+      return void res.status(403).json({ jsonrpc: "2.0", error: { code: -32003, message: DISCLAIMER_REQUIRED }, id: rpcId(req.body) });
     // An app's own name is only trusted when its addresses back it up.
     const client = caller.clientId ? await getClient(db, caller.clientId).catch(() => null) : null;
     const unverifiedName = client ? (() => { const c = checkClientName(client.client_name, client.redirect_uris); return !!c.reserved && !c.verified; })() : false;
@@ -175,8 +207,31 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     if (!user) return void res.status(401).json({ error: "sign in first" });
     req.ownerId = user.id;
     req.userEmail = user.email;
+    req.signedInAt = user.signedInAt;
     next();
   });
+  api.use(limitWith(apiLimit, (req: Authed) => req.ownerId!));
+  // The beta notice is checked on the server for every route but the few the
+  // app needs to show it (and the ways out), not only by the app's screens.
+  api.use(async (req: Authed, res, next) => {
+    if (OPEN_BEFORE_ACCEPT.has(`${req.method} ${req.path}`)) return next();
+    let ok: boolean;
+    try { ok = await accepts.check(req.ownerId!); } catch (e) { return next(e); }
+    if (!ok) return void res.status(403).json({ error: DISCLAIMER_REQUIRED, code: "disclaimer_required", version: DISCLAIMER_VERSION });
+    next();
+  });
+  // Deleting the account, a full export and making a token need a sign-in
+  // from the last few minutes: the session's own, or a fresh one made just for
+  // this step and sent in the X-Reauth header. A session left open on a shared
+  // computer, or a stolen session token, is not enough.
+  const reauth = (req: Authed, res: Response, next: NextFunction) => {
+    (async () => {
+      if (recentSignIn(req.signedInAt ?? null, Date.now(), reauthWindow)) return next();
+      const fresh = await resolveSupabaseUser(db, req.get(REAUTH_HEADER) ?? null).catch(() => null);
+      if (fresh && fresh.id === req.ownerId && recentSignIn(fresh.signedInAt, Date.now(), reauthWindow)) return next();
+      res.status(403).json({ error: "Confirm it's you: enter your password, or sign in again, then try once more.", code: "reauth_required" });
+    })().catch(next);
+  };
   const h = (fn: (req: Authed, res: Response) => Promise<unknown>) =>
     (req: Authed, res: Response, next: NextFunction) => { fn(req, res).catch(next); };
 
@@ -261,14 +316,15 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     await socialFor(req.ownerId!).block({ requestId: String(req.params.id) });
     res.status(204).end();
   }));
-  api.patch("/friends/:id", h(async (req, res) => {
-    res.json(await socialFor(req.ownerId!).setNickname(String(req.params.id), req.body?.nickname));
+  // A friend is named by their current username here, never by an account id.
+  api.patch("/friends/:username", h(async (req, res) => {
+    res.json(await socialFor(req.ownerId!).setNickname(String(req.params.username), req.body?.nickname));
   }));
-  api.delete("/friends/:id", h(async (req, res) => {
-    res.status((await socialFor(req.ownerId!).removeFriend(String(req.params.id))) ? 204 : 404).end();
+  api.delete("/friends/:username", h(async (req, res) => {
+    res.status((await socialFor(req.ownerId!).removeFriend(String(req.params.username))) ? 204 : 404).end();
   }));
-  api.post("/friends/:id/block", h(async (req, res) => {
-    await socialFor(req.ownerId!).block({ friendId: String(req.params.id) });
+  api.post("/friends/:username/block", h(async (req, res) => {
+    await socialFor(req.ownerId!).block({ friend: String(req.params.username) });
     res.status(204).end();
   }));
   // Omega: QR codes and share links. A code is only ever used by POST with
@@ -312,11 +368,11 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     res.json({ provenance: await sharesFor(req.ownerId!).provenance(String(req.params.id)) });
   }));
   api.get("/blocks", h(async (req, res) => { res.json({ blocked: await socialFor(req.ownerId!).blocked() }); }));
-  api.delete("/blocks/:id", h(async (req, res) => {
-    res.status((await socialFor(req.ownerId!).unblock(String(req.params.id))) ? 204 : 404).end();
+  api.delete("/blocks/:username", h(async (req, res) => {
+    res.status((await socialFor(req.ownerId!).unblock(String(req.params.username))) ? 204 : 404).end();
   }));
   // Delete the account and, through the foreign keys, every row it owns.
-  api.delete("/account", h(async (req, res) => {
+  api.delete("/account", reauth, h(async (req, res) => {
     if (req.body?.confirm !== "delete my brain") return void res.status(400).json({ error: 'send {"confirm":"delete my brain"}' });
     const { error } = await db.auth.admin.deleteUser(req.ownerId!);
     if (error) throw new Error(error.message);
@@ -493,17 +549,17 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     res.status((await dreamsFor(req.ownerId!).reject(String(req.params.id))) ? 204 : 404).end();
   }));
 
-  api.post("/sweep", h(async (req, res) => {
+  api.post("/sweep", limitWith(sweepLimit, ownerKey), h(async (req, res) => {
     const message = String(req.body?.message ?? "");
     res.json(await brainFor(req.ownerId!).sweep(message, null, new Date(), { dryRun: true }));
   }));
   api.get("/search", h(async (req, res) => {
     res.json({ hits: await brainFor(req.ownerId!).search(String(req.query.q ?? "")) });
   }));
-  api.post("/import", h(async (req, res) => {
+  api.post("/import", limitWith(importLimit, ownerKey), h(async (req, res) => {
     res.json(await brainFor(req.ownerId!).importMemories(req.body, { maxLinks: cfg.maxLinks }));
   }));
-  api.get("/export", h(async (req, res) => {
+  api.get("/export", reauth, h(async (req, res) => {
     res.set("Content-Disposition", 'attachment; filename="brain-export.json"').json(await brainFor(req.ownerId!).exportAll());
   }));
 
@@ -568,18 +624,28 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     }
     res.json({ personal, apps: [...grants.values()] });
   }));
-  api.post("/tokens", h(async (req, res) => {
+  api.post("/tokens", reauth, h(async (req, res) => {
     const name = String(req.body?.name ?? "").trim().slice(0, 100);
     if (!name) return void res.status(400).json({ error: "give the token a name, such as Claude" });
-    const scope = req.body?.scope === "read" ? "read" : "write";
+    // Fail closed: left out is read-only; anything but exactly read or write is refused.
+    const scope = requestedScope(req.body?.scope);
+    if (!scope) return void res.status(400).json({ error: 'scope must be "read" or "write"' });
     const days = req.body?.expires_in_days === undefined ? 90 : Number(req.body.expires_in_days);
     if (![0, 30, 90, 365].includes(days))
       return void res.status(400).json({ error: "expires_in_days must be 30, 90, 365 or 0 for no expiry" });
     const expires_at = days ? new Date(Date.now() + days * 86_400_000).toISOString() : null;
     const token = newToken("personal");
-    const { data, error } = await db.from("access_tokens").insert({
-      owner_id: req.ownerId!, kind: "personal", name, scope, token_hash: hashToken(token), expires_at,
-    }).select("id, name, scope, created_at, expires_at").single();
+    // One database step, under the account's lock: no duplicate name, and no more than the cap.
+    const { data: made, error: mErr } = await db.rpc("personal_token_create", {
+      p_owner: req.ownerId!, p_name: name, p_scope: scope, p_hash: hashToken(token), p_expires: expires_at, p_max: MAX_PERSONAL_TOKENS,
+    });
+    if (mErr) throw new Error(mErr.message);
+    const row = (made as { outcome: string; token_id: string | null }[] | null)?.[0];
+    if (row?.outcome === "duplicate") return void res.status(409).json({ error: `You already have a token named "${name}". Pick another name, or revoke that one first.` });
+    if (row?.outcome === "cap") return void res.status(409).json({ error: `You already have ${MAX_PERSONAL_TOKENS} tokens. Revoke one you no longer use first.` });
+    if (row?.outcome !== "made" || !row.token_id) throw new Error(`make token: unexpected outcome ${String(row?.outcome)}`);
+    const { data, error } = await db.from("access_tokens").select("id, name, scope, created_at, expires_at")
+      .eq("owner_id", req.ownerId!).eq("id", row.token_id).single();
     if (error) throw new Error(error.message);
     res.status(201).json({ ...data, token, mcp_url: `${cfg.publicUrl}/mcp` });
   }));
@@ -644,6 +710,25 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   });
 
   return app;
+}
+
+/** How many times each tool is called in one MCP request (one message, or a
+ *  batch of them). Anything that isn't a tools/call counts as nothing. */
+export function toolCalls(body: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  const items = Array.isArray(body) ? body : [body];
+  for (const m of items) {
+    if (!m || typeof m !== "object" || (m as any).method !== "tools/call") continue;
+    const name = (m as any).params?.name;
+    if (typeof name === "string" && name.length <= 100) out[name] = (out[name] ?? 0) + 1;
+  }
+  return out;
+}
+
+/** The JSON-RPC id to answer a refused request with, when it has one. */
+function rpcId(body: unknown): string | number | null {
+  const id = body && typeof body === "object" && !Array.isArray(body) ? (body as any).id : null;
+  return typeof id === "string" || typeof id === "number" ? id : null;
 }
 
 const PERMISSIONS_POLICY = [
