@@ -13,7 +13,7 @@ import { existsSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { createClient } from "@supabase/supabase-js";
-import { admin, signUp, startServer, web, withUsername, type Harness } from "./harness.js";
+import { acceptDisclaimer, admin, signUp, startServer, web, withUsername, type Harness } from "./harness.js";
 import { pkceChallenge } from "../../src/oauth.js";
 
 const CANDIDATES = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
@@ -577,4 +577,52 @@ test("a friend's QR code opened signed out waits through sign-up, then makes fri
   assert.equal(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, "Friends fits a phone");
   await ctx.close();
   assert.deepEqual(problems, []);
+});
+
+// The password prompt for a step that needs a recent sign-in, in real Chrome:
+// the fresh sign-in it makes must still be alive when the step is sent. A
+// server that counts a sign-in as recent for 3 seconds makes the app's own
+// sign-in stale, so the prompt shows. Its own page and context; the shared
+// problem list is left alone, since the expected 403 logs a console line.
+test("a full export behind the password prompt goes through with the fresh sign-in, in real Chrome", { skip }, async () => {
+  const short = await startServer({ reauthWindowMs: 3000 });
+  const ctx = await browser.newContext({ acceptDownloads: true });
+  try {
+    const mail = `chrome-reauth-${randomUUID()}@example.com`;
+    const pw = `pw-${randomUUID()}`;
+    const { data, error } = await admin().auth.admin.createUser({ email: mail, password: pw, email_confirm: true });
+    if (error || !data.user) throw new Error(`create user: ${error?.message}`);
+    await acceptDisclaimer(data.user.id);
+    const { error: sErr } = await admin().from("brain_settings").upsert({ owner_id: data.user.id, onboarded: true, review_writes: false });
+    if (sErr) throw new Error(`settings: ${sErr.message}`);
+
+    const p = await ctx.newPage();
+    const exports: { reauth: boolean; status: number }[] = [];
+    p.on("response", r => {
+      if (new URL(r.url()).pathname === "/api/export") exports.push({ reauth: "x-reauth" in r.request().headers(), status: r.status() });
+    });
+    await p.goto(`${short.base}/`);
+    const tab = p.getByRole("tab", { name: "Sign in" });
+    if (await tab.count()) await tab.click();
+    await p.getByLabel("Email").first().fill(mail);
+    await p.getByLabel("Password").first().fill(pw);
+    await p.getByTestId("beta-accept").check();
+    await p.locator('form button[type="submit"]').first().click();
+    await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+
+    await p.waitForTimeout(4000);   // the app's own sign-in is no longer recent
+    await p.goto(`${short.base}/privacy`);
+    await p.getByRole("button", { name: "Export JSON", exact: true }).click();
+    await p.getByTestId("reauth").waitFor({ timeout: 10_000 });
+    await p.getByTestId("reauth-password").fill(pw);
+    const download = p.waitForEvent("download", { timeout: 15_000 });
+    await p.getByTestId("reauth-confirm").click();
+    assert.match((await download).suggestedFilename(), /^brain-export-.*\.json$/);
+    await p.getByTestId("reauth").waitFor({ state: "detached", timeout: 10_000 });
+    assert.deepEqual(exports, [{ reauth: false, status: 403 }, { reauth: true, status: 200 }]);
+    assert.equal(await p.getByText("That password isn't right.").count(), 0);
+  } finally {
+    await ctx.close();
+    await short.stop();
+  }
 });

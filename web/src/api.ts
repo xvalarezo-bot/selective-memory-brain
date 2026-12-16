@@ -48,13 +48,38 @@ export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly kind: ApiFailure = "http", readonly code: string | null = null) { super(message); }
 }
 
-/** Signs in once more with the account's password, apart from this browser's
- *  sign-in, and hands back that fresh sign-in's token for the X-Reauth header.
- *  The server takes it only for a few minutes, and only for this account.
- *  Gives null for a wrong password. The extra sign-in is dropped from this page
- *  at once; this browser's own sign-in is left as it is. */
-export async function reauthToken(password: string): Promise<string | null> {
-  const email = (await readSession())?.user?.email;
+/** A fresh sign-in made for one protected step (export, delete, a new token),
+ *  apart from this browser's own sign-in. Its token goes in the X-Reauth header.
+ *  The sign-in stays alive until end() is called, which the caller does in a
+ *  finally once the step has finished: ending it revokes it on the auth server,
+ *  and the server would then refuse the token. */
+export interface Reauth { token: string; end(): Promise<void> }
+
+/** Which account and sign-in session a page is running on (see SignIn). */
+export interface SignInId { userId: string; sessionId: string | null }
+
+/** The account and sign-in session this page runs on now, or null when signed out. */
+export async function currentSignIn(): Promise<SignInId | null> {
+  const s = signInOf(await readSession());
+  return s && { userId: s.userId, sessionId: s.sessionId };
+}
+
+/** The same account and the same sign-in session (a refreshed token still counts). */
+export const sameSignInId = (a: SignInId | null, b: SignInId | null) =>
+  !!a && !!b && a.userId === b.userId && a.sessionId !== null && a.sessionId === b.sessionId;
+
+/** The account and sign-in session a stored session belongs to. */
+export const signInIdOf = (session: Session | null | undefined): SignInId | null =>
+  session ? { userId: session.user.id, sessionId: sessionIdOf(session.access_token) } : null;
+
+/** Signs in once more with the password of the account `as` names, apart from
+ *  this browser's sign-in, for one protected step. Gives null for a wrong
+ *  password. Refuses (ApiError "changed") if this page is no longer signed in
+ *  as `as`, or if the password signs in to another account. */
+export async function reauthSignIn(password: string, as: SignInId): Promise<Reauth | null> {
+  const session = await readSession();
+  if (!sameSignInId(signInIdOf(session), as)) throw changedError();
+  const email = session!.user.email;
   if (!email) throw new ApiError(words().session, 0, "session");
   const items = new Map<string, string>();
   const probe = createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: {
@@ -63,9 +88,14 @@ export async function reauthToken(password: string): Promise<string | null> {
   } });
   const { data, error } = await probe.auth.signInWithPassword({ email, password });
   if (data.session) {
-    const token = data.session.access_token;
-    await probe.auth.signOut({ scope: "local" });
-    return token;
+    let ended = false;
+    const end = async () => {
+      if (ended) return;
+      ended = true;
+      await probe.auth.signOut({ scope: "local" }).catch(() => {});
+    };
+    if (data.session.user.id !== as.userId) { await end(); throw changedError(); }
+    return { token: data.session.access_token, end };
   }
   if (error && (error.code === "invalid_credentials" || /^Invalid login credentials$/i.test(error.message))) return null;
   throw error ?? new Error("no answer");

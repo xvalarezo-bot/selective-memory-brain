@@ -731,9 +731,18 @@ export class Brain {
     if (patch.salience !== undefined) row.salience = clampUnit(patch.salience, current.salience);
     if (patch.status !== undefined && current.status !== "staged") {
       if (patch.status !== "active" && patch.status !== "archived") throw new BrainError("unknown status");
-      row.status = patch.status;
-      if (patch.status === "active" && current.status === "archived")
-        Object.assign(row, { archive_reason: null, archived_at: null, superseded_by: null });
+      if (patch.status === "active" && current.status === "archived") {
+        // Counted and restored under the same per-account lock new memories
+        // take, so restoring can't push the account past its cap, alone or
+        // racing other restores and writes. Done first, so a refusal changes nothing.
+        const { data, error } = await this.db.rpc("memory_restore_capped", {
+          p_owner: this.ownerId, p_id: id, p_max: this.opts.maxMemories ?? 0,
+        });
+        if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
+        fail("restore memory", error);
+        if (data === "cap") throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories; archive some first`, 403);
+        if (data !== "restored") throw new BrainError("that memory changed a moment ago; reload and try again", 409);
+      } else row.status = patch.status;
       if (patch.status === "archived" && current.status === "active")
         Object.assign(row, { archive_reason: "FORGOTTEN", archived_at: new Date().toISOString() });
     }

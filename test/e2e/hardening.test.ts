@@ -6,6 +6,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import { createClient } from "@supabase/supabase-js";
 import {
   acceptDisclaimer, admin, freshSignIn, handle, mcp, personalToken, signUp, startServer, web, withUsername,
   type Harness, type User,
@@ -188,6 +189,115 @@ test("an app connection with no access named is read-only, and an account has at
   assert.equal(full.d.status, 409);
 });
 
+/** An OAuth client for the tests below, and a way to approve one connection for `u` and get its code. */
+async function oauthClient(hh: Harness, u: User) {
+  const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
+  const reg = await (await fetch(`${hh.base}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_name: "Synthetic app", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" }) })).json();
+  const approve = async () => {
+    const verifier = randomBytes(32).toString("base64url");
+    const q = new URLSearchParams({ response_type: "code", client_id: reg.client_id, redirect_uri: REDIRECT, code_challenge: pkceChallenge(verifier),
+      code_challenge_method: "S256", state: "s", resource: `${hh.base}/mcp` });
+    const r = await fetch(`${hh.base}/oauth/authorize?${q}`, { redirect: "manual" });
+    const params = Object.fromEntries(new URL(r.headers.get("location")!).searchParams);
+    const d = await web(hh, u, "/oauth/decision", { body: { ...params, approve: true, access: "read", accept: DISCLAIMER_VERSION, lang: "en" } });
+    return { status: d.status, code: d.status === 200 ? new URL(d.body.redirect_to).searchParams.get("code")! : "", verifier };
+  };
+  const token = async (form: Record<string, string>) => {
+    const r = await fetch(`${hh.base}/oauth/token`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: reg.client_id, ...form }) });
+    return { status: r.status, body: await r.json() };
+  };
+  const exchange = (a: { code: string; verifier: string }) =>
+    token({ grant_type: "authorization_code", code: a.code, code_verifier: a.verifier, redirect_uri: REDIRECT });
+  return { reg, approve, exchange, token };
+}
+
+/** Live app connections of an account: grants with a live refresh token. */
+async function liveConnections(owner: string) {
+  const { data, error } = await admin().from("access_tokens").select("grant_id")
+    .eq("owner_id", owner).eq("kind", "refresh").is("revoked_at", null).gt("expires_at", new Date().toISOString());
+  if (error) throw new Error(error.message);
+  return new Set((data ?? []).map(r => r.grant_id)).size;
+}
+
+test("the app-connection cap holds when connections are made at the same moment, and refreshing at the cap still works", async () => {
+  const u = await signUp();
+  const app = await oauthClient(h, u);
+  const first = await app.exchange(await app.approve());
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  // One short of the cap: every approval below passes the consent screen's early check.
+  const rows = Array.from({ length: MAX_APP_CONNECTIONS - 2 }, () => ({
+    owner_id: u.id, kind: "refresh", name: "Synthetic app", scope: "read", token_hash: hashToken(newToken("oauth")), client_id: app.reg.client_id,
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+  }));
+  assert.equal((await admin().from("access_tokens").insert(rows)).error, null);
+  assert.equal(await liveConnections(u.id), MAX_APP_CONNECTIONS - 1);
+  const codes = [];
+  for (let i = 0; i < 4; i++) {
+    const a = await app.approve();
+    assert.equal(a.status, 200, "the early check lets each one through");
+    codes.push(a);
+  }
+  const results = await Promise.all(codes.map(app.exchange));
+  const made = results.filter(r => r.status === 200);
+  const refused = results.filter(r => r.status !== 200);
+  assert.equal(made.length, 1, "only one more connection fits");
+  assert.equal(refused.length, 3);
+  for (const r of refused) {
+    assert.equal(r.body.error, "invalid_grant");
+    assert.match(r.body.error_description, new RegExp(`${MAX_APP_CONNECTIONS} connected apps`));
+    assert.equal(r.body.access_token, undefined);
+  }
+  assert.equal(await liveConnections(u.id), MAX_APP_CONNECTIONS, "the account is at the cap, not past it");
+  // A refused code is spent: it can't be tried again once a connection is freed.
+  const again = await app.exchange(codes[results.indexOf(refused[0])]);
+  assert.equal(again.status, 400);
+  // Refreshing connections that already exist is never refused by the cap.
+  for (const conn of [first.body, made[0].body]) {
+    const refreshed = await app.token({ grant_type: "refresh_token", refresh_token: conn.refresh_token });
+    assert.equal(refreshed.status, 200, JSON.stringify(refreshed.body));
+    assert.ok(refreshed.body.access_token);
+  }
+  assert.equal(await liveConnections(u.id), MAX_APP_CONNECTIONS, "a refresh keeps one connection, not two");
+});
+
+// ------------------------------------------------------------ memory cap on restore
+test("restoring an archived memory counts against the memory cap, also when restores race", async () => {
+  const capped = await startServer({ maxMemories: 3 });
+  try {
+    const u = await signUp();
+    const write = async (summary: string) => {
+      const r = await web(capped, u, "/memories", { body: { summary, cues: [summary.split(" ")[1]] } });
+      assert.ok(r.status < 300, JSON.stringify(r.body));
+      return r.body.id as string;
+    };
+    const setStatus = (id: string, status: "active" | "archived") => web(capped, u, `/memories/${id}`, { method: "PATCH", body: { status } });
+    const active = async () => (await web(capped, u, "/memories?status=active&limit=50")).body.total as number;
+    const m1 = await write("Synthetic kayak trip notes");
+    const m2 = await write("Synthetic violin lesson notes");
+    const m3 = await write("Synthetic garden plan notes");
+    assert.equal((await setStatus(m1, "archived")).status, 200);
+    await write("Synthetic pottery class notes");
+    assert.equal(await active(), 3, "the account is full");
+    // A full account can't restore: refused, and nothing changes.
+    const full = await setStatus(m1, "active");
+    assert.equal(full.status, 403);
+    assert.match(full.body.error, /at most 3 active memories/);
+    assert.equal((await web(capped, u, `/memories/${m1}`)).body.status, "archived");
+    assert.equal(await active(), 3);
+    // Restores racing each other can't overshoot: with room for two, two of three go through.
+    assert.equal((await setStatus(m2, "archived")).status, 200);
+    assert.equal((await setStatus(m3, "archived")).status, 200);
+    assert.equal(await active(), 1);
+    const raced = await Promise.all([m1, m2, m3].map(id => setStatus(id, "active")));
+    assert.deepEqual(raced.map(r => r.status).sort(), [200, 200, 403]);
+    assert.equal(await active(), 3, "at the cap, not past it");
+    // Edits that don't restore anything still work at the cap.
+    assert.equal((await web(capped, u, `/memories/${m1}`, { method: "PATCH", body: { salience: 0.9 } })).status, 200);
+  } finally { await capped.stop(); }
+});
+
 // ------------------------------------------------------------ re-auth
 test("delete, full export and a new token need a recent sign-in; a stale session alone is refused", async () => {
   const short = await startServer({ reauthWindowMs: 3000 });
@@ -212,6 +322,23 @@ test("delete, full export and a new token need a recent sign-in; a stale session
     assert.equal(made.status, 201);
     const gone = await web(short, u, "/account", { method: "DELETE", body: { confirm: "delete my brain" }, reauth: "none", headers: { "X-Reauth": await freshSignIn(u) } });
     assert.equal(gone.status, 204);
+  } finally { await short.stop(); }
+});
+
+test("a fresh sign-in sent in X-Reauth counts only while it is alive: once signed out, it is refused", async () => {
+  const short = await startServer({ reauthWindowMs: 3000 });
+  try {
+    const u = await signUp();
+    await new Promise(r => setTimeout(r, 4500));
+    const probe = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_ANON_KEY!, { auth: { persistSession: false, autoRefreshToken: false } });
+    const { data, error } = await probe.auth.signInWithPassword({ email: u.email, password: u.password! });
+    assert.equal(error, null);
+    const fresh = data.session!.access_token;
+    assert.equal((await web(short, u, "/export", { reauth: "none", headers: { "X-Reauth": fresh } })).status, 200, "alive: taken");
+    await probe.auth.signOut({ scope: "local" });
+    const after = await web(short, u, "/export", { reauth: "none", headers: { "X-Reauth": fresh } });
+    assert.equal(after.status, 403, "signed out: the same token is refused");
+    assert.equal(after.body.code, "reauth_required");
   } finally { await short.stop(); }
 });
 
