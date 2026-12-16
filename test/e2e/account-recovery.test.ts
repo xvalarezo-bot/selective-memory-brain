@@ -14,12 +14,18 @@ const nodeFetch = globalThis.fetch;
 let h: Harness;
 let root: { render(n: unknown): void; unmount(): void };
 let appSupabase: any;
+/** Answers an auth server call in place of the server, to stand in for a rate limit. */
+let answer: ((url: string) => Response | undefined) | null = null;
 
 before(async () => {
   h = await startServer();
   GlobalRegistrator.register({ url: `${h.base}/`, settings: { navigation: { disableMainFrameNavigation: true } } });
-  globalThis.fetch = ((input: any, init?: any) =>
-    nodeFetch(typeof input === "string" && input.startsWith("/") ? `${h.base}${input}` : input, init)) as typeof fetch;
+  globalThis.fetch = ((input: any, init?: any) => {
+    const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+    const stubbed = answer?.(url);
+    if (stubbed) return Promise.resolve(stubbed);
+    return nodeFetch(typeof input === "string" && input.startsWith("/") ? `${h.base}${input}` : input, init);
+  }) as typeof fetch;
   (window as any).fetch = globalThis.fetch;
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   (window as any).__BRAIN_CONFIG__ = { supabaseUrl: h.cfg.supabaseUrl, supabaseAnonKey: h.cfg.supabaseAnonKey, publicUrl: h.base, disclaimerVersion: DISCLAIMER_VERSION };
@@ -90,6 +96,32 @@ async function signOutApp() {
   await until("sign-in form", () => button("Sign in", 'button[role="tab"]'));
   // Start the next sign-in from the landing address, not from where the last account was (such as /welcome).
   await go("/");
+}
+/** What the auth server says to a second email for the same address too soon. */
+function cooldown(path: string) {
+  return (url: string) => url.includes(`/auth/v1/${path}`)
+    ? new Response(JSON.stringify({ code: 429, error_code: "over_email_send_rate_limit", msg: "For security purposes, you can only request this after 37 seconds." }),
+      { status: 429, headers: { "Content-Type": "application/json" } })
+    : undefined;
+}
+/** The app as a reload starts it: a fresh render, with what this tab kept. */
+async function reload() {
+  const { App } = await import("../../web/src/App.tsx" as string);
+  const { createRoot } = await import("react-dom/client");
+  await act(async () => root.unmount());
+  document.body.innerHTML = '<div id="root"></div>';
+  root = createRoot(document.getElementById("root")!) as any;
+  await act(async () => { root.render(createElement(App)); });
+}
+/** Opens a real reset token for `email` in the app, as the reset email's link would. */
+async function openResetLink(email: string) {
+  const { data: link, error: e } = await admin().auth.admin.generateLink({ type: "recovery", email });
+  assert.equal(e, null);
+  await act(async () => {
+    const { error } = await appSupabase.auth.verifyOtp({ token_hash: link.properties.hashed_token, type: "recovery" });
+    assert.equal(error, null);
+  });
+  return await until("new-password screen", () => byTestId("recover-page"));
 }
 const syntheticEmail = (tag: string) => `${tag}-${randomUUID()}@example.com`;
 /** An account made straight in Supabase, as an older account would be, already confirmed. */
@@ -245,17 +277,13 @@ test("a password reset link opens a new-password screen first, and the new passw
   const otherRefresh = before.session!.refresh_token;
 
   // The reset link's token, as the email would carry it, opened in the app.
-  const { data: link, error: e2 } = await admin().auth.admin.generateLink({ type: "recovery", email: acct.email });
-  assert.equal(e2, null);
-  await act(async () => {
-    const { error } = await appSupabase.auth.verifyOtp({ token_hash: link.properties.hashed_token, type: "recovery" });
-    assert.equal(error, null);
-  });
-  const page = await until("new-password screen", () => byTestId("recover-page"));
+  const page = await openResetLink(acct.email);
   assert.match(page.textContent ?? "", new RegExp(`password reset link for ${acct.email.replace(/[.+]/g, "\\$&")}`));
   assert.equal(byTestId("beta-gate"), null, "nothing else opens before the new password");
-  // A reload keeps the screen: the tab remembers it opened a reset link.
-  assert.equal(sessionStorage.getItem("password-recovery"), "1");
+  // A reload keeps the screen: the tab remembers it opened a reset link, for this account.
+  assert.equal(sessionStorage.getItem("password-recovery"), acct.id);
+  await reload();
+  await until("new-password screen after a reload", () => byTestId("recover-page"));
 
   // The browser itself holds back a new password under 8 characters.
   assert.equal(field("New password").getAttribute("minlength"), "8");
@@ -266,17 +294,84 @@ test("a password reset link opens a new-password screen first, and the new passw
   await submit("Save new password");
   await see("The two new passwords don't match.");
   await type("Repeat new password", next);
+  // Other tabs hear that the new password is saved.
+  const heard: unknown[] = [];
+  const tabs = new BroadcastChannel("password-recovery");
+  tabs.onmessage = (e: MessageEvent) => { heard.push(e.data); };
   await submit("Save new password");
   await until("saved", () => byTestId("recover-saved"));
-  await click("Continue");
-  await until("left the new-password screen", () => !byTestId("recover-page"));
+  // Cleared the moment it was saved, while the success message still shows.
   assert.equal(sessionStorage.getItem("password-recovery"), null);
+  await until("other tabs told", () => heard.length > 0);
+  tabs.close();
+  assert.deepEqual(heard, [{ type: "recovery-done", userId: acct.id }]);
+  // A reload on the success message doesn't ask for a new password again.
+  await reload();
+  await until("app after a reload", () => !byTestId("recover-page") && (byTestId("beta-gate") || document.querySelector(".shell") || byTestId("beta-accept")));
+  assert.equal(byTestId("recover-page"), null);
 
   assert.equal(await passwordWorks(acct.email, next), true, "the new password signs in");
   assert.equal(await passwordWorks(acct.email, old), false, "the old password no longer does");
   const { error: refresh } = await elsewhere.auth.refreshSession({ refresh_token: otherRefresh });
   assert.ok(refresh, "the other browser's session was ended");
   await signOutApp();
+});
+
+test("a new password saved in another tab ends the new-password screen in this one, for the same account only", async () => {
+  const acct = await existingAccount(`old-${randomUUID()}`);
+  await openResetLink(acct.email);
+  const otherTab = new BroadcastChannel("password-recovery");
+  // Another account's tab finishing changes nothing here.
+  otherTab.postMessage({ type: "recovery-done", userId: randomUUID() });
+  await act(async () => { await sleep(200); });
+  assert.ok(byTestId("recover-page"), "still asking: that was another account");
+  assert.equal(sessionStorage.getItem("password-recovery"), acct.id);
+  // The same account saved its new password in another tab.
+  otherTab.postMessage({ type: "recovery-done", userId: acct.id });
+  await until("left the new-password screen", () => !byTestId("recover-page"));
+  otherTab.close();
+  assert.equal(sessionStorage.getItem("password-recovery"), null);
+  await reload();
+  await act(async () => { await sleep(200); });
+  assert.equal(byTestId("recover-page"), null, "a reload doesn't bring it back");
+  await signOutApp();
+});
+
+test("a reset mark left in the tab for one account never applies to another that signs in", async () => {
+  const pw = `pw-${randomUUID()}`;
+  const acct = await existingAccount(pw, { onboarded: true });
+  sessionStorage.setItem("password-recovery", randomUUID());
+  await type("Email", acct.email);
+  await type("Password", pw);
+  await tick();
+  await submit("Sign in");
+  await until("app", () => document.querySelector(".shell"));
+  assert.equal(byTestId("recover-page"), null);
+  assert.equal(sessionStorage.getItem("password-recovery"), null, "the other account's mark was cleared");
+  await signOutApp();
+});
+
+test("a resend cooldown reads the same as any other request on reset and sign-in link", async () => {
+  const someone = syntheticEmail("cooldown");
+  try {
+    answer = cooldown("recover");
+    await click("Forgot your password?");
+    await until("reset form", () => byTestId("reset-form"));
+    await type("Email", someone);
+    await submit("Email me a reset link");
+    const reset = await until("reset note", () => byTestId("reset-note"));
+    assert.match(reset.textContent ?? "", /If an account uses .+, a reset link is on its way/);
+    assert.doesNotMatch(text(), /Too many tries|37 seconds|security purposes/);
+    await click("Back to sign in");
+
+    answer = cooldown("otp");
+    await type("Email", someone);
+    await tick();
+    await click("Email me a sign-in link");
+    const link = await until("link note", () => byTestId("link-note"));
+    assert.match(link.textContent ?? "", /If an account uses .+, a sign-in link is on its way/);
+    assert.doesNotMatch(text(), /Too many tries|37 seconds|security purposes/);
+  } finally { answer = null; }
 });
 
 test("Profile changes the password with the current one, and refuses a wrong current one", async () => {
@@ -305,6 +400,12 @@ test("Profile changes the password with the current one, and refuses a wrong cur
   const note = await until("changed note", () => byTestId("password-note"));
   assert.match(note.textContent ?? "", /Password changed/);
   assert.equal((await appSupabase.auth.getSession()).data.session?.user.email, acct.email, "this browser stays signed in");
+  // Signed in, a rate limit is said as one: the account is already known to be theirs.
+  try {
+    answer = cooldown("recover");
+    await click("Email me a reset link");
+    await see("Too many tries for now. Wait a minute, then try again.");
+  } finally { answer = null; }
   assert.equal(await passwordWorks(acct.email, next), true);
   assert.equal(await passwordWorks(acct.email, first), false);
   await signOutApp();

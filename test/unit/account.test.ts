@@ -2,7 +2,7 @@
 // and the mistyped-address check. Synthetic addresses only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NEW_PASSWORD_MIN, authKind, returnUrl, signUpOutcome, suggestEmail } from "../../web/src/account.js";
+import { NEW_PASSWORD_MIN, authKind, hidesAccount, returnUrl, signUpOutcome, suggestEmail } from "../../web/src/account.js";
 
 test("auth errors are read by their code, not their English words", () => {
   assert.equal(authKind({ code: "invalid_credentials", message: "x" }), "invalid");
@@ -59,4 +59,13 @@ test("an email link returns to the same page, without anything an earlier link l
   assert.equal(returnUrl("https://brain.example/connect?client_id=abc&code=old&sb_flow_id=f#x"), "https://brain.example/connect?client_id=abc");
   assert.equal(returnUrl("https://brain.example/profile?error=a&error_code=otp_expired"), "https://brain.example/profile");
   assert.equal(returnUrl("https://brain.example/"), "https://brain.example/");
+});
+
+test("a sign-in link or reset hides a missing account and a cooldown alike, and nothing else", () => {
+  assert.equal(hidesAccount({ code: "otp_disabled" }), true);
+  assert.equal(hidesAccount({ code: "over_email_send_rate_limit", status: 429, message: "For security purposes, you can only request this after 37 seconds." }), true);
+  assert.equal(hidesAccount({ status: 429 }), true);
+  assert.equal(hidesAccount({ code: "unexpected_failure", status: 500 }), false);
+  assert.equal(hidesAccount({ code: "weak_password" }), false);
+  assert.equal(hidesAccount(null), false);
 });

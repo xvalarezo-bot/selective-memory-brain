@@ -40,6 +40,18 @@ export function authKind(err: unknown): AuthKind {
 }
 
 /**
+ * Whether a sign-in link or reset request should answer as if it went through.
+ * An address with no account, and a rate limit or resend cooldown (which only
+ * an address with an account runs into), get the same words as a sent link, so
+ * the answer never says which addresses have accounts. Everywhere else a rate
+ * limit is shown as one.
+ */
+export function hidesAccount(err: unknown): boolean {
+  const kind = authKind(err);
+  return kind === "no-account" || kind === "rate";
+}
+
+/**
  * What a successful sign-up answer means.
  * - "signed-in": confirmations are off and the account is ready.
  * - "confirm": a new account; a confirmation email went out.

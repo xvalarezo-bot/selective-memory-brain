@@ -1,7 +1,9 @@
 import { SkyCameras, newCameras } from "./skyCamera";
 import { useMemo, useCallback, useEffect, useRef, useState } from "react";
-import { api, configured, recoveryLink, supabase, type Me, type Profile, type Session } from "./api";
-import { NewPasswordPage } from "./pages/Password";
+import { api, configured, linkProblem, recoveryLink, supabase, type Me, type Profile, type Session } from "./api";
+import { LinkProblemNote, NewPasswordPage } from "./pages/Password";
+import { clearRecovering, markRecovering, onRecoveryDoneElsewhere, recoveringAccount, recoveryDone } from "./recovery";
+import type { LinkProblem } from "./auth-url";
 import { Brand, LangToggle, Link, ThemeButton, initials, navigate, usePath } from "./ui";
 import { Icon, type IconName } from "./icons";
 import { MorePage } from "./pages/More";
@@ -66,24 +68,37 @@ function Shell() {
   const [profile, setProfile] = useState<Profile | null>(null);
 
   // Opened from a password reset link: the session is only for choosing a new
-  // password. Kept for this tab, so a reload still asks for it.
-  const [recovering, setRecoveringState] = useState(() => readRecovering());
-  const setRecovering = useCallback((on: boolean) => { writeRecovering(on); setRecoveringState(on); }, []);
+  // password. Kept for this tab and this account, so a reload still asks for it
+  // until the new password is saved, and another account here is never asked.
+  const [recoveringFor, setRecoveringForState] = useState<string | null>(() => recoveringAccount());
+  const setRecoveringFor = useCallback((userId: string | null) => {
+    if (userId) markRecovering(userId); else clearRecovering();
+    setRecoveringForState(userId);
+  }, []);
+  // A link the page was opened from that didn't work, shown to a signed-in person too.
+  const [problem, setProblem] = useState<LinkProblem | null>(null);
   useEffect(() => {
     // The reset link is exchanged while the client starts; wait for it, so the app never shows before the new-password screen.
-    void Promise.all([supabase.auth.getSession(), recoveryLink]).then(([{ data }, recovery]) => {
-      if (recovery) setRecovering(true);
+    void Promise.all([supabase.auth.getSession(), recoveryLink, linkProblem]).then(([{ data }, recovery, p]) => {
+      const id = data.session?.user.id ?? null;
+      if (recovery && id) setRecoveringFor(id);
+      // A mark left for another account (or none signed in) doesn't apply here.
+      else if (recoveringAccount() && recoveringAccount() !== id) setRecoveringFor(null);
+      // Signed out, the sign-in form says it; signed in, the app does (and only for this page load).
+      if (data.session) setProblem(p);
       setSession(data.session);
     });
     const { data } = supabase.auth.onAuthStateChange((e, s) => {
       // The first session comes through the line above, together with what the link was.
       if (e === "INITIAL_SESSION") return;
-      if (e === "PASSWORD_RECOVERY") setRecovering(true);
-      if (e === "SIGNED_OUT") setRecovering(false);
+      if (e === "PASSWORD_RECOVERY" && s) setRecoveringFor(s.user.id);
+      else if (e === "SIGNED_OUT" || (s && recoveringAccount() && recoveringAccount() !== s.user.id)) setRecoveringFor(null);
       setSession(s);
     });
-    return () => data.subscription.unsubscribe();
-  }, [setRecovering]);
+    // The new password was saved in another tab: this one stops asking for it.
+    const stop = onRecoveryDoneElsewhere(() => setRecoveringForState(null));
+    return () => { data.subscription.unsubscribe(); stop(); };
+  }, [setRecoveringFor]);
 
   // A beta-notice accept ticked on the sign-in form is sent once the session
   // starts; /me is read only after it, so it shows the accept.
@@ -113,7 +128,8 @@ function Shell() {
   if (session === undefined) return <main className="center-page"><p className="muted">{t.shell.loading}</p></main>;
 
   // A reset link signed the person in: a new password comes before anything else, the consent screen included.
-  if (session && recovering) return <NewPasswordPage email={session.user.email ?? ""} onDone={() => setRecovering(false)} />;
+  if (session && recoveringFor === session.user.id) return <NewPasswordPage email={session.user.email ?? ""}
+    onSaved={() => recoveryDone(session.user.id)} onDone={() => setRecoveringForState(null)} />;
 
   // The OAuth consent screen works signed in or out.
   if (path === "/connect") return <ConsentPage session={session} />;
@@ -197,6 +213,7 @@ function Shell() {
         <SkyCameras.Provider key={session.user.id} value={cameras}>
         <main className="content">
           <p className="beta-banner" data-testid="beta-main"><DisclaimerText text={t.beta.main} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
+          {problem && problem !== "refused" && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
           {path === "/add" && <AddFriendPage />}
           {path.startsWith("/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing} />}
           {path.startsWith("/friends") && <FriendsPage me={me} onChange={refreshMe} />}
@@ -224,14 +241,6 @@ function Shell() {
       </nav>
     </div>
   );
-}
-
-const RECOVERING = "password-recovery";
-function readRecovering(): boolean {
-  try { return sessionStorage.getItem(RECOVERING) === "1"; } catch { return false; }
-}
-function writeRecovering(on: boolean) {
-  try { if (on) sessionStorage.setItem(RECOVERING, "1"); else sessionStorage.removeItem(RECOVERING); } catch { /* private mode: this visit only */ }
 }
 
 /** Shown once after sign-in when the current beta notice hasn't been

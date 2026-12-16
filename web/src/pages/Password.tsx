@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { checkPassword, supabase } from "../api";
 import { NEW_PASSWORD_MIN, authKind, returnUrl } from "../account";
 import { useT } from "../i18n";
+import type { LinkProblem } from "../auth-url";
 import { Brand, ErrorNote, LangToggle, PasswordField } from "../ui";
 
 /** The checks both new-password forms make before asking the server. */
@@ -34,7 +35,7 @@ async function saveNewPassword(password: string, currentPassword?: string) {
  * Shown after a password reset link: the person is signed in only to choose a
  * new password. Nothing else in the app opens until they save one or sign out.
  */
-export function NewPasswordPage({ email, onDone }: { email: string; onDone: () => void }) {
+export function NewPasswordPage({ email, onSaved, onDone }: { email: string; onSaved: () => void; onDone: () => void }) {
   const { t } = useT();
   const [next, setNext] = useState("");
   const [again, setAgain] = useState("");
@@ -47,7 +48,9 @@ export function NewPasswordPage({ email, onDone }: { email: string; onDone: () =
     const problem = newPasswordProblem(t, next, again);
     if (problem) { setError(problem); return; }
     setBusy(true); setError(null);
-    try { await saveNewPassword(next); setSaved(true); }
+    // The mark that asks for a new password goes the moment it is saved, before the
+    // message: a reload, or another tab, must not ask again.
+    try { await saveNewPassword(next); onSaved(); setSaved(true); }
     catch (err) { setError(serverProblem(t, err)); }
     finally { setBusy(false); }
   }
@@ -72,6 +75,41 @@ export function NewPasswordPage({ email, onDone }: { email: string; onDone: () =
         </>}
       </div>
     </main>
+  );
+}
+
+/** A reset link to the signed-in account itself, back to Profile. Its rate limits are
+ *  shown as they are: the person already knows the account is theirs. */
+function sendResetToMe(email: string) {
+  return supabase.auth.resetPasswordForEmail(email, { redirectTo: returnUrl(`${window.location.origin}/profile`) });
+}
+
+/**
+ * Shown signed in when the page was opened from an email link that didn't work
+ * (expired, already used, opened in another browser): says so, and offers a new
+ * reset link to this account, so an old reset link is never a silent dead end.
+ */
+export function LinkProblemNote({ problem, email, onDismiss }: { problem: Exclude<LinkProblem, "refused">; email: string; onDismiss: () => void }) {
+  const { t } = useT();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState(false);
+  async function resend() {
+    setBusy(true); setError(null);
+    const { error } = await sendResetToMe(email);
+    setBusy(false);
+    if (error) setError(serverProblem(t, error)); else setSent(true);
+  }
+  return (
+    <div className="notice warn stack" role="alert" data-testid="link-problem-signed-in">
+      <p>{t.link[problem]}</p>
+      {sent ? <p className="ok" role="status" data-testid="link-problem-sent">{t.auth.resetSentMe(email)}</p> : <p className="muted small">{t.auth.linkProblemSignedIn}</p>}
+      <ErrorNote error={error} />
+      <div className="actions">
+        {!sent && <button type="button" className="btn" disabled={busy} onClick={resend}>{t.auth.sendResetToMe}</button>}
+        <button type="button" className="btn ghost" onClick={onDismiss}>{t.auth.dismiss}</button>
+      </div>
+    </div>
   );
 }
 
@@ -103,7 +141,7 @@ export function PasswordCard({ email }: { email: string }) {
 
   async function emailReset() {
     setBusy(true); setError(null); setNote(null);
-    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: returnUrl(`${window.location.origin}/profile`) });
+    const { error } = await sendResetToMe(email);
     setBusy(false);
     if (error) setError(serverProblem(t, error)); else setNote(t.auth.resetSentMe(email));
   }
