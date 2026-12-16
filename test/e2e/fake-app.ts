@@ -16,19 +16,19 @@ export const OTHER_USER_ID = "00000000-0000-4000-8000-00000000000b";
 export const OTHER_EMAIL = "sam.example@example.com";
 /** A stored sign-in. `n` tells tokens apart; `sid` is the sign-in session (kept across refreshes);
  *  `other` makes it a second, made-up account. */
-export function fakeSession(opts: { expired?: boolean; n?: number; sid?: string; other?: boolean } = {}) {
+export function fakeSession(opts: { expired?: boolean; n?: number; sid?: string | null; other?: boolean } = {}) {
   const now = Math.floor(Date.now() / 1000);
   const exp = opts.expired ? now - 3600 : now + 3600;
   const id = opts.other ? OTHER_USER_ID : USER_ID;
   const user = { id, aud: "authenticated", role: "authenticated", email: opts.other ? OTHER_EMAIL : EMAIL, app_metadata: {}, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" };
-  const sid = opts.sid ?? (opts.other ? "sid-other" : "sid-1");
+  const sid = opts.sid === null ? undefined : opts.sid ?? (opts.other ? "sid-other" : "sid-1");
   return {
     access_token: `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: id, exp, role: "authenticated", session_id: sid, n: opts.n ?? 0 })}.c2ln`,
     refresh_token: `refresh-${opts.other ? "other-" : ""}${opts.n ?? 0}`, token_type: "bearer", expires_in: 3600, expires_at: exp, user,
   };
 }
 /** The account a request was sent as, read from its Authorization header. */
-export function whoSent(auth: string | null): { sub: string; session_id: string; n: number } | null {
+export function whoSent(auth: string | null): { sub: string; session_id?: string; n: number } | null {
   const token = auth?.replace(/^Bearer /, "");
   if (!token) return null;
   return JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());

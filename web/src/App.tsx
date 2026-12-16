@@ -1,6 +1,6 @@
 import { SkyCameras, newCameras } from "./skyCamera";
 import { useMemo, useCallback, useEffect, useRef, useState } from "react";
-import { api, configured, forgetSignInEnded, linkProblem, readSession, recoveryLink, signInEnded, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
+import { api, configured, forgetSignInEnded, linkProblem, readSession, recoveryLink, signInEnded, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
 import { ErrorBoundary, CrashNote, CrashPage } from "./ErrorBoundary";
 import { LinkProblemNote, NewPasswordPage } from "./pages/Password";
 import { clearRecovering, markRecovering, onRecoveryDoneElsewhere, recoveringAccount, recoveryDone } from "./recovery";
@@ -146,12 +146,15 @@ function Shell() {
     // The username names the account at the foot of the sidebar; it is not needed to show the app.
     api<Profile>("/profile").then(p => { if (asked === uid.current) setProfile(p); }).catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // The brain is read again only when the account or its sign-in session changes:
+  // a refreshed token (TOKEN_REFRESHED) is the same sign-in and reloads nothing.
+  const signedInAs = signInKey(session);
   useEffect(() => {
     setMeError(null);
-    if (!session) { setMeOf(null); setProfile(null); return; }
+    if (!signedInAs) { setMeOf(null); setProfile(null); return; }
     accepting.current = sendPendingAccept();
     void refreshMe();
-  }, [session, refreshMe]);
+  }, [signedInAs, refreshMe]);
   // Friends and their shares arrive from outside: read the counts again on each screen change.
   const first = useRef(true);
   useEffect(() => { if (first.current) { first.current = false; return; } if (session) void refreshMe(); }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
