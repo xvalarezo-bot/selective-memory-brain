@@ -483,6 +483,9 @@ test("a link made on a memory's detail shows on the graph, red and dashed for co
   });
   await page.waitForTimeout(300);
   assert.equal(await redPixels(), 0, "real links stay hidden until selection");
+  // Enter the sky first. Pointer movement pauses flight, so Playwright
+  // can wait for a stable star before aiming at it.
+  await page.locator(".mgraph-stage").hover({ position: { x: 32, y: 95 } });
   await page.locator('.mgraph-dot[aria-label="Lake house keys are with Ana"]').hover();
   await page.getByTestId("graph-links").waitFor();
   await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
