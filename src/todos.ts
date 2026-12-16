@@ -10,8 +10,11 @@ import { z } from "zod";
 import { BrainError, isUuid, type Brain } from "./brain.js";
 import { safeLine, TODO_FENCE } from "./text.js";
 import { ownerOrder } from "./todo-order.js";
+import { openTodoIndex, openTodosById, savedTodoOrder, type IndexedTodo } from "./todo-index.js";
 
 export const TODO_TEXT_MAX = 500;
+/** How many open to-dos one brain_todo_list page holds. */
+export const TODO_PAGE = 50;
 export const TODO_COLUMNS = "id, text, due_on, status, added_by, completed_by, created_at, completed_at";
 const WEB_LIMIT = 200;
 const displayOrder = z.strictObject({ ids: z.array(z.string().refine(isUuid).toLowerCase()).min(1).max(WEB_LIMIT) });
@@ -30,7 +33,9 @@ export interface Todo {
 
 export interface TodoListing {
   open: Todo[];
-  /** True when there are more open to-dos than were returned. */
+  /** How many open to-dos, in the same order, come before `open`. */
+  open_offset: number;
+  /** True when more open to-dos follow the ones returned. */
   open_more: boolean;
   open_total: number;
   /** The most recently completed, newest first. */
@@ -119,26 +124,23 @@ export class TodoList {
     return data as Todo;
   }
 
-  /** Open to-dos first, then the most recently completed. Both parts are
-   *  bounded and say when there is more. Open to-dos come soonest due, then
-   *  oldest; with `ownerOrder` (what apps read) they come in the order the
-   *  owner saved in the web app, and the ones they haven't placed follow,
-   *  soonest due, then oldest. */
-  async list(opts: { openLimit?: number; doneLimit?: number; ownerOrder?: boolean } = {}): Promise<TodoListing> {
-    const openLimit = Math.min(Math.max(opts.openLimit ?? 50, 1), WEB_LIMIT);
-    const doneLimit = Math.min(Math.max(opts.doneLimit ?? 10, 0), 50);
-    // The saved order names cards from the due-first window of WEB_LIMIT
-    // (setDisplayOrder checks that when it is saved), and the web view ranks
-    // that same window, so apps rank it too: what lies past it is unplaced.
-    const [{ data: open, error: oErr, count }, saved] = await Promise.all([
-      this.db.from("todos")
-        .select(TODO_COLUMNS, { count: "exact" }).eq("owner_id", this.ownerId).eq("status", "open")
-        .order("due_on", { ascending: true, nullsFirst: false }).order("created_at", { ascending: true }).order("id")
-        .limit(opts.ownerOrder ? WEB_LIMIT : openLimit),
-      opts.ownerOrder ? this.savedOrder() : Promise.resolve([]),
-    ]);
-    fail("list to-dos", oErr);
-    const shown = (opts.ownerOrder ? ownerOrder((open ?? []) as Todo[], saved) : (open ?? []) as Todo[]).slice(0, openLimit);
+  /** One page of open to-dos in the owner's order (the order they saved in
+   *  the web app, then the ones they haven't placed, soonest due, then
+   *  oldest), then, on the first page, the most recently completed. Every
+   *  open to-do can be reached by paging with `offset`, wherever its due day
+   *  or the owner's order puts it. */
+  async list(opts: { openLimit?: number; doneLimit?: number; offset?: number } = {}): Promise<TodoListing> {
+    const openLimit = Math.min(Math.max(opts.openLimit ?? TODO_PAGE, 1), WEB_LIMIT);
+    const offset = Math.max(0, Math.floor(opts.offset ?? 0));
+    const doneLimit = offset ? 0 : Math.min(Math.max(opts.doneLimit ?? 10, 0), 50);
+    const [index, saved] = await Promise.all([openTodoIndex(this.db, this.ownerId), savedTodoOrder(this.db, this.ownerId)]);
+    const page = ownerOrder(index, saved).slice(offset, offset + openLimit).map(t => t.id);
+    const open = await openTodosById<Todo>(this.db, this.ownerId, TODO_COLUMNS, page);
+    return { open, open_offset: offset, open_total: index.length, open_more: offset + page.length < index.length,
+      ...await this.doneAndStaged(doneLimit) };
+  }
+
+  private async doneAndStaged(doneLimit: number): Promise<Pick<TodoListing, "done" | "done_more" | "staged">> {
     let done: Todo[] = [];
     if (doneLimit) {
       const { data, error } = await this.db.from("todos").select(TODO_COLUMNS)
@@ -147,45 +149,47 @@ export class TodoList {
       fail("list completed to-dos", error);
       done = (data ?? []) as Todo[];
     }
+    return { done: done.slice(0, doneLimit), done_more: done.length > doneLimit, staged: await this.stagedCount() };
+  }
+
+  /** The cards the owner can rank in the web app: every open to-do their
+   *  saved order names (at most WEB_LIMIT, the column's limit), then the ones
+   *  they haven't placed, soonest due, then oldest, up to WEB_LIMIT in all.
+   *  A card they ranked is never dropped because sooner due to-dos pushed it
+   *  past a due-first window. */
+  private static rankable(index: IndexedTodo[], saved: string[]): IndexedTodo[] {
+    return ownerOrder(index, saved).slice(0, WEB_LIMIT);
+  }
+
+  /** For the web view. `open` holds the soonest due WEB_LIMIT open to-dos and
+   * every card the owner ranked, soonest due, then oldest, for the By date
+   * sort; display_order is the owner's order of the rankable cards, which
+   * are all in `open`. Completed cards disappear and new cards follow the
+   * ranked ones. Apps read the same order through list(). */
+  async webList(doneLimit: number) {
+    const [index, saved] = await Promise.all([openTodoIndex(this.db, this.ownerId), savedTodoOrder(this.db, this.ownerId)]);
+    const rankable = TodoList.rankable(index, saved);
+    const shown = new Set([...index.slice(0, WEB_LIMIT), ...rankable].map(t => t.id));
+    const open = await openTodosById<Todo>(this.db, this.ownerId, TODO_COLUMNS, index.filter(t => shown.has(t.id)).map(t => t.id));
+    const present = new Set(open.map(t => t.id));
     return {
-      open: shown, open_total: count ?? 0, open_more: (count ?? 0) > shown.length,
-      done: done.slice(0, doneLimit), done_more: done.length > doneLimit,
-      staged: await this.stagedCount(),
+      open, open_offset: 0, open_total: index.length, open_more: index.length > open.length,
+      ...await this.doneAndStaged(Math.min(Math.max(doneLimit, 0), 50)),
+      display_order: rankable.map(t => t.id).filter(id => present.has(id)),
     };
   }
 
-  /** The order the owner saved in the web app, possibly naming cards that are
-   *  no longer open. Empty when they never moved a card. */
-  async savedOrder(): Promise<string[]> {
-    const { data, error } = await this.db.from("brain_settings").select("todo_display_order")
-      .eq("owner_id", this.ownerId).maybeSingle();
-    fail("read to-do order", error);
-    return data?.todo_display_order ?? [];
-  }
-
-  /** Keep open in due order, for the web view's By date sort, and give the
-   * owner's order beside it as display_order. Completed cards disappear and
-   * new cards follow the ranked ones. Apps read the same order through
-   * list({ ownerOrder: true }). */
-  async webList(doneLimit: number) {
-    const [list, saved] = await Promise.all([this.list({ openLimit: WEB_LIMIT, doneLimit }), this.savedOrder()]);
-    return { ...list, display_order: ownerOrder(list.open, saved).map(t => t.id) };
-  }
-
-  /** Only accept a permutation of this owner's visible open cards. Check
-   * against the same due-first window even if there are more than 200. */
+  /** Only accept a permutation of this owner's rankable cards, the same set
+   * webList gives as display_order, so a stale tab can't drop a card. */
   async setDisplayOrder(body: unknown) {
     const parsed = displayOrder.safeParse(body);
     if (!parsed.success || new Set(parsed.data.ids).size !== parsed.data.ids.length)
       throw new BrainError("Expected a list of distinct to-do IDs.");
     const { ids } = parsed.data;
     await this.assertNotPaused("the to-do order was not changed");
-    const { data, error } = await this.db.from("todos").select("id")
-      .eq("owner_id", this.ownerId).eq("status", "open")
-      .order("due_on", { ascending: true, nullsFirst: false }).order("created_at").order("id").limit(WEB_LIMIT);
-    fail("check open to-dos", error);
-    const open = new Set(data?.map(t => t.id));
-    if (open.size !== ids.length || ids.some(id => !open.has(id)))
+    const [index, saved] = await Promise.all([openTodoIndex(this.db, this.ownerId), savedTodoOrder(this.db, this.ownerId)]);
+    const rankable = new Set(TodoList.rankable(index, saved).map(t => t.id));
+    if (rankable.size !== ids.length || ids.some(id => !rankable.has(id)))
       throw new BrainError("Open to-dos changed. Refresh and try again.", 409);
     const { error: writeErr } = await this.db.from("brain_settings").upsert({
       owner_id: this.ownerId, todo_display_order: ids, updated_at: new Date().toISOString(),
@@ -274,11 +278,17 @@ export class TodoList {
 
   static formatListing(l: TodoListing): string {
     const lines: string[] = [];
+    const offset = l.open_offset ?? 0;
     if (l.open.length) {
-      lines.push(`open to-dos (${l.open_total}):`);
+      lines.push(offset
+        ? `open to-dos ${offset + 1}-${offset + l.open.length} of ${l.open_total}:`
+        : `open to-dos (${l.open_total}):`);
       lines.push(...TODO_FENCE.wrap(l.open.map(TodoList.formatTodo)));
-      if (l.open_more) lines.push(`(${l.open_total - l.open.length} more open; complete some or see them all in the web app)`);
-    } else lines.push("no open to-dos");
+      const after = l.open_total - offset - l.open.length;
+      if (l.open_more && after > 0)
+        lines.push(`(${after} more open; call brain_todo_list with offset ${offset + l.open.length} for the next ones)`);
+    } else if (offset && l.open_total) lines.push(`no open to-dos at offset ${offset}; there are ${l.open_total} open, so start at offset 0`);
+    else lines.push("no open to-dos");
     if (l.done.length) {
       lines.push("recently completed:");
       lines.push(...TODO_FENCE.wrap(l.done.map(TodoList.formatTodo)));

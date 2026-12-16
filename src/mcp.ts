@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { Brain, BrainError, type SavedMemory } from "./brain.js";
 import { Rooms } from "./rooms.js";
-import { TODO_TEXT_MAX, TodoList } from "./todos.js";
+import { TODO_PAGE, TODO_TEXT_MAX, TodoList } from "./todos.js";
 import { PROJECT_LIMITS, Projects, UPDATE_KINDS } from "./projects.js";
 import { LINK_NOTE_MAX, LINK_TYPES, Links } from "./links.js";
 import { Dreams } from "./dreams.js";
@@ -421,11 +421,15 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   server.registerTool("brain_todo_list", {
     title: "List to-dos",
-    description: "Read-only. The open to-dos first, in the order the owner set in the web app (the first is what they rank highest); open to-dos they haven't placed yet follow, soonest due, then oldest. Then the most recently completed. Each open to-do shows its due day if it has one. Long lists are cut and say how many more there are.",
-    inputSchema: { actor: actorField },
-  }, guard(async () => {
+    description: `Read-only. The open to-dos first, in the order the owner set in the web app (the first is what they rank highest); open to-dos they haven't placed yet follow, soonest due, then oldest. Each shows its due day if it has one. ${TODO_PAGE} open to-dos per page: when more follow, the list says so and gives the offset for the next page, so every open to-do can be reached. The first page also lists the most recently completed.`,
+    inputSchema: {
+      offset: z.number().int().min(0).max(1_000_000).optional()
+        .describe("How many open to-dos to skip, in the same order, to read a later page. Leave out for the first page."),
+      actor: actorField,
+    },
+  }, guard(async ({ offset }) => {
     await awake();
-    return TodoList.formatListing(await ctx.todos.list({ openLimit: 50, doneLimit: 10, ownerOrder: true }));
+    return TodoList.formatListing(await ctx.todos.list({ openLimit: TODO_PAGE, doneLimit: 10, offset }));
   }));
 
   if (canWrite) server.registerTool("brain_todo_complete", {

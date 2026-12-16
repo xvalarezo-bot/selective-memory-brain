@@ -14,6 +14,7 @@ import {
 } from "./maintenance.js";
 import { LINK_TYPES, LINKS_PER_MEMORY, SYMMETRIC_LINK_TYPES, capNeighbors, formatNeighbors, linkedNeighbors, type LinkedNeighbor } from "./neighbors.js";
 import { wakeOrder } from "./todo-order.js";
+import { openTodoIndex, openTodosById, savedTodoOrder } from "./todo-index.js";
 
 const LINK_TYPE_SET: ReadonlySet<string> = new Set(LINK_TYPES);
 const SYMMETRIC: ReadonlySet<string> = SYMMETRIC_LINK_TYPES;
@@ -136,9 +137,6 @@ export interface WakeResult {
 export interface WakeTodo { id: string; text: string; due_on: string | null }
 /** How many open to-dos brain_wake shows. */
 export const WAKE_TODO_LIMIT = 10;
-/** How many open to-dos, due first, the owner's saved order can name (the
- *  web app's window). Wake ranks this many before it shows its ten. */
-const TODO_ORDER_WINDOW = 200;
 
 export interface WakeProject { id: string; title: string; next_step: string | null }
 /** How many active projects brain_wake shows. */
@@ -265,18 +263,12 @@ export class Brain {
       fail("note session recalls", recErr);
     }
     // To-dos are not memories: they are listed, never woken by cues. Overdue
-    // and due-soon ones first, then the order the owner saved in the web app
-    // (which names only cards from the due-first window it was saved from).
-    const [{ data: openRows, error: todoErr, count: openTodos }, { data: order, error: orderErr }] = await Promise.all([
-      this.db.from("todos")
-        .select("id, text, due_on", { count: "exact" }).eq("owner_id", this.ownerId).eq("status", "open")
-        .order("due_on", { ascending: true, nullsFirst: false }).order("created_at", { ascending: true }).order("id")
-        .limit(TODO_ORDER_WINDOW),
-      this.db.from("brain_settings").select("todo_display_order").eq("owner_id", this.ownerId).maybeSingle(),
-    ]);
-    fail("read open to-dos", todoErr);
-    fail("read to-do order", orderErr);
-    const todos = wakeOrder((openRows ?? []) as WakeTodo[], order?.todo_display_order, now).slice(0, WAKE_TODO_LIMIT);
+    // and due-soon ones first, then the order the owner saved in the web app,
+    // ranked over every open to-do so a card they ranked is never lost behind
+    // sooner due ones; text is read only for the ones shown.
+    const [todoIndex, todoOrder] = await Promise.all([openTodoIndex(this.db, this.ownerId), savedTodoOrder(this.db, this.ownerId)]);
+    const todos = await openTodosById<WakeTodo>(this.db, this.ownerId, "id, text, due_on",
+      wakeOrder(todoIndex, todoOrder, now).slice(0, WAKE_TODO_LIMIT).map(t => t.id));
     // Projects are not memories either: wake lists what is in flight.
     const { data: projects, error: projErr, count: activeProjects } = await this.db.from("projects")
       .select("id, title, next_step", { count: "exact" }).eq("owner_id", this.ownerId).in("status", ["active", "closing"])
@@ -294,7 +286,7 @@ export class Brain {
       memory_count: count ?? 0,
       standing_rules: (rules ?? []) as { id: string; summary: string }[],
       reminders,
-      todos: { items: todos, more: Math.max(0, (openTodos ?? 0) - todos.length) },
+      todos: { items: todos, more: Math.max(0, todoIndex.length - todos.length) },
       projects: { items: (projects ?? []) as WakeProject[], more: Math.max(0, (activeProjects ?? 0) - (projects ?? []).length) },
       dreams_pending: await this.dreamsPending(),
       paused: false,
@@ -323,7 +315,7 @@ export class Brain {
       // data here, as brain_todo_list and brain_project_read fence it.
       lines.push("open to-dos:");
       lines.push(...TODO_FENCE.wrap(w.todos.items.map(t => `- [${t.id}] ${safeLine(t.text)}${t.due_on ? ` (due ${t.due_on})` : ""}`)));
-      if (w.todos.more) lines.push(`(${w.todos.more} more open; brain_todo_list shows them)`);
+      if (w.todos.more) lines.push(`(${w.todos.more} more open; brain_todo_list shows them, a page at a time)`);
     }
     if (w.projects.items.length) {
       lines.push("active projects (read one with brain_project_read before carrying on):");
