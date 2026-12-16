@@ -5,6 +5,7 @@ import { UsernameForm } from "../Username";
 import { ErrorNote, LangToggle, Link, Loading, ThemeChoice, initials, navigate } from "../ui";
 import { FriendList, InPersonCode, Settings } from "./Friends";
 import { DataCard, DeleteCard, PauseCard } from "./Privacy";
+import { PasswordCard } from "./Password";
 
 /** Who you are here: username, the in-person code, friends' names, how the app
  *  looks, your data, and the way out. Every part works as it does on its own screen. */
@@ -61,6 +62,8 @@ export function ProfilePage({ me, onChange }: { me: Me; onChange: () => void }) 
             <FriendList friends={friends.friends} act={act} />
             <div><Link to="/friends" className="btn">{t.profile.manageFriends}</Link></div>
           </div>}
+
+          {me.email && <PasswordCard email={me.email} />}
 
           <div className="card stack" data-testid="profile-settings">
             <h2>{t.profile.settingsTitle}</h2>

@@ -107,6 +107,11 @@ input[type="range"] { padding: 0; min-height: 0; accent-color: var(--action); }
 input[type="checkbox"], input[type="radio"] { width: 1.15rem; height: 1.15rem; min-height: 0; accent-color: var(--action); }
 label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 .hint { font-weight: 400; color: var(--muted); font-size: .875rem; }
+/* A password box and its Show / Hide button, side by side. */
+.pw-field { display: flex; flex-direction: column; gap: .3rem; }
+.pw-wrap { display: flex; gap: .5rem; align-items: stretch; }
+.pw-wrap input { flex: 1; min-width: 0; }
+.pw-toggle { flex: none; min-width: 4.75rem; }
 
 .btn {
   font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap;

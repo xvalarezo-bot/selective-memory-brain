@@ -1,6 +1,7 @@
 import { SkyCameras, newCameras } from "./skyCamera";
 import { useMemo, useCallback, useEffect, useRef, useState } from "react";
-import { api, configured, supabase, type Me, type Profile, type Session } from "./api";
+import { api, configured, recoveryLink, supabase, type Me, type Profile, type Session } from "./api";
+import { NewPasswordPage } from "./pages/Password";
 import { Brand, LangToggle, Link, ThemeButton, initials, navigate, usePath } from "./ui";
 import { Icon, type IconName } from "./icons";
 import { MorePage } from "./pages/More";
@@ -64,11 +65,25 @@ function Shell() {
   const [me, setMe] = useState<Me | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
 
+  // Opened from a password reset link: the session is only for choosing a new
+  // password. Kept for this tab, so a reload still asks for it.
+  const [recovering, setRecoveringState] = useState(() => readRecovering());
+  const setRecovering = useCallback((on: boolean) => { writeRecovering(on); setRecoveringState(on); }, []);
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
+    // The reset link is exchanged while the client starts; wait for it, so the app never shows before the new-password screen.
+    void Promise.all([supabase.auth.getSession(), recoveryLink]).then(([{ data }, recovery]) => {
+      if (recovery) setRecovering(true);
+      setSession(data.session);
+    });
+    const { data } = supabase.auth.onAuthStateChange((e, s) => {
+      // The first session comes through the line above, together with what the link was.
+      if (e === "INITIAL_SESSION") return;
+      if (e === "PASSWORD_RECOVERY") setRecovering(true);
+      if (e === "SIGNED_OUT") setRecovering(false);
+      setSession(s);
+    });
     return () => data.subscription.unsubscribe();
-  }, []);
+  }, [setRecovering]);
 
   // A beta-notice accept ticked on the sign-in form is sent once the session
   // starts; /me is read only after it, so it shows the accept.
@@ -96,6 +111,9 @@ function Shell() {
     </div></main>;
   }
   if (session === undefined) return <main className="center-page"><p className="muted">{t.shell.loading}</p></main>;
+
+  // A reset link signed the person in: a new password comes before anything else, the consent screen included.
+  if (session && recovering) return <NewPasswordPage email={session.user.email ?? ""} onDone={() => setRecovering(false)} />;
 
   // The OAuth consent screen works signed in or out.
   if (path === "/connect") return <ConsentPage session={session} />;
@@ -206,6 +224,14 @@ function Shell() {
       </nav>
     </div>
   );
+}
+
+const RECOVERING = "password-recovery";
+function readRecovering(): boolean {
+  try { return sessionStorage.getItem(RECOVERING) === "1"; } catch { return false; }
+}
+function writeRecovering(on: boolean) {
+  try { if (on) sessionStorage.setItem(RECOVERING, "1"); else sessionStorage.removeItem(RECOVERING); } catch { /* private mode: this visit only */ }
 }
 
 /** Shown once after sign-in when the current beta notice hasn't been
