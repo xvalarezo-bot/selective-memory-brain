@@ -27,9 +27,17 @@
 //   salience
 // The activation parts are taken in that order, from the expected memory's
 // values to the wrong one's, so with several differences the split depends on
-// the order; the total does not. It then counts hits with one part of the
-// ranking switched off at a time (measurement only). Which memories clear the
-// gate never changes under these, so off_topic wakes are the same throughout.
+// the order; the total does not. It then counts top-1 and top-N hits with the
+// exact-cue bonus at 75/50/25/0% of its lift and with one other part switched
+// off at a time (measurement only), and lists each question whose top-1 or
+// top-N result changes. Which memories clear the gate never changes under
+// these, so off_topic wakes are the same throughout.
+//
+// Last, it replays deliberate recall (brain_recall with a query, Brain.search)
+// with each question as the query: the matcher at max(0.2, gate - 0.15), first
+// 10 by activation, plus summary-text matches at 0.9. brain_recall_deep only
+// reads a memory by id, so it is not a search and is not replayed. An agent
+// would word its own query; the question stands in for it.
 //
 //   EMBED_PROVIDER=local npx tsx scripts/eval/rank-why.ts --owner <account id> \
 //     --questions sealed=sealed.json --questions rehearsal=questions.json:guardrail,off_topic \
@@ -37,6 +45,7 @@
 //     [--expect-active N [--active-tolerance 0]] [--stop-if-unresolved] \
 //     | psql "$LOCAL_DB_URL" -X -q -v VERBOSITY=terse
 
+import { normalizeText } from "../../src/text.js";
 import { SCORE, embedQuestions, lit, readCommon, setupSql, wideSql } from "./sweep-common.js";
 
 const common = readCommon(process.argv.slice(2));
@@ -57,8 +66,24 @@ const r3 = (c: string) => `round((${c})::numeric, 3)`;
 const PARTS = ["meaning", "words", "exact", "penalty", "recency", "salience"] as const;
 const LABEL: Record<string, string> = { recency: "strength/recency" };
 
+// Deliberate recall (Brain.search): threshold max(0.2, gate - 0.15), limit 10.
+const dg = Math.max(0.2, gate - 0.15).toFixed(4);
+const DEEP = 10;
+const EXACT = [0.75, 0.5, 0.25, 0];
+
 const vectors = await embedQuestions(common.items);
 const out = setupSql(common, vectors);
+// The query exactly as search() takes it, embedded again only where trimming
+// or the 500-character limit changes it.
+const deepText = common.items.map(i => i.question.trim().slice(0, 500));
+const changed = deepText.map((t, k) => (t !== common.items[k].question ? k : -1)).filter(k => k >= 0);
+const reVec = changed.length ? await embedQuestions(changed.map(k => ({ ...common.items[k], question: deepText[k] }))) : [];
+const deepVec = vectors.map((v, k) => (changed.includes(k) ? reVec[changed.indexOf(k)] : v));
+const dq = common.items.map((it, k) => {
+  const words = normalizeText(deepText[k]).split(" ").filter(x => x.length > 2).slice(0, 6);
+  return `insert into dq values (${lit(it.id)}, ${lit(deepText[k])}, ${lit(normalizeText(deepText[k]))}, ` +
+    `'[${deepVec[k].map(x => x.toFixed(7)).join(",")}]', ${words.length ? lit(`%${words.join("%")}%`) : "null"});`;
+});
 out.push(`
 -- The live matcher without its cap, returning its activation parts, for this
 -- session only.
@@ -192,39 +217,112 @@ select ex.category, ex.id, ex.stage, ${simBucket("ex.sim")} as expected_sim, ex.
           (select main, count(*) as n from pr where pr.id = ex.id group by main) m) as largest_parts
 from ex order by ex.category, ex.id;
 
--- Hits with one part of the ranking switched off at a time. Which memories
--- clear the gate does not change, so neither do off_topic wakes.
+-- Hits with one part of the ranking changed at a time: the exact-cue bonus
+-- scaled down (its lift over meaning, e * (1 - sem), times the factor), then
+-- one part switched off. Which memories clear the gate does not change, so
+-- neither do off_topic wakes.
 create temp table cf (variant text, ord int, cap int, id text, memory_id uuid, a double precision, s double precision);
-insert into cf select 'live', 0, ${L}, id, memory_id, act, score from w where eligible;
-insert into cf select 'activation only', 1, ${L}, id, memory_id, act, act from w where eligible;
-insert into cf select 'no salience', 2, ${L}, id, memory_id, act, act * (0.85 + 0.15 * eff) from w where eligible;
-insert into cf select 'no strength/recency', 3, ${L}, id, memory_id, act, act + 0.05 * sal from w where eligible;
-insert into cf select 'no identifier penalty', 4, ${L}, id, memory_id, a, a * (0.85 + 0.15 * eff) + 0.05 * sal
+insert into cf select 'live (exact 100%)', 0, ${L}, id, memory_id, act, score from w where eligible;
+${EXACT.map((f, k) => `insert into cf select 'exact ${Math.round(f * 100)}%', ${k + 1}, ${L}, id, memory_id, a, a * (0.85 + 0.15 * eff) + 0.05 * sal
+  from (select w.*, pg_temp.act(sim, lex, ${f} * ec, pen) as a from w where eligible) v;`).join("\n")}
+insert into cf select 'activation only', 11, ${L}, id, memory_id, act, act from w where eligible;
+insert into cf select 'no salience', 12, ${L}, id, memory_id, act, act * (0.85 + 0.15 * eff) from w where eligible;
+insert into cf select 'no strength/recency', 13, ${L}, id, memory_id, act, act + 0.05 * sal from w where eligible;
+insert into cf select 'no identifier penalty', 14, ${L}, id, memory_id, a, a * (0.85 + 0.15 * eff) + 0.05 * sal
   from (select w.*, pg_temp.act(sim, lex, ec, false) as a from w where eligible) v;
-insert into cf select 'no word weighting', 5, ${L}, id, memory_id, a, a * (0.85 + 0.15 * eff) + 0.05 * sal
+insert into cf select 'no word weighting', 15, ${L}, id, memory_id, a, a * (0.85 + 0.15 * eff) + 0.05 * sal
   from (select w.*, pg_temp.act(sim, 0.0, ec, pen) as a from w where eligible) v;
-insert into cf select 'no matcher cap', 6, 1000000, id, memory_id, act, score from w where eligible;
-create temp table cft as
-  select variant, ord, id, memory_id from (
+insert into cf select 'no matcher cap', 16, 1000000, id, memory_id, act, score from w where eligible;
+create temp table cfr as
+  select variant, ord, id, memory_id, r2 from (
     select c.*, row_number() over (partition by variant, id order by s desc, memory_id) as r2 from (
       select c.*, row_number() over (partition by variant, id order by a desc, memory_id) as r1 from cf c) c
-    where r1 <= cap) c
-  where r2 <= ${N};
-create temp view cfh as
-  select v.variant, v.ord, q.category, q.src,
-         case when q.category = 'off_topic' then exists (select 1 from cft t where t.variant = v.variant and t.id = q.id)
-              else exists (select 1 from cft t where t.variant = v.variant and t.id = q.id and t.memory_id = q.expected) end as hit
+    where r1 <= cap) c;
+-- Per variant and question: the expected memory's final rank (null: not shown
+-- in any position), and for off_topic whether anything woke.
+create temp table cfq as
+  select v.variant, v.ord, q.src, q.id, q.category,
+         (select min(r.r2) from cfr r where r.variant = v.variant and r.id = q.id and r.memory_id = q.expected) as rank,
+         exists (select 1 from cfr r where r.variant = v.variant and r.id = q.id) as woke
   from (select distinct variant, ord from cf) v cross join q;
-\\echo '== hits with one part switched off (measurement only; general/guardrail: expected in the top ${N}; off_topic: woke anything)'
+\\echo '== live check: the live variant agrees with the replayed sweep (must be 0)'
+select count(*) as differ from cfq c join ex using (id) where c.ord = 0 and coalesce(c.rank <= ${N}, false) <> (ex.stage = 'hit');
+\\echo '== exact-cue rows among memories that clear the gate (the rows the exact variants change)'
+select q.category, count(*) filter (where w.exact) as exact_rows, count(distinct w.id) filter (where w.exact) as questions_with_one
+from w join q using (id) where w.eligible group by 1 order by 1;
+\\echo '== hits per variant (measurement only; top 1 and top ${N}: expected memory at rank 1 / in the first ${N}; off_topic: woke anything)'
 select variant,
-       count(*) filter (where category = 'general' and hit) || '/' || count(*) filter (where category = 'general') as general,
-       count(*) filter (where category = 'guardrail' and hit) || '/' || count(*) filter (where category = 'guardrail') as guardrail,
-       count(*) filter (where category = 'off_topic' and hit) || '/' || count(*) filter (where category = 'off_topic') as off_topic
-from cfh group by variant, ord order by ord;
+       count(*) filter (where category = 'general' and rank = 1) || '/' || count(*) filter (where category = 'general') as general_top1,
+       count(*) filter (where category = 'general' and rank <= ${N}) || '/' || count(*) filter (where category = 'general') as general_top${N},
+       count(*) filter (where category = 'guardrail' and rank = 1) || '/' || count(*) filter (where category = 'guardrail') as guardrail_top1,
+       count(*) filter (where category = 'guardrail' and rank <= ${N}) || '/' || count(*) filter (where category = 'guardrail') as guardrail_top${N},
+       count(*) filter (where category = 'off_topic' and woke) || '/' || count(*) filter (where category = 'off_topic') as off_topic_woke
+from cfq group by variant, ord order by ord;
 \\echo '== the same, by file'
 select variant, src,
-       count(*) filter (where category = 'general' and hit) || '/' || count(*) filter (where category = 'general') as general,
-       count(*) filter (where category = 'guardrail' and hit) || '/' || count(*) filter (where category = 'guardrail') as guardrail
-from cfh group by variant, ord, src order by ord, src;
+       count(*) filter (where category = 'general' and rank = 1) as general_top1,
+       count(*) filter (where category = 'general' and rank <= ${N}) as general_top${N},
+       count(*) filter (where category = 'guardrail' and rank = 1) as guardrail_top1,
+       count(*) filter (where category = 'guardrail' and rank <= ${N}) as guardrail_top${N}
+from cfq group by variant, ord, src order by ord, src;
+\\echo '== each question whose top-1 or top-${N} result changes against live (ids only)'
+select c.variant, c.category, c.id, ${rankBucket("l.rank")} as live_rank, ${rankBucket("c.rank")} as new_rank,
+       case when (c.rank <= ${N}) is distinct from (l.rank <= ${N}) then case when c.rank <= ${N} then 'gains top ${N}' else 'loses top ${N}' end
+            when c.rank = 1 then 'gains top 1' else 'loses top 1' end as change
+from cfq c join cfq l on l.id = c.id and l.ord = 0
+where c.ord <> 0 and c.category <> 'off_topic'
+  and ((coalesce(c.rank, 999) <= ${N}) <> (coalesce(l.rank, 999) <= ${N}) or (c.rank = 1) is distinct from (l.rank = 1))
+  and (coalesce(c.rank, 999) <= ${N} or coalesce(l.rank, 999) <= ${N})
+order by c.ord, c.category, c.id;
+
+-- Deliberate recall: brain_recall with a query (Brain.search), replayed with
+-- each question as the query. The matcher at the lower recall threshold
+-- (${dg}), first ${DEEP} by activation, with no re-rank by the sweep score;
+-- then active memories whose summary holds the query's first 6 words of 3+
+-- letters in order (score 0.9, added when not already found); the first ${DEEP}
+-- by score, ties kept in that order.
+create temp table dq (id text primary key, msg text, msg_norm text, emb extensions.vector(384), pattern text);
+${dq.join("\n")}
+create temp table dr as
+  select dq.id, x.memory_id, x.activation as s, 'cue' as via,
+         row_number() over (partition by dq.id order by x.activation desc, x.memory_id) as ord
+  from dq cross join lateral public.brain_match_cues('${owner}', dq.emb, dq.msg_norm, ${dg}, ${DEEP}, null, dq.msg) x;
+create temp table dsum as
+  select dq.id, m.id as memory_id from dq join memories m on m.owner_id = '${owner}' and m.status = 'active'
+  where dq.pattern is not null and m.summary_norm ilike dq.pattern;
+insert into dr select s.id, s.memory_id, 0.9, 'summary', 1000 + row_number() over (partition by s.id order by s.memory_id)
+  from dsum s where not exists (select 1 from dr where dr.id = s.id and dr.memory_id = s.memory_id);
+create temp table drr as
+  select id, memory_id, via, row_number() over (partition by id order by s desc, ord) as rank from dr;
+-- How far down a longer list the expected memory would be: rank by activation
+-- among every memory that clears the recall threshold or has an exact cue.
+create temp table dfar as
+  select id, memory_id, row_number() over (partition by id order by act desc, memory_id) as rank
+  from w where exact or sim >= ${dg};
+create temp table dx as
+  select ex.category, ex.id, ex.stage,
+         (select min(rank) from drr where drr.id = ex.id and drr.memory_id = ex.expected and drr.rank <= ${DEEP}) as deep_rank,
+         (select min(via) from drr where drr.id = ex.id and drr.memory_id = ex.expected and drr.rank <= ${DEEP}) as via,
+         (select rank from dfar where dfar.id = ex.id and dfar.memory_id = ex.expected) as longer_rank,
+         (select count(*) from dsum where dsum.id = ex.id) as summary_matches,
+         ex.sim
+  from ex;
+\\echo '== deliberate recall with the question as query: where the expected memory lands (top ${DEEP})'
+select category, case when stage = 'hit' then 'sweep hit' else 'sweep miss' end as sweep,
+       count(*) as questions,
+       count(*) filter (where deep_rank = 1) as top1,
+       count(*) filter (where deep_rank <= ${N}) as top${N},
+       count(*) filter (where deep_rank <= ${DEEP}) as top${DEEP},
+       count(*) filter (where deep_rank is null) as not_found
+from dx group by 1, 2 order by 1, 2;
+\\echo '== off_topic: questions where deliberate recall returns anything'
+select count(*) filter (where exists (select 1 from drr where drr.id = q.id and drr.rank <= ${DEEP})) || '/' || count(*) as returns_something
+from q where category = 'off_topic';
+\\echo '== the sweep misses in deliberate recall (ids only; longer_rank: by activation among all that clear ${dg})'
+select category, id, stage, ${simBucket("sim")} as expected_sim, coalesce(deep_rank::text, 'not in top ${DEEP}') as deep_rank, via,
+       ${rankBucket("longer_rank")} as longer_rank, summary_matches
+from dx where stage <> 'hit' order by category, id;
+\\echo '== summary-text matches over ${DEEP} (the app reads ${DEEP} of them in no set order, so those ranks are not exact)'
+select count(*) as questions from (select id from dsum group by id having count(*) > ${DEEP}) s;
 rollback;`);
 process.stdout.write(out.join("\n") + "\n");
