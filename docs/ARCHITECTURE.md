@@ -121,10 +121,16 @@ A small list shared by every app connected to one account, kept apart from memor
   and who completed it. It has no cues, so sweep and recall never return a to-do, and sleep, decay,
   consolidation and archive never read or change one. Completing a to-do writes no memory. An open
   to-do stays open until it is completed.
-- **Three tools.** `brain_todo_add`, `brain_todo_list` (open first, soonest due then oldest, up to
-  50, then the 10 most recently completed, with a note when there are more) and
-  `brain_todo_complete` (by id; completing again changes nothing and says so). `brain_wake` lists
-  up to 10 open to-dos the same way, with how many more are open.
+- **Three tools.** `brain_todo_add`, `brain_todo_list` (open first, up to 50, then the 10 most
+  recently completed, with a note when there are more) and `brain_todo_complete` (by id;
+  completing again changes nothing and says so). `brain_wake` lists up to 10 open to-dos, with how
+  many more are open.
+- **The owner's order reaches the apps.** The owner can drag to-do cards into their own order in the
+  web app (`brain_settings.todo_display_order`). `brain_todo_list` lists open to-dos in that order;
+  ones the owner hasn't placed yet follow, soonest due, then oldest. `brain_wake` uses the same order
+  but first lifts every to-do that is overdue or due within two days (`WAKE_DUE_SOON_DAYS`, counted
+  from the UTC day, so today and tomorrow are covered in every time zone), soonest due first, so a
+  manual order never buries something urgent. Moving a card changes no to-do and no due day.
 - **Same rules as memories.** Every query is scoped to the account and RLS lets an owner read only
   their own rows and change none directly. Another account's to-do is not found (404). Read-only
   connections can list but not add or complete. While paused, apps get nothing back and can't add

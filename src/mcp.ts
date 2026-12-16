@@ -153,7 +153,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   server.registerTool("brain_wake", {
     title: "Wake the brain",
-    description: "Call once at the start of each conversation. Returns the current time, time since the last session, standing rules, due reminders, open to-dos, active projects with their next step, any open meeting room, friend requests and shared memories waiting for the user (who sent them and what kind only), and a session_id to pass to brain_sweep.",
+    description: "Call once at the start of each conversation. Returns the current time, time since the last session, standing rules, due reminders, open to-dos (overdue or due within two days first, soonest due; then the order the owner set in the web app; then the rest, soonest due, then oldest), active projects with their next step, any open meeting room, friend requests and shared memories waiting for the user (who sent them and what kind only), and a session_id to pass to brain_sweep.",
     inputSchema: { actor: actorField },
   }, guard(async ({ actor }) => {
     const a = who(actor);
@@ -421,11 +421,11 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   server.registerTool("brain_todo_list", {
     title: "List to-dos",
-    description: "Read-only. The open to-dos first (soonest due, then oldest), then the most recently completed. Long lists are cut and say how many more there are.",
+    description: "Read-only. The open to-dos first, in the order the owner set in the web app (the first is what they rank highest); open to-dos they haven't placed yet follow, soonest due, then oldest. Then the most recently completed. Each open to-do shows its due day if it has one. Long lists are cut and say how many more there are.",
     inputSchema: { actor: actorField },
   }, guard(async () => {
     await awake();
-    return TodoList.formatListing(await ctx.todos.list({ openLimit: 50, doneLimit: 10 }));
+    return TodoList.formatListing(await ctx.todos.list({ openLimit: 50, doneLimit: 10, ownerOrder: true }));
   }));
 
   if (canWrite) server.registerTool("brain_todo_complete", {

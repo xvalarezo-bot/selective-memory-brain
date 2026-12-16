@@ -9,6 +9,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { BrainError, isUuid, type Brain } from "./brain.js";
 import { safeLine, TODO_FENCE } from "./text.js";
+import { ownerOrder } from "./todo-order.js";
 
 export const TODO_TEXT_MAX = 500;
 export const TODO_COLUMNS = "id, text, due_on, status, added_by, completed_by, created_at, completed_at";
@@ -118,16 +119,26 @@ export class TodoList {
     return data as Todo;
   }
 
-  /** Open to-dos first (soonest due, then oldest), then the most recently
-   *  completed. Both parts are bounded and say when there is more. */
-  async list(opts: { openLimit?: number; doneLimit?: number } = {}): Promise<TodoListing> {
+  /** Open to-dos first, then the most recently completed. Both parts are
+   *  bounded and say when there is more. Open to-dos come soonest due, then
+   *  oldest; with `ownerOrder` (what apps read) they come in the order the
+   *  owner saved in the web app, and the ones they haven't placed follow,
+   *  soonest due, then oldest. */
+  async list(opts: { openLimit?: number; doneLimit?: number; ownerOrder?: boolean } = {}): Promise<TodoListing> {
     const openLimit = Math.min(Math.max(opts.openLimit ?? 50, 1), WEB_LIMIT);
     const doneLimit = Math.min(Math.max(opts.doneLimit ?? 10, 0), 50);
-    const { data: open, error: oErr, count } = await this.db.from("todos")
-      .select(TODO_COLUMNS, { count: "exact" }).eq("owner_id", this.ownerId).eq("status", "open")
-      .order("due_on", { ascending: true, nullsFirst: false }).order("created_at", { ascending: true }).order("id")
-      .limit(openLimit);
+    // The saved order names cards from the due-first window of WEB_LIMIT
+    // (setDisplayOrder checks that when it is saved), and the web view ranks
+    // that same window, so apps rank it too: what lies past it is unplaced.
+    const [{ data: open, error: oErr, count }, saved] = await Promise.all([
+      this.db.from("todos")
+        .select(TODO_COLUMNS, { count: "exact" }).eq("owner_id", this.ownerId).eq("status", "open")
+        .order("due_on", { ascending: true, nullsFirst: false }).order("created_at", { ascending: true }).order("id")
+        .limit(opts.ownerOrder ? WEB_LIMIT : openLimit),
+      opts.ownerOrder ? this.savedOrder() : Promise.resolve([]),
+    ]);
     fail("list to-dos", oErr);
+    const shown = (opts.ownerOrder ? ownerOrder((open ?? []) as Todo[], saved) : (open ?? []) as Todo[]).slice(0, openLimit);
     let done: Todo[] = [];
     if (doneLimit) {
       const { data, error } = await this.db.from("todos").select(TODO_COLUMNS)
@@ -137,23 +148,28 @@ export class TodoList {
       done = (data ?? []) as Todo[];
     }
     return {
-      open: (open ?? []) as Todo[], open_total: count ?? 0, open_more: (count ?? 0) > (open ?? []).length,
+      open: shown, open_total: count ?? 0, open_more: (count ?? 0) > shown.length,
       done: done.slice(0, doneLimit), done_more: done.length > doneLimit,
       staged: await this.stagedCount(),
     };
   }
 
-  /** Keep open in due order. Only the web view gets this second ordering.
-   * Completed cards disappear and new cards follow the ranked ones. */
-  async webList(doneLimit: number) {
-    const [list, { data, error }] = await Promise.all([
-      this.list({ openLimit: WEB_LIMIT, doneLimit }),
-      this.db.from("brain_settings").select("todo_display_order").eq("owner_id", this.ownerId).maybeSingle(),
-    ]);
+  /** The order the owner saved in the web app, possibly naming cards that are
+   *  no longer open. Empty when they never moved a card. */
+  async savedOrder(): Promise<string[]> {
+    const { data, error } = await this.db.from("brain_settings").select("todo_display_order")
+      .eq("owner_id", this.ownerId).maybeSingle();
     fail("read to-do order", error);
-    const remaining = new Set(list.open.map(t => t.id));
-    const saved: string[] = data?.todo_display_order ?? [];
-    return { ...list, display_order: [...saved.filter(id => remaining.delete(id)), ...remaining] };
+    return data?.todo_display_order ?? [];
+  }
+
+  /** Keep open in due order, for the web view's By date sort, and give the
+   * owner's order beside it as display_order. Completed cards disappear and
+   * new cards follow the ranked ones. Apps read the same order through
+   * list({ ownerOrder: true }). */
+  async webList(doneLimit: number) {
+    const [list, saved] = await Promise.all([this.list({ openLimit: WEB_LIMIT, doneLimit }), this.savedOrder()]);
+    return { ...list, display_order: ownerOrder(list.open, saved).map(t => t.id) };
   }
 
   /** Only accept a permutation of this owner's visible open cards. Check

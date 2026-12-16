@@ -262,6 +262,48 @@ test("wake shows open to-dos soonest due first, then oldest, at most ten, and sa
   await c.close();
 });
 
+test("wake lifts overdue and due-soon to-dos above the owner's order; the list keeps the owner's order", async () => {
+  const u = await signUp();
+  const day = (offset: number) => {
+    const d = new Date();
+    return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + offset)).toISOString().slice(0, 10);
+  };
+  const add = async (text: string, due?: string): Promise<string> => {
+    const r = await web(h, u, "/todos", { body: { text, due } });
+    assert.equal(r.status, 201);
+    return r.body.id;
+  };
+  const undated = await add("Synthetic: undated");
+  const far = await add("Synthetic: far off", "2099-01-01");
+  const late = await add("Synthetic: overdue", day(-1));
+  const soon = await add("Synthetic: due in two days", day(2));
+  const notSoon = await add("Synthetic: due in three days", day(3));
+  const byDue = (await web(h, u, "/todos")).body.open.map((t: { id: string }) => t.id);
+  assert.deepEqual(byDue, [late, soon, notSoon, far, undated]);
+  // The owner ranks the urgent ones last.
+  const owner = [undated, far, notSoon, soon, late];
+  assert.equal((await web(h, u, "/todos/order", { method: "PUT", body: { ids: owner } })).status, 204);
+  const fresh = await add("Synthetic: added after the owner moved cards");
+
+  const client = await app(u, "Claude", "read");
+  try {
+    const listed = (await client.call("brain_todo_list")).text;
+    assert.deepEqual(idsIn(listed), [...owner, fresh], "the owner's order, then what they haven't placed");
+    const wake = (await client.call("brain_wake")).text;
+    assert.deepEqual(idsIn(wake).slice(0, 6), [late, soon, undated, far, notSoon, fresh],
+      "overdue and due within two days lead, soonest due first; then the owner's order");
+  } finally { await client.close(); }
+
+  // Completing a card drops it from both, and the rest keep their places.
+  assert.equal((await web(h, u, "/todos/" + late + "/complete", { method: "POST" })).status, 200);
+  const c2 = await app(u, "Claude", "read");
+  try {
+    assert.deepEqual(idsIn((await c2.call("brain_wake")).text).slice(0, 5), [soon, undated, far, notSoon, fresh]);
+    const open = (await c2.call("brain_todo_list")).text.split("recently completed:")[0];
+    assert.deepEqual(idsIn(open), [undated, far, notSoon, soon, fresh]);
+  } finally { await c2.close(); }
+});
+
 test("each account has a cap on open to-dos; completing one makes room", async () => {
   const capped = await startServer({ maxOpenTodos: 2 });
   try {
@@ -318,7 +360,7 @@ test("to-dos are not memories: sweep, recall and search never return them, and s
   await c.close();
 });
 
-test("web priority persists per account, but never pushes a due date out of wake's first ten", async () => {
+test("web priority persists per account and is the order apps read", async () => {
   const u = await signUp();
   const other = await signUp({ review: "default" });
   const add = async (user: User, text: string, due?: string): Promise<string> => {
@@ -337,12 +379,15 @@ test("web priority persists per account, but never pushes a due date out of wake
   assert.equal((await put(u, priority)).status, 204);
   assert.deepEqual((await list(u)).display_order, priority);
   assert.deepEqual((await list(u)).open.map((t: { id: string }) => t.id), dueOrder);
+  // The owner's order reaches the apps. Nothing here is due soon, so wake
+  // shows the owner's first ten and the list shows all twelve in that order.
   const client = await app(u, "Claude", "read");
   try {
-    for (const name of ["brain_wake", "brain_todo_list"]) {
-      const result = await client.call(name);
-      assert.deepEqual(idsIn(result.text).slice(0, 2), [first, second], result.text);
-    }
+    const wake = (await client.call("brain_wake")).text;
+    assert.deepEqual(idsIn(wake).slice(0, 10), priority.slice(0, 10), wake);
+    assert.match(wake, /\(2 more open; brain_todo_list shows them\)/);
+    const listed = (await client.call("brain_todo_list")).text;
+    assert.deepEqual(idsIn(listed), priority, listed);
   } finally { await client.close(); }
 
   const foreign = await add(other, "Synthetic: private");
