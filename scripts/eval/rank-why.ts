@@ -228,6 +228,8 @@ ${EXACT.map((f, k) => `insert into cf select 'exact ${Math.round(f * 100)}%', ${
   from (select w.*, pg_temp.act(sim, lex, ${f} * ec, pen) as a from w where eligible) v;`).join("\n")}
 insert into cf select 'exact 50% + salience 50%', 5, ${L}, id, memory_id, a, a * (0.85 + 0.15 * eff) + 0.025 * sal
   from (select w.*, pg_temp.act(sim, lex, 0.5 * ec, pen) as a from w where eligible) v;
+insert into cf select 'exact 50% + salience 0%', 6, ${L}, id, memory_id, a, a * (0.85 + 0.15 * eff)
+  from (select w.*, pg_temp.act(sim, lex, 0.5 * ec, pen) as a from w where eligible) v;
 insert into cf select 'activation only', 11, ${L}, id, memory_id, act, act from w where eligible;
 insert into cf select 'salience 50%', 12, ${L}, id, memory_id, act, act * (0.85 + 0.15 * eff) + 0.025 * sal from w where eligible;
 insert into cf select 'no salience (0%)', 13, ${L}, id, memory_id, act, act * (0.85 + 0.15 * eff) from w where eligible;
@@ -279,15 +281,15 @@ where c.ord <> 0 and c.category <> 'off_topic'
   and (coalesce(c.rank, 999) <= ${N} or coalesce(l.rank, 999) <= ${N})
 order by c.ord, c.category, c.id;
 
-\\echo '== exact 50% + salience 50%: each question whose top-1 or top-${N} result differs from exact 50% alone (ids only)'
-select c.category, c.id, ${rankBucket("l.rank")} as exact50_rank, ${rankBucket("c.rank")} as combo_rank,
+\\echo '== exact 50% with salience 50% or 0%: each question whose top-1 or top-${N} result differs from exact 50% alone (ids only)'
+select c.variant, c.category, c.id, ${rankBucket("l.rank")} as exact50_rank, ${rankBucket("c.rank")} as combo_rank,
        case when (coalesce(c.rank, 999) <= ${N}) <> (coalesce(l.rank, 999) <= ${N}) then case when c.rank <= ${N} then 'gains top ${N}' else 'loses top ${N}' end
             when c.rank = 1 then 'gains top 1' else 'loses top 1' end as change
 from cfq c join cfq l on l.id = c.id and l.ord = 2
-where c.ord = 5 and c.category <> 'off_topic'
+where c.ord in (5, 6) and c.category <> 'off_topic'
   and ((coalesce(c.rank, 999) <= ${N}) <> (coalesce(l.rank, 999) <= ${N}) or (c.rank = 1) is distinct from (l.rank = 1))
   and (coalesce(c.rank, 999) <= ${N} or coalesce(l.rank, 999) <= ${N})
-order by c.category, c.id;
+order by c.ord, c.category, c.id;
 
 -- The exact-cue cases: guardrail and general hits where an exact-cue lift was
 -- the largest part putting a wrong memory above the expected one, and live
@@ -298,11 +300,12 @@ create temp table xc as
   where pr.stage = 'hit' and pr.main = 'exact'
   union
   select ex.category, ex.id, 'hit, expected has an exact cue' from ex where ex.stage = 'hit' and ex.exact;
-\\echo '== exact-cue cases: top 1 and top ${N} per exact level, and exact 50% + salience 50%'
+\\echo '== exact-cue cases: top 1 and top ${N} per exact level, and exact 50% with salience 50% or 0%'
 select xc.category, xc.kind, count(distinct xc.id) as questions,
 ${[0, ...EXACT.map((_, k) => k + 1)].map(o => `       count(*) filter (where c.ord = ${o} and c.rank = 1) || ' / ' || count(*) filter (where c.ord = ${o} and c.rank <= ${N}) as ${o === 0 ? "exact100" : "exact" + Math.round(EXACT[o - 1] * 100)}_top1_top${N}`).join(",\n")},
-       count(*) filter (where c.ord = 5 and c.rank = 1) || ' / ' || count(*) filter (where c.ord = 5 and c.rank <= ${N}) as exact50_sal50_top1_top${N}
-from xc join cfq c on c.id = xc.id and c.ord between 0 and 5
+       count(*) filter (where c.ord = 5 and c.rank = 1) || ' / ' || count(*) filter (where c.ord = 5 and c.rank <= ${N}) as exact50_sal50_top1_top${N},
+       count(*) filter (where c.ord = 6 and c.rank = 1) || ' / ' || count(*) filter (where c.ord = 6 and c.rank <= ${N}) as exact50_sal0_top1_top${N}
+from xc join cfq c on c.id = xc.id and c.ord between 0 and 6
 group by 1, 2 order by 1, 2;
 
 -- Deliberate recall: brain_recall with a query (Brain.search), replayed with
