@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useCardDrag } from "./useCardDrag";
 import { api, type Me, type Todo, type TodoListing } from "../api";
-import { Empty, ErrorNote } from "../ui";
+import { Empty, ErrorNote, Loading } from "../ui";
 import { useT, type Lang } from "../i18n";
 
 /** Today in this browser's time zone, as YYYY-MM-DD, to compare with due days. */
@@ -111,7 +111,8 @@ export function TodosPage({ me, onChange }: { me: Me; onChange: () => void }) {
         <button className="btn primary" type="submit" disabled={paused || !!busy || !text.trim()}>{t.todos.add}</button>
       </form>
 
-      <ErrorNote error={error} />
+      <ErrorNote error={error} onRetry={!list ? () => { setError(null); void load(); } : undefined} />
+      {!list && !error && <Loading />}
 
       {list && list.staged > 0 && <p className="muted small" data-testid="todo-staged-note">{t.todos.staged(list.staged)}</p>}
 

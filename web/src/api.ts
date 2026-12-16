@@ -1,5 +1,7 @@
-import { createClient, type Session } from "@supabase/supabase-js";
+import { createClient, isAuthRetryableFetchError, type Session } from "@supabase/supabase-js";
 import { startAuth, type LinkProblem } from "./auth-url";
+import { STRINGS, currentLang } from "./i18n";
+import { clearInvite } from "./invite";
 
 declare global {
   interface Window { __BRAIN_CONFIG__?: { supabaseUrl: string; supabaseAnonKey: string; publicUrl: string; disclaimerVersion?: string } }
@@ -35,25 +37,127 @@ export async function checkPassword(email: string, password: string): Promise<bo
   throw error ?? new Error("no answer");
 }
 
+/** Why a request failed: the server said no (http), it never answered in time
+ *  (timeout), it couldn't be reached (network), the sign-in couldn't be read
+ *  (session), or the sign-in has ended and this browser was signed out (signedOut). */
+export type ApiFailure = "http" | "timeout" | "network" | "session" | "signedOut";
+
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  constructor(message: string, readonly status: number, readonly kind: ApiFailure = "http") { super(message); }
+}
+
+/** How long a request (or reading the sign-in) may take before the app says it failed. Tests shorten it. */
+export const apiSettings = { timeoutMs: 20_000 };
+
+const words = () => STRINGS[currentLang()].errors;
+
+/** Waits for `p`, or fails once `ms` have passed. */
+export function withTimeout<T>(p: Promise<T>, ms = apiSettings.timeoutMs): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const id = setTimeout(() => reject(new ApiError(words().timeout, 0, "timeout")), ms);
+    p.then(v => { clearTimeout(id); resolve(v); }, e => { clearTimeout(id); reject(e); });
+  });
+}
+
+/** Reads the sign-in this page runs on. A sign-in that can't be read (offline,
+ *  the auth server down, no answer in time) is an error, never "signed out". */
+export async function readSession(): Promise<Session | null> {
+  let result: Awaited<ReturnType<typeof supabase.auth.getSession>>;
+  try { result = await withTimeout(supabase.auth.getSession()); }
+  catch (e) { throw e instanceof ApiError ? new ApiError(words().session, 0, e.kind) : new ApiError(words().session, 0, "session"); }
+  if (result.error && isAuthRetryableFetchError(result.error)) throw new ApiError(words().session, 0, "network");
+  return result.data.session;
+}
+
+let sessionEnded = false;
+/** True once a request found the sign-in had ended and signed this browser out; the sign-in form says so. */
+export const signInEnded = () => sessionEnded;
+export const forgetSignInEnded = () => { sessionEnded = false; };
+
+/**
+ * Signs this browser out and forgets what was kept on this device for the
+ * account, such as a friend's code waiting to be used. If the server can't be
+ * told (offline), this device is still signed out.
+ */
+export async function signOut(scope: "global" | "local" | "others" = "global") {
+  if (scope !== "others") clearInvite();
+  const { error } = await supabase.auth.signOut({ scope }).catch((e: unknown) => ({ error: e }));
+  if (error && scope !== "others") await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+}
+
+/** One check at a time when several requests find the sign-in rejected together. */
+let checking: Promise<"refreshed" | "ended" | "unreachable"> | null = null;
+/** The server refused the sign-in: refresh it once. Only a sign-in the auth server
+ *  itself rejects ends it; an auth server that can't be reached ends nothing. */
+function recheckSignIn(): Promise<"refreshed" | "ended" | "unreachable"> {
+  checking ??= (async () => {
+    try {
+      const { data, error } = await withTimeout(supabase.auth.refreshSession());
+      if (data.session && !error) return "refreshed";
+      if (error && isAuthRetryableFetchError(error)) return "unreachable";
+      return "ended";
+    } catch { return "unreachable"; }
+  })().finally(() => { checking = null; });
+  return checking;
+}
+
+async function endSignIn(): Promise<never> {
+  sessionEnded = true;
+  await signOut("local");
+  throw new ApiError(words().signedOut, 401, "signedOut");
 }
 
 export async function api<T = any>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-  const { data } = await supabase.auth.getSession();
-  const token = data.session?.access_token;
-  const res = await fetch(`/api${path}`, {
-    method: init.method ?? (init.body === undefined ? "GET" : "POST"),
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
-    },
-    body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-  });
-  if (res.status === 204) return undefined as T;
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(json?.error ?? `request failed (${res.status})`, res.status);
-  return json as T;
+  const first = await send(path, init);
+  if (first.status !== 401 || !first.token) return finish<T>(first);
+  // The server didn't accept the sign-in: it may only need refreshing.
+  const check = await recheckSignIn();
+  if (check === "unreachable") throw new ApiError(words().session, 0, "network");
+  if (check === "ended") return endSignIn();
+  const again = await send(path, init);
+  if (again.status === 401) return endSignIn();
+  return finish<T>(again);
+}
+
+interface Answer { status: number; token: string | undefined; json: any }
+
+async function send(path: string, init: { method?: string; body?: unknown }): Promise<Answer> {
+  const token = (await readSession())?.access_token;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), apiSettings.timeoutMs);
+  try {
+    let res: Response;
+    try {
+      res = await fetch(`/api${path}`, {
+        method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        },
+        body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+        signal: controller.signal,
+      });
+    } catch {
+      throw controller.signal.aborted ? new ApiError(words().timeout, 0, "timeout") : new ApiError(words().network, 0, "network");
+    }
+    if (res.status === 204) return { status: 204, token, json: undefined };
+    let json: any = {};
+    try { json = await res.json(); }
+    catch {
+      // An answer cut off by the time limit is a failure, not an empty answer.
+      if (controller.signal.aborted) throw new ApiError(words().timeout, 0, "timeout");
+    }
+    return { status: res.status, token, json };
+  } finally { clearTimeout(timer); }
+}
+
+function finish<T>(a: Answer): T {
+  if (a.status === 204) return undefined as T;
+  if (a.status < 200 || a.status >= 300) {
+    if (a.status === 401) throw new ApiError(words().signedOut, 401, "signedOut");
+    throw new ApiError(a.json?.error ?? `request failed (${a.status})`, a.status);
+  }
+  return a.json as T;
 }
 
 export type MemoryType = "episodic" | "semantic" | "procedural";

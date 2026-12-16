@@ -64,6 +64,8 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  // The list itself didn't load: never shown as "no memories".
+  const [loadFailed, setLoadFailed] = useState(false);
   const searchBox = useRef<HTMLInputElement>(null);
   const readerTitle = useRef<HTMLHeadingElement>(null);
   // Where the list was when a memory opened on a narrow screen, to come back to it.
@@ -89,9 +91,9 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
       if (n !== latest.current) return;
       // A page past the end (memories deleted meanwhile) moves back to the last one.
       if (view !== "graph" && r.memories.length === 0 && page > 0 && r.total > 0) { setPage(clampPage(page, r.total)); return; }
-      setMemories(r.memories); setTotal(r.total); setError(null);
+      setMemories(r.memories); setTotal(r.total); setError(null); setLoadFailed(false);
       setCounts(c => ({ ...(c ?? { active: 0, archived: 0 }), [status]: r.total, ...(o ? { [other]: o.total } : {}) }));
-    } catch (e: any) { if (n === latest.current) setError(e.message); }
+    } catch (e: any) { if (n === latest.current) { setError(e.message); setLoadFailed(true); } }
     finally { if (n === latest.current) { setLoading(false); setProgress(null); } }
   }, [status, view, graphSize, page]);
   const [reloads, setReloads] = useState(0);
@@ -197,13 +199,20 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
     setDraft(null); reload(); onChange();
     if (d.id && opened?.m.id === d.id) await read(d.id).catch(() => {});
   }
+  /** Archive or restore. A failure says so on the page; nothing looks done that wasn't. */
   async function setMemoryStatus(id: string, s: "active" | "archived") {
-    await api(`/memories/${id}`, { method: "PATCH", body: { status: s } }); setDraft(null); reload(); onChange();
+    setError(null);
+    try { await api(`/memories/${id}`, { method: "PATCH", body: { status: s } }); }
+    catch (e: any) { setError(e?.message ?? t.failed); return; }
+    setDraft(null); reload(); onChange();
     if (opened?.m.id === id) await read(id).catch(() => {});
   }
   async function remove(id: string) {
     if (!confirm(t.memories.deleteConfirm)) return;
-    await api(`/memories/${id}`, { method: "DELETE" }); setDraft(null); reload(); onChange();
+    setError(null);
+    try { await api(`/memories/${id}`, { method: "DELETE" }); }
+    catch (e: any) { setError(e?.message ?? t.failed); return; }
+    setDraft(null); reload(); onChange();
     if (opened?.m.id === id) close();
   }
 
@@ -275,7 +284,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
         </div>
         {view !== "graph" && <span className="muted small">{t.memories.newest}</span>}
       </div>}
-      <ErrorNote error={error} />
+      <ErrorNote error={error} onRetry={loadFailed ? () => { setError(null); reload(); } : undefined} />
       {notice && <p className="ok" role="status" data-testid="memory-notice">{notice}</p>}
 
       <div className={`mem-split${reading ? " reading" : ""}${view === "graph" && !reading ? " single" : ""}`}>
@@ -295,7 +304,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
 
           {loading && memories.length === 0 && !hits && <Loading />}
           {progress && <p className="muted small" role="status" data-testid="graph-progress">{t.memories.loadingSome(progress[0], progress[1])}</p>}
-          {shown && !loading && shown.length === 0 && (
+          {shown && !loading && !loadFailed && shown.length === 0 && (
             status === "active"
               ? <Empty title={t.memories.noneTitle}>{t.memories.noneBody}</Empty>
               : <Empty title={t.memories.nothingArchived} />

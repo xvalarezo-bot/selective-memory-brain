@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
 import { LANGS, useT } from "./i18n";
 import { Icon } from "./icons";
 import { THEMES, useTheme } from "./theme";
@@ -27,28 +27,68 @@ export function Link({ to, children, onClick, ...rest }: { to: string; children:
   }}>{children}</a>;
 }
 
-export function CopyButton({ text, label }: { text: string; label?: string }) {
+/**
+ * Copies text to the clipboard. True only when the browser says it was copied:
+ * the clipboard API first, then the older copy command. False when neither worked.
+ */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
+  } catch { /* refused or not allowed: try the older way */ }
+  try {
+    const box = document.createElement("textarea");
+    box.value = text;
+    box.setAttribute("readonly", "");
+    box.style.position = "fixed"; box.style.opacity = "0";
+    document.body.appendChild(box);
+    box.select();
+    const ok = typeof document.execCommand === "function" && document.execCommand("copy");
+    box.remove();
+    return ok === true;
+  } catch { return false; }
+}
+
+/** Says "Copied" only when the text really was copied; otherwise says it wasn't, and how to copy it by hand. */
+export function CopyButton({ text, label, onFailed }: { text: string; label?: string; onFailed?: () => void }) {
   const { t } = useT();
-  const [done, setDone] = useState(false);
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   return (
-    <button type="button" className="btn small" onClick={async () => {
-      await navigator.clipboard?.writeText(text).catch(() => {});
-      setDone(true); setTimeout(() => setDone(false), 1500);
-    }}>{done ? t.ui.copied : label ?? t.ui.copy}</button>
+    <>
+      <button type="button" className="btn small" data-copy-state={state} onClick={async () => {
+        const ok = await copyText(text);
+        setState(ok ? "copied" : "failed");
+        if (!ok) onFailed?.();
+        setTimeout(() => setState("idle"), ok ? 1500 : 6000);
+      }}>{state === "copied" ? t.ui.copied : state === "failed" ? t.ui.copyFailed : label ?? t.ui.copy}</button>
+      {state === "failed" && <span className="muted small" role="alert" data-testid="copy-failed">{t.ui.copyByHand}</span>}
+    </>
   );
 }
 
 export function CodeLine({ text, testId }: { text: string; testId?: string }) {
+  const code = useRef<HTMLElement>(null);
+  // Copying failed: select the text, so it can be copied by hand at once.
+  const select = () => {
+    const el = code.current, sel = window.getSelection?.();
+    if (!el || !sel) return;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    sel.removeAllRanges(); sel.addRange(range);
+  };
   return (
     <div className="codeline">
-      <code data-testid={testId}>{text}</code>
-      <CopyButton text={text} />
+      <code ref={code} data-testid={testId}>{text}</code>
+      <CopyButton text={text} onFailed={select} />
     </div>
   );
 }
 
-export function ErrorNote({ error }: { error: string | null }) {
-  return error ? <p className="error" role="alert">{error}</p> : null;
+/** What went wrong, with a way to try again when the page's own data didn't load. */
+export function ErrorNote({ error, onRetry }: { error: string | null; onRetry?: () => void }) {
+  const { t } = useT();
+  if (!error) return null;
+  return <p className="error" role="alert">{error}
+    {onRetry && <> <button type="button" className="btn small" data-testid="error-retry" onClick={onRetry}>{t.errors.retry}</button></>}</p>;
 }
 
 /** A password box with a Show / Hide button beside it. The label names the box

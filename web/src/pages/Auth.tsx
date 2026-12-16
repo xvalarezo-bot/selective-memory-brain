@@ -18,7 +18,7 @@ type Outcome =
   | { kind: "link"; email: string }        // a sign-in link was asked for
   | { kind: "reset"; email: string };      // a reset link was asked for
 
-export function AuthPage({ intro, note: waiting }: { intro?: boolean; note?: string }) {
+export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: boolean; note?: string; onDismissNote?: () => void }) {
   const [mode, setModeState] = useState<Mode>("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -162,7 +162,9 @@ export function AuthPage({ intro, note: waiting }: { intro?: boolean; note?: str
     </>
   ) : (
     <>
-      {waiting && <p className="notice" role="status" data-testid="auth-waiting">{waiting}</p>}
+      {waiting && <p className="notice" role="status" data-testid="auth-waiting">{waiting}
+        {/* A friend's code waits on this device: a way to set it aside without signing in. */}
+        {onDismissNote && <> <button type="button" className="btn small ghost" data-testid="auth-waiting-dismiss" onClick={onDismissNote}>{t.add.notNow}</button></>}</p>}
       {problem && <p className="notice warn" role="alert" data-testid="link-problem">{t.link[problem]}</p>}
       <div className="tabs" role="tablist">
         <button role="tab" aria-selected={mode === "signin"} className={mode === "signin" ? "active" : ""} onClick={() => setMode("signin")}>{t.signIn}</button>

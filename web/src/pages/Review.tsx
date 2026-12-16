@@ -19,6 +19,8 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [dups, setDups] = useState<Map<string, ReviewDuplicate["memory"]>>(new Map());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // The waiting items didn't load: never shown as "nothing to review".
+  const [loadFailed, setLoadFailed] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -82,8 +84,8 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
       clearSelection();
       setIndividual(new Set(dp.individual));
       setDups(new Map(dp.duplicates.map(d => [d.staged_id, d.memory])));
-      setItems(r.memories); setTodos(td.todos); setProjects(pj.projects); setChanges(pj.changes); setLinks(ln.links); setError(null);
-    } catch (e: any) { setError(e.message); }
+      setItems(r.memories); setTodos(td.todos); setProjects(pj.projects); setChanges(pj.changes); setLinks(ln.links); setError(null); setLoadFailed(false);
+    } catch (e: any) { setError(e.message); setLoadFailed(true); }
     finally { setLoading(false); }
   }, []);
   // Opening Review also refreshes the waiting count in the menu, so the badge
@@ -194,7 +196,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
         <p className="muted">{t.review.lead}</p>
       </div></header>
 
-      <ErrorNote error={error} />
+      <ErrorNote error={error} onRetry={loadFailed ? () => { setError(null); setLoading(true); void load(); } : undefined} />
       {notice && <p className="ok" role="status">{notice}</p>}
 
       {loading && <Loading />}
@@ -221,7 +223,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
           </div>}
         </div>
       )}
-      {!loading && !visible && (app || kind ? <p role="status">{t.review.noMatch}</p>
+      {!loading && !loadFailed && !visible && (app || kind ? <p role="status">{t.review.noMatch}</p>
         : <Empty title={t.review.emptyTitle}>{on ? t.review.emptyOn : t.review.emptyOff}</Empty>)}
       {items.length > 0 && (
         <div className="review-split">

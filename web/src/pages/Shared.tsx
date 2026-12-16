@@ -32,7 +32,7 @@ export function SharedPage({ me, onChange }: { me: Me; onChange: () => void }) {
         <h1>{t.shared.title}</h1>
         <p className="muted">{t.shared.lead}</p>
       </div></header>
-      <ErrorNote error={error} />
+      <ErrorNote error={error} onRetry={!list ? () => { setError(null); void load(); } : undefined} />
       {note && <p className="ok" role="status" data-testid="shared-note">{note}</p>}
       {!list && !error && <Loading />}
       {list && <>

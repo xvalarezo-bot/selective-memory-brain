@@ -17,15 +17,22 @@ export function AddFriendPage() {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{ result: "friends" | "requested"; with: Person } | null>(null);
   const [busy, setBusy] = useState(false);
+  // A failed read (offline, no answer) can be tried again; a code the server refused can't.
+  const [attempt, setAttempt] = useState(0);
+  const [canRetry, setCanRetry] = useState(false);
 
-  useEffect(() => { void api<Profile>("/profile").then(setProfile).catch(e => setError(e.message)); }, []);
+  useEffect(() => {
+    setError(null); setCanRetry(false);
+    void api<Profile>("/profile").then(setProfile).catch(e => { setError(e.message); setCanRetry(true); });
+  }, [attempt]);
   useEffect(() => {
     if (!code || !profile?.username) return;
     api<Peek>("/invites/peek", { body: { token: code } }).then(setPeek).catch((e: ApiError) => {
       setError(e.message);
       if (e.status === 404 || e.status === 400) clearInvite();
+      else setCanRetry(true);
     });
-  }, [code, profile?.username]);
+  }, [code, profile?.username, attempt]);
 
   async function use() {
     if (!code) return;
@@ -60,10 +67,14 @@ export function AddFriendPage() {
           <button className="btn primary" disabled={busy} onClick={use} data-testid="add-confirm">
             {peek.kind === "in_person" ? t.add.becomeFriends : t.add.sendRequest}
           </button>
-          <button className="btn ghost" disabled={busy} onClick={notNow}>{t.add.notNow}</button>
+          <button className="btn ghost" disabled={busy} onClick={notNow} data-testid="add-not-now">{t.add.notNow}</button>
         </div>
       </div>}
-      <ErrorNote error={error} />
+      <ErrorNote error={error} onRetry={canRetry && !peek ? () => setAttempt(n => n + 1) : undefined} />
+      {/* Whatever happens with the code, there is always a way to set it aside. */}
+      {code && !done && !peek && <div className="actions">
+        <button className="btn ghost" disabled={busy} onClick={notNow} data-testid="add-not-now">{t.add.notNow}</button>
+      </div>}
       {done && <div className="stack" role="status" data-testid="add-done">
         <p className="ok">{done.result === "friends" ? t.add.nowFriends(handle(done.with)) : t.add.requested(handle(done.with))}</p>
         <Link to="/memories" className="btn ghost">{t.add.back}</Link>

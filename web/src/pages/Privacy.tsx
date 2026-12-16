@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { api, supabase, type Me } from "../api";
+import { api, signOut, type Me } from "../api";
 import { ErrorNote } from "../ui";
 import { useT } from "../i18n";
 
@@ -82,7 +82,7 @@ export function DeleteCard() {
   async function deleteAccount() {
     try {
       await api("/account", { method: "DELETE", body: { confirm: "delete my brain" } });
-      await supabase.auth.signOut();
+      await signOut();
     } catch (e: any) { setError(e.message); }
   }
   return (

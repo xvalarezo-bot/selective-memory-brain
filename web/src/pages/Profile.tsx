@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, supabase, type FriendListing, type Me, type Profile } from "../api";
+import { api, signOut, type FriendListing, type Me, type Profile } from "../api";
 import { useT } from "../i18n";
 import { UsernameForm } from "../Username";
 import { ErrorNote, LangToggle, Link, Loading, ThemeChoice, initials, navigate } from "../ui";
@@ -35,7 +35,7 @@ export function ProfilePage({ me, onChange }: { me: Me; onChange: () => void }) 
         <h1>{t.profile.title}</h1>
         <p className="muted">{t.profile.lead}</p>
       </div></header>
-      <ErrorNote error={error} />
+      <ErrorNote error={error} onRetry={!profile ? () => { setError(null); void load(); } : undefined} />
       {!profile && !error && <Loading />}
       {profile && <>
         <div className="card profile-head">
@@ -44,7 +44,7 @@ export function ProfilePage({ me, onChange }: { me: Me; onChange: () => void }) 
             <p className="handle-big">{profile.username ? `@${profile.username}` : t.profile.noUsername}</p>
             <p className="muted small">{me.email} · {t.shell.personal}</p>
           </div>
-          <button className="btn" onClick={() => { void supabase.auth.signOut().then(() => navigate("/")); }}>{t.shell.signOut}</button>
+          <button className="btn" onClick={() => { void signOut().then(() => navigate("/")); }}>{t.shell.signOut}</button>
         </div>
 
         <div className="profile-grid">

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, type Me, type Project, type ProjectBoard, type ProjectChangeKind, type ProjectListing } from "../api";
-import { CueEditor, Empty, ErrorNote, Link, navigate, usePath } from "../ui";
+import { CueEditor, Empty, ErrorNote, Link, Loading, navigate, usePath } from "../ui";
 import { useT } from "../i18n";
 
 /** Project whiteboards: where each piece of work stands, readable by any
@@ -62,7 +62,8 @@ function ProjectList({ me, onChange }: { me: Me; onChange: () => void }) {
         </div>
       </form>
 
-      <ErrorNote error={error} />
+      <ErrorNote error={error} onRetry={!list ? () => { setError(null); void load(); } : undefined} />
+      {!list && !error && <Loading />}
 
       {list && list.staged > 0 && <p className="muted small" data-testid="project-staged-note">{t.projects.staged(list.staged)}</p>}
 
@@ -158,7 +159,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
   }
 
   const back = <p className="muted small"><Link to="/projects">← {t.projects.back}</Link></p>;
-  if (!board) return <section>{back}<ErrorNote error={error} /></section>;
+  if (!board) return <section>{back}<ErrorNote error={error} onRetry={() => { setError(null); void load(); }} />{!error && <Loading />}</section>;
   const p = board.project;
   const off = paused || busy;
 
