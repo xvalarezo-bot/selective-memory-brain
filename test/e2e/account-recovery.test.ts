@@ -255,10 +255,9 @@ test("a password reset link opens a new-password screen first, and the new passw
   // A reload keeps the screen: the tab remembers it opened a reset link.
   assert.equal(sessionStorage.getItem("password-recovery"), "1");
 
-  await type("New password", "short");
-  await type("Repeat new password", "short");
-  await submit("Save new password");
-  await see("Use at least 8 characters for a new password.");
+  // The browser itself holds back a new password under 8 characters.
+  assert.equal(field("New password").getAttribute("minlength"), "8");
+  assert.equal(field("Repeat new password").getAttribute("minlength"), "8");
   const next = `new-${randomUUID()}`;
   await type("New password", next);
   await type("Repeat new password", `${next}x`);

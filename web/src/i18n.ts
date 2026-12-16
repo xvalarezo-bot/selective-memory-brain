@@ -69,7 +69,7 @@ const en = {
   emailFirst: "Enter your email first.",
   // What went wrong with the sign-in link the page was opened from.
   link: {
-    "other-device": "This email link was opened in a different browser or on a different device from the one that asked for it, so it can't sign you in here. Ask for a new link (sign-in or password reset) from this device and open it in this browser. If it was a confirmation link, your address may already be confirmed: try signing in with your password.",
+    "other-device": "This email link was opened in a different browser or on a different device from the one that asked for it, so it can't sign you in here. Request a new link from this device (a sign-in link or a password reset) and open it in this browser. If it was a confirmation link, your address may already be confirmed: try signing in with your password.",
     expired: "This email link has expired or was already used. Request a new link from this device.",
     failed: "This sign-in link didn't work. Request a new link from this device and open it in this browser.",
     refused: "This link tried to sign you in a way this site doesn't accept, so nothing changed. If you meant to sign in, request a new link from this device.",
@@ -963,7 +963,7 @@ const es: Strings = {
   magicLink: "Enviarme un enlace para iniciar sesión",
   emailFirst: "Primero escribe tu correo.",
   link: {
-    "other-device": "Este enlace del correo se abrió en un navegador o dispositivo distinto del que lo pidió, así que no puede iniciar tu sesión aquí. Pide un enlace nuevo (para iniciar sesión o para restablecer la contraseña) desde este dispositivo y ábrelo en este navegador. Si era un enlace de confirmación, puede que tu dirección ya esté confirmada: prueba a iniciar sesión con tu contraseña.",
+    "other-device": "Este enlace del correo se abrió en un navegador o dispositivo distinto del que lo pidió, así que no puede iniciar tu sesión aquí. Pide un enlace nuevo desde este dispositivo (para iniciar sesión o para restablecer la contraseña) y ábrelo en este navegador. Si era un enlace de confirmación, puede que tu dirección ya esté confirmada: prueba a iniciar sesión con tu contraseña.",
     expired: "Este enlace del correo caducó o ya se usó. Pide un enlace nuevo desde este dispositivo.",
     failed: "Este enlace para iniciar sesión no funcionó. Pide un enlace nuevo desde este dispositivo y ábrelo en este navegador.",
     refused: "Este enlace intentó iniciar tu sesión de una forma que este sitio no acepta, así que no cambió nada. Si querías iniciar sesión, pide un enlace nuevo desde este dispositivo.",
