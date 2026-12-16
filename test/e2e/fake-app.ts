@@ -62,6 +62,9 @@ export interface FakeApp {
   api: Handler;
   /** Answers POST /auth/v1/token (refresh). */
   refresh: () => Response | Promise<Response>;
+  /** Answers POST /auth/v1/logout; every request is also kept in logoutCalls. */
+  logout: (auth: string | null, scope: string | null) => Response | Promise<Response>;
+  logoutCalls: { auth: string | null; scope: string | null }[];
   calls: { path: string; method: string; auth: string | null }[];
   refreshCalls: number;
   root: { render(n: unknown): void; unmount(): void };
@@ -72,6 +75,7 @@ export interface FakeApp {
 const nodeFetch = globalThis.fetch;
 export const fake: FakeApp = {
   api: () => undefined, refresh: () => json(fakeSession({ n: 1 })), calls: [], refreshCalls: 0,
+  logout: () => new Response(null, { status: 204 }), logoutCalls: [],
   root: null as any, appModule: null, apiModule: null,
 };
 
@@ -100,7 +104,11 @@ export async function startApp(opts: { url: string; session?: object | null; bef
       return (await fake.api(path, { ...init, method })) ?? defaults(path);
     }
     if (url.startsWith(`${SUPABASE}/auth/v1/token`)) { fake.refreshCalls++; return fake.refresh(); }
-    if (url.startsWith(`${SUPABASE}/auth/v1/logout`)) return new Response(null, { status: 204 });
+    if (url.startsWith(`${SUPABASE}/auth/v1/logout`)) {
+      const call = { auth: headers.get("Authorization"), scope: new URL(url).searchParams.get("scope") };
+      fake.logoutCalls.push(call);
+      return fake.logout(call.auth, call.scope);
+    }
     if (url.startsWith(`${SUPABASE}/auth/v1/user`)) return json(fakeSession().user);
     throw new TypeError(`fetch failed: nothing answers ${url} in this test`);
   }) as typeof fetch;

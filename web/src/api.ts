@@ -87,12 +87,32 @@ export const forgetSignInEnded = () => { sessionEnded = false; };
  * Signs this browser out and forgets what was kept on this device for the
  * account, such as a friend's code waiting to be used. If the server can't be
  * told (offline), this device is still signed out.
+ *
+ * Only a failed global sign-out falls back to a local one, and only once it is
+ * confirmed that the sign-in in place is still the one being signed out: a
+ * local sign-out has already removed this device's sign-in before it reports a
+ * failed revoke, so trying it again could only sign out another account that
+ * signed in meanwhile.
  */
 export async function signOut(scope: "global" | "local" | "others" = "global") {
   if (scope !== "others") clearInvite();
+  let original: SignIn | null = null;
+  if (scope === "global") {
+    try { original = signInOf(await readSession()); } catch { original = null; }
+  }
   const { error } = await supabase.auth.signOut({ scope }).catch((e: unknown) => ({ error: e }));
-  if (error && scope !== "others") await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+  if (!error || scope !== "global" || !original) return;
+  let now: SignIn | null;
+  // A sign-in that can't be read can't be confirmed as the original, so it is left alone.
+  try { now = signInOf(await readSession()); } catch { return; }
+  if (!stillSignedInAs(now, original)) return;
+  await supabase.auth.signOut({ scope: "local" }).catch(() => {});
 }
+
+/** The sign-in in place is still `original`: the same account and sign-in session,
+ *  or, for a token whose sign-in session can't be read, the very same token. */
+const stillSignedInAs = (now: SignIn | null, original: SignIn) =>
+  sameSignIn(now, original) || (!!now && now.userId === original.userId && now.token === original.token);
 
 /** Which sign-in a request was made with: the account, and the sign-in session
  *  of that account (it stays the same when the token is refreshed). */
