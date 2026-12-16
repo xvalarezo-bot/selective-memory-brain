@@ -173,6 +173,33 @@ test("an archive or a delete that fails says so on the screen", async () => {
   assert.ok(document.querySelector(`[data-memory="${m.id}"]`), "the memory is still listed");
 });
 
+test("a timeline that fails to load clears the old window: no rows, no count, nothing left loading", async () => {
+  const m = memory("00000000-0000-4000-8000-0000000000c1", "Made-up memory from this week");
+  let fail = false;
+  fake.api = path => {
+    if (path.startsWith("/memories?status=active")) return json({ memories: [m], total: 1 });
+    if (path.startsWith("/timeline?")) return fail ? json({ error: "timeline is unavailable" }, 500) : json({ rows: [m], more: false, total: 1 });
+    return undefined;
+  };
+  await go("/review");
+  await go("/memories");
+  await click(await until("timeline button", () => button("Timeline")));
+  const tl = await until("timeline", () => byTest("memory-timeline"));
+  await until("a row", () => tl.querySelector(`[data-memory="${m.id}"]`));
+  assert.ok(byTest("timeline-count"), "the window is counted");
+  fail = true;
+  const days = tl.querySelector("select") as HTMLSelectElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value")!.set!.call(days, "30");
+    days.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  await until("timeline error", () => alertText().includes("timeline is unavailable"));
+  await until("not loading", () => !tl.querySelector(".loading"));
+  assert.equal(tl.querySelector(`[data-memory="${m.id}"]`), null, "the old window's rows are gone");
+  assert.equal(byTest("timeline-count"), null, "the old window is not counted");
+  await click(button("List")!);
+});
+
 test("review items that didn't load say so with Try again, not 'Nothing waiting'", async () => {
   let fail = true;
   const empty = (path: string) => path.startsWith("/memories?status=staged") ? json({ memories: [] })

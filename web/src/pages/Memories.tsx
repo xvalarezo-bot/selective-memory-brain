@@ -253,7 +253,12 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
   const reader = opened
     ? <Reader key={opened.m.id} open={opened} sharing={sharing} titleRef={readerTitle} onClose={close} onEdit={() => edit(opened)} onOpen={open}
         onArchive={id => void setMemoryStatus(id, "archived")} onRestore={id => void setMemoryStatus(id, "active")} onDelete={id => void remove(id)}
-        onWeb={() => { const id = opened.m.id; setHits(null); setQuery(""); setView("graph"); close(); setSpot(id); }} />
+        onWeb={opened.m.status === "active" || opened.m.status === "archived" ? () => {
+          // The Sky draws one tab at a time: show it on the memory's own tab.
+          const { id, status: tab } = opened.m;
+          if (tab !== "active" && tab !== "archived") return;
+          setHits(null); setQuery(""); setStatus(tab); setView("graph"); close(); setSpot(id);
+        } : undefined} />
     : opening ? <section className="reader" data-testid="memory-opening">
         <button type="button" className="btn ghost" onClick={close}>{t.reader.back}</button>
         <Loading />
@@ -365,7 +370,9 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
  *  from, its cues and its links stay in view while you follow one to another. */
 function Reader({ open, sharing, titleRef, onClose, onEdit, onOpen, onArchive, onRestore, onDelete, onWeb }: {
   open: Open; sharing: boolean; titleRef: React.RefObject<HTMLHeadingElement | null>;
-  onClose: () => void; onEdit: () => void; onOpen: (id: string) => void; onWeb: () => void;
+  onClose: () => void; onEdit: () => void; onOpen: (id: string) => void;
+  /** Absent where the Sky can't show the memory (one waiting in Review). */
+  onWeb?: () => void;
   onArchive: (id: string) => void; onRestore: (id: string) => void; onDelete: (id: string) => void;
 }) {
   const { t } = useT();
@@ -439,16 +446,19 @@ function MoreMenu({ label, children }: { label: string; children: (close: () => 
       if (!pop.current?.contains(el) && !button.current?.contains(el)) close();
     };
     const key = (e: globalThis.KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); close(true); } };
-    const moved = (e: Event) => { if (!pop.current?.contains(e.target as Node)) close(); };
+    // Scrolling the page moves the button away from the menu, so it closes; scrolling
+    // inside the menu doesn't. A resize always closes it: its place no longer fits.
+    const scrolled = (e: Event) => { if (!(e.target instanceof Node) || !pop.current?.contains(e.target)) close(); };
+    const resized = () => close();
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", key);
-    window.addEventListener("scroll", moved, true);
-    window.addEventListener("resize", moved);
+    window.addEventListener("scroll", scrolled, true);
+    window.addEventListener("resize", resized);
     return () => {
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("keydown", key);
-      window.removeEventListener("scroll", moved, true);
-      window.removeEventListener("resize", moved);
+      window.removeEventListener("scroll", scrolled, true);
+      window.removeEventListener("resize", resized);
     };
   }, [open, close]);
   return (
@@ -461,7 +471,7 @@ function MoreMenu({ label, children }: { label: string; children: (close: () => 
 }
 
 /** One memory in the middle and the memories linked to it, on the night sky. */
-function MiniWeb({ m, links, onWeb }: { m: Memory; links: LinkListing | null; onWeb: () => void }) {
+function MiniWeb({ m, links, onWeb }: { m: Memory; links: LinkListing | null; onWeb?: () => void }) {
   const { t } = useT();
   const shownLinks = (links?.links ?? []).slice(0, 8);
   const W = 320, H = 170, cx = W / 2, cy = H / 2 - 4;
@@ -487,7 +497,7 @@ function MiniWeb({ m, links, onWeb }: { m: Memory; links: LinkListing | null; on
           <circle cx={cx} cy={cy} r="7.5" fill="#a898ff" stroke="#fff" strokeWidth="1.5" />
           {!spots.length && <text x={cx} y={cy + 30} textAnchor="middle" fontSize="10.5" fill="#a9b8ce">{short(m.summary, 40)}</text>}
         </svg>
-        <button type="button" className="btn small icon-btn" onClick={onWeb} aria-label={t.reader.openWeb} title={t.reader.openWeb}><Icon name="expand" className="" /></button>
+        {onWeb && <button type="button" className="btn small icon-btn" onClick={onWeb} aria-label={t.reader.openWeb} title={t.reader.openWeb}><Icon name="expand" className="" /></button>}
       </div>
       <figcaption>{links && (links.links.length ? t.reader.webSome(links.links.length) : t.reader.webAlone)}</figcaption>
     </figure>
@@ -797,12 +807,14 @@ function Timeline({ onOpen, reloads, openId, allActive }: { onOpen: (id: string)
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
+    // Nothing from an earlier window stays on screen, or is counted, once it no longer applies.
+    const clear = () => { setRows(null); setMore(false); setInWindow(0); };
     const at = new Date(`${around}T12:00:00`);
-    if (Number.isNaN(at.getTime())) return;
+    if (Number.isNaN(at.getTime())) { clear(); setLoading(false); setError(null); return; }
     setLoading(true);
     api<{ rows: TimelineRow[]; more: boolean; total?: number }>(`/timeline?around=${encodeURIComponent(at.toISOString())}&days=${days}`)
       .then(r => { if (live) { setRows(r.rows); setMore(r.more); setInWindow(r.total ?? r.rows.length); setError(null); } })
-      .catch(e => { if (live) setError(e.message); })
+      .catch(e => { if (live) { clear(); setError(e.message); } })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [around, days, reloads]);

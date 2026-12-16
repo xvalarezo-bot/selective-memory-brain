@@ -589,7 +589,48 @@ test("memories: an empty search says why, no match says so, Show it in Memory Sk
   await click("Timeline");
   const count = await until("timeline count", () => document.querySelector('[data-testid="timeline-count"]'));
   assert.match(count.textContent ?? "", /^\d+ memor(y was|ies were) made in these days\. You have \d+ active memor(y|ies) in all\.$/);
+  // A day that isn't a date clears the window: no rows, no count, nothing loading.
+  const tl = document.querySelector('[data-testid="memory-timeline"]') as HTMLElement;
+  assert.ok(tl.querySelectorAll("button.row").length > 0);
+  await setValue(tl.querySelector('input[type="date"]') as HTMLInputElement, "");
+  await until("timeline cleared", () => !document.querySelector('[data-testid="timeline-count"]') && tl.querySelectorAll("button.row").length === 0);
+  assert.equal(tl.querySelector(".loading"), null, "nothing is left loading");
   await click("List");
+
+  // The detail's menu closes when the window changes size, and when the page scrolls,
+  // whatever the scroll comes from; scrolling inside the menu keeps it open.
+  await openMemory("Prefers window seats on long flights");
+  const more = reader()!.querySelector('[aria-label="More actions"]') as HTMLButtonElement;
+  const menu = () => document.querySelector('[data-testid="menu-pop"]');
+  await act(async () => { more.click(); });
+  await until("menu", menu);
+  await act(async () => { window.dispatchEvent(new window.Event("resize")); });
+  await until("closed on resize", () => !menu());
+  await act(async () => { more.click(); });
+  await until("menu", menu);
+  await act(async () => { menu()!.dispatchEvent(new window.Event("scroll")); });
+  assert.ok(menu(), "a scroll inside the menu keeps it open");
+  await act(async () => { window.dispatchEvent(new window.Event("scroll")); });
+  await until("closed on a window scroll", () => !menu());
+  await closeReader();
+
+  // Show it in Memory Sky on an archived memory opens the Archived sky, with its card.
+  await click("New memory");
+  await type("Summary", "Synthetic: archived note for the Sky");
+  await addCue("synthetic sky");
+  await submit("Save");
+  await openMemory("Synthetic: archived note for the Sky");
+  await fromMenu("Archive");
+  await click(/^Archived\d*$/);
+  await openMemory("Synthetic: archived note for the Sky");
+  await click(/^Active\d*$/);   // the tab no longer matches the open memory
+  const showArchived = await until("show in sky", () => reader()?.querySelector('[aria-label="Show it in Memory Sky"]') as HTMLButtonElement | null);
+  await act(async () => { showArchived.click(); });
+  const pinned = await until("archived card", () => document.querySelector("#mgraph-preview.pinned"));
+  assert.match(pinned.textContent ?? "", /Synthetic: archived note for the Sky/);
+  assert.equal(button(/^Archived\d*$/)?.getAttribute("aria-pressed"), "true", "the Sky shows the memory's own tab");
+  await click("List");
+  await click(/^Active\d*$/);
 });
 
 test("to-dos: add with a due day, see an app's to-do, mark done, review what apps add, in English and Spanish", async () => {
