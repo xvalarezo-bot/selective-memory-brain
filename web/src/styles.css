@@ -303,8 +303,8 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
   box-shadow: 0 12px 32px -14px rgba(0, 0, 0, .7); font-size: .9375rem; animation: cue-in .15s ease-out both;
 }
 .mgraph-stage:has(.sky-motion[aria-pressed=false]) .mgraph-preview { animation: none; }
-.mgraph-preview:not([data-side]) { visibility: hidden; }
-.mgraph-preview.pinned { pointer-events: auto; }
+.mgraph-preview:not(.pinned):not([data-side]) { visibility: hidden; }
+.sky-preview-details { display: flex; flex-direction: column; gap: .35rem; overflow-wrap: anywhere; }
 .mgraph-preview .row-meta { color: var(--night-muted); }
 .mgraph-preview .chip { background: #22324b; color: #d6e0ee; }
 .mgraph-preview .btn { align-self: flex-start; background: var(--night-text); color: var(--night); border-color: var(--night-text); }
@@ -805,7 +805,23 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
 .graph-pin.compact span span { display: none; }
 .graph-pin[aria-pressed=true] > span, .graph-pin:hover > span { color: #291800; background: #ffedce; border-color: #ffcc71; }
 .mgraph-preview { z-index: 4; }
-.mgraph-preview.pinned { overflow-y: auto; }
+/* Keep the touch actions reachable even with six long cues and four links. */
+.mgraph-preview.pinned {
+  pointer-events: auto; animation: none; bottom: 3.8rem; left: 50%;
+  width: min(28rem, 100% - 16px); max-height: 48%; padding: .7rem;
+  border-color: #536487; gap: .55rem;
+}
+.mgraph-preview.pinned .sky-preview-details {
+  overflow-y: auto; overscroll-behavior: contain; padding-bottom: .6rem;
+  mask-image: linear-gradient(black calc(100% - .6rem), transparent);
+}
+.sky-preview-actions { display: flex; flex: none; gap: .5rem; }
+.sky-preview-actions .btn { min-width: var(--tap); min-height: var(--tap); }
+.sky-preview-actions .btn.primary { flex: 1; background: #bbaaff; color: #101529; border-color: transparent; }
+.sky-preview-actions .btn:not(.primary) { background: transparent; color: var(--night-text); border-color: #687994; }
+.mgraph-stage:has(.mgraph-preview.pinned) .sky-plane:has([aria-describedby]) { z-index: 1; }
+.mgraph-stage:has(.mgraph-preview.pinned) .mgraph-dot[aria-describedby] { z-index: 2; }
+.mgraph:not(.expanded) .mgraph-stage { scroll-margin-block: calc(4.5rem + env(safe-area-inset-top)) calc(4.5rem + env(safe-area-inset-bottom)); }
 .mgraph-legend i.line.cue { border-top: 2px dotted var(--silk); }
 .mgraph-foot { gap: .6rem; }
 .graph-counts { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .15rem .75rem; }

@@ -53,12 +53,14 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [draft, setDraftState] = useState<Draft | null>(null);
   const [opened, setOpenedState] = useState<Open | null>(null);
+  const [opening, setOpening] = useState(false);
+  const reading = !!opened || opening;
   // Opening a memory takes two requests. Anything that opens or closes one
   // since (another memory, Close, Save, Restore…) wins over an open still on its
   // way, so a slow answer can't swap another memory into view.
   const turn = useRef(0);
-  const setDraft = (d: Draft | null) => { turn.current++; setDraftState(d); };
-  const setOpened = (o: Open | null) => { turn.current++; setOpenedState(o); };
+  const setDraft = (d: Draft | null) => { turn.current++; setOpening(false); setDraftState(d); };
+  const setOpened = (o: Open | null) => { turn.current++; setOpening(false); setOpenedState(o); };
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -99,9 +101,23 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
   /** Reads a memory into the panel beside the list. Nothing changes until Edit. */
   const read = useCallback(async (id: string) => {
     const mine = ++turn.current;
-    const [m, deep] = await Promise.all([api<Memory>(`/memories/${id}`), api<DeepMemory>(`/memories/${id}/deep`).catch(() => undefined)]);
-    if (mine !== turn.current) return;
-    setOpenedState({ m, deep });
+    setOpening(true);
+    setError(null);
+    // The body can be read without waiting for optional history. Keep the
+    // same turn guard for both replies, including Back during a slow load.
+    const deepRequest = api<DeepMemory>(`/memories/${id}/deep`).catch(() => undefined);
+    try {
+      const m = await api<Memory>(`/memories/${id}`);
+      if (mine !== turn.current) return;
+      setOpenedState({ m });
+      void deepRequest.then(deep => {
+        if (deep && mine === turn.current) setOpenedState({ m, deep });
+      });
+    } catch (e) {
+      if (mine === turn.current) throw e;
+    } finally {
+      if (mine === turn.current) setOpening(false);
+    }
   }, []);
   // The address says which memory is open: on arrival, and on Back and Forward.
   useEffect(() => {
@@ -116,14 +132,19 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
     return () => window.removeEventListener("popstate", sync);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [read]);
+  useLayoutEffect(() => {
+    if (!narrow() || !reading) return;
+    window.scrollTo?.({ top: 0 });
+    readerTitle.current?.focus({ preventScroll: true });
+  }, [reading, opened?.m.id]);
   // Back to the list on a narrow screen: the same place, and focus on the memory that was open.
   useLayoutEffect(() => {
-    if (opened || !listPlace.current) return;
+    if (reading || !listPlace.current) return;
     const { y, id } = listPlace.current;
     listPlace.current = null;
     window.scrollTo?.({ top: y });
     document.querySelector<HTMLElement>(`[data-memory="${id}"]`)?.focus({ preventScroll: true });
-  }, [opened]);
+  }, [reading]);
   // "/" jumps to search, as the hint in the box says, unless you are typing somewhere.
   useEffect(() => {
     const key = (e: globalThis.KeyboardEvent) => {
@@ -139,17 +160,16 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
   function open(id: string) {
     // On a narrow screen the list hides while you read: remember where it was,
     // once, from the list itself (not when following a link from one memory to another).
-    if (narrow() && !opened) listPlace.current = { y: window.scrollY, id };
+    if (narrow() && !reading) listPlace.current = { y: window.scrollY, id };
     // Each memory opened from another counts one step further from the list, so Close goes all the way back.
     const depth = idInUrl() && typeof window.history.state?.depth === "number" ? window.history.state.depth + 1 : 1;
     if (idInUrl() !== id) window.history.pushState({ m: id, depth }, "", `${window.location.pathname}?m=${id}`);
-    read(id).then(() => { if (narrow()) { window.scrollTo?.({ top: 0 }); readerTitle.current?.focus({ preventScroll: true }); } })
-      .catch((e: any) => setError(e.message));
+    read(id).catch((e: any) => setError(e.message));
   }
   /** Closes the open memory: back past every memory opened since the list, when those were steps in the history. */
   function close() {
-    const st = window.history.state;
-    if (st?.m === opened?.m.id && idInUrl() && typeof st?.depth === "number" && st.depth > 0) { window.history.go(-st.depth); return; }
+    const st = window.history.state, id = idInUrl();
+    if (id && st?.m === id && typeof st?.depth === "number" && st.depth > 0) { window.history.go(-st.depth); return; }
     window.history.replaceState({}, "", window.location.pathname);
     setOpened(null);
   }
@@ -212,11 +232,15 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
     ? <Reader key={opened.m.id} open={opened} sharing={sharing} titleRef={readerTitle} onClose={close} onEdit={() => edit(opened)} onOpen={open}
         onArchive={id => void setMemoryStatus(id, "archived")} onRestore={id => void setMemoryStatus(id, "active")} onDelete={id => void remove(id)}
         onWeb={() => { setHits(null); setView("graph"); }} />
+    : opening ? <section className="reader" data-testid="memory-opening">
+        <button type="button" className="btn ghost" onClick={close}>{t.reader.back}</button>
+        <Loading />
+      </section>
     : <aside className="reader reader-empty" aria-label={t.reader.label} data-testid="memory-reader-empty">
         <h2>{t.reader.pickTitle}</h2><p>{t.reader.pick}</p>
       </aside>;
   return (
-    <section className={`mem-page${view === "graph" ? " web-page" : ""}${opened ? " reading" : ""}`}>
+    <section className={`mem-page${view === "graph" ? " web-page" : ""}${reading ? " reading" : ""}`}>
       <header className="page-head">
         <div>
           <h1>{t.memories.title}</h1>
@@ -254,7 +278,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
       <ErrorNote error={error} />
       {notice && <p className="ok" role="status" data-testid="memory-notice">{notice}</p>}
 
-      <div className={`mem-split${opened ? " reading" : ""}${view === "graph" && !opened ? " single" : ""}`}>
+      <div className={`mem-split${reading ? " reading" : ""}${view === "graph" && !reading ? " single" : ""}`}>
         <div className="mem-list-col">
           {hits && (
             <div className="list" data-testid="search-results">
@@ -303,7 +327,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
           )}
           {view === "timeline" && !hits && <Timeline onOpen={open} reloads={reloads} openId={openId} />}
         </div>
-        {(view !== "graph" || opened) && reader}
+        {(view !== "graph" || reading) && reader}
       </div>
 
       {draft && <Editor key={draft.id ?? "new"} sharing={sharing} draft={draft} onClose={() => setDraft(null)} onSave={save}

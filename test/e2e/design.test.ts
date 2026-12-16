@@ -354,3 +354,74 @@ test("Sky defaults to slow flight, waits 30 seconds after the last input and sle
   assert.deepEqual(problems, []);
   await ctx.close();
 });
+
+test("a phone can open a star from its sheet while history is pending, or tap the visible star again", { skip, timeout: 60_000 }, async () => {
+  const { ctx, page, problems } = await context({ ...PHONE, reducedMotion: "reduce" });
+  let releaseBody!: () => void, releaseHistory!: () => void;
+  const body = new Promise<void>(done => { releaseBody = done; });
+  const history = new Promise<void>(done => { releaseHistory = done; });
+  try {
+    await signIn(page);
+    await open(page, "/memories");
+    const stage = page.locator(".mgraph-stage");
+    const sheet = stage.locator("#mgraph-preview.pinned");
+    const dot = stage.locator(".mgraph-dot").first();
+    const title = await dot.getAttribute("aria-label");
+    let requests = 0;
+    await page.route(/\/api\/memories\/[0-9a-f-]+$/, async route => {
+      requests++;
+      await body;
+      await route.continue();
+    });
+    await page.route("**/api/memories/*/deep", async route => {
+      await history;
+      await route.continue();
+    });
+
+    await dot.tap();
+    await sheet.getByText(title!, { exact: true }).waitFor();
+    const show = sheet.getByRole("button", { name: "Open memory" });
+    const close = sheet.getByRole("button", { name: "Close preview" });
+    for (const button of [show, close]) {
+      const box = await button.boundingBox();
+      assert.ok(box && box.width >= 44 && box.height >= 44);
+    }
+    await close.tap();
+    await sheet.waitFor({ state: "detached" });
+    assert.equal(requests, 0);
+
+    await dot.tap();
+    await show.waitFor();
+    // Some touch browsers blur the star without a relatedTarget before click.
+    await dot.evaluate(el => { el.focus(); el.blur(); });
+    await show.tap();
+    await page.getByTestId("memory-opening").waitFor();
+    releaseBody();
+    const reader = page.getByTestId("memory-reader");
+    await reader.waitFor();
+    assert.equal(await reader.locator(".reader-title").innerText(), title);
+    assert.equal(requests, 1);
+    assert.equal(await page.getByTestId("memory-about").count(), 0);
+    releaseHistory();
+    await page.getByTestId("memory-about").waitFor();
+    await reader.locator(".reader-back").tap();
+    await stage.waitFor();
+    assert.equal(await sheet.count(), 0);
+
+    await page.getByTestId("graph-expand").tap();
+    await dot.tap();
+    await sheet.waitFor();
+    await page.waitForFunction(() => {
+      const star = document.querySelector('.mgraph-dot[aria-describedby="mgraph-preview"]')!.getBoundingClientRect();
+      return star.bottom < document.querySelector("#mgraph-preview")!.getBoundingClientRect().top;
+    });
+    await dot.tap();
+    await reader.waitFor();
+    assert.equal(await reader.locator(".reader-title").innerText(), title);
+    assert.equal(requests, 2);
+    assert.deepEqual(problems, []);
+  } finally {
+    releaseBody(); releaseHistory();
+    await ctx.close();
+  }
+});
