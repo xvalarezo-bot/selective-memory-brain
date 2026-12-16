@@ -88,6 +88,8 @@ async function go(path: string) {
 async function signOutApp() {
   await act(async () => { await appSupabase.auth.signOut({ scope: "local" }); });
   await until("sign-in form", () => button("Sign in", 'button[role="tab"]'));
+  // Start the next sign-in from the landing address, not from where the last account was (such as /welcome).
+  await go("/");
 }
 const syntheticEmail = (tag: string) => `${tag}-${randomUUID()}@example.com`;
 /** An account made straight in Supabase, as an older account would be, already confirmed. */
