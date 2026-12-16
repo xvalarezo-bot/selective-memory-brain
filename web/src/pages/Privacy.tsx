@@ -47,7 +47,7 @@ export function DataCard({ onChange }: { onChange: () => void }) {
   const reauth = useReauth();
   async function exportAll() {
     try {
-      const data = await reauth.run(headers => api("/export", { headers }));
+      const data = await reauth.run(step => api("/export", step));
       if (data === undefined) return;
       setError(null);
       const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
@@ -87,7 +87,7 @@ export function DeleteCard() {
   const reauth = useReauth();
   async function deleteAccount() {
     try {
-      const done = await reauth.run(async headers => { await api("/account", { method: "DELETE", body: { confirm: "delete my brain" }, headers }); return true; });
+      const done = await reauth.run(async step => { await api("/account", { ...step, method: "DELETE", body: { confirm: "delete my brain" } }); return true; });
       if (!done) return;
       await signOut();
     } catch (e: any) { setError(e.message); }

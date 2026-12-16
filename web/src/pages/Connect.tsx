@@ -72,7 +72,7 @@ function Connections({ me }: { me: Me }) {
   async function create(e: FormEvent) {
     e.preventDefault();
     try {
-      const r = await reauth.run(headers => api<NewToken>("/tokens", { body: { name, scope, expires_in_days: days }, headers }));
+      const r = await reauth.run(step => api<NewToken>("/tokens", { ...step, body: { name, scope, expires_in_days: days } }));
       if (!r) return;
       setCreated(r); setName(""); setError(null); await load();
     } catch (err: any) { setError(err.message); }

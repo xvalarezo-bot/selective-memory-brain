@@ -298,6 +298,42 @@ test("restoring an archived memory counts against the memory cap, also when rest
   } finally { await capped.stop(); }
 });
 
+test("restoring with an edit is refused before anything changes, so a failed edit never leaves the memory active", async () => {
+  const capped = await startServer({ maxMemories: 5 });
+  try {
+    const u = await signUp();
+    const write = async (summary: string) => {
+      const r = await web(capped, u, "/memories", { body: { summary, cues: [summary.split(" ")[1]] } });
+      assert.ok(r.status < 300, JSON.stringify(r.body));
+      return r.body.id as string;
+    };
+    const read = async (id: string) => (await web(capped, u, `/memories/${id}`)).body;
+    const m = await write("Synthetic canoe route notes");
+    await write("Synthetic cello practice notes");
+    assert.equal((await web(capped, u, `/memories/${m}`, { method: "PATCH", body: { status: "archived" } })).status, 200);
+    const before = await read(m);
+    // An edit that would fail (a summary another active memory has), one that is
+    // fine, and one with a bad cue list: each is refused with the restore, first.
+    for (const edit of [{ summary: "Synthetic cello practice notes" }, { salience: 0.2 }, { cues: [] }, { body: "Synthetic new body" }]) {
+      const r = await web(capped, u, `/memories/${m}`, { method: "PATCH", body: { status: "active", ...edit } });
+      assert.equal(r.status, 400, JSON.stringify(edit));
+      assert.match(r.body.error, /restore the memory first, then edit it/);
+      const after = await read(m);
+      assert.equal(after.status, "archived", `still archived after ${JSON.stringify(edit)}`);
+      assert.deepEqual({ summary: after.summary, body: after.body, salience: after.salience, updated_at: after.updated_at },
+        { summary: before.summary, body: before.body, salience: before.salience, updated_at: before.updated_at }, "nothing changed");
+    }
+    // Restoring alone, then editing, works.
+    assert.equal((await web(capped, u, `/memories/${m}`, { method: "PATCH", body: { status: "active" } })).status, 200);
+    assert.equal((await web(capped, u, `/memories/${m}`, { method: "PATCH", body: { salience: 0.2 } })).status, 200);
+    // Asking for the status a memory already has, with an edit, is just the edit.
+    const same = await web(capped, u, `/memories/${m}`, { method: "PATCH", body: { status: "active", salience: 0.3 } });
+    assert.equal(same.status, 200, JSON.stringify(same.body));
+    assert.equal(same.body.status, "active");
+    assert.equal(same.body.salience, 0.3);
+  } finally { await capped.stop(); }
+});
+
 // ------------------------------------------------------------ re-auth
 test("delete, full export and a new token need a recent sign-in; a stale session alone is refused", async () => {
   const short = await startServer({ reauthWindowMs: 3000 });

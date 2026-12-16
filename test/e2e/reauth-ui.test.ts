@@ -22,6 +22,8 @@ let exports: { reauth: boolean; status: number; code: string | null }[] = [];
 const downloads: string[] = [];
 /** The last fresh sign-in the app sent in X-Reauth. */
 let lastReauth = "";
+/** Set while a test waits for the password prompt's own sign-in (its password grant). */
+let onFreshSignIn: (() => void) | null = null;
 
 before(async () => {
   h = await startServer({ reauthWindowMs: STALE_AFTER_MS });
@@ -29,6 +31,7 @@ before(async () => {
   globalThis.fetch = (async (input: any, init?: any) => {
     const url = typeof input === "string" && input.startsWith("/") ? `${h.base}${input}` : input;
     const res = await nodeFetch(url, init);
+    if (onFreshSignIn && String(url).includes("/auth/v1/token?grant_type=password")) { const f = onFreshSignIn; onFreshSignIn = null; f(); }
     if (typeof input === "string" && input.startsWith("/api/export")) {
       const headers = new Headers(init?.headers ?? {});
       const body = await res.clone().json().catch(() => ({}));
@@ -195,5 +198,85 @@ test("a waiting export is dropped when this account signs out, or when the scree
   await act(async () => { await sleep(500); });
   assert.equal(prompt(), null, "the prompt doesn't come back on its own");
   assert.deepEqual(exports.slice(1), [], "the dropped export was never sent");
+  await act(async () => { await appSupabase.auth.signOut({ scope: "local" }); });
+});
+
+/** The stored sign-in of `a`, as the app's auth client would keep it, made apart from the app. */
+async function storedSession(a: { email: string; password: string }): Promise<string> {
+  const { createClient } = await import("@supabase/supabase-js");
+  const items = new Map<string, string>();
+  const c = createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, { auth: {
+    persistSession: true, autoRefreshToken: false, detectSessionInUrl: false, storageKey: "synthetic-other",
+    storage: { getItem: k => items.get(k) ?? null, setItem: (k, v) => { items.set(k, v); }, removeItem: k => { items.delete(k); } },
+  } });
+  const { error } = await c.auth.signInWithPassword(a);
+  (c.auth as any).broadcastChannel?.close();
+  if (error) throw error;
+  return items.get("synthetic-other")!;
+}
+
+/** After the password prompt's own sign-in, the app's reads of its stored sign-in go
+ *  through `plan`, one entry per read: "pass" reads it as it is, "pause" holds that
+ *  read until release(), and any other string is read in its place. */
+function trapReads(plan: string[]) {
+  const auth = appSupabase.auth;
+  const real = auth.storage;
+  let release!: () => void;
+  const released = new Promise<void>(r => { release = r; });
+  let paused!: () => void;
+  const pausedNow = new Promise<void>(r => { paused = r; });
+  let armed = false;
+  let n = 0;
+  auth.storage = {
+    getItem: (k: string) => {
+      if (!armed || k !== auth.storageKey || n >= plan.length) return real.getItem(k);
+      const step = plan[n++];
+      if (step === "pass") return real.getItem(k);
+      if (step === "pause") { paused(); return released.then(() => real.getItem(k)); }
+      return step;
+    },
+    setItem: (k: string, v: string) => real.setItem(k, v),
+    removeItem: (k: string) => real.removeItem(k),
+  };
+  onFreshSignIn = () => { armed = true; };
+  return { pausedNow, release, done: () => { auth.storage = real; onFreshSignIn = null; } };
+}
+
+test("a waiting export is never sent when the screen goes away while the sign-in is checked, before or inside the request", async () => {
+  // Read 1 is the prompt's own check after the password; read 2 is the one the request makes as it goes out.
+  for (const plan of [["pause"], ["pass", "pause"]]) {
+    const a = await account();
+    await signInApp(a);
+    await askForExportStale();
+    await setValue(prompt()!.querySelector('[data-testid="reauth-password"]') as HTMLInputElement, a.password);
+    const trap = trapReads(plan);
+    try {
+      await click("Confirm");
+      await trap.pausedNow;
+      await go("/memories");   // Privacy unmounts while the sign-in is being read
+      await until("left privacy", () => !prompt());
+      trap.release();
+      await act(async () => { await sleep(500); });
+      assert.deepEqual(exports.slice(1), [], `nothing was sent once the screen had gone (paused read ${plan.length})`);
+    } finally { trap.release(); trap.done(); }
+    await act(async () => { await appSupabase.auth.signOut({ scope: "local" }); });
+  }
+});
+
+test("a waiting export is never sent on another account that this page switched to as the request went out", async () => {
+  const a = await account();
+  const b = await account();
+  const other = await storedSession(b);
+  await signInApp(a);
+  await askForExportStale();
+  await setValue(prompt()!.querySelector('[data-testid="reauth-password"]') as HTMLInputElement, a.password);
+  // The prompt's own check still reads account a; the request, as it goes out, finds account b.
+  const trap = trapReads(["pass", other]);
+  try {
+    await click("Confirm");
+    await until("prompt dropped", () => !prompt());
+    await act(async () => { await sleep(500); });
+    assert.deepEqual(exports.slice(1), [], "the export bound to account a was not sent with account b's sign-in");
+  } finally { trap.done(); }
   await act(async () => { await appSupabase.auth.signOut({ scope: "local" }); });
 });

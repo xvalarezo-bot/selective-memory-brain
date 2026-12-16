@@ -247,10 +247,24 @@ async function endSignIn(original: SignIn): Promise<never> {
 
 const changedError = () => new ApiError(words().changed, 0, "changed");
 
-type ApiInit = { method?: string; body?: unknown; headers?: Record<string, string> };
+/** For a step that must go out on one sign-in only (the password prompt's
+ *  steps): `as` is the account and sign-in session it was started on, and
+ *  `live` says whether it is still wanted. Both are checked against the sign-in
+ *  read at the moment of sending, after every wait, so a step is never sent on
+ *  another sign-in, or once it was dropped (the screen that asked went away). */
+export interface Dispatch { as?: SignInId; live?: () => boolean }
+
+type ApiInit = { method?: string; body?: unknown; headers?: Record<string, string> } & Dispatch;
+
+/** Throws, sending nothing, unless the sign-in about to be used is the one the step was bound to and it is still wanted. */
+function checkDispatch(init: ApiInit, now: SignIn | null) {
+  if (init.live && !init.live()) throw changedError();
+  if (init.as !== undefined && !sameSignInId(now && { userId: now.userId, sessionId: now.sessionId }, init.as)) throw changedError();
+}
 
 export async function api<T = any>(path: string, init: ApiInit = {}): Promise<T> {
   const original = signInOf(await readSession());
+  checkDispatch(init, original);
   const first = await send(path, init, original);
   if (first.status !== 401 || !original) return finish<T>(first);
   // A token whose sign-in session can't be told is never refreshed or resent for it, and nothing is signed out.
@@ -264,6 +278,7 @@ export async function api<T = any>(path: string, init: ApiInit = {}): Promise<T>
   // Sent again only as the same account and sign-in session, with its refreshed token.
   const now = signInOf(await readSession());
   if (!sameSignIn(now, original)) throw changedError();
+  checkDispatch(init, now);
   const again = await send(path, init, now);
   // Refreshed, and still refused: the server is having trouble, not the sign-in. Nothing is signed out.
   if (again.status === 401) throw new ApiError(words().refused, 401, "service");

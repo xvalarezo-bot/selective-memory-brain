@@ -714,6 +714,16 @@ export class Brain {
     if (!current) throw new BrainError("memory not found", 404);
     if (patch.status !== undefined && current.status === "staged")
       throw new BrainError("this memory waits for review: approve or reject it", 409);
+    if (patch.status !== undefined && patch.status !== "active" && patch.status !== "archived") throw new BrainError("unknown status");
+    // Only a real change of status is made; asking for the status a memory
+    // already has changes nothing, so no status is ever written for it.
+    const status = patch.status !== undefined && patch.status !== current.status ? patch.status : undefined;
+    const editing = patch.summary !== undefined || patch.body !== undefined || patch.type !== undefined
+      || patch.salience !== undefined || patch.cues !== undefined;
+    // Restoring is its own step: an edit sent with it is refused before
+    // anything changes, so a failed edit can never leave the memory active.
+    if (status === "active" && editing)
+      throw new BrainError("restore the memory first, then edit it", 400);
     const row: Record<string, unknown> = {};
     let newSummary: string | null = null;
     if (patch.summary !== undefined) {
@@ -729,32 +739,33 @@ export class Brain {
       row.type = patch.type;
     }
     if (patch.salience !== undefined) row.salience = clampUnit(patch.salience, current.salience);
-    if (patch.status !== undefined && current.status !== "staged") {
-      if (patch.status !== "active" && patch.status !== "archived") throw new BrainError("unknown status");
-      if (patch.status === "active" && current.status === "archived") {
-        // Counted and restored under the same per-account lock new memories
-        // take, so restoring can't push the account past its cap, alone or
-        // racing other restores and writes. Done first, so a refusal changes nothing.
-        const { data, error } = await this.db.rpc("memory_restore_capped", {
-          p_owner: this.ownerId, p_id: id, p_max: this.opts.maxMemories ?? 0,
-        });
-        if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
-        fail("restore memory", error);
-        if (data === "cap") throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories; archive some first`, 403);
-        if (data !== "restored") throw new BrainError("that memory changed a moment ago; reload and try again", 409);
-      } else row.status = patch.status;
-      if (patch.status === "archived" && current.status === "active")
-        Object.assign(row, { archive_reason: "FORGOTTEN", archived_at: new Date().toISOString() });
+    // Cues are checked before anything is written, so a bad list changes nothing.
+    const cues = patch.cues ? cleanCues(patch.cues) : null;
+    if (cues) {
+      if (!cues.length || cues.length > MAX_CUES) throw new BrainError(`a memory needs 1 to ${MAX_CUES} cues`);
+      if (cues.some(c => c.length > 200)) throw new BrainError("each cue must be 200 characters or fewer");
     }
+    if (status === "active") {
+      // Every change to active goes through this one transaction: counted under
+      // the same per-account lock new memories take, and made only while the
+      // memory is still archived. A plain update never writes active.
+      const { data, error } = await this.db.rpc("memory_restore_capped", {
+        p_owner: this.ownerId, p_id: id, p_max: this.opts.maxMemories ?? 0,
+      });
+      if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
+      fail("restore memory", error);
+      if (data === "cap") throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories; archive some first`, 403);
+      if (data !== "restored") throw new BrainError("that memory changed a moment ago; reload and try again", 409);
+      return (await this.get(id))!;
+    }
+    if (status === "archived")
+      Object.assign(row, { status: "archived", archive_reason: "FORGOTTEN", archived_at: new Date().toISOString() });
     if (Object.keys(row).length) {
       const { error } = await this.db.from("memories").update(row).eq("owner_id", this.ownerId).eq("id", id);
       if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
       fail("update memory", error);
     }
-    if (patch.cues) {
-      const cues = cleanCues(patch.cues);
-      if (!cues.length || cues.length > MAX_CUES) throw new BrainError(`a memory needs 1 to ${MAX_CUES} cues`);
-      if (cues.some(c => c.length > 200)) throw new BrainError("each cue must be 200 characters or fewer");
+    if (cues) {
       const vectors = await this.embedder.embedMany(cues);
       const { error: delErr } = await this.db.from("memory_cues").delete()
         .eq("owner_id", this.ownerId).eq("memory_id", id).eq("kind", "semantic").eq("auto", false);

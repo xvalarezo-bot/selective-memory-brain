@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ApiError, REAUTH_HEADER, currentSignIn, reauthSignIn, sameSignInId, signInIdOf, supabase, type SignInId } from "./api";
+import { ApiError, REAUTH_HEADER, type Dispatch, currentSignIn, reauthSignIn, sameSignInId, signInIdOf, supabase, type SignInId } from "./api";
 import { useT } from "./i18n";
 import { ErrorNote, PasswordField } from "./ui";
 
-type Step<T> = (headers: Record<string, string>) => Promise<T>;
+/** What a step passes on to api(): the headers to send, and the sign-in it is bound to. */
+export type StepInit = Dispatch & { headers: Record<string, string> };
+type Step<T> = (init: StepInit) => Promise<T>;
 
 interface Pending {
   step: Step<unknown>;
@@ -61,12 +63,14 @@ export function useReauth() {
 
   async function run<T>(step: Step<T>): Promise<T | undefined> {
     const as = await currentSignIn();
-    try { return await step({}); }
+    // Even the first try goes out only on the sign-in read here, and only while this screen is up.
+    try { return await step({ headers: {}, ...(as?.sessionId ? { as } : {}), live: () => mounted.current }); }
     catch (err) {
       if (!(err instanceof ApiError) || err.code !== "reauth_required") throw err;
     }
     // Only a step started on a known sign-in session, still in place, may wait for the password.
-    if (!as || as.sessionId === null || !mounted.current || !sameSignInId(await currentSignIn(), as)) return undefined;
+    const now = await currentSignIn();
+    if (!as || as.sessionId === null || !mounted.current || !sameSignInId(now, as)) return undefined;
     close(undefined);
     setPassword(""); setError(null); setOpen(true);
     return new Promise<T | undefined>((resolve, reject) => {
@@ -82,12 +86,15 @@ export function useReauth() {
     let fresh: Awaited<ReturnType<typeof reauthSignIn>> = null;
     try {
       fresh = await reauthSignIn(password, p.as);
-      if (pending.current !== p) return;   // dropped while signing in
+      if (pending.current !== p || !mounted.current) return;   // dropped while signing in
       if (!fresh) { setError(t.reauth.wrong); return; }
       // Sent only while this page is still on the account and sign-in session the step was started on.
-      if (!sameSignInId(await currentSignIn(), p.as)) { close(undefined); return; }
+      const now = await currentSignIn();
+      if (pending.current !== p || !mounted.current) return;   // dropped (or the screen went away) while checking
+      if (!sameSignInId(now, p.as)) { close(undefined); return; }
       p.sent = true;
-      const value = await p.step({ [REAUTH_HEADER]: fresh.token });
+      // api() checks both again against the sign-in it reads at the moment of sending.
+      const value = await p.step({ headers: { [REAUTH_HEADER]: fresh.token }, as: p.as, live: () => pending.current === p && mounted.current });
       if (pending.current === p) close(value);
     } catch (err) {
       if (pending.current !== p) return;
