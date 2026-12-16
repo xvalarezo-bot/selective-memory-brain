@@ -75,9 +75,9 @@ export function FriendsPage({ onChange }: { me: Me; onChange: () => void }) {
         {blocked.length > 0 && <>
           <h2>{t.friends.blockedTitle}</h2>
           <div className="list compact" data-testid="friends-blocked">
-            {blocked.map(p => <article key={p.id} className="row static row-with-action">
+            {blocked.map((p, i) => <article key={p.username ?? `gone-${i}`} className="row static row-with-action">
               <div className="row"><span className="row-title">{handleOf(p, t.friends.deleted)}</span></div>
-              <button className="btn small" onClick={() => act(() => api(`/blocks/${p.id}`, { method: "DELETE" }))}>{t.friends.unblock}</button>
+              {p.username && <button className="btn small" onClick={() => act(() => api(`/blocks/${encodeURIComponent(p.username!)}`, { method: "DELETE" }))}>{t.friends.unblock}</button>}
             </article>)}
           </div>
         </>}
@@ -258,7 +258,7 @@ export function FriendList({ friends, act }: { friends: Friend[]; act: (f: () =>
     <h2>{t.friends.listTitle}</h2>
     {friends.length === 0
       ? <Empty title={t.friends.listTitle}>{t.friends.none}</Empty>
-      : <div className="list" data-testid="friends-list">{friends.map(f => <FriendRow key={f.id} f={f} act={act} />)}</div>}
+      : <div className="list" data-testid="friends-list">{friends.map(f => <FriendRow key={f.username ?? ""} f={f} act={act} />)}</div>}
   </>;
 }
 
@@ -272,16 +272,16 @@ function FriendRow({ f, act }: { f: Friend; act: (f: () => Promise<unknown>) => 
       <span className="row-title" data-testid="friend-name">{who}
         {f.previous_username && <span className="muted small"> {t.friends.formerly(f.previous_username)}</span>}</span>
       <span className="row-meta">{t.friends.since(day(f.since, lang))}</span>
-      <form className="row-form" onSubmit={e => { e.preventDefault(); void act(() => api(`/friends/${f.id}`, { method: "PATCH", body: { nickname: nick } })); }}>
+      <form className="row-form" onSubmit={e => { e.preventDefault(); void act(() => api(`/friends/${encodeURIComponent(f.username ?? "")}`, { method: "PATCH", body: { nickname: nick } })); }}>
         <input value={nick} maxLength={24} onChange={e => setNick(e.target.value)} aria-label={`${t.friends.nickname}: ${handleOf(f, t.friends.deleted)}`}
-          placeholder={t.friends.nickname} aria-describedby={`nickname-hint-${f.id}`} data-testid="friend-nickname" />
+          placeholder={t.friends.nickname} aria-describedby={`nickname-hint-${f.username ?? ""}`} data-testid="friend-nickname" />
         <button className="btn small" type="submit" disabled={nick === (f.nickname ?? "")}>{t.friends.saveNickname}</button>
       </form>
       <div className="actions">
-        <button className="btn small ghost" onClick={() => confirm(t.friends.removeConfirm(who)) && act(() => api(`/friends/${f.id}`, { method: "DELETE" }))}>{t.friends.remove}</button>
-        <button className="btn small danger" onClick={() => confirm(t.friends.blockConfirm(who)) && act(() => api(`/friends/${f.id}/block`, { body: {} }))}>{t.friends.block}</button>
+        <button className="btn small ghost" onClick={() => confirm(t.friends.removeConfirm(who)) && act(() => api(`/friends/${encodeURIComponent(f.username ?? "")}`, { method: "DELETE" }))}>{t.friends.remove}</button>
+        <button className="btn small danger" onClick={() => confirm(t.friends.blockConfirm(who)) && act(() => api(`/friends/${encodeURIComponent(f.username ?? "")}/block`, { body: {} }))}>{t.friends.block}</button>
       </div>
-      <span id={`nickname-hint-${f.id}`} className="hint">{t.friends.nicknameHint}</span>
+      <span id={`nickname-hint-${f.username ?? ""}`} className="hint">{t.friends.nicknameHint}</span>
     </article>
   );
 }

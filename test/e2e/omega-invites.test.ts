@@ -40,7 +40,7 @@ test("an in-person code makes friends at once, works once, and its token is neve
 
   const p = await peek(ben.u, made.body.token);
   assert.equal(p.status, 200);
-  assert.deepEqual(p.body, { kind: "in_person", owner: { id: ana.u.id, username: ana.name, previous_username: null } });
+  assert.deepEqual(p.body, { kind: "in_person", owner: { username: ana.name, previous_username: null } });
   assert.equal((await lists(ben.u)).friends.length, 0, "looking changes nothing");
 
   const r = await redeem(ben.u, made.body.token);

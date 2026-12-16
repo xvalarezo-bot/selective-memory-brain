@@ -268,6 +268,9 @@ test("connections: make a personal token and see it once", async () => {
   await go("/connect-apps");
   await see("Connected apps");
   await type("Token name", "Cursor");
+  const access = document.querySelector('select[aria-label="Access"]') as HTMLSelectElement;
+  assert.equal(access.value, "read", "a new token is read-only unless write is chosen");
+  await setValue(access, "write", "change");
   await click("Make token");
   const shown = await until("new token", () => document.querySelector('[data-testid="new-token"] code')?.textContent);
   token = shown!;

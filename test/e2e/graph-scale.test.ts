@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { createElement, act } from "react";
-import { admin, signUp, startServer, web, type Harness, type User } from "./harness.js";
+import { acceptDisclaimer, admin, signUp, startServer, web, type Harness, type User } from "./harness.js";
 import { normalizeText } from "../../src/text.js";
 import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
 
@@ -33,6 +33,7 @@ before(async () => {
   const id = made.data.user!.id;
   const { error: sErr } = await db.from("brain_settings").upsert({ owner_id: id, review_writes: false, onboarded: true }, { onConflict: "owner_id" });
   assert.ifError(sErr);
+  await acceptDisclaimer(id);
   const signedIn = await nodeFetch(`${h.cfg.supabaseUrl}/auth/v1/token?grant_type=password`, {
     method: "POST", headers: { apikey: h.cfg.supabaseAnonKey, "Content-Type": "application/json" }, body: JSON.stringify({ email, password }),
   }).then(r => r.json()) as { access_token: string };

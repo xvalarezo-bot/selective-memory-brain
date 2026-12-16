@@ -31,7 +31,7 @@ test("the local model's default threshold is the calibrated one", () => {
 
 test("account caps are whole numbers in plain digits, read the same by the server and the migration script", () => {
   withEnv({ MAX_MEMORIES_PER_ACCOUNT: undefined, MAX_LINKS_PER_ACCOUNT: undefined }, () =>
-    assert.deepEqual(accountCaps(), { maxMemories: 0, maxLinks: 5000 }));
+    assert.deepEqual(accountCaps(), { maxMemories: 10_000, maxLinks: 5000 }));
   withEnv({ MAX_MEMORIES_PER_ACCOUNT: "2000", MAX_LINKS_PER_ACCOUNT: "0" }, () =>
     assert.deepEqual(accountCaps(), { maxMemories: 2000, maxLinks: 0 }));
   for (const bad of [" 5 ", "1.5", "1e3", "-1", "0x10", "five", "99999999999"])

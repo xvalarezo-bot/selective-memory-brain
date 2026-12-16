@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, type Me } from "../api";
+import { useReauth } from "../reauth";
 import { useT } from "../i18n";
 import { CodeLine, CopyButton, ErrorNote, Loading } from "../ui";
 
@@ -50,7 +51,7 @@ function Connections({ me }: { me: Me }) {
   const [personal, setPersonal] = useState<Token[]>([]);
   const [apps, setApps] = useState<Token[]>([]);
   const [name, setName] = useState("");
-  const [scope, setScope] = useState<"write" | "read">("write");
+  const [scope, setScope] = useState<"write" | "read">("read");
   const [days, setDays] = useState(90);
   const [created, setCreated] = useState<NewToken | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -58,6 +59,7 @@ function Connections({ me }: { me: Me }) {
   const [loaded, setLoaded] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const reauth = useReauth();
 
   const load = useCallback(async () => {
     try {
@@ -70,7 +72,8 @@ function Connections({ me }: { me: Me }) {
   async function create(e: FormEvent) {
     e.preventDefault();
     try {
-      const r = await api<NewToken>("/tokens", { body: { name, scope, expires_in_days: days } });
+      const r = await reauth.run(headers => api<NewToken>("/tokens", { body: { name, scope, expires_in_days: days }, headers }));
+      if (!r) return;
       setCreated(r); setName(""); setError(null); await load();
     } catch (err: any) { setError(err.message); }
   }
@@ -118,8 +121,8 @@ function Connections({ me }: { me: Me }) {
       <form onSubmit={create} className="row-form">
         <input value={name} onChange={e => setName(e.target.value)} placeholder={t.connect.namePlaceholder} aria-label={t.connect.nameLabel} required />
         <select value={scope} onChange={e => setScope(e.target.value as "read" | "write")} aria-label={t.connect.access}>
-          <option value="write">{t.connect.write}</option>
           <option value="read">{t.connect.read}</option>
+          <option value="write">{t.connect.write}</option>
         </select>
         <select value={days} onChange={e => setDays(Number(e.target.value))} aria-label={t.connect.expires}>
           <option value={30}>{t.connect.days30}</option>
@@ -130,6 +133,7 @@ function Connections({ me }: { me: Me }) {
         <button className="btn" type="submit">{t.connect.make}</button>
       </form>
       {(loaded || !loadFailed) && <ErrorNote error={error} />}
+      {reauth.prompt}
     </div>
   );
 }

@@ -45,8 +45,34 @@ export async function checkPassword(email: string, password: string): Promise<bo
 export type ApiFailure = "http" | "timeout" | "network" | "session" | "signedOut" | "service" | "changed";
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly kind: ApiFailure = "http") { super(message); }
+  constructor(message: string, readonly status: number, readonly kind: ApiFailure = "http", readonly code: string | null = null) { super(message); }
 }
+
+/** Signs in once more with the account's password, apart from this browser's
+ *  sign-in, and hands back that fresh sign-in's token for the X-Reauth header.
+ *  The server takes it only for a few minutes, and only for this account.
+ *  Gives null for a wrong password. The extra sign-in is dropped from this page
+ *  at once; this browser's own sign-in is left as it is. */
+export async function reauthToken(password: string): Promise<string | null> {
+  const email = (await readSession())?.user?.email;
+  if (!email) throw new ApiError(words().session, 0, "session");
+  const items = new Map<string, string>();
+  const probe = createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: {
+    persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: `reauth-${Date.now()}`,
+    storage: { getItem: k => items.get(k) ?? null, setItem: (k, v) => { items.set(k, v); }, removeItem: k => { items.delete(k); } },
+  } });
+  const { data, error } = await probe.auth.signInWithPassword({ email, password });
+  if (data.session) {
+    const token = data.session.access_token;
+    await probe.auth.signOut({ scope: "local" });
+    return token;
+  }
+  if (error && (error.code === "invalid_credentials" || /^Invalid login credentials$/i.test(error.message))) return null;
+  throw error ?? new Error("no answer");
+}
+
+/** The header that carries a fresh sign-in for a step that asks for one. */
+export const REAUTH_HEADER = "X-Reauth";
 
 /** How long a request (or reading the sign-in) may take before the app says it failed. Tests shorten it. */
 export const apiSettings = { timeoutMs: 20_000 };
@@ -191,7 +217,9 @@ async function endSignIn(original: SignIn): Promise<never> {
 
 const changedError = () => new ApiError(words().changed, 0, "changed");
 
-export async function api<T = any>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+type ApiInit = { method?: string; body?: unknown; headers?: Record<string, string> };
+
+export async function api<T = any>(path: string, init: ApiInit = {}): Promise<T> {
   const original = signInOf(await readSession());
   const first = await send(path, init, original);
   if (first.status !== 401 || !original) return finish<T>(first);
@@ -214,7 +242,7 @@ export async function api<T = any>(path: string, init: { method?: string; body?:
 
 interface Answer { status: number; json: any; unreadable: boolean }
 
-async function send(path: string, init: { method?: string; body?: unknown }, as: SignIn | null): Promise<Answer> {
+async function send(path: string, init: ApiInit, as: SignIn | null): Promise<Answer> {
   const token = as?.token;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), apiSettings.timeoutMs);
@@ -224,6 +252,7 @@ async function send(path: string, init: { method?: string; body?: unknown }, as:
       res = await fetch(`/api${path}`, {
         method: init.method ?? (init.body === undefined ? "GET" : "POST"),
         headers: {
+          ...(init.headers ?? {}),
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
           ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
         },
@@ -250,7 +279,8 @@ function finish<T>(a: Answer): T {
   if (a.status === 204) return undefined as T;
   if (a.status < 200 || a.status >= 300) {
     if (a.status === 401) throw new ApiError(words().signedOut, 401, "signedOut");
-    throw new ApiError((!a.unreadable && a.json?.error) || `request failed (${a.status})`, a.status);
+    const code = !a.unreadable && typeof a.json?.code === "string" ? a.json.code : null;
+    throw new ApiError((!a.unreadable && a.json?.error) || `request failed (${a.status})`, a.status, "http", code);
   }
   // Every successful answer with a body is JSON: one that can't be read (cut off, broken) is a failure, never an empty success.
   if (a.unreadable) throw new ApiError(words().badAnswer, a.status, "http");
@@ -313,7 +343,8 @@ export interface Me {
   friend_held_count?: number; share_held_count?: number;
   disclaimer?: { version: string; accepted: boolean; accepted_at: string | null };
 }
-export interface Person { id: string; username: string | null; previous_username: string | null }
+/** Another account, named only by its handle: the server never sends their account id. */
+export interface Person { username: string | null; previous_username: string | null }
 /** Someone this account knows: their handle, and the name this account gave them. */
 export interface Friend extends Person { nickname: string | null; since: string }
 export interface IncomingRequest { id: string; from: Person; via: "username" | "email" | "link"; created_at: string; expires_at: string }

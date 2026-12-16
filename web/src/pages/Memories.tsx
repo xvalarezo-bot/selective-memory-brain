@@ -567,7 +567,7 @@ function ShareSection({ id }: { id: string }) {
         <label>{t.share.friend}
           <select value={to} onChange={e => setTo(e.target.value)} data-testid="share-to">
             <option value="">{t.share.choose}</option>
-            {friends.filter(f => f.username).map(f => <option key={f.id} value={f.username!}>{show(f, f.nickname)}</option>)}
+            {friends.filter(f => f.username).map(f => <option key={f.username!} value={f.username!}>{show(f, f.nickname)}</option>)}
           </select>
         </label>
         <p className="notice warn" role="note" data-testid="share-warning">{t.share.warning}</p>
