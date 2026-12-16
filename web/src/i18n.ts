@@ -19,6 +19,11 @@ function saved(): string | null {
   try { return localStorage.getItem(KEY); } catch { return null; }
 }
 
+/** The language the app shows now, for words said outside a component (such as a failed request). */
+export function currentLang(): Lang {
+  return pickLang(saved(), typeof navigator === "undefined" ? undefined : navigator.language);
+}
+
 function useLangState(): [Lang, (l: Lang) => void] {
   const [lang, setLangState] = useState<Lang>(() => pickLang(saved(), typeof navigator === "undefined" ? undefined : navigator.language));
   useEffect(() => { document.documentElement.lang = lang; }, [lang]);
@@ -134,6 +139,24 @@ const en = {
     reauth: "For your safety, sign out and sign back in, then change your password again. Or email yourself a reset link below.",
   },
   failed: "something went wrong",
+  // When the app can't get an answer, and the ways out it offers.
+  errors: {
+    timeout: "The server took too long to answer. Check your connection and try again.",
+    network: "Couldn't reach the server. Check your connection and try again.",
+    session: "Couldn't check your sign-in. Check your connection and try again.",
+    signedOut: "Your sign-in ended. Sign in again to carry on.",
+    sessionEnded: "Your sign-in ended, so you were signed out. Sign in again to carry on.",
+    refused: "The server didn't accept your sign-in just now. You're still signed in. Try again in a moment.",
+    changed: "You signed in to another account while this was loading, so it was stopped. Try again.",
+    badAnswer: "The server's answer couldn't be read. Try again.",
+    retry: "Try again",
+    brainTitle: "Your brain didn't load",
+    brainLead: "Nothing was changed. Try again, or sign out and back in.",
+    sessionTitle: "Couldn't check your sign-in",
+    crashTitle: "This screen ran into a problem",
+    crashLead: "Nothing was saved or sent because of it. Try again, open another screen, or reload the page.",
+    reload: "Reload the page",
+  },
   private: "Your memories are private to your account. Nobody else can read them.",
   language: "Language",
   tagline: "Switch AI apps without starting over.",
@@ -189,6 +212,8 @@ const en = {
   ui: {
     copy: "Copy",
     copied: "Copied",
+    copyFailed: "Couldn't copy",
+    copyByHand: "Your browser didn't allow copying. Select the text and copy it yourself.",
     newCue: "New cue",
     cuePlaceholder: "Add a cue and press Enter",
     removeCue: (c: string) => `Remove cue ${c}`,
@@ -1030,6 +1055,23 @@ const es: Strings = {
     reauth: "Por tu seguridad, cierra sesión y vuelve a iniciarla, y luego cambia la contraseña otra vez. O envíate abajo un enlace para restablecerla.",
   },
   failed: "algo salió mal",
+  errors: {
+    timeout: "El servidor tardó demasiado en responder. Revisa tu conexión e inténtalo de nuevo.",
+    network: "No se pudo conectar con el servidor. Revisa tu conexión e inténtalo de nuevo.",
+    session: "No se pudo comprobar tu sesión. Revisa tu conexión e inténtalo de nuevo.",
+    signedOut: "Tu sesión terminó. Vuelve a iniciar sesión para continuar.",
+    sessionEnded: "Tu sesión terminó, así que se cerró. Vuelve a iniciar sesión para continuar.",
+    refused: "El servidor no aceptó tu sesión ahora mismo. Sigues con la sesión iniciada. Inténtalo de nuevo en un momento.",
+    changed: "Iniciaste sesión en otra cuenta mientras esto cargaba, así que se detuvo. Inténtalo de nuevo.",
+    badAnswer: "No se pudo leer la respuesta del servidor. Inténtalo de nuevo.",
+    retry: "Reintentar",
+    brainTitle: "Tu cerebro no se cargó",
+    brainLead: "No se cambió nada. Vuelve a intentarlo, o cierra sesión y vuelve a entrar.",
+    sessionTitle: "No se pudo comprobar tu sesión",
+    crashTitle: "Esta pantalla tuvo un problema",
+    crashLead: "Por eso no se guardó ni se envió nada. Vuelve a intentarlo, abre otra pantalla o recarga la página.",
+    reload: "Recargar la página",
+  },
   private: "Tus recuerdos son privados para tu cuenta. Nadie más puede leerlos.",
   language: "Idioma",
   tagline: "Cambia de app de IA sin empezar de cero.",
@@ -1085,6 +1127,8 @@ const es: Strings = {
   ui: {
     copy: "Copiar",
     copied: "Copiado",
+    copyFailed: "No se pudo copiar",
+    copyByHand: "Tu navegador no permitió copiar. Selecciona el texto y cópialo tú.",
     newCue: "Nueva pista",
     cuePlaceholder: "Agrega una pista y pulsa Enter",
     removeCue: c => `Quitar la pista ${c}`,

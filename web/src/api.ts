@@ -1,5 +1,7 @@
-import { createClient, type Session } from "@supabase/supabase-js";
+import { createClient, isAuthApiError, isAuthRetryableFetchError, type Session } from "@supabase/supabase-js";
 import { startAuth, type LinkProblem } from "./auth-url";
+import { STRINGS, currentLang } from "./i18n";
+import { clearInvite } from "./invite";
 
 declare global {
   interface Window { __BRAIN_CONFIG__?: { supabaseUrl: string; supabaseAnonKey: string; publicUrl: string; disclaimerVersion?: string } }
@@ -35,25 +37,224 @@ export async function checkPassword(email: string, password: string): Promise<bo
   throw error ?? new Error("no answer");
 }
 
+/** Why a request failed: the server said no (http), it never answered in time
+ *  (timeout), it couldn't be reached (network), the sign-in couldn't be read
+ *  (session), the sign-in has ended and this browser was signed out (signedOut),
+ *  the server refused a freshly refreshed sign-in (service), or another account
+ *  signed in while the request was under way, so it was stopped (changed). */
+export type ApiFailure = "http" | "timeout" | "network" | "session" | "signedOut" | "service" | "changed";
+
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  constructor(message: string, readonly status: number, readonly kind: ApiFailure = "http") { super(message); }
 }
 
-export async function api<T = any>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-  const { data } = await supabase.auth.getSession();
-  const token = data.session?.access_token;
-  const res = await fetch(`/api${path}`, {
-    method: init.method ?? (init.body === undefined ? "GET" : "POST"),
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
-    },
-    body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+/** How long a request (or reading the sign-in) may take before the app says it failed. Tests shorten it. */
+export const apiSettings = { timeoutMs: 20_000 };
+
+const words = () => STRINGS[currentLang()].errors;
+
+/** Waits for `p`, or fails once `ms` have passed. */
+export function withTimeout<T>(p: Promise<T>, ms = apiSettings.timeoutMs): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const id = setTimeout(() => reject(new ApiError(words().timeout, 0, "timeout")), ms);
+    p.then(v => { clearTimeout(id); resolve(v); }, e => { clearTimeout(id); reject(e); });
   });
-  if (res.status === 204) return undefined as T;
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(json?.error ?? `request failed (${res.status})`, res.status);
-  return json as T;
+}
+
+/** Reads the sign-in this page runs on. A sign-in that can't be read (offline,
+ *  the auth server down, no answer in time) is an error, never "signed out". */
+export async function readSession(): Promise<Session | null> {
+  let result: Awaited<ReturnType<typeof supabase.auth.getSession>>;
+  try { result = await withTimeout(supabase.auth.getSession()); }
+  catch (e) { throw e instanceof ApiError ? new ApiError(words().session, 0, e.kind) : new ApiError(words().session, 0, "session"); }
+  if (result.error && isAuthRetryableFetchError(result.error)) throw new ApiError(words().session, 0, "network");
+  // Only an auth server that refused the sign-in makes "no session" an answer; any other error is not knowing.
+  if (result.error && !result.data.session && !refusedByAuthServer(result.error)) throw new ApiError(words().session, 0, "session");
+  return result.data.session;
+}
+
+/** The auth server itself answered that the sign-in is no good (not a network failure or a discarded refresh). */
+function refusedByAuthServer(error: unknown): boolean {
+  return isAuthApiError(error) && [400, 401, 403].includes(error.status ?? 0);
+}
+
+let sessionEnded = false;
+/** True once a request found the sign-in had ended and signed this browser out; the sign-in form says so. */
+export const signInEnded = () => sessionEnded;
+export const forgetSignInEnded = () => { sessionEnded = false; };
+
+/**
+ * Signs this browser out and forgets what was kept on this device for the
+ * account, such as a friend's code waiting to be used. If the server can't be
+ * told (offline), this device is still signed out.
+ *
+ * Only a failed global sign-out falls back to a local one, and only once it is
+ * confirmed that the sign-in in place is still the one being signed out: a
+ * local sign-out has already removed this device's sign-in before it reports a
+ * failed revoke, so trying it again could only sign out another account that
+ * signed in meanwhile.
+ */
+export async function signOut(scope: "global" | "local" | "others" = "global") {
+  if (scope !== "others") clearInvite();
+  let original: SignIn | null = null;
+  if (scope === "global") {
+    try { original = signInOf(await readSession()); } catch { original = null; }
+  }
+  const { error } = await supabase.auth.signOut({ scope }).catch((e: unknown) => ({ error: e }));
+  if (!error || scope !== "global" || !original) return;
+  let now: SignIn | null;
+  // A sign-in that can't be read can't be confirmed as the original, so it is left alone.
+  try { now = signInOf(await readSession()); } catch { return; }
+  if (!stillSignedInAs(now, original)) return;
+  await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+}
+
+/** The sign-in in place is still `original`: the same account and sign-in session,
+ *  or, for a token whose sign-in session can't be read, the very same token. */
+const stillSignedInAs = (now: SignIn | null, original: SignIn) =>
+  sameSignIn(now, original) || (!!now && now.userId === original.userId && now.token === original.token);
+
+/** Which sign-in a request was made with: the account, and the sign-in session
+ *  of that account (it stays the same when the token is refreshed). */
+interface SignIn { userId: string; sessionId: string | null; token: string }
+
+function signInOf(session: Session | null): SignIn | null {
+  if (!session) return null;
+  return { userId: session.user.id, sessionId: sessionIdOf(session.access_token), token: session.access_token };
+}
+
+/** The session_id claim of an access token, if it can be read. */
+function sessionIdOf(token: string): string | null {
+  try {
+    const part = token.split(".")[1] ?? "";
+    const payload = JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "=")));
+    return typeof payload.session_id === "string" ? payload.session_id : null;
+  } catch { return null; }
+}
+
+/** Same account and same sign-in session (a refreshed token still counts as the same).
+ *  A token whose sign-in session can't be read is never taken as the same: nothing is retried for it. */
+const sameSignIn = (a: SignIn | null, b: SignIn | null) =>
+  !!a && !!b && a.userId === b.userId && a.sessionId !== null && a.sessionId === b.sessionId;
+
+/** Names the account and its sign-in session, so the app reloads only when they change,
+ *  never when the same sign-in only gets a new token. */
+export function signInKey(session: Session | null | undefined): string | null | undefined {
+  if (!session) return session;
+  return `${session.user.id}:${sessionIdOf(session.access_token) ?? ""}`;
+}
+
+type Check = "refreshed" | "ended" | "unreachable" | "changed" | "unclear";
+/** One refresh at a time per sign-in when several requests find it rejected together. */
+let checking: { for: SignIn; result: Promise<Check> } | null = null;
+/** The server refused the sign-in a request was made with: refresh it once, but
+ *  only while it is still the sign-in this page runs on. Only a refresh the auth
+ *  server itself refuses ends the sign-in ("ended"). A refresh it couldn't be asked
+ *  for ("unreachable"), or one with no clear answer, such as a refresh discarded
+ *  because the stored sign-in changed under it ("unclear"), ends nothing. */
+function recheckSignIn(original: SignIn): Promise<Check> {
+  if (checking && sameSignIn(checking.for, original)) return checking.result;
+  const result = (async (): Promise<Check> => {
+    // Another account (or none) signed in meanwhile: nothing of the old sign-in is refreshed or resent.
+    if (!sameSignIn(signInOf(await readSession()), original)) return "changed";
+    try {
+      const { data, error } = await withTimeout(supabase.auth.refreshSession());
+      if (data.session && !error) return sameSignIn(signInOf(data.session), original) ? "refreshed" : "changed";
+      if (error && isAuthRetryableFetchError(error)) return "unreachable";
+      if (error && refusedByAuthServer(error)) return "ended";
+      return "unclear";
+    } catch { return "unreachable"; }
+  })();
+  const entry = { for: original, result };
+  checking = entry;
+  const clear = () => { if (checking === entry) checking = null; };
+  // Handled both ways, so a failed check never leaves a promise nobody waits on.
+  result.then(clear, clear);
+  return result;
+}
+
+/** The auth server refused to refresh the sign-in a request was made with. The
+ *  browser is signed out only once it is confirmed that the sign-in in place is
+ *  still that one; a sign-in that can't be read is kept, and another account
+ *  signed in meanwhile stays signed in. */
+async function endSignIn(original: SignIn): Promise<never> {
+  let session: Session | null;
+  try { session = await readSession(); }
+  catch { throw new ApiError(words().session, 0, "session"); }
+  const now = signInOf(session);
+  if (now && !sameSignIn(now, original)) throw changedError();
+  sessionEnded = true;
+  // Confirmed the same sign-in: sign it out. Already gone (the auth client dropped it): only what waits on this device goes.
+  if (now) await signOut("local"); else clearInvite();
+  throw new ApiError(words().signedOut, 401, "signedOut");
+}
+
+const changedError = () => new ApiError(words().changed, 0, "changed");
+
+export async function api<T = any>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+  const original = signInOf(await readSession());
+  const first = await send(path, init, original);
+  if (first.status !== 401 || !original) return finish<T>(first);
+  // A token whose sign-in session can't be told is never refreshed or resent for it, and nothing is signed out.
+  if (original.sessionId === null) throw new ApiError(words().refused, 401, "service");
+  // The server didn't accept the sign-in: it may only need refreshing.
+  const check = await recheckSignIn(original);
+  if (check === "changed") throw changedError();
+  if (check === "unreachable") throw new ApiError(words().session, 0, "network");
+  if (check === "unclear") throw new ApiError(words().session, 0, "session");
+  if (check === "ended") return endSignIn(original);
+  // Sent again only as the same account and sign-in session, with its refreshed token.
+  const now = signInOf(await readSession());
+  if (!sameSignIn(now, original)) throw changedError();
+  const again = await send(path, init, now);
+  // Refreshed, and still refused: the server is having trouble, not the sign-in. Nothing is signed out.
+  if (again.status === 401) throw new ApiError(words().refused, 401, "service");
+  return finish<T>(again);
+}
+
+interface Answer { status: number; json: any; unreadable: boolean }
+
+async function send(path: string, init: { method?: string; body?: unknown }, as: SignIn | null): Promise<Answer> {
+  const token = as?.token;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), apiSettings.timeoutMs);
+  try {
+    let res: Response;
+    try {
+      res = await fetch(`/api${path}`, {
+        method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        },
+        body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+        signal: controller.signal,
+      });
+    } catch {
+      throw controller.signal.aborted ? new ApiError(words().timeout, 0, "timeout") : new ApiError(words().network, 0, "network");
+    }
+    if (res.status === 204) return { status: 204, json: undefined, unreadable: false };
+    let json: any = {};
+    let unreadable = false;
+    try { json = await res.json(); }
+    catch {
+      // An answer cut off by the time limit is a failure, not an empty answer.
+      if (controller.signal.aborted) throw new ApiError(words().timeout, 0, "timeout");
+      unreadable = true;
+    }
+    return { status: res.status, json, unreadable };
+  } finally { clearTimeout(timer); }
+}
+
+function finish<T>(a: Answer): T {
+  if (a.status === 204) return undefined as T;
+  if (a.status < 200 || a.status >= 300) {
+    if (a.status === 401) throw new ApiError(words().signedOut, 401, "signedOut");
+    throw new ApiError((!a.unreadable && a.json?.error) || `request failed (${a.status})`, a.status);
+  }
+  // Every successful answer with a body is JSON: one that can't be read (cut off, broken) is a failure, never an empty success.
+  if (a.unreadable) throw new ApiError(words().badAnswer, a.status, "http");
+  return a.json as T;
 }
 
 export type MemoryType = "episodic" | "semantic" | "procedural";

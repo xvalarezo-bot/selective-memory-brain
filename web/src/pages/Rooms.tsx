@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, type Room, type Turn } from "../api";
 import { useT, type Strings } from "../i18n";
-import { AppName, CueEditor, ErrorNote, Link } from "../ui";
+import { AppName, CueEditor, ErrorNote, Link, Loading } from "../ui";
 
 interface RoomView {
   room: Room; turns: Turn[];
@@ -62,7 +62,8 @@ export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
         <h1>{t.rooms.title}</h1>
         <p className="muted">{t.rooms.lead}</p>
       </div></header>
-      <ErrorNote error={error} />
+      <ErrorNote error={error} onRetry={!rooms ? () => { setError(null); void load(); } : undefined} />
+      {!rooms && !error && <Loading />}
       {live && <RoomDetail key={live.id} id={live.id} appBlocked={appBlocked} onClosed={onClosed} onGone={load} />}
       {rooms && !live && <>
         {closed && <p className="ok" role="status">{t.rooms.closedNote(t.ago(closed.closed_at), closed.closed_by)}</p>}
@@ -136,7 +137,7 @@ function RoomDetail({ id, appBlocked, onClosed, onGone }: {
     try { await api(`/rooms/${id}`, { method: "DELETE" }); onGone(); } catch (e: any) { setError(e.message); }
   }
 
-  if (!view) return <div className="card"><p className="muted">{t.rooms.loading}</p><ErrorNote error={error} /></div>;
+  if (!view) return <div className="card">{!error && <p className="muted">{t.rooms.loading}</p>}<ErrorNote error={error} onRetry={() => { setError(null); void load(); }} /></div>;
   const { room, turns, presence, consensus } = view;
   const live = room.state !== "closed";
   return (

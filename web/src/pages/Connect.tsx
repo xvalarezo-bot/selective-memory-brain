@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, type Me } from "../api";
 import { useT } from "../i18n";
-import { CodeLine, CopyButton, ErrorNote } from "../ui";
+import { CodeLine, CopyButton, ErrorNote, Loading } from "../ui";
 
 interface Token { id: string; name: string; scope: "read" | "write"; created_at: string; last_used_at: string | null; expires_at?: string | null; client_id?: string; name_unverified?: boolean }
 
@@ -54,10 +54,16 @@ function Connections({ me }: { me: Me }) {
   const [days, setDays] = useState(90);
   const [created, setCreated] = useState<NewToken | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Whether the list has loaded: until it has, "no apps" would be a guess.
+  const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    try { const r = await api<{ personal: Token[]; apps: Token[] }>("/tokens"); setPersonal(r.personal); setApps(r.apps); }
-    catch (e: any) { setError(e.message); }
+    try {
+      const r = await api<{ personal: Token[]; apps: Token[] }>("/tokens");
+      setPersonal(r.personal); setApps(r.apps); setLoaded(true); setLoadFailed(false);
+    } catch (e: any) { setError(e.message); setLoadFailed(true); }
   }, []);
   useEffect(() => { void load(); }, [load]);
 
@@ -70,19 +76,24 @@ function Connections({ me }: { me: Me }) {
   }
   async function revoke(id: string, label: string) {
     if (!confirm(t.connect.disconnectConfirm(label))) return;
-    await api(`/tokens/${id}`, { method: "DELETE" }); await load();
+    setBusy(id); setError(null);
+    try { await api(`/tokens/${id}`, { method: "DELETE" }); await load(); }
+    catch (e: any) { setError(e.message); }
+    finally { setBusy(null); }
   }
 
   return (
     <div className="card stack">
       <h2>{t.connect.appsTitle}</h2>
-      {apps.length === 0 && <p className="muted">{t.connect.noApps}</p>}
+      {!loaded && !loadFailed && <Loading />}
+      {!loaded && loadFailed && <ErrorNote error={error} onRetry={() => { setError(null); setLoadFailed(false); void load(); }} />}
+      {loaded && apps.length === 0 && <p className="muted">{t.connect.noApps}</p>}
       {apps.map(a => (
         <div className="token" key={a.id}>
           <div><strong>{a.name}</strong> <span className="pill">{a.scope === "read" ? t.connect.readOnly : t.connect.readWrite}</span>
             {a.name_unverified && <> <span className="pill warn" data-testid="app-unverified" title={t.connect.unverifiedHow}>{t.connect.unverified}</span></>}
             <div className="muted small">{t.connect.appMeta(t.ago(a.created_at), t.ago(a.last_used_at))}</div></div>
-          <button className="btn small danger" onClick={() => revoke(a.id, a.name)}>{t.connect.disconnect}</button>
+          <button className="btn small danger" disabled={busy === a.id} onClick={() => revoke(a.id, a.name)}>{t.connect.disconnect}</button>
         </div>
       ))}
 
@@ -92,7 +103,7 @@ function Connections({ me }: { me: Me }) {
         <div className="token" key={tok.id}>
           <div><strong>{tok.name}</strong> <span className="pill">{tok.scope === "read" ? t.connect.readOnly : t.connect.readWrite}</span>
             <div className="muted small">{t.connect.tokenMeta(t.ago(tok.created_at), t.ago(tok.last_used_at), tok.expires_at ? new Date(tok.expires_at).toLocaleDateString(lang) : null)}</div></div>
-          <button className="btn small danger" onClick={() => revoke(tok.id, tok.name)}>{t.connect.revoke}</button>
+          <button className="btn small danger" disabled={busy === tok.id} onClick={() => revoke(tok.id, tok.name)}>{t.connect.revoke}</button>
         </div>
       ))}
       {created && (
@@ -118,7 +129,7 @@ function Connections({ me }: { me: Me }) {
         </select>
         <button className="btn" type="submit">{t.connect.make}</button>
       </form>
-      <ErrorNote error={error} />
+      {(loaded || !loadFailed) && <ErrorNote error={error} />}
     </div>
   );
 }

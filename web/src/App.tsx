@@ -1,6 +1,7 @@
 import { SkyCameras, newCameras } from "./skyCamera";
 import { useMemo, useCallback, useEffect, useRef, useState } from "react";
-import { api, configured, linkProblem, recoveryLink, supabase, type Me, type Profile, type Session } from "./api";
+import { api, configured, forgetSignInEnded, linkProblem, readSession, recoveryLink, signInEnded, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
+import { ErrorBoundary, CrashNote, CrashPage } from "./ErrorBoundary";
 import { LinkProblemNote, NewPasswordPage } from "./pages/Password";
 import { clearRecovering, markRecovering, onRecoveryDoneElsewhere, recoveringAccount, recoveryDone } from "./recovery";
 import type { LinkProblem } from "./auth-url";
@@ -24,7 +25,7 @@ import { ConsentPage } from "./pages/Consent";
 import { AddFriendPage } from "./pages/AddFriend";
 import { FriendsPage } from "./pages/Friends";
 import { SharedPage } from "./pages/Shared";
-import { pendingInvite } from "./invite";
+import { clearInvite, pendingInvite } from "./invite";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
 
 type NavKey = "memories" | "todos" | "projects" | "friends" | "shared" | "review" | "status" | "recall" | "rooms" | "connect" | "privacy";
@@ -56,16 +57,30 @@ const TABS: { to: string; key: "memories" | "recall" | "review" | "todos" | "mor
 const EXTRA = ["/profile", "/more"];
 
 export function App() {
-  return <LangProvider><Shell /></LangProvider>;
+  return <LangProvider><ErrorBoundary fallback={reset => <CrashPage onRetry={reset} />}><Shell /></ErrorBoundary></LangProvider>;
 }
 
 function Shell() {
   const { t, lang } = useT();
   const path = usePath();
-  const [session, setSession] = useState<Session | null | undefined>(undefined);
+  const [session, setSessionState] = useState<Session | null | undefined>(undefined);
+  // The sign-in couldn't be read (offline, no answer): say so, with a way to try again.
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [startTry, setStartTry] = useState(0);
+  // Whether this page has had a session, so a sign-out (not a stale one at start) clears what waits on this device.
+  const hadSession = useRef(false);
+  const setSession = useCallback((s: Session | null) => {
+    if (s) { hadSession.current = true; forgetSignInEnded(); }
+    setSessionState(s);
+  }, []);
   const cameras = useMemo(newCameras, [session?.user.id]);
-  const [me, setMe] = useState<Me | null>(null);
+  // /me for the account signed in now: never another account's, after a switch.
+  const [meOf, setMeOf] = useState<{ uid: string; me: Me } | null>(null);
+  const me = meOf && meOf.uid === session?.user.id ? meOf.me : null;
+  const [meError, setMeError] = useState<string | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
+  // A friend's code was set aside on the sign-in form: draw again.
+  const [, setInviteTick] = useState(0);
 
   // Opened from a password reset link: the session is only for choosing a new
   // password. Kept for this tab and this account, so a reload still asks for it
@@ -78,42 +93,68 @@ function Shell() {
   // A link the page was opened from that didn't work, shown to a signed-in person too.
   const [problem, setProblem] = useState<LinkProblem | null>(null);
   useEffect(() => {
+    let live = true;
+    setSessionError(null);
     // The reset link is exchanged while the client starts; wait for it, so the app never shows before the new-password screen.
-    void Promise.all([supabase.auth.getSession(), recoveryLink, linkProblem]).then(([{ data }, recovery, p]) => {
-      const id = data.session?.user.id ?? null;
+    // Reading the sign-in can fail or hang (offline, the auth server down): then say so, never wait forever.
+    void Promise.all([readSession(), withTimeout(recoveryLink).catch(() => false), withTimeout(linkProblem).catch(() => null)]).then(([session, recovery, p]) => {
+      if (!live) return;
+      const id = session?.user.id ?? null;
       if (recovery && id) setRecoveringFor(id);
       // A mark left for another account (or none signed in) doesn't apply here.
       else if (recoveringAccount() && recoveringAccount() !== id) setRecoveringFor(null);
       // Signed out, the sign-in form says it; signed in, the app does (and only for this page load).
-      if (data.session) setProblem(p);
-      setSession(data.session);
-    });
+      if (session) setProblem(p);
+      setSession(session);
+    }, (e: unknown) => { if (live) setSessionError(e instanceof Error ? e.message : t.failed); });
+    return () => { live = false; };
+  }, [startTry, setRecoveringFor, setSession]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
     const { data } = supabase.auth.onAuthStateChange((e, s) => {
       // The first session comes through the line above, together with what the link was.
       if (e === "INITIAL_SESSION") return;
       if (e === "PASSWORD_RECOVERY" && s) setRecoveringFor(s.user.id);
       else if (e === "SIGNED_OUT" || (s && recoveringAccount() && recoveringAccount() !== s.user.id)) setRecoveringFor(null);
+      // Signed out (here or in another tab): a friend's code waiting on this device goes too.
+      if (e === "SIGNED_OUT" && hadSession.current) clearInvite();
+      if (s) setSessionError(null);
       setSession(s);
     });
     // The new password was saved in another tab: this one stops asking for it.
     const stop = onRecoveryDoneElsewhere(() => setRecoveringForState(null));
     return () => { data.subscription.unsubscribe(); stop(); };
-  }, [setRecoveringFor]);
+  }, [setRecoveringFor, setSession]);
 
   // A beta-notice accept ticked on the sign-in form is sent once the session
   // starts; /me is read only after it, so it shows the accept.
   const accepting = useRef<Promise<unknown>>(Promise.resolve());
-  const refreshMe = useCallback(async () => {
+  const uid = useRef<string | null>(null);
+  uid.current = session?.user.id ?? null;
+  /** Reads /me again. With `rethrow`, a failure is also thrown to the caller, so a
+   *  screen waiting on the new /me (the beta notice) can say so and offer its buttons again. */
+  const refreshMe = useCallback(async (opts?: { rethrow?: boolean }) => {
+    const asked = uid.current;
     await accepting.current;
-    try { setMe(await api<Me>("/me")); } catch { setMe(null); }
+    try {
+      const fresh = await api<Me>("/me");
+      if (asked && asked === uid.current) { setMeOf({ uid: asked, me: fresh }); setMeError(null); }
+    } catch (e: any) {
+      // A screen already showing keeps its counts; only a first load that fails says so, with a way out.
+      if (asked === uid.current) setMeError(e?.message ?? t.failed);
+      if (opts?.rethrow === true) throw e;
+    }
     // The username names the account at the foot of the sidebar; it is not needed to show the app.
-    api<Profile>("/profile").then(setProfile).catch(() => {});
-  }, []);
+    api<Profile>("/profile").then(p => { if (asked === uid.current) setProfile(p); }).catch(() => {});
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // The brain is read again only when the account or its sign-in session changes:
+  // a refreshed token (TOKEN_REFRESHED) is the same sign-in and reloads nothing.
+  const signedInAs = signInKey(session);
   useEffect(() => {
-    if (!session) { setMe(null); return; }
+    setMeError(null);
+    if (!signedInAs) { setMeOf(null); setProfile(null); return; }
     accepting.current = sendPendingAccept();
     void refreshMe();
-  }, [session, refreshMe]);
+  }, [signedInAs, refreshMe]);
   // Friends and their shares arrive from outside: read the counts again on each screen change.
   const first = useRef(true);
   useEffect(() => { if (first.current) { first.current = false; return; } if (session) void refreshMe(); }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -125,7 +166,11 @@ function Shell() {
         <code> SUPABASE_SERVICE_ROLE_KEY</code>; {t.setup.after}</p>
     </div></main>;
   }
-  if (session === undefined) return <main className="center-page"><p className="muted">{t.shell.loading}</p></main>;
+  if (session === undefined) {
+    if (sessionError) return <StartProblem title={t.errors.sessionTitle} error={sessionError}
+      onRetry={() => setStartTry(n => n + 1)} onSignOut={() => { void signOut("local").then(() => setStartTry(n => n + 1)); }} />;
+    return <main className="center-page"><p className="muted" role="status">{t.shell.loading}</p></main>;
+  }
 
   // A reset link signed the person in: a new password comes before anything else, the consent screen included.
   if (session && recoveringFor === session.user.id) return <NewPasswordPage email={session.user.email ?? ""}
@@ -134,14 +179,26 @@ function Shell() {
   // The OAuth consent screen works signed in or out.
   if (path === "/connect") return <ConsentPage session={session} />;
 
-  if (!session) return <AuthPage note={pendingInvite() ? t.add.signInFirst : undefined} />;
-  if (!me) return <main className="center-page"><p className="muted">{t.shell.loadingBrain}</p></main>;
+  if (!session) {
+    const invite = !!pendingInvite();
+    return <AuthPage note={invite ? t.add.signInFirst : signInEnded() ? t.errors.sessionEnded : undefined}
+      onDismissNote={invite ? () => { clearInvite(); setInviteTick(n => n + 1); } : undefined} />;
+  }
+  if (!me) {
+    if (meError) return <StartProblem title={t.errors.brainTitle} lead={t.errors.brainLead} error={meError} email={session.user.email}
+      onRetry={() => { setMeError(null); void refreshMe(); }} onSignOut={() => { void signOut(); }} />;
+    return <main className="center-page"><p className="muted" role="status">{t.shell.loadingBrain}</p></main>;
+  }
 
   // Nothing in the app opens until the current beta notice is accepted.
-  if (me.disclaimer && !me.disclaimer.accepted) return <AcceptGate version={me.disclaimer.version} onAccepted={refreshMe} />;
+  if (me.disclaimer && !me.disclaimer.accepted) return <AcceptGate version={me.disclaimer.version} onAccepted={() => refreshMe({ rethrow: true })} />;
 
   if (!me.settings.onboarded && path !== "/welcome") { navigate("/welcome"); return null; }
-  if (path === "/welcome") return <OnboardingPage me={me} onDone={async () => { await refreshMe(); navigate(pendingInvite() ? "/add" : "/memories"); }} />;
+  if (path === "/welcome") return <OnboardingPage me={me} onDone={async () => {
+    // Saved on the server: the app opens now, even if reading /me again fails.
+    setMeOf(m => m && { ...m, me: { ...m.me, settings: { ...m.me.settings, onboarded: true } } });
+    await refreshMe(); navigate(pendingInvite() ? "/add" : "/memories");
+  }} />;
   // A friend's code scanned before signing in waits on this device until now.
   if (path !== "/add" && pendingInvite()) { navigate("/add"); return null; }
   if (path !== "/add" && (path === "/" || !(NAV.some(n => path.startsWith(n.to)) || EXTRA.includes(path)))) { navigate("/memories"); return null; }
@@ -212,6 +269,7 @@ function Shell() {
         </header>
         <SkyCameras.Provider key={session.user.id} value={cameras}>
         <main className="content">
+          <ErrorBoundary resetKey={path} fallback={reset => <CrashNote onRetry={reset} />}>
           <p className="beta-banner" data-testid="beta-main"><DisclaimerText text={t.beta.main} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
           {problem && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
           {path === "/add" && <AddFriendPage />}
@@ -228,6 +286,7 @@ function Shell() {
           {path.startsWith("/privacy") && <PrivacyPage me={me} onChange={refreshMe} />}
           {path === "/profile" && <ProfilePage me={me} onChange={refreshMe} />}
           {path === "/more" && <MorePage screens={screens.filter(n => !TABS.some(x => x.to === n.to)).map(n => ({ to: n.to, icon: n.icon, name: t.shell.nav[n.key], badge: badge(n.key, true) }))} />}
+          </ErrorBoundary>
         </main>
         </SkyCameras.Provider>
       </div>
@@ -249,6 +308,8 @@ function AcceptGate({ version, onAccepted }: { version: string; onAccepted: () =
   const { t, lang } = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The accept was saved but the app didn't load after it: the next press only loads the app again.
+  const [saved, setSaved] = useState(false);
   return (
     <main className="center-page">
       <div className="card narrow stack" data-testid="beta-gate">
@@ -262,9 +323,37 @@ function AcceptGate({ version, onAccepted }: { version: string; onAccepted: () =
         <div className="actions">
           <button className="btn primary" disabled={busy} data-testid="beta-accept" onClick={async () => {
             setBusy(true); setError(null);
-            try { await acceptOnMain(lang, version); await onAccepted(); } catch (e: any) { setError(e?.message ?? t.failed); setBusy(false); }
+            try {
+              if (!saved) { await acceptOnMain(lang, version); setSaved(true); }
+              await onAccepted();
+            } catch (e: any) { setError(e?.message ?? t.failed); }
+            // Whatever happened, Accept and Sign out work again; on success this screen closes.
+            setBusy(false);
           }}>{t.beta.accept}</button>
-          <button className="btn ghost" disabled={busy} onClick={() => supabase.auth.signOut()}>{t.shell.signOut}</button>
+          <button className="btn ghost" disabled={busy} onClick={() => { void signOut(); }}>{t.shell.signOut}</button>
+        </div>
+      </div>
+    </main>
+  );
+}
+
+/** The app couldn't start: the sign-in couldn't be read, or the brain didn't load.
+ *  Never a loading line that waits forever: what happened, Try again, and Sign out. */
+function StartProblem({ title, lead, error, email, onRetry, onSignOut }: {
+  title: string; lead?: string; error: string; email?: string | null; onRetry: () => void; onSignOut: () => void;
+}) {
+  const { t } = useT();
+  return (
+    <main className="center-page">
+      <div className="card narrow stack" data-testid="start-problem">
+        <div className="card-top"><Brand /><LangToggle /></div>
+        <h1>{title}</h1>
+        {lead && <p className="lead">{lead}</p>}
+        <p className="error" role="alert">{error}</p>
+        {email && <p className="muted small">{t.account.signedInAs} <strong>{email}</strong></p>}
+        <div className="actions">
+          <button className="btn primary" data-testid="start-retry" onClick={onRetry}>{t.errors.retry}</button>
+          <button className="btn ghost" data-testid="start-sign-out" onClick={onSignOut}>{t.shell.signOut}</button>
         </div>
       </div>
     </main>

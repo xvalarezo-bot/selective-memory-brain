@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { checkPassword, supabase } from "../api";
+import { checkPassword, signOut, supabase } from "../api";
 import { NEW_PASSWORD_MIN, authKind, returnUrl } from "../account";
 import { useT } from "../i18n";
 import type { LinkProblem } from "../auth-url";
@@ -70,7 +70,7 @@ export function NewPasswordPage({ email, onSaved, onDone }: { email: string; onS
             <PasswordField label={t.auth.repeatPassword} value={again} onChange={setAgain} autoComplete="new-password" minLength={NEW_PASSWORD_MIN} />
             <ErrorNote error={error} />
             <button className="btn primary" disabled={busy} type="submit">{t.auth.savePassword}</button>
-            <button type="button" className="btn ghost" disabled={busy} onClick={() => { void supabase.auth.signOut({ scope: "local" }); }}>{t.auth.cancelRecover}</button>
+            <button type="button" className="btn ghost" disabled={busy} onClick={() => { void signOut("local"); }}>{t.auth.cancelRecover}</button>
           </form>
         </>}
       </div>

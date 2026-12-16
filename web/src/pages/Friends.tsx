@@ -51,7 +51,7 @@ export function FriendsPage({ onChange }: { me: Me; onChange: () => void }) {
         <h1>{t.friends.title}</h1>
         <p className="muted">{t.friends.lead}</p>
       </div></header>
-      <ErrorNote error={error} />
+      <ErrorNote error={error} onRetry={!profile || (profile.username && !list) ? () => { setError(null); void load(); } : undefined} />
       {!profile && !error && <Loading />}
       {profile && !profile.username && <div className="card narrow-col stack">
         <p>{t.friends.pickFirst}</p>

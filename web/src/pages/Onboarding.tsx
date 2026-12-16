@@ -1,18 +1,19 @@
 import { useState, type FormEvent } from "react";
-import { api, supabase, type Hit, type Me } from "../api";
+import { api, signOut, type Hit, type Me } from "../api";
 import { CueEditor, ErrorNote, LangToggle, Brand, SignedInAs } from "../ui";
 import { useT } from "../i18n";
 import { ConnectSteps } from "./Connect";
 
-export function OnboardingPage({ me, onDone }: { me: Me; onDone: () => void }) {
+export function OnboardingPage({ me, onDone }: { me: Me; onDone: () => void | Promise<void> }) {
   const { t } = useT();
-  const [step, setStep] = useState(0);
+  const [step, setStepState] = useState(0);
   const [summary, setSummary] = useState("");
   const [cues, setCues] = useState<string[]>([]);
   const [saved, setSaved] = useState(false);
   const [probe, setProbe] = useState("");
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const setStep = (n: number) => { setError(null); setStepState(n); };
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -22,12 +23,15 @@ export function OnboardingPage({ me, onDone }: { me: Me; onDone: () => void }) {
   }
   async function tryIt(e: FormEvent) {
     e.preventDefault();
-    try { setHits((await api<{ hits: Hit[] }>("/sweep", { body: { message: probe } })).hits); }
+    try { setHits((await api<{ hits: Hit[] }>("/sweep", { body: { message: probe } })).hits); setError(null); }
     catch (err: any) { setError(err.message); }
   }
+  const [finishing, setFinishing] = useState(false);
   async function finish() {
-    await api("/settings", { method: "PATCH", body: { onboarded: true } });
-    onDone();
+    setFinishing(true); setError(null);
+    try { await api("/settings", { method: "PATCH", body: { onboarded: true } }); }
+    catch (err: any) { setError(err?.message ?? t.failed); setFinishing(false); return; }
+    try { await onDone(); } finally { setFinishing(false); }
   }
 
   return (
@@ -35,7 +39,7 @@ export function OnboardingPage({ me, onDone }: { me: Me; onDone: () => void }) {
       <div className="card wide stack">
         <div className="card-top"><Brand /><LangToggle /></div>
         {/* The first memory and the app tokens below go to this account. */}
-        <SignedInAs email={me.email} onSignOut={() => { void supabase.auth.signOut({ scope: "local" }); }} />
+        <SignedInAs email={me.email} onSignOut={() => { void signOut("local"); }} />
         <ol className="progress">{t.onboarding.steps.map((s, i) =>
           <li key={s} className={i === step ? "now" : i < step ? "done" : ""}>{s}</li>)}</ol>
 
@@ -59,6 +63,7 @@ export function OnboardingPage({ me, onDone }: { me: Me; onDone: () => void }) {
           {saved && <form onSubmit={tryIt} className="stack">
             <p className="ok">{t.onboarding.saved}</p>
             <input value={probe} onChange={e => setProbe(e.target.value)} aria-label={t.onboarding.testLabel} />
+            <ErrorNote error={error} />
             <div className="actions"><button className="btn" type="submit">{t.onboarding.run}</button>
               <button className="btn primary" type="button" onClick={() => setStep(2)}>{t.onboarding.next}</button></div>
             {hits && (hits.length
@@ -70,7 +75,8 @@ export function OnboardingPage({ me, onDone }: { me: Me; onDone: () => void }) {
         {step === 2 && <>
           <h1>{t.onboarding.h3}</h1>
           <ConnectSteps me={me} />
-          <div className="actions"><button className="btn primary" onClick={finish}>{t.onboarding.finish}</button></div>
+          <ErrorNote error={error} />
+          <div className="actions"><button className="btn primary" disabled={finishing} onClick={finish} data-testid="onboarding-finish">{t.onboarding.finish}</button></div>
         </>}
       </div>
     </main>
