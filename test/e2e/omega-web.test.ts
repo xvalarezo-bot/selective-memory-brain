@@ -170,6 +170,7 @@ test("a shared memory shows who and what kind until read, then becomes a new mem
   await until("shared badge gone", () => !$("shared-badge"));
 
   await go("/memories");
+  await press(() => byText("List"));
   const open = await until("memory row", () => ([...document.querySelectorAll('[data-testid="memory-list"] .row')] as HTMLElement[]).find(r => r.textContent?.includes(word)));
   await act(async () => { open.click(); });
   await until("shared by", () => $("shared-by")?.textContent?.startsWith(`Shared with you by @${anaName}`));

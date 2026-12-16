@@ -11,7 +11,7 @@ type View = "list" | "graph" | "timeline";
 const VIEWS: View[] = ["list", "graph", "timeline"];
 const VIEW_KEY = "memoriesView";
 const savedView = (): View => {
-  try { const v = localStorage.getItem(VIEW_KEY) as View; return VIEWS.includes(v) ? v : "list"; } catch { return "list"; }
+  try { const v = localStorage.getItem(VIEW_KEY) as View; return VIEWS.includes(v) ? v : "graph"; } catch { return "graph"; }
 };
 const SIZE_KEY = "memoriesGraphSize";
 const savedSize = (): GraphSize => {
@@ -277,8 +277,8 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
               : <Empty title={t.memories.nothingArchived} />
           )}
           {shown && shown.length > 0 && view === "graph" && (
-            <RecallWorkspace key={status} library web={{ memories: shown, total }} size={graphSize} onSize={setGraphSize}
-              loading={loading} onOpen={open} reading={openId} inputRef={searchBox} />
+            <RecallWorkspace key={status} library={status} web={{ memories: shown, total }} size={graphSize} onSize={setGraphSize}
+              loading={loading} onOpen={open} reading={openId} editing={!!draft} inputRef={searchBox} />
           )}
           {shown && shown.length > 0 && view === "list" && (
             <div className="list" data-testid="memory-list">

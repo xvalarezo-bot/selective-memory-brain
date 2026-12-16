@@ -302,6 +302,7 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
   background: var(--night-2); color: var(--night-text); border: 1px solid var(--night-line); border-radius: 12px; padding: .65rem .8rem;
   box-shadow: 0 12px 32px -14px rgba(0, 0, 0, .7); font-size: .9375rem; animation: cue-in .15s ease-out both;
 }
+.mgraph-stage:has(.sky-motion[aria-pressed=false]) .mgraph-preview { animation: none; }
 .mgraph-preview:not([data-side]) { visibility: hidden; }
 .mgraph-preview.pinned { pointer-events: auto; }
 .mgraph-preview .row-meta { color: var(--night-muted); }
@@ -763,10 +764,17 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
 .mgraph-stage {
   aspect-ratio: auto; height: clamp(395px, 60dvh, 720px); box-shadow: inset 0 0 0 1px #344360;
   background:
-    radial-gradient(ellipse at 32% 29%, #17376888, transparent 58%),
-    radial-gradient(ellipse at 82% 75%, #30265a70, transparent 52%),
-    radial-gradient(ellipse at 50% 57%, #0d2140, #050c20 80%);
+    radial-gradient(ellipse at 29% 68%, #13295463, transparent 49%),
+    radial-gradient(ellipse at 83% 36%, #24205255, transparent 47%),
+    linear-gradient(155deg, #02040c 5%, #070f22 54%, #02050d 91%);
 }
+.sky-motion.btn {
+  position: absolute; bottom: .7rem; left: .7rem; z-index: 3; background: var(--night-2);
+  border-color: #485777; color: var(--night-text);
+}
+.sky-motion.btn:hover { border-color: var(--silk); background: #282a4a; }
+.sky-motion.btn:disabled { opacity: 1; color: var(--night-muted); }
+.sky-motion[aria-pressed=true] svg { color: #c5bcff; }
 .mgraph-tools, .graph-size, .mgraph-zoom { position: absolute; display: flex; z-index: 3; }
 .mgraph-tools { top: .7rem; right: .7rem; }
 .graph-size { top: .7rem; left: .7rem; background: var(--night-2); border-color: #485777; }
@@ -779,7 +787,7 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
   background: #352f61; color: #eeeaff; box-shadow: inset 0 0 0 1px #ac9eff;
 }
 .graph-targets { display: contents; }
-.sky-plane { position: absolute; inset: 0; pointer-events: none; }
+.sky-plane { transform-origin: 0 0; position: absolute; inset: 0; pointer-events: none; }
 .sky-plane .mgraph-dot { pointer-events: auto; }
 .mgraph-dot.woken { z-index: 1; width: 30px; height: 30px; margin: -15px; }
 .graph-pin {
@@ -796,13 +804,6 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
 .graph-pin.compact > span { padding: .22rem; }
 .graph-pin.compact span span { display: none; }
 .graph-pin[aria-pressed=true] > span, .graph-pin:hover > span { color: #291800; background: #ffedce; border-color: #ffcc71; }
-@media (prefers-reduced-motion: no-preference) {
-  .mgraph-dot.woken::after {
-    content: ""; position: absolute; inset: 6px; border: 1px solid #ffcd72;
-    border-radius: 50%; animation: wake-ring 2.6s ease-out infinite; pointer-events: none;
-  }
-  @keyframes wake-ring { from { opacity: .9; transform: scale(.8); } to { opacity: 0; transform: scale(2.6); } }
-}
 .mgraph-preview { z-index: 4; }
 .mgraph-preview.pinned { overflow-y: auto; }
 .mgraph-legend i.line.cue { border-top: 2px dotted var(--silk); }
@@ -834,6 +835,7 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
   .graph-size.small button, .mgraph-tools .btn, .mgraph-zoom .btn, .recall-form .ghost {
     padding-inline: .45rem; min-width: var(--tap); min-height: var(--tap);
   }
+  .sky-motion.btn { left: .5rem; bottom: .5rem; padding-inline: .52rem; }
   .mgraph-zoom { right: .5rem; bottom: .5rem; }
   .graph-counts, .mgraph-legend { font-size: .78rem; }
   .mgraph-legend { gap: .25rem .65rem; }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { approach, DEPTH, skyLayer } from "../../web/src/memorySky.js";
+import { approach, DEPTH, skyLayer, advance, newCamera, IDLE_MS, LOOP_MS, project, frameSky, skyRanks } from "../../web/src/memorySky.js";
 
 test("memory depth survives reordering and uses every parallax plane", () => {
   const ids = Array.from({ length: 1000 }, (_, i) => `memory-${i}`);
@@ -23,4 +23,33 @@ test("parallax eases by elapsed time, never overshoots and comes to rest", () =>
     }
     assert.equal(x, goal);
   }
+});
+
+test("the camera loops without a seam, moves near stars farther and never jumps over hidden time", () => {
+  const at = (ms: number, depth = 1) => project(ms, depth, 800, 600);
+  for (const depth of DEPTH) {
+    const end = at(LOOP_MS, depth);
+    assert.ok(Math.abs(end.x) + Math.abs(end.y) + Math.abs(1 - end.scale) < 1e-10);
+  }
+  assert.ok(at(5000).x > at(5000, DEPTH[0]).x);
+  assert.ok(at(5000).scale > at(5000, DEPTH[0]).scale);
+  const camera = newCamera();
+  camera.resume = IDLE_MS;
+  advance(camera, 29_999, 16);
+  assert.equal(camera.phase, 0);
+  advance(camera, 30_200, 16);
+  assert.ok(camera.phase > 0 && camera.phase < 2);
+  const before = camera.phase;
+  advance(camera, 130_000, 100_000);
+  assert.ok(camera.phase - before <= 60);
+});
+
+test("the sky keeps neighbourhood order, and recall frames only actual matches", () => {
+  const ranks = skyRanks(Float64Array.of(8, 100, -3, 14));
+  assert.deepEqual([...ranks], [.375, .875, .125, .625]);
+  const x = Float64Array.of(20, 80, 398), y = Float64Array.of(450, 400, 1);
+  const { scale, x: dx, y: dy } = frameSky(x, y, new Set([0, 1]), 400, 500);
+  assert.equal((50 - 200) * scale + dx, 0);
+  assert.equal((425 - 250) * scale + dy, 0);
+  assert.ok(Number.isFinite(frameSky(x, y, new Set([1]), 400, 500).scale));
 });

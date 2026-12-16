@@ -1,12 +1,13 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { api, type Hit, type Memory, type MemoryLink } from "./api";
 import { cueLinks, degrees, fit, layoutEdges, realLinks, constellation, frameMatches, pinBox, strengthAlpha, woken } from "./graphLayout";
 import { GRAPH_SIZES, linkBatches, type GraphSize } from "./memoryPages";
-import { approach, DEPTH, skyLayer, starSprite } from "./memorySky";
+import { driveSky, SkyCameras, useSkyMotion } from "./skyCamera";
+import { approach, DEPTH, skyLayer, starSprite, project, frameSky, smooth, newCamera, skyRanks } from "./memorySky";
 import type { Strings } from "./i18n";
 
 // Canvas and accessible targets share the same camera and four depth offsets.
-// Only animate between pointer positions. The sky rests when the pointer rests.
+// The same projection drives the stars, links, preview and accessible buttons.
 // Sleeping memories keep a quiet colour by type; waking is the only gold on the stage (styles.css --glow).
 const COLOR: Record<Memory["type"], string> = { semantic: "147, 197, 253", episodic: "134, 214, 176", procedural: "196, 181, 253" };
 const LIT = "255, 196, 92";
@@ -20,12 +21,13 @@ const short = (s: string, n = 34) => (s.length > n ? `${s.slice(0, n - 1)}…` :
 const radius = (m: Memory) => 2.6 + 3.2 * m.salience + Math.min(2, Math.log2(1 + m.fire_count) * 0.6);
 const ZOOM_MIN = 0.5, ZOOM_MAX = 8, ZOOM_STEP = 1.4;
 interface Props {
+  scene: "active" | "archived" | "recall"; held: boolean;
   memories: Memory[]; total: number; t: Strings; onOpen: (id: string) => void;
   hits: Hit[] | null; highlight: string | null; onPick: (id: string) => void;
   size: GraphSize; onSize: (size: GraphSize) => void; loading: boolean;
 }
 
-export const MemoriesGraph = memo(function MemoriesGraph({ memories: background, total, t, onOpen, hits, highlight, onPick, size, onSize, loading }: Props) {
+export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories: background, total, t, onOpen, hits, highlight, onPick, size, onSize, loading }: Props) {
   // A match can predate the newest page. Load its actual details, never infer
   // a cue from the query. Keep the result list available if a read fails.
   const outside = useMemo(() => {
@@ -69,6 +71,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
   const edges = useMemo(() => layoutEdges(links, real), [links, real]);
   const layout = useMemo(() => constellation(background.length,
     edges.filter(l => l.a < background.length && l.b < background.length)), [background, edges]);
+  const fieldRanks = useMemo(() => layout.n >= 80 ? { x: skyRanks(layout.x), y: skyRanks(layout.y) } : null, [layout]);
   const [onlyHits, setOnlyHits] = useState(false);
   const pins = useRef(new Map<string, HTMLButtonElement>());
   const lit = useMemo(() => woken(ids, links, hits ?? []), [ids, links, hits]);
@@ -93,7 +96,14 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
   // What the drawing needs from React, read on each frame.
   const view = useRef({ lit, focus: null as number | null, pick: -1, near: new Set<number>(), pos: { px: new Float64Array(0), py: new Float64Array(0) } as { px: Float64Array; py: Float64Array } });
   // Zoom and pan: s is the scale about the picture's middle, then (x, y) moves it.
-  const zoom = useRef({ s: 1, x: 0, y: 0, w: 0, h: 0 });
+  const cameras = useContext(SkyCameras);
+  const zoom = useRef(cameras?.[scene] ?? newCamera());
+  const motion = useSkyMotion();
+  const arrival = useRef(0);
+  const framing = useRef(false);
+  const exploring = useRef(false);
+  const hold = useRef(() => {});
+  const parallax = useRef({ x: 0, y: 0 });
   const previous = useRef({ s: 1, x: 0, y: 0 });
   function isolate(value: boolean) {
     hide();
@@ -146,6 +156,10 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
   useEffect(() => {
     if (onlyHits) isolate(false);
     else if (hits?.length) resetZoom();
+    exploring.current = false;
+    framing.current = !!hits?.length;
+    arrival.current = 0;
+    if (hits) hold.current();
   }, [hits]);
 
   useEffect(() => {
@@ -156,29 +170,25 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
     // Additional results occupy their own positions. Their presence must
     // never change the scale or placement of the background.
     const base = background.length;
-    let w = 0, h = 0, frame = 0, visible = true;
-    let dirty = true;
-    const motion = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
-    let x = 0, y = 0, targetX = 0, targetY = 0, last = 0;
+    let w = 0, h = 0, dirty = true;
+    const animate = motion.enabled && !held && !!ctx;
+    const camera = zoom.current;
+    const offset = parallax.current;
+    let targetX = offset.x, targetY = offset.y;
     aim.current = (u, v) => {
-      if (!ctx || motion?.matches) return;
+      if (!animate || view.current.focus !== null || isolated) return;
       const limit = Math.min(10, w * .022);
       targetX = Math.max(-1, Math.min(1, u)) * limit;
       targetY = Math.max(-1, Math.min(1, v)) * limit;
-      if (targetX !== x || targetY !== y) kick.current();
+      if (targetX !== offset.x || targetY !== offset.y) kick.current();
     };
-    const stopMotion = () => {
-      x = y = targetX = targetY = last = 0;
-      kick.current();
-    };
-    motion?.addEventListener?.("change", stopMotion);
     const stars = ctx && {
       semantic: starSprite(COLOR.semantic), episodic: starSprite(COLOR.episodic),
       procedural: starSprite(COLOR.procedural), awake: starSprite(LIT, true),
     };
     const sky = memories.map((m, i) => {
       const depth = DEPTH[layers[i]];
-      return { radius: radius(m) * (.38 + .47 * depth), alpha: strengthAlpha(m.strength) * (.72 + .28 * depth) };
+      return { radius: radius(m) * (.27 + .58 * depth), alpha: strengthAlpha(m.strength) * (.78 + .22 * depth) };
     });
     const px = new Float64Array(n), py = new Float64Array(n);
     const homeX = new Float64Array(n), homeY = new Float64Array(n);
@@ -188,9 +198,10 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
     // offscreen stars instead, so the buffers never grow with the zoom.
     let skies: HTMLCanvasElement[] = [];
     let scale = 1;
-    const sleepingRadius = (i: number) => Math.max(.78, sky[i].radius * scale);
+    const transforms = DEPTH.map(() => ({ x: 0, y: 0, scale: 1 }));
+    const sleepingRadius = (i: number) => Math.max(.66, sky[i].radius * scale);
     const size = () => {
-      const r = box.getBoundingClientRect(), d = Math.min(window.devicePixelRatio || 1, 2);
+      const r = box.getBoundingClientRect(), d = Math.min(window.devicePixelRatio || 1, n >= 2000 ? 1.5 : 2);
       w = Math.max(1, r.width); h = Math.max(1, r.height); dirty = true;
       zoom.current.w = w; zoom.current.h = h;
       if (ctx) { el.width = Math.round(w * d); el.height = Math.round(h * d); ctx.setTransform(d, 0, 0, d, 0, 0); }
@@ -200,8 +211,15 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
     const place = () => {
       const z = zoom.current;
       if (dirty) {
-        const field = fit(layout, w, h - 86, PAD);
-        px.set(field.px); py.set(field.py);
+        if (fieldRanks) {
+          for (let i = 0; i < base; i++) {
+            px[i] = 18 + fieldRanks.x[i] * (w - 36);
+            py[i] = 12 + fieldRanks.y[i] * (h - 110);
+          }
+        } else {
+          const field = fit(layout, w, h - 86, PAD);
+          px.set(field.px); py.set(field.py);
+        }
         for (let i = base; i < n; i++) {
           const a = (i - base) * 2.399963;
           px[i] = w * (.5 + .29 * Math.cos(a));
@@ -238,14 +256,40 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
         }
         dirty = false;
       }
-      // Move a handful of wrappers for pan and parallax, even in All.
+      // Project four planes once per frame, regardless of the number of stars.
+      // The zoom pivot stays fixed because pan is applied last.
+      const wake = view.current.lit.nodes;
+      const blend = !isolated && wake.size && framing.current ? smooth(arrival.current) : 0;
+      for (let k = 0; k < DEPTH.length; k++) {
+        const layer = transforms[k], depth = DEPTH[k];
+        const drift = project(isolated ? 0 : camera.phase, depth, w, h);
+        layer.scale = drift.scale;
+        layer.x = (1 - drift.scale) * w / 2 + drift.x * z.s + offset.x * depth;
+        layer.y = (1 - drift.scale) * h / 2 + drift.y * z.s + offset.y * depth;
+      }
+      if (blend) {
+        for (const i of wake) {
+          const layer = transforms[layers[i]];
+          px[i] = (homeX[i] * layer.scale + layer.x - w / 2) / z.s + w / 2;
+          py[i] = (homeY[i] * layer.scale + layer.y - h / 2) / z.s + h / 2;
+        }
+        const goal = frameSky(px, py, wake, w, h);
+        const magnify = 1 + (goal.scale - 1) * blend;
+        for (const layer of transforms) {
+          layer.x = (layer.x - w / 2) * magnify + w / 2 + goal.x * blend * z.s;
+          layer.y = (layer.y - h / 2) * magnify + h / 2 + goal.y * blend * z.s;
+          layer.scale *= magnify;
+        }
+      }
+      for (const layer of transforms) { layer.x += z.x; layer.y += z.y; }
       planes.current.forEach((plane, k) => {
-        const depth = DEPTH[k % DEPTH.length];
-        if (plane) plane.style.transform = `translate(${z.x + x * depth}px, ${z.y + y * depth}px)`;
+        const m = transforms[k % DEPTH.length];
+        if (plane) plane.style.transform = `translate(${m.x}px, ${m.y}px) scale(${m.scale})`;
       });
       for (let i = 0; i < n; i++) {
-        px[i] = homeX[i] + z.x + x * DEPTH[layers[i]];
-        py[i] = homeY[i] + z.y + y * DEPTH[layers[i]];
+        const m = transforms[layers[i]];
+        px[i] = homeX[i] * m.scale + m.x;
+        py[i] = homeY[i] * m.scale + m.y;
       }
       const f = view.current.focus, p = preview.current;
       if (p && f !== null && f < n) {
@@ -288,10 +332,11 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
       const quiet = wake.nodes.size > 0 || selected >= 0;    // something is lit: the rest goes dim
       ctx.clearRect(0, 0, w, h);
 
-      // Only reveal connections incident to the preview or selected result.
+      // Reveal existing connections between results, plus the selected neighbourhood.
       ctx.setLineDash([2, 3]);
-      if (selected >= 0) links.forEach((l, k) => {
-        if ((l.a !== selected && l.b !== selected) || !visibleNode(l.a) || !visibleNode(l.b)) return;
+      if (selected >= 0 || wake.nodes.size) links.forEach((l, k) => {
+        if (l.a !== selected && l.b !== selected && !(wake.nodes.has(l.a) && wake.nodes.has(l.b))) return;
+        if (!visibleNode(l.a) || !visibleNode(l.b)) return;
         ctx.lineWidth = 1.2;
         ctx.strokeStyle = wake.links.has(k) ? `rgba(${LIT}, .64)` : "rgba(170, 202, 255, .54)";
         ctx.beginPath(); ctx.moveTo(px[l.a], py[l.a]); ctx.lineTo(px[l.b], py[l.b]); ctx.stroke();
@@ -300,10 +345,10 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
 
       // Real links: solid, over the cue lines; contradicts in red and dashed;
       // an arrow at the far end when the link has a direction.
-      if (selected >= 0) for (const l of real) {
-        if (l.a !== selected && l.b !== selected) continue;
-        if (!visibleNode(l.a) || !visibleNode(l.b)) continue;
+      if (selected >= 0 || wake.nodes.size) for (const l of real) {
         const hot = wake.nodes.has(l.a) && wake.nodes.has(l.b);
+        if (!hot && l.a !== selected && l.b !== selected) continue;
+        if (!visibleNode(l.a) || !visibleNode(l.b)) continue;
         const rgb = l.type === "contradicts" ? CONTRA : hot ? LIT : LINK;
         ctx.strokeStyle = `rgba(${rgb}, .9)`;
         ctx.fillStyle = ctx.strokeStyle;
@@ -336,7 +381,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
         const awake = wake.nodes.has(i);
         const dim = quiet && !awake && i !== selected && !near.has(i);
         ctx.globalAlpha = awake || i === selected ? 1 : sky[i].alpha * (dim ? .54 : 1);
-        const R = r * 5;
+        const R = r * 5 * (awake ? 1 : transforms[layers[i]].scale);
         ctx.drawImage(awake ? stars.awake : stars[m.type], px[i] - R, py[i] - R, 2 * R, 2 * R);
         ctx.globalAlpha = 1;
         if (i === view.current.pick) { ctx.strokeStyle = awake ? "#ffdb95" : PICK; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(px[i], py[i], r + 5, 0, Math.PI * 2); ctx.stroke(); }
@@ -345,7 +390,10 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
 
       if (skies.length) {
         ctx.globalAlpha = quiet ? .54 : 1;
-        skies.forEach((sky, i) => ctx.drawImage(sky, zoom.current.x + x * DEPTH[i], zoom.current.y + y * DEPTH[i], w, h));
+        skies.forEach((sky, i) => {
+          const m = transforms[i];
+          ctx.drawImage(sky, m.x, m.y, w * m.scale, h * m.scale);
+        });
         ctx.globalAlpha = 1;
         const foreground = new Set(near);
         foreground.add(selected); foreground.add(pick);
@@ -356,29 +404,31 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
       for (const i of wake.nodes) drawDot(i);
     };
 
-    const render = (now = 0) => {
-      frame = 0;
-      if (x !== targetX || y !== targetY) {
-        const elapsed = last ? now - last : 16;
-        x = approach(x, targetX, elapsed);
-        y = approach(y, targetY, elapsed);
-        last = now;
-        if (x !== targetX || y !== targetY) kick.current();
-        else last = 0;
+    const render = (dt: number, flying: boolean) => {
+      if (animate && view.current.focus === null) {
+        offset.x = approach(offset.x, targetX, dt || 16);
+        offset.y = approach(offset.y, targetY, dt || 16);
+      } else { targetX = offset.x; targetY = offset.y; }
+      if (framing.current && !isolated && view.current.lit.nodes.size) {
+        if (!animate && !held) arrival.current = 1;
+        else if (animate && !exploring.current) arrival.current = Math.min(1, arrival.current + dt / 1050);
       }
       place();
       paint();
+      return offset.x !== targetX || offset.y !== targetY ||
+        (animate && !flying && framing.current && !exploring.current && !isolated && view.current.lit.nodes.size > 0 && arrival.current < 1);
     };
+    const driver = driveSky(box, camera, animate && !isolated, render, () => {
+      if (view.current.focus !== null && pointer.current !== "keyboard") hide();
+    });
+    hold.current = driver.hold;
     kick.current = (move = false) => {
       dirty ||= move;
-      if (!frame && visible) {
-        if (ctx) frame = requestAnimationFrame(render);
-        else render();
-      }
+      if (ctx) driver.kick();
+      else render(0, false);
     };
-
     size();
-    render();
+    kick.current();
 
     const resize = typeof ResizeObserver === "function" ? new ResizeObserver(() => { size(); kick.current(); }) : null;
     resize?.observe(box);
@@ -387,30 +437,32 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
     const wheel = (e: WheelEvent) => {
       if (!box.closest(".mgraph.expanded") && !e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
+      exploring.current = true;
       const r = box.getBoundingClientRect();
       zoomAtRef.current(Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * 0.006), e.clientX - r.left, e.clientY - r.top);
     };
     box.addEventListener("wheel", wheel, { passive: false });
-    let onScreen = true;
-    const update = () => { const v = onScreen && !document.hidden; if (v !== visible) { visible = v; if (v) kick.current(); } };
-    const io = typeof IntersectionObserver === "function" ? new IntersectionObserver(([e]) => { onScreen = e.isIntersecting; update(); }) : null;
-    io?.observe(box);
-    document.addEventListener("visibilitychange", update);
     return () => {
-      cancelAnimationFrame(frame); frame = 1;   // nothing restarts it
-      motion?.removeEventListener?.("change", stopMotion);
+      if (held) driver.hold(); // give the reader 30 seconds after closing
+      driver.stop();
+      hold.current = () => {};
       aim.current = () => {};
       kick.current = () => {};
-      resize?.disconnect(); io?.disconnect(); document.removeEventListener("visibilitychange", update);
+      resize?.disconnect();
       box.removeEventListener("wheel", wheel);
     };
-  }, [memories, links, layout, real, isolated, ids, background, layers]);
+  }, [memories, links, layout, real, isolated, ids, background, layers, motion.enabled, held, fieldRanks]);
 
   const zoomAtRef = useRef(zoomAt);
   zoomAtRef.current = zoomAt;
 
   // A new set of memories can leave the preview pointing past the end.
-  useEffect(() => { setFocus(null); setPinned(false); setActive(0); resetZoom(); }, [background]); // eslint-disable-line react-hooks/exhaustive-deps
+  const lastBackground = useRef(background);
+  useEffect(() => {
+    setFocus(null); setPinned(false); setActive(0);
+    if (lastBackground.current !== background) resetZoom();
+    lastBackground.current = background;
+  }, [background]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Full screen: Esc closes it (after closing an open preview), the page
   // behind stops scrolling, and focus moves in and back out.
@@ -436,6 +488,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   };
   function down(e: PointerEvent<HTMLDivElement>) {
+    exploring.current = true;
     pointer.current = e.pointerType;
     if (e.target !== canvas.current && !(e.target as Element).closest(".mgraph-dot")) return;
     // On the page a finger scrolls; in full screen it moves the picture.
@@ -483,7 +536,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
     if (d.pointers.size < 2) d.pinch = 0;
   }
 
-  function show(i: number) { setFocus(i); setActive(i); }
+  function show(i: number) { exploring.current = true; setFocus(i); setActive(i); }
   function hide() { setFocus(null); setPinned(false); }
   function press(i: number) {
     // On a phone the first tap previews; a second tap on the same memory opens it.
@@ -563,13 +616,21 @@ export const MemoriesGraph = memo(function MemoriesGraph({ memories: background,
               onClick={() => onSize(v)}>{v === "all" ? t.graph.sizeAll : v}</button>
           ))}
         </div>
+        <button type="button" className="btn small sky-motion" data-testid="sky-motion"
+          title={motion.reduced ? t.graph.reduced : t.graph.motion} aria-pressed={motion.enabled}
+          disabled={motion.reduced} onClick={() => { zoom.current.resume = 0; motion.toggle(); }}>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d={motion.enabled ? "M3 2h3v12H3zM10 2h3v12h-3z" : "M4 2l10 6-10 6z"} />
+          </svg>
+          {t.graph.motion}
+        </button>
         <div className="mgraph-zoom">
           <button type="button" className="btn small" aria-label={t.graph.zoomOut} title={t.graph.zoomOut} onClick={() => zoomAt(1 / ZOOM_STEP)}>−</button>
-          <button type="button" className="btn small" onClick={resetZoom}>{t.graph.zoomReset}</button>
+          <button type="button" className="btn small" onClick={() => { framing.current = false; resetZoom(); }}>{t.graph.zoomReset}</button>
           <button type="button" className="btn small" aria-label={t.graph.zoomIn} title={t.graph.zoomIn} onClick={() => zoomAt(ZOOM_STEP)}>+</button>
         </div>
         <div className="graph-targets"
-          onPointerOver={e => { if (e.pointerType === "mouse" && !drag.current.pointers.size) show(dotIndex(e)); }}
+          onPointerMove={e => { if (e.pointerType === "mouse" && !drag.current.pointers.size) show(dotIndex(e)); }}
           onPointerOut={e => { if (e.pointerType === "mouse" && !pinned) hide(); }}
           onFocus={e => show(dotIndex(e))}
           onBlur={e => { if (!preview.current?.contains(e.relatedTarget as Node)) hide(); }}
