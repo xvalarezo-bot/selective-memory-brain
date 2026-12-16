@@ -66,7 +66,8 @@ function field(label: string): HTMLInputElement | HTMLTextAreaElement {
   const byAria = document.querySelector(`[aria-label="${label}"]`);
   if (byAria) return byAria as any;
   const l = [...document.querySelectorAll("label")].find(x => x.textContent?.trim().startsWith(label));
-  const el = l?.querySelector("input, textarea, select");
+  // A password box sits beside its Show button, so its label points to it instead of holding it.
+  const el = l?.querySelector("input, textarea, select") ?? (l?.htmlFor ? document.getElementById(l.htmlFor) : null);
   if (!el) throw new Error(`no field ${label}`);
   return el as any;
 }

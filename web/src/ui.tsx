@@ -1,4 +1,4 @@
-import { useEffect, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useId, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
 import { LANGS, useT } from "./i18n";
 import { Icon } from "./icons";
 import { THEMES, useTheme } from "./theme";
@@ -49,6 +49,31 @@ export function CodeLine({ text, testId }: { text: string; testId?: string }) {
 
 export function ErrorNote({ error }: { error: string | null }) {
   return error ? <p className="error" role="alert">{error}</p> : null;
+}
+
+/** A password box with a Show / Hide button beside it. The label names the box
+ *  alone, so "Show password" stays its own control. */
+export function PasswordField({ label, value, onChange, autoComplete, minLength, testId }: {
+  label: string; value: string; onChange: (v: string) => void;
+  autoComplete: "current-password" | "new-password"; minLength?: number; testId?: string;
+}) {
+  const { t } = useT();
+  const id = useId();
+  const [shown, setShown] = useState(false);
+  return (
+    <div className="pw-field">
+      <label htmlFor={id}>{label}</label>
+      <div className="pw-wrap">
+        <input id={id} type={shown ? "text" : "password"} required minLength={minLength} autoComplete={autoComplete}
+          autoCapitalize="none" autoCorrect="off" spellCheck={false} data-testid={testId}
+          value={value} onChange={e => onChange(e.target.value)} />
+        <button type="button" className="btn pw-toggle" aria-pressed={shown} aria-controls={id}
+          aria-label={shown ? t.auth.hideLabel : t.auth.showLabel} onClick={() => setShown(s => !s)}>
+          {shown ? t.auth.hide : t.auth.show}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {

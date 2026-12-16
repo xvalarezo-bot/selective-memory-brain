@@ -47,15 +47,19 @@ function go(url: string) { (window as any).happyDOM.setURL(url); }
 
 type Calls = string[];
 /** The app's client, made the way the app makes it, on its own storage key. */
-function appClient(storageKey: string, calls: Calls = []) {
-  const { client, linkProblem } = startAuth(auth => {
+function appClient(storageKey: string, calls: Calls = [], answer?: (url: string) => Response | undefined) {
+  const { client, linkProblem, recovery } = startAuth(auth => {
     const c = createClient(URL_, ANON, { auth: { ...auth, storageKey }, global: {
-      fetch: (input: any, init?: any) => { calls.push(String(input instanceof Request ? input.url : input)); return fetch(input, init); },
+      fetch: (input: any, init?: any) => {
+        const url = String(input instanceof Request ? input.url : input);
+        calls.push(url);
+        return Promise.resolve(answer?.(url) ?? fetch(input, init));
+      },
     } });
     clients.push(c);
     return c;
   });
-  return { client, linkProblem };
+  return { client, linkProblem, recovery };
 }
 
 /** A client with the settings the app used before this fix: implicit flow, sessions read from the URL. */
@@ -183,6 +187,52 @@ test("a ?code= link in the browser that asked for it is exchanged by PKCE; a bad
   assert.ok(calls.some(u => u.includes("/auth/v1/token?grant_type=pkce")), `expected a PKCE exchange, saw ${calls.join(", ")}`);
   assert.equal(window.location.search, "");
   assert.equal((await client.auth.getSession()).data.session?.user.id, victim.id);
+});
+
+/** The auth server's answer to a good PKCE exchange: a real session for `who`. */
+function exchangeAnswer(session: Session) {
+  return (url: string) => url.includes("/auth/v1/token?grant_type=pkce")
+    ? new Response(JSON.stringify(session), { status: 200, headers: { "Content-Type": "application/json" } })
+    : undefined;
+}
+
+test("a password reset link exchanged by PKCE is known as one, so the app asks for a new password first", async () => {
+  // resetPasswordForEmail keeps its verifier marked "/recovery". The exchange
+  // answer stands in for the email round trip, which the tests can't make.
+  const reset = await account("reset");
+  for (const slot of ["legacy", "flow"] as const) {
+    const k = key();
+    const flow = randomUUID();
+    const verifier = JSON.stringify(`${"v".repeat(56)}/recovery`);
+    window.localStorage.setItem(slot === "flow" ? `${k}-flow-${flow}-code-verifier` : `${k}-code-verifier`, verifier);
+    go(`${SITE}/profile?code=${randomUUID()}${slot === "flow" ? `&sb_flow_id=${flow}` : ""}`);
+    const { client, linkProblem, recovery } = appClient(k, [], exchangeAnswer(reset.session));
+    assert.equal(await linkProblem, null, slot);
+    assert.equal(await recovery, true, slot);
+    assert.equal((await client.auth.getSession()).data.session?.user.id, reset.id, slot);
+    assert.equal(window.location.search, "", `${slot}: the code leaves the address`);
+    assert.equal(window.location.pathname, "/profile");
+  }
+});
+
+test("a sign-in link's code is not taken for a reset, and a failed reset link opens nothing", async () => {
+  const someone = await account("signin");
+  const k = key();
+  window.localStorage.setItem(`${k}-code-verifier`, JSON.stringify("v".repeat(56)));
+  go(`${SITE}/memories?code=${randomUUID()}`);
+  const ok = appClient(k, [], exchangeAnswer(someone.session));
+  assert.equal(await ok.linkProblem, null);
+  assert.equal(await ok.recovery, false, "a sign-in link is not a reset");
+  assert.equal((await ok.client.auth.getSession()).data.session?.user.id, someone.id);
+
+  // A reset link whose code the server refuses (used, expired, made up): no session, no new-password screen.
+  const k2 = key();
+  window.localStorage.setItem(`${k2}-code-verifier`, JSON.stringify(`${"v".repeat(56)}/recovery`));
+  go(`${SITE}/profile?code=${randomUUID()}`);
+  const bad = appClient(k2);
+  assert.equal(await bad.linkProblem, "failed");
+  assert.equal(await bad.recovery, false);
+  assert.equal((await bad.client.auth.getSession()).data.session, null);
 });
 
 test("an expired email link says so", async () => {

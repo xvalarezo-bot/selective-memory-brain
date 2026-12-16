@@ -76,12 +76,33 @@ export function unusableCode(storageKey: string, storage: Storage = window.local
   const url = new URL(window.location.href);
   const code = url.searchParams.get("code");
   if (!code) return null;
-  const flowId = url.searchParams.get("sb_flow_id");
-  const verifier = storage.getItem(`${storageKey}-code-verifier`)
-    ?? (flowId ? storage.getItem(`${storageKey}-flow-${flowId}-code-verifier`) : null);
-  if (verifier) return null;
+  if (codeVerifier(storageKey, storage) !== null) return null;
   stripCode();
   return "other-device";
+}
+
+/** The PKCE verifier this browser kept for the ?code= in the address, as stored. */
+function codeVerifier(storageKey: string, storage: Storage): string | null {
+  const url = new URL(window.location.href);
+  const flowId = url.searchParams.get("sb_flow_id");
+  return storage.getItem(`${storageKey}-code-verifier`)
+    ?? (flowId ? storage.getItem(`${storageKey}-flow-${flowId}-code-verifier`) : null);
+}
+
+/**
+ * Whether the ?code= in the address answers a password reset this browser asked
+ * for. auth-js marks the verifier it keeps for resetPasswordForEmail with
+ * "/recovery"; the flow's own slot is read first, as auth-js reads it.
+ */
+export function isRecoveryCode(storageKey: string, storage: Storage = window.localStorage): boolean {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.get("code")) return false;
+  const flowId = url.searchParams.get("sb_flow_id");
+  const raw = (flowId ? storage.getItem(`${storageKey}-flow-${flowId}-code-verifier`) : null) ?? codeVerifier(storageKey, storage);
+  if (raw === null) return false;
+  let value: unknown = raw;
+  try { value = JSON.parse(raw); } catch { /* stored as plain text */ }
+  return typeof value === "string" && value.endsWith("/recovery");
 }
 
 /** Take a PKCE callback's parameters out of the address. */
@@ -101,12 +122,14 @@ export function hasCode() { return new URL(window.location.href).searchParams.ha
  */
 export function startAuth<C extends { auth: { initialize(): Promise<{ error: unknown }> } }>(
   make: (auth: typeof AUTH_OPTIONS) => C,
-): { client: C; linkProblem: Promise<LinkProblem | null> } {
+): { client: C; linkProblem: Promise<LinkProblem | null>; recovery: Promise<boolean> } {
   // Session tokens and auth errors leave the address before the client can see them.
   const urlProblem = scrubAuthUrl();
   const client = make(AUTH_OPTIONS);
   // Checked at once, while the client has only just started and its code verifier is still in storage.
-  const codeProblem = unusableCode((client.auth as unknown as { storageKey: string }).storageKey);
+  const storageKey = (client.auth as unknown as { storageKey: string }).storageKey;
+  const recoveryCode = isRecoveryCode(storageKey);
+  const codeProblem = unusableCode(storageKey);
   const hadCode = hasCode();
   const linkProblem = (async () => {
     if (urlProblem ?? codeProblem) return urlProblem ?? codeProblem;
@@ -117,5 +140,7 @@ export function startAuth<C extends { auth: { initialize(): Promise<{ error: unk
     stripCode();
     return "failed" as const;
   })();
-  return { client, linkProblem };
+  // A reset link this browser asked for, exchanged: the person signs in only to choose a new password.
+  const recovery = linkProblem.then(p => p === null && hadCode && recoveryCode);
+  return { client, linkProblem, recovery };
 }

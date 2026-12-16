@@ -14,6 +14,26 @@ const auth = startAuth(options => createClient(cfg?.supabaseUrl ?? "http://inval
 export const supabase = auth.client;
 /** What went wrong with the sign-in link this page was opened from, if anything. */
 export const linkProblem: Promise<LinkProblem | null> = auth.linkProblem;
+/** True when this page was opened from a password reset link this browser asked for, and it worked. */
+export const recoveryLink: Promise<boolean> = auth.recovery;
+
+/**
+ * Whether `password` is the account's current password, checked on a separate,
+ * throwaway client so the session this page runs on is left as it is. The
+ * session the check makes is ended at once. Throws on anything but a clear
+ * yes or no (a rate limit, the network).
+ */
+export async function checkPassword(email: string, password: string): Promise<boolean> {
+  const items = new Map<string, string>();
+  const probe = createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: {
+    persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: `password-check-${Date.now()}`,
+    storage: { getItem: k => items.get(k) ?? null, setItem: (k, v) => { items.set(k, v); }, removeItem: k => { items.delete(k); } },
+  } });
+  const { data, error } = await probe.auth.signInWithPassword({ email, password });
+  if (data.session) { await probe.auth.signOut({ scope: "local" }); return true; }
+  if (error && (error.code === "invalid_credentials" || /^Invalid login credentials$/i.test(error.message))) return false;
+  throw error ?? new Error("no answer");
+}
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
