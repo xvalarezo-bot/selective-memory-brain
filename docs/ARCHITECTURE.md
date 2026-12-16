@@ -15,9 +15,11 @@ When a message arrives (`brain_sweep`), the server:
    and how recently it was used (strength fades with a 90-day half-life and grows a little each time
    it's recalled). Activation is the best meaning similarity of any of its cues; an exact hit
    adds evidence weighted by how much of the message its longest matching cue covers
-   (`0.5 + 0.5 × cue words / message words`, combined as `1 − (1 − exact) × (1 − similarity)`), so a message
-   that is exactly a cue scores 1, while a short common phrase inside a long message no longer outranks the
-   memory the message is really about. Any exact hit still wakes a memory whatever the threshold.
+   (`0.25 + 0.25 × cue words / message words`, combined as `1 − (1 − exact) × (1 − similarity)`), so a message
+   that is exactly a cue scores `1 − 0.5 × (1 − similarity)`, while a short common phrase inside a long message
+   no longer outranks the memory the message is really about. (Half strength since
+   `20261231000000_sweep_exact_half`: at full strength, `0.5 + 0.5 × cover`, the exact part lifted wrong memories
+   above the right one more than any other part of the score.) Any exact hit still wakes a memory whatever the threshold.
    Rare words the message shares with a memory's cues also count, because the embedding model hears
    "PR 9" and "PR 31" as nearly the same. Each cue keeps its terms (`lex_terms`, from
    `brain_lex_terms`): its words, the parts of joined words, a word followed by a number as one
