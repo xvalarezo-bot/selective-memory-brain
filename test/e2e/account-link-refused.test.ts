@@ -66,9 +66,13 @@ before(async () => {
   await act(async () => { root.render(createElement(App)); });
 });
 after(async () => {
+  // Let the signed-in screens finish loading before the page goes away, so nothing
+  // they started is still running once the browser globals are removed.
+  await act(async () => { await new Promise(r => setTimeout(r, 1000)); });
   await act(async () => root.unmount());
   await appSupabase.auth.stopAutoRefresh();
   appSupabase.auth.broadcastChannel?.close();
+  await new Promise(r => setTimeout(r, 300));
   globalThis.fetch = nodeFetch;
   await GlobalRegistrator.unregister();
   await h.stop();
