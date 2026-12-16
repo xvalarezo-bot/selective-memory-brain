@@ -307,7 +307,8 @@ test("a password reset link opens a new-password screen first, and the new passw
   assert.deepEqual(heard, [{ type: "recovery-done", userId: acct.id }]);
   // A reload on the success message doesn't ask for a new password again.
   await reload();
-  await until("app after a reload", () => !byTestId("recover-page") && (byTestId("beta-gate") || document.querySelector(".shell") || byTestId("beta-accept")));
+  // The account is new here, so the app goes on to its first screen: onboarding, the notice or the app.
+  await until("app after a reload", () => !byTestId("recover-page") && (byTestId("signed-in-email") || byTestId("beta-gate") || document.querySelector(".shell") || byTestId("beta-accept")));
   assert.equal(byTestId("recover-page"), null);
 
   assert.equal(await passwordWorks(acct.email, next), true, "the new password signs in");
