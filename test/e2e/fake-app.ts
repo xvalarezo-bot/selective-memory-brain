@@ -12,14 +12,26 @@ export const EMAIL = "pat.example@example.com";
 export const MCP_URL = "https://brain.example.test/mcp";
 
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
-export function fakeSession(opts: { expired?: boolean; n?: number } = {}) {
+export const OTHER_USER_ID = "00000000-0000-4000-8000-00000000000b";
+export const OTHER_EMAIL = "sam.example@example.com";
+/** A stored sign-in. `n` tells tokens apart; `sid` is the sign-in session (kept across refreshes);
+ *  `other` makes it a second, made-up account. */
+export function fakeSession(opts: { expired?: boolean; n?: number; sid?: string; other?: boolean } = {}) {
   const now = Math.floor(Date.now() / 1000);
   const exp = opts.expired ? now - 3600 : now + 3600;
-  const user = { id: USER_ID, aud: "authenticated", role: "authenticated", email: EMAIL, app_metadata: {}, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" };
+  const id = opts.other ? OTHER_USER_ID : USER_ID;
+  const user = { id, aud: "authenticated", role: "authenticated", email: opts.other ? OTHER_EMAIL : EMAIL, app_metadata: {}, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" };
+  const sid = opts.sid ?? (opts.other ? "sid-other" : "sid-1");
   return {
-    access_token: `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: USER_ID, exp, role: "authenticated", n: opts.n ?? 0 })}.c2ln`,
-    refresh_token: `refresh-${opts.n ?? 0}`, token_type: "bearer", expires_in: 3600, expires_at: exp, user,
+    access_token: `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: id, exp, role: "authenticated", session_id: sid, n: opts.n ?? 0 })}.c2ln`,
+    refresh_token: `refresh-${opts.other ? "other-" : ""}${opts.n ?? 0}`, token_type: "bearer", expires_in: 3600, expires_at: exp, user,
   };
+}
+/** The account a request was sent as, read from its Authorization header. */
+export function whoSent(auth: string | null): { sub: string; session_id: string; n: number } | null {
+  const token = auth?.replace(/^Bearer /, "");
+  if (!token) return null;
+  return JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
 }
 
 export function fakeMe(over: Partial<Record<string, unknown>> = {}) {
@@ -43,7 +55,7 @@ export function hang(signal?: AbortSignal | null): Promise<Response> {
   });
 }
 
-export type Handler = (path: string, init: RequestInit & { method: string }) => Response | Promise<Response> | undefined;
+export type Handler = (path: string, init: RequestInit & { method: string }) => Response | undefined | Promise<Response | undefined>;
 
 export interface FakeApp {
   /** Answers /api requests (path without /api); undefined falls back to the defaults. */

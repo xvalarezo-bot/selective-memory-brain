@@ -130,7 +130,9 @@ function Shell() {
   const accepting = useRef<Promise<unknown>>(Promise.resolve());
   const uid = useRef<string | null>(null);
   uid.current = session?.user.id ?? null;
-  const refreshMe = useCallback(async () => {
+  /** Reads /me again. With `rethrow`, a failure is also thrown to the caller, so a
+   *  screen waiting on the new /me (the beta notice) can say so and offer its buttons again. */
+  const refreshMe = useCallback(async (opts?: { rethrow?: boolean }) => {
     const asked = uid.current;
     await accepting.current;
     try {
@@ -139,6 +141,7 @@ function Shell() {
     } catch (e: any) {
       // A screen already showing keeps its counts; only a first load that fails says so, with a way out.
       if (asked === uid.current) setMeError(e?.message ?? t.failed);
+      if (opts?.rethrow === true) throw e;
     }
     // The username names the account at the foot of the sidebar; it is not needed to show the app.
     api<Profile>("/profile").then(p => { if (asked === uid.current) setProfile(p); }).catch(() => {});
@@ -185,7 +188,7 @@ function Shell() {
   }
 
   // Nothing in the app opens until the current beta notice is accepted.
-  if (me.disclaimer && !me.disclaimer.accepted) return <AcceptGate version={me.disclaimer.version} onAccepted={refreshMe} />;
+  if (me.disclaimer && !me.disclaimer.accepted) return <AcceptGate version={me.disclaimer.version} onAccepted={() => refreshMe({ rethrow: true })} />;
 
   if (!me.settings.onboarded && path !== "/welcome") { navigate("/welcome"); return null; }
   if (path === "/welcome") return <OnboardingPage me={me} onDone={async () => {
@@ -302,6 +305,8 @@ function AcceptGate({ version, onAccepted }: { version: string; onAccepted: () =
   const { t, lang } = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The accept was saved but the app didn't load after it: the next press only loads the app again.
+  const [saved, setSaved] = useState(false);
   return (
     <main className="center-page">
       <div className="card narrow stack" data-testid="beta-gate">
@@ -315,7 +320,12 @@ function AcceptGate({ version, onAccepted }: { version: string; onAccepted: () =
         <div className="actions">
           <button className="btn primary" disabled={busy} data-testid="beta-accept" onClick={async () => {
             setBusy(true); setError(null);
-            try { await acceptOnMain(lang, version); await onAccepted(); } catch (e: any) { setError(e?.message ?? t.failed); setBusy(false); }
+            try {
+              if (!saved) { await acceptOnMain(lang, version); setSaved(true); }
+              await onAccepted();
+            } catch (e: any) { setError(e?.message ?? t.failed); }
+            // Whatever happened, Accept and Sign out work again; on success this screen closes.
+            setBusy(false);
           }}>{t.beta.accept}</button>
           <button className="btn ghost" disabled={busy} onClick={() => { void signOut(); }}>{t.shell.signOut}</button>
         </div>
