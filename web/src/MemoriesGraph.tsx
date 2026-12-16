@@ -282,6 +282,17 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
         }
       }
       for (const layer of transforms) { layer.x += z.x; layer.y += z.y; }
+      // Keep the touch selection between the top controls and the sheet.
+      // Offset the shared projection without changing the saved pan/zoom.
+      const f = view.current.focus, p = preview.current;
+      const sheet = p?.classList.contains("pinned");
+      if (sheet && p && f !== null && f < n) {
+        const layer = transforms[layers[f]];
+        const x = homeX[f] * layer.scale + layer.x, y = homeY[f] * layer.scale + layer.y;
+        const dx = Math.max(20, Math.min(x, w - 20)) - x;
+        const dy = Math.min(p.offsetTop - 24, Math.max(74, y)) - y;
+        for (const plane of transforms) { plane.x += dx; plane.y += dy; }
+      }
       planes.current.forEach((plane, k) => {
         const m = transforms[k % DEPTH.length];
         if (plane) plane.style.transform = `translate(${m.x}px, ${m.y}px) scale(${m.scale})`;
@@ -291,8 +302,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
         px[i] = homeX[i] * m.scale + m.x;
         py[i] = homeY[i] * m.scale + m.y;
       }
-      const f = view.current.focus, p = preview.current;
-      if (p && f !== null && f < n) {
+      if (p && !sheet && f !== null && f < n) {
         // Keep the whole card inside the picture: above the dot if it fits, else below, else as close as it can.
         const half = p.offsetWidth / 2 + 8, ph = p.offsetHeight, y = py[f];
         const above = y - GAP - ph, below = y + GAP;
@@ -314,6 +324,11 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
         { x: 0, y: h - 51, width: w, height: 51 },
         ...Array.from(wake.nodes, i => ({ x: px[i] - 9, y: py[i] - 9, width: 18, height: 18 })),
       ];
+      if (f !== null && preview.current?.classList.contains("pinned")) {
+        const sheet = preview.current;
+        taken.push({ x: 0, y: sheet.offsetTop, width: w, height: sheet.offsetHeight });
+        taken.push({ x: px[f] - 20, y: py[f] - 20, width: 40, height: 40 });
+      }
       const leaders = [];
       for (const i of wake.nodes) {
         const pin = pins.current.get(ids[i]);
@@ -471,7 +486,11 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
     const was = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     closeButton.current?.focus();
-    const esc = (e: globalThis.KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); setExpanded(false); } };
+    const esc = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      if (preview.current) hide(); else setExpanded(false);
+    };
     document.addEventListener("keydown", esc);
     return () => {
       document.body.style.overflow = was;
@@ -538,11 +557,15 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
 
   function show(i: number) { exploring.current = true; setFocus(i); setActive(i); }
   function hide() { setFocus(null); setPinned(false); }
+  function openStar(i: number) {
+    hide();
+    setExpanded(false);
+    onOpen(ids[i]);
+  }
   function press(i: number) {
     // On a phone the first tap previews; a second tap on the same memory opens it.
     if (pointer.current === "touch" && !(pinned && focus === i)) { show(i); setPinned(true); return; }
-    if (expanded) setExpanded(false);
-    onOpen(ids[i]);
+    openStar(i);
   }
   function key(e: KeyboardEvent, i: number) {
     pointer.current = "keyboard";
@@ -555,6 +578,12 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
     }
     if (e.key === "Escape" && focus !== null) { e.preventDefault(); hide(); }
   }
+
+  // A phone may be scrolled partway past the sky. Bring the sheet and
+  // selection into view above the fixed tab bar, without moving on hover.
+  useLayoutEffect(() => {
+    if (pinned) wrap.current?.scrollIntoView?.({ block: "nearest" });
+  }, [pinned, focus, expanded]);
 
   const m = focus !== null && shown(focus) ? memories[focus] : null;
   const hit = m && hits?.find(x => x.id === m.id);
@@ -630,10 +659,10 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
           <button type="button" className="btn small" aria-label={t.graph.zoomIn} title={t.graph.zoomIn} onClick={() => zoomAt(ZOOM_STEP)}>+</button>
         </div>
         <div className="graph-targets"
-          onPointerMove={e => { if (e.pointerType === "mouse" && !drag.current.pointers.size) show(dotIndex(e)); }}
+          onPointerMove={e => { if (!pinned && e.pointerType === "mouse" && !drag.current.pointers.size) show(dotIndex(e)); }}
           onPointerOut={e => { if (e.pointerType === "mouse" && !pinned) hide(); }}
-          onFocus={e => show(dotIndex(e))}
-          onBlur={e => { if (!preview.current?.contains(e.relatedTarget as Node)) hide(); }}
+          onFocus={e => { if (pointer.current !== "touch") show(dotIndex(e)); }}
+          onBlur={e => { if (!pinned && !preview.current?.contains(e.relatedTarget as Node)) hide(); }}
           onClick={e => { if (!e.detail || !drag.current.moved) press(dotIndex(e)); }}
           onKeyDown={e => key(e, dotIndex(e))}>
           {targets}
@@ -646,25 +675,32 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
           </button>
         ))}
         {m && (
-          <div className={`mgraph-preview${pinned ? " pinned" : ""}`} ref={preview} id="mgraph-preview" role="tooltip">
-            <strong>{m.summary}</strong>
-            <span className="row-meta">{t.types[m.type]} · {t.detail.strength(Math.round(m.strength * 100))} · {t.graph.recalled(m.fire_count)} · {t.ago(m.last_fired_at ?? m.created_at)}</span>
-            {hit && <span className="mgraph-lit small">{t.graph.wokenBy(hit.matched_cue)}</span>}
-            <span className="chips">{userCues(m).slice(0, 6).map(c => <span className="chip" key={c}>{c}</span>)}</span>
-            {degree[focus!] > 0 && <span className="row-meta">{t.graph.sharedWith(degree[focus!])}</span>}
-            {focusLinks.length > 0 && <span className="mgraph-links small" data-testid="graph-links">
-              {t.graph.linksOf}
-              {focusLinks.slice(0, 4).map(l => {
-                const out = l.a === focus;
-                const other = memories[out ? l.b : l.a];
-                const type = l.type as keyof typeof t.links.out;
-                return <span key={l.id} className={`mgraph-link${l.type === "contradicts" ? " contra" : ""}`}>
-                  {(out ? t.links.out : t.links.in)[type]} {short(other.summary, 40)}
-                </span>;
-              })}
-              {focusLinks.length > 4 && <span>{t.graph.moreLinks(focusLinks.length - 4)}</span>}
-            </span>}
-            {pinned && <button type="button" className="btn small primary" onClick={() => { setExpanded(false); onOpen(m.id); }}>{t.graph.open}</button>}
+          <div key={pinned ? m.id : "hover"} className={`mgraph-preview${pinned ? " pinned" : ""}`} ref={preview} id="mgraph-preview"
+            role={pinned ? "group" : "tooltip"} aria-labelledby={pinned ? "sky-preview-title" : undefined}
+            onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); hide(); } }}>
+            <div className="sky-preview-details">
+              <strong id="sky-preview-title">{m.summary}</strong>
+              <span className="row-meta">{t.types[m.type]} · {t.detail.strength(Math.round(m.strength * 100))} · {t.graph.recalled(m.fire_count)} · {t.ago(m.last_fired_at ?? m.created_at)}</span>
+              {hit && <span className="mgraph-lit small">{t.graph.wokenBy(hit.matched_cue)}</span>}
+              <span className="chips">{userCues(m).slice(0, 6).map(c => <span className="chip" key={c}>{c}</span>)}</span>
+              {degree[focus!] > 0 && <span className="row-meta">{t.graph.sharedWith(degree[focus!])}</span>}
+              {focusLinks.length > 0 && <span className="mgraph-links small" data-testid="graph-links">
+                {t.graph.linksOf}
+                {focusLinks.slice(0, 4).map(l => {
+                  const out = l.a === focus;
+                  const other = memories[out ? l.b : l.a];
+                  const type = l.type as keyof typeof t.links.out;
+                  return <span key={l.id} className={`mgraph-link${l.type === "contradicts" ? " contra" : ""}`}>
+                    {(out ? t.links.out : t.links.in)[type]} {short(other.summary, 40)}
+                  </span>;
+                })}
+                {focusLinks.length > 4 && <span>{t.graph.moreLinks(focusLinks.length - 4)}</span>}
+              </span>}
+            </div>
+            {pinned && <div className="sky-preview-actions">
+              <button type="button" className="btn primary" onClick={() => openStar(focus!)}>{t.graph.open}</button>
+              <button type="button" className="btn" onClick={hide} aria-label={t.graph.closePreview}>✕</button>
+            </div>}
           </div>
         )}
       </div>
