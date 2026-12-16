@@ -42,9 +42,9 @@ export function RecallPage() {
 
 /** Both screens run the same read-only sweep. Changing the background, picking
  * a result and entering Focus are presentation changes, never new sweeps. */
-export function RecallWorkspace({ web, size, onSize, loading, onOpen, library = false, reading, inputRef }: {
+export function RecallWorkspace({ web, size, onSize, loading, onOpen, library, reading, editing, inputRef }: {
   web: Page<Memory> | null; size: GraphSize; onSize: (size: GraphSize) => void;
-  loading: boolean; onOpen: (id: string) => void; library?: boolean; reading?: string | null; inputRef?: Ref<HTMLInputElement>;
+  loading: boolean; onOpen: (id: string) => void; library?: "active" | "archived"; reading?: string | null; editing?: boolean; inputRef?: Ref<HTMLInputElement>;
 }) {
   const { t } = useT();
   const [message, setMessage] = useState("");
@@ -92,7 +92,8 @@ export function RecallWorkspace({ web, size, onSize, loading, onOpen, library = 
           <button className="btn primary" type="submit" disabled={!message.trim() || busy}>{library ? t.graph.wake : t.recall.run}</button>
         </form>
         {error && <p className="error" role="alert" data-testid="wake-error">{t.graph.wakeError(error)}</p>}
-        {web && <MemoriesGraph memories={web.memories} total={web.total} t={t} hits={hits} highlight={reading ?? picked}
+        {web && <MemoriesGraph held={!!reading || !!editing} scene={library ?? "recall"}
+          memories={web.memories} total={web.total} t={t} hits={hits} highlight={reading ?? picked}
           onPick={setPicked} onOpen={onOpen} size={size} onSize={onSize} loading={loading} />}
       </div>
       {panel && <div className="recall-results-col">

@@ -178,6 +178,7 @@ test("memories can be added, searched, edited, archived and restored", async () 
   await addCue("aisle seat");
   await submit("Save");
   await see("2 active memories");
+  await click("List");
   await type("Search memories", "aisle");
   await click("Search");
   await see(/1 match(es)? for “aisle”/);
@@ -211,7 +212,7 @@ test("memories show as a graph: cue links, a preview, open on click, and a recal
   await addCue("red-eye");
   await submit("Save");
   await see("3 active memories");
-  await click("Web");
+  await click("Sky");
   await until("graph", () => document.querySelector('[data-testid="memory-graph"]'));
   assert.equal(localStorage.getItem("memoriesView"), "graph", "the view is remembered");
   await see("3 memories · 1 cue link");
@@ -251,10 +252,10 @@ test("try recall shows what a message would wake, and nothing else", async () =>
   // The web lights the same memories the list numbers.
   await until("web lit", () => document.querySelectorAll(".mgraph-dot.woken").length === document.querySelectorAll('[data-testid="recall-results"] > li').length);
   // The results stand alone without the web.
-  await click("Hide the web");
+  await click("Hide the sky");
   assert.equal(document.querySelector('[data-testid="memory-graph"]'), null);
   assert.match(results(), /Prefers window seats/);
-  await click("Show the web");
+  await click("Show the sky");
   await until("web back", () => document.querySelector('[data-testid="memory-graph"]'));
   await type("Message", "what's the weather like");
   await click("Test recall");
@@ -747,7 +748,7 @@ test("links: link two memories from the detail, open the other, see the link on 
   await closeReader();
 
   // The graph draws it with no shared cue, and the preview names it.
-  await click("Web");
+  await click("Sky");
   await until("graph", () => document.querySelector('[data-testid="memory-graph"]'));
   await see(/cue links? · 1 link/);
   await see("contradicts");
