@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { approach, DEPTH, skyLayer, advance, newCamera, IDLE_MS, LOOP_MS, project, frameSky, skyRanks } from "../../web/src/memorySky.js";
+import { approach, DEPTH, skyLayer, advance, newCamera, IDLE_MS, LOOP_MS, project, frameSky, skyRanks, restLines, REST_LINKS } from "../../web/src/memorySky.js";
 
 test("memory depth survives reordering and uses every parallax plane", () => {
   const ids = Array.from({ length: 1000 }, (_, i) => `memory-${i}`);
@@ -52,4 +52,14 @@ test("the sky keeps neighbourhood order, and recall frames only actual matches",
   assert.equal((50 - 200) * scale + dx, 0);
   assert.equal((425 - 250) * scale + dy, 0);
   assert.ok(Number.isFinite(frameSky(x, y, new Set([1]), 400, 500).scale));
+});
+
+test("the whole web of link lines draws only when Lines is on, outside the woken-only view, up to the cap", () => {
+  // Synthetic counts only. Lines start off, so a big sky shows no tangle at rest.
+  assert.equal(restLines(false, false, 493), false, "off: no web at rest, even for a few hundred lines");
+  assert.equal(restLines(false, false, 0), false);
+  assert.equal(restLines(true, false, 493), true, "on: the whole web draws");
+  assert.equal(restLines(true, false, REST_LINKS), true, "on: up to the cap");
+  assert.equal(restLines(true, false, REST_LINKS + 1), false, "past the cap only the picked star's lines draw");
+  assert.equal(restLines(true, true, 3), false, "showing only what woke keeps just their lines");
 });

@@ -33,6 +33,27 @@ export function useSkyMotion() {
   return { enabled: enabled && !reduced, reduced, toggle };
 }
 
+// Lines start off: the whole web of link lines draws only after the owner turns
+// it on, and the choice is kept on this device. Stores only "on" or "off".
+const LINES_KEY = "memorySkyLines";
+const linesPreference = () => {
+  try { return localStorage.getItem(LINES_KEY) === "on"; } catch { return false; }
+};
+
+export function useSkyLines() {
+  const [shown, setShown] = useState(linesPreference);
+  useEffect(() => {
+    const sync = (e: StorageEvent) => { if (!e.key || e.key === LINES_KEY) setShown(linesPreference()); };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+  function toggle() {
+    try { localStorage.setItem(LINES_KEY, shown ? "off" : "on"); } catch { /* current view only */ }
+    setShown(!shown);
+  }
+  return { shown, toggle };
+}
+
 /** Run frames only for visible motion or a requested repaint. While exploring
  * there is a single wake-up timer, never a 30-second polling loop. */
 export function driveSky(box: HTMLElement, camera: Camera, enabled: boolean,

@@ -2,6 +2,17 @@
 // wake results and changes to the order of the graph.
 export const DEPTH = [.12, .36, .67, 1] as const;
 
+/** Above this many threads the whole web never draws, even when asked for. */
+export const REST_LINKS = 6000;
+
+/** The whole web of link lines draws only when the owner turns Lines on (it
+ * starts off: on a big sky every line meets in a bright tangle at the centre),
+ * never while the sky shows only what woke, and never past REST_LINKS.
+ * A picked or woken star always shows its own lines, whatever this says. */
+export function restLines(show: boolean, isolated: boolean, count: number): boolean {
+  return show && !isolated && count <= REST_LINKS;
+}
+
 export function skyLayer(id: string): number {
   let hash = 2166136261;
   for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);

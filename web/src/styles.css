@@ -779,13 +779,13 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
     radial-gradient(ellipse at 83% 36%, #24205255, transparent 47%),
     linear-gradient(155deg, #02040c 5%, #070f22 54%, #02050d 91%);
 }
-.sky-motion.btn {
-  position: absolute; bottom: .7rem; left: .7rem; z-index: 3; background: var(--night-2);
-  border-color: #485777; color: var(--night-text);
+.sky-toggles { position: absolute; bottom: .7rem; left: .7rem; z-index: 3; display: flex; gap: .25rem; }
+.sky-toggles .btn {
+  background: var(--night-2); border-color: #485777; color: var(--night-text);
 }
-.sky-motion.btn:hover { border-color: var(--silk); background: #282a4a; }
+.sky-toggles .btn:hover { border-color: var(--silk); background: #282a4a; }
 .sky-motion.btn:disabled { opacity: 1; color: var(--night-muted); }
-.sky-motion[aria-pressed=true] svg { color: #c5bcff; }
+.sky-toggles .btn[aria-pressed=true] svg { color: #c5bcff; }
 .mgraph-tools, .graph-size, .mgraph-zoom { position: absolute; display: flex; z-index: 3; }
 .mgraph-tools { top: .7rem; right: .7rem; }
 .graph-size { top: .7rem; left: .7rem; background: var(--night-2); border-color: #485777; }
@@ -862,7 +862,8 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
   .graph-size.small button, .mgraph-tools .btn, .mgraph-zoom .btn, .recall-form .ghost {
     padding-inline: .45rem; min-width: var(--tap); min-height: var(--tap);
   }
-  .sky-motion.btn { left: .5rem; bottom: .5rem; padding-inline: .52rem; }
+  .sky-toggles { left: .5rem; bottom: .5rem; }
+  .sky-toggles .btn { padding-inline: .52rem; }
   .mgraph-zoom { right: .5rem; bottom: .5rem; }
   .graph-counts, .mgraph-legend { font-size: .78rem; }
   .mgraph-legend { gap: .25rem .65rem; }

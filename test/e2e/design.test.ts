@@ -356,6 +356,58 @@ test("Sky defaults to slow flight, waits 30 seconds after the last input and sle
   await ctx.close();
 });
 
+test("Sky link lines start off, Lines draws the whole web and back, the choice survives a reload, and no line carries a name", { skip, timeout: 60_000 }, async () => {
+  // Reduced motion keeps the picture still, so a change in pixels is the lines.
+  const { ctx, page, problems } = await context({ ...DESKTOP, reducedMotion: "reduce" });
+  // Count any text drawn on a canvas: link lines must never carry a name or label.
+  await ctx.addInitScript({ content: `
+    globalThis.skyText = 0;
+    for (const name of ["fillText", "strokeText"]) {
+      const real = CanvasRenderingContext2D.prototype[name];
+      CanvasRenderingContext2D.prototype[name] = function (...args) { globalThis.skyText++; return real.apply(this, args); };
+    }` });
+  await signIn(page);
+  await open(page, "/memories");
+  const lines = page.getByTestId("sky-lines");
+  await lines.waitFor();
+  const stage = page.locator(".mgraph-stage");
+  await page.locator(".mgraph-stage canvas").waitFor();
+  await page.mouse.move(5, 5);
+  const graph = () => page.evaluate(() => (document.querySelector(".mgraph-stage canvas") as HTMLCanvasElement).toDataURL());
+  const settle = () => page.evaluate(() => new Promise<void>(done => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => done())), 300)));
+  await settle();
+  assert.equal(await lines.getAttribute("aria-pressed"), "false", "lines start off");
+  assert.equal(await stage.getAttribute("data-lines"), "picked", "only a picked star's lines draw");
+  const off = await graph();
+
+  await lines.click();
+  await page.mouse.move(5, 5);
+  await settle();
+  assert.equal(await lines.getAttribute("aria-pressed"), "true");
+  assert.equal(await stage.getAttribute("data-lines"), "all");
+  const on = await graph();
+  assert.notEqual(on, off, "turning Lines on draws the web");
+
+  await lines.click();
+  await page.mouse.move(5, 5);
+  await settle();
+  assert.equal(await stage.getAttribute("data-lines"), "picked");
+  assert.equal(await graph(), off, "turning Lines off takes the web away again");
+
+  await lines.click();
+  await open(page, "/memories");
+  await lines.waitFor();
+  await page.locator(".mgraph-stage canvas").waitFor();
+  await settle();
+  assert.equal(await lines.getAttribute("aria-pressed"), "true", "the choice survives a reload");
+  assert.equal(await stage.getAttribute("data-lines"), "all");
+  assert.equal(await page.evaluate(() => (globalThis as unknown as { skyText: number }).skyText), 0, "no text is drawn on the lines");
+  await lines.click();
+  assert.equal(await page.evaluate(() => localStorage.getItem("memorySkyLines")), "off");
+  assert.deepEqual(problems, []);
+  await ctx.close();
+});
+
 test("a phone can open a star from its sheet while history is pending, or tap the visible star again", { skip, timeout: 60_000 }, async () => {
   const { ctx, page, problems } = await context({ ...PHONE, reducedMotion: "reduce" });
   let releaseBody!: () => void, releaseHistory!: () => void;

@@ -227,6 +227,17 @@ test("memories show as a graph: cue links, a preview, open on click, and a recal
   await see("3 memories · 1 cue link");
   const dot = (summary: string) => document.querySelector(`.mgraph-dot[aria-label="${summary}"]`) as HTMLButtonElement;
   assert.equal(document.querySelectorAll(".mgraph-dot").length, 3, "one dot per memory");
+  // Link lines start off and the choice is kept on this device.
+  const lines = () => document.querySelector('[data-testid="sky-lines"]') as HTMLButtonElement;
+  assert.equal(localStorage.getItem("memorySkyLines"), null);
+  assert.equal(lines().getAttribute("aria-pressed"), "false", "lines start off");
+  assert.equal(lines().textContent, "Lines");
+  await act(async () => { lines().click(); });
+  assert.equal(lines().getAttribute("aria-pressed"), "true");
+  assert.equal(localStorage.getItem("memorySkyLines"), "on");
+  await act(async () => { lines().click(); });
+  assert.equal(lines().getAttribute("aria-pressed"), "false");
+  assert.equal(localStorage.getItem("memorySkyLines"), "off");
   // Focus (or pointing at) a dot previews its memory.
   await act(async () => { dot("Likes the exit row on red-eye trips").focus(); });
   const preview = await until("preview", () => document.querySelector("#mgraph-preview"));
