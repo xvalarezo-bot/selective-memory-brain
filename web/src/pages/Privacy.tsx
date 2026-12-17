@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, protectedSignIn, signOut, type Dispatch, type Me } from "../api";
+import { api, protectedSignIn, sameSignInId, signOut, type Dispatch, type Me, type SignInId } from "../api";
 import { useReauth } from "../reauth";
 import { ErrorNote } from "../ui";
 import { useT } from "../i18n";
@@ -54,8 +54,9 @@ export function DataCard({ onChange }: { onChange: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  /** The file last restored, when it had been restored in full before. */
-  const [again, setAgain] = useState<File | null>(null);
+  /** The file last restored, when it had been restored in full before, and
+   *  the sign-in it was restored to: Restore again sends it there or nowhere. */
+  const [again, setAgain] = useState<{ file: File; as: SignInId } | null>(null);
   /** The restore under way, if any; leaving the page calls it off. */
   const running = useRef<{ live: boolean } | null>(null);
   useEffect(() => () => { if (running.current) running.current.live = false; }, []);
@@ -70,7 +71,7 @@ export function DataCard({ onChange }: { onChange: () => void }) {
       a.click(); URL.revokeObjectURL(url);
     } catch (e: any) { setError(e.message); }
   }
-  async function importFile(file: File, restoreAgain = false) {
+  async function importFile(file: File, restoreAgain?: SignInId) {
     if (running.current) running.current.live = false;
     const job = { live: true };
     running.current = job;
@@ -82,14 +83,19 @@ export function DataCard({ onChange }: { onChange: () => void }) {
       // the restore stops.
       setError(null);
       const as = await protectedSignIn();
+      // Restore again is for the account the file was restored to. Signed in
+      // as someone else now, the file is dropped and nothing is sent.
+      if (restoreAgain && !sameSignInId(as, restoreAgain)) {
+        setNotice(null); setError(t.privacy.restoreAgainOtherAccount); return;
+      }
       const live = () => job.live;
       const text = await file.text();
       const r = await restoreFile(text, webRestore({ as, live }), {
-        live, again: restoreAgain,
+        live, again: !!restoreAgain,
         onProgress: (k, n) => { if (n > 1 && live()) setNotice(t.privacy.restoring(k, n)); },
       });
       if (!live()) return;
-      if (r.previously) { setNotice(t.privacy.restoredBefore(r.imported, r.merged, r.skipped)); setAgain(file); }
+      if (r.previously) { setNotice(t.privacy.restoredBefore(r.imported, r.merged, r.skipped)); setAgain({ file, as }); }
       else setNotice(t.privacy.imported(r.imported, r.merged, r.skipped));
       onChange();
     } catch (e: any) {
@@ -104,7 +110,7 @@ export function DataCard({ onChange }: { onChange: () => void }) {
       <p>{t.privacy.dataBody}</p>
       <ErrorNote error={error} />
       {notice && <p className="ok">{notice}</p>}
-      {again && <div><button className="btn" onClick={() => void importFile(again, true)}>{t.privacy.restoreAgain}</button></div>}
+      {again && <div><button className="btn" onClick={() => void importFile(again.file, again.as)}>{t.privacy.restoreAgain}</button></div>}
       {reauth.prompt}
       <div className="actions">
         <button className="btn" onClick={exportAll}>{t.privacy.export}</button>
