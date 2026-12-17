@@ -35,6 +35,17 @@ In Supabase, open **Authentication > URL Configuration**:
 
 Sign-in links and confirmation emails send people back to these addresses.
 
+**Email links that work in any browser.** People often open these emails in a mail app or on another
+device. Point the two emails at the app's tap-to-confirm page, which works anywhere. In
+**Authentication > Emails > Templates**, in each template's message body, use this link:
+
+- **Confirm signup**: `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email`
+- **Reset password**: `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=recovery`
+
+The page does nothing until the person taps its button, so a mail scanner that opens the link
+doesn't use it up. Full templates are in [supabase/templates](../supabase/templates), the same ones
+the local stack uses.
+
 **Email:** Supabase's built-in email sender is for testing and only sends a few emails an hour. If
 other people will sign up, add your own SMTP provider under **Authentication > Emails > SMTP
 Settings**. If it's only for you, you can leave email confirmation on and use the built-in sender.

@@ -19,7 +19,8 @@ type Outcome =
   | { kind: "reset"; email: string };      // a reset link was asked for
 
 export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: boolean; note?: string; onDismissNote?: () => void }) {
-  const [mode, setModeState] = useState<Mode>("signin");
+  // A reset link that had expired sends the person here with ?mode=reset: the reset form opens at once.
+  const [mode, setModeState] = useState<Mode>(() => new URLSearchParams(window.location.search).get("mode") === "reset" ? "reset" : "signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -31,6 +32,13 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
   const [keptAsTyped, setKeptAsTyped] = useState<string | null>(null);
   const { t, lang } = useT();
   useEffect(() => { let live = true; void linkProblem.then(p => { if (live) setProblem(p); }); return () => { live = false; }; }, []);
+  // The ?mode=reset has done its work; it doesn't stay in the address (or in links sent back to it).
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("mode") !== "reset") return;
+    url.searchParams.delete("mode");
+    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+  }, []);
 
   const setMode = (m: Mode) => { setModeState(m); setError(null); setOutcome(null); };
   const typed = email.trim();
