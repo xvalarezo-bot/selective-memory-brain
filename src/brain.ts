@@ -1003,24 +1003,36 @@ export class Brain {
     const oldIds: (string | null)[] = [];
     let skipped = 0;
     for (const m of list) {
-      const summary = typeof m?.summary === "string" ? m.summary.trim() : "";
+      const summary = typeof m?.summary === "string" ? oneLine(m.summary) : "";
       const cueSource: any[] = Array.isArray(m?.cues) ? m.cues : Array.isArray(m?.memory_cues) ? m.memory_cues : [];
       const cues = cueSource
         .filter(c => typeof c === "string" || (c?.kind !== "temporal" && !c?.auto))
         .map(c => (typeof c === "string" ? c : c?.cue_text)).filter((c): c is string => typeof c === "string" && !!c.trim());
       if (!summary || summary.length > 500 || (m?.status && m.status !== "active")) { skipped++; continue; }
-      // Checked before anything is saved, so a bad cue leaves nothing half imported.
-      const label = `memory "${oneLine(summary).slice(0, 60)}" in the file: `;
-      if (cueProblem(oneLine(summary))) throw new BrainError(`${label}the summary is only common words, and the summary is always a cue too`);
-      for (const c of cues) { const problem = cueProblem(c); if (problem) throw new BrainError(label + problem); }
+      // Everything is checked before anything is saved, so a bad memory late
+      // in the file leaves nothing half imported.
+      const label = `memory "${summary.slice(0, 60)}" in the file: `;
+      if (cueProblem(summary)) throw new BrainError(`${label}the summary is only common words, and the summary is always a cue too`);
+      const kept = dedupe(cues.map(c => oneLine(c)).filter(Boolean)).slice(0, MAX_CUES);
+      for (const c of kept) {
+        const problem = cueProblem(c);
+        if (problem) throw new BrainError(label + problem);
+        if (c.length > 200) throw new BrainError(`${label}each cue must be 200 characters or fewer`);
+      }
+      // Stored trimmed, as a write stores it, so a retry compares like with like.
+      const body = typeof m.body === "string" ? m.body.trim() || null : null;
+      if (body && body.length > 20000) throw new BrainError(`${label}the body is longer than 20000 characters`);
+      const due = fileReminders(cueSource);
+      if (due.length > MAX_IMPORTED_REMINDERS)
+        throw new BrainError(`${label}it has ${due.length} reminders; import at most ${MAX_IMPORTED_REMINDERS} per memory`);
       inputs.push({
-        summary, body: typeof m.body === "string" ? m.body : null,
+        summary, body,
         type: ["episodic", "semantic", "procedural"].includes(m.type) ? m.type : "semantic",
-        cues: cues.length ? cues.slice(0, MAX_CUES) : [summary.slice(0, 200)],
+        cues: kept.length ? kept : [summary.slice(0, 200)],
         salience: typeof m.salience === "number" ? m.salience : 0.5,
       });
       oldIds.push(typeof m?.id === "string" ? m.id : null);
-      reminders.push(fileReminders(cueSource));
+      reminders.push(due);
     }
     let imported = 0, merged = 0;
     // The file's ids mean nothing here: each memory gets a new id, or the id
@@ -1028,30 +1040,41 @@ export class Brain {
     const newId = new Map<string, string>();
     /** The memory each input was saved as, by its place in inputs. */
     const savedAs: string[] = [];
+    /** The inputs a failed chunk was writing, to count what it saved. */
+    let writing: MemoryInput[] = [];
     try {
       for (let i = 0; i < inputs.length; i += 50) {
         const chunk = inputs.slice(i, i + 50);
         // A memory already here with the same summary and the same text was
         // saved by an earlier run of this file that stopped part way: it is
-        // not written again, so running the file again adds no evidence.
+        // not written again, so running the file again adds no evidence. Any
+        // of the file's cues it lacks are added.
         const same = await this.sameMemories(chunk);
         const fresh: number[] = [];
+        const matched: { id: string; input: MemoryInput }[] = [];
         chunk.forEach((m, k) => {
-          const id = same.get(normalizeText(m.summary) + "\u0000" + (m.body ?? ""));
-          if (id) { merged++; savedAs[i + k] = id; } else fresh.push(k);
+          const id = same.get(importKey(m.summary, m.body ?? null));
+          if (id) { merged++; savedAs[i + k] = id; matched.push({ id, input: m }); } else fresh.push(k);
         });
+        await this.addMissingCues(matched);
         if (!fresh.length) continue;
         // A file's owner_approved is ignored: anyone can write that flag into a
         // file, and it would make a procedural memory a standing rule at wake.
         // The owner approves imported memories again in the web app.
-        const saved = await this.write("import", fresh.map(k => chunk[k]), { ownerApproved: false });
+        writing = fresh.map(k => chunk[k]);
+        const saved = await this.write("import", writing, { ownerApproved: false });
+        writing = [];
         saved.forEach((r, j) => {
           r.merged ? merged++ : imported++;
           savedAs[i + fresh[j]] = r.id;
         });
       }
     } catch (e) {
-      const done = imported + merged;
+      // What the failed chunk had saved before it stopped is counted too, so
+      // the message says how many of the file's memories are here now.
+      let partial = 0;
+      if (writing.length) partial = await this.sameMemories(writing).then(m => m.size, () => 0);
+      const done = imported + merged + partial;
       const why = e instanceof Error ? e.message : String(e);
       throw new BrainError(`the import stopped after ${done} of ${inputs.length} memories (${why}). The ones saved stay; importing the same file again finishes it without saving any twice.`,
         e instanceof BrainError ? e.status : 502);
@@ -1068,7 +1091,7 @@ export class Brain {
   private async sameMemories(inputs: MemoryInput[]): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     const norms = [...new Set(inputs.map(m => normalizeText(m.summary)))];
-    const wanted = new Set(inputs.map(m => normalizeText(m.summary) + "\u0000" + (m.body ?? "")));
+    const wanted = new Set(inputs.map(m => importKey(m.summary, m.body ?? null)));
     // Groups small enough to keep the request's address short.
     for (let i = 0; i < norms.length;) {
       const group: string[] = [];
@@ -1078,11 +1101,43 @@ export class Brain {
         .eq("owner_id", this.ownerId).eq("status", "active").in("summary_norm", group);
       fail("read memories", error);
       for (const r of data ?? []) {
-        const key = r.summary_norm + "\u0000" + (r.body ?? "");
+        const key = r.summary_norm + "\u0000" + ((r.body as string | null)?.trim() ?? "");
         if (wanted.has(key) && !out.has(key)) out.set(key, r.id);
       }
     }
     return out;
+  }
+
+  /** Add the cues a file gives a memory that is already here and lacks them,
+   *  without adding evidence: the memory itself was not said again. */
+  private async addMissingCues(matched: { id: string; input: MemoryInput }[]) {
+    if (!matched.length) return;
+    const have = new Map<string, Set<string>>();
+    const ids = [...new Set(matched.map(m => m.id))];
+    for (let i = 0; i < ids.length; i += 100) {
+      const rows = await pageAll<{ memory_id: string; cue_norm: string }>((from, to) => this.db.from("memory_cues")
+        .select("memory_id, cue_norm").eq("owner_id", this.ownerId).eq("kind", "semantic").in("memory_id", ids.slice(i, i + 100))
+        .order("id").range(from, to), "read cues");
+      for (const r of rows) (have.get(r.memory_id) ?? have.set(r.memory_id, new Set()).get(r.memory_id)!).add(r.cue_norm);
+    }
+    const add: { memory_id: string; text: string }[] = [];
+    for (const { id, input } of matched) {
+      const seen = have.get(id) ?? have.set(id, new Set()).get(id)!;
+      for (const c of input.cues ?? []) {
+        const n = normalizeText(c);
+        if (!n || seen.has(n)) continue;
+        seen.add(n);
+        add.push({ memory_id: id, text: c });
+      }
+    }
+    if (!add.length) return;
+    const vectors = await this.embedder.embedMany(add.map(a => a.text));
+    if (vectors.length !== add.length) throw new BrainError("embedding returned the wrong number of vectors", 502);
+    const { error } = await this.db.from("memory_cues").insert(add.map((a, k) => ({
+      memory_id: a.memory_id, owner_id: this.ownerId, kind: "semantic", auto: false,
+      cue_text: a.text, cue_norm: normalizeText(a.text), embedding: toPgVector(vectors[k]),
+    })));
+    fail("save cues", error);
   }
 
   /** Restore each imported memory's reminders from the file, as they were:
@@ -1094,10 +1149,10 @@ export class Brain {
     const ids = [...new Set(wanted.map(x => x.id))];
     const have = new Set<string>();
     for (let i = 0; i < ids.length; i += 100) {
-      const { data, error } = await this.db.from("memory_cues").select("memory_id, fires_after, fires_until")
-        .eq("owner_id", this.ownerId).eq("kind", "temporal").in("memory_id", ids.slice(i, i + 100));
-      fail("read reminders", error);
-      for (const c of data ?? []) have.add(reminderKey(c.memory_id, c.fires_after, c.fires_until));
+      const rows = await pageAll<{ memory_id: string; fires_after: string | null; fires_until: string | null }>((from, to) => this.db.from("memory_cues")
+        .select("memory_id, fires_after, fires_until").eq("owner_id", this.ownerId).eq("kind", "temporal")
+        .in("memory_id", ids.slice(i, i + 100)).order("id").range(from, to), "read reminders");
+      for (const c of rows) have.add(reminderKey(c.memory_id, c.fires_after, c.fires_until));
     }
     const rows: Record<string, unknown>[] = [];
     for (const { id, list } of wanted) for (const r of list) {
@@ -1411,8 +1466,10 @@ export class Brain {
     const { count: pending, error: pErr } = await this.db.from("sleep_cycles").select("id", { count: "exact", head: true })
       .eq("owner_id", this.ownerId).in("consolidation", ["pending", "processing"]);
     fail("count pending cycles", pErr);
-    const { count: reminders, error: rErr } = await this.db.from("memory_cues").select("id", { count: "exact", head: true })
-      .eq("owner_id", this.ownerId).eq("kind", "temporal").is("fired_at", null);
+    // Waiting: not fired, not past the end of its window, on an active memory.
+    const { count: reminders, error: rErr } = await this.db.from("memory_cues").select("id, memories!inner(status)", { count: "exact", head: true })
+      .eq("owner_id", this.ownerId).eq("kind", "temporal").is("fired_at", null).eq("memories.status", "active")
+      .or(`fires_until.is.null,fires_until.gte.${now.toISOString()}`);
     fail("count reminders", rErr);
     const { data: sessions, error: sErr } = await this.db.from("brain_sessions").select("started_at, actor")
       .eq("owner_id", this.ownerId).order("started_at", { ascending: false }).limit(1);
@@ -1654,7 +1711,7 @@ function parseTime(v: string | null | undefined, name: string): string | null {
 }
 
 /** A memory's reminders as an export holds them, checked: a start date that
- *  reads as a time, an end and a fired time only if they do too. At most 20. */
+ *  reads as a time, an end and a fired time only if they do too. */
 function fileReminders(cues: any[]): { fires_after: string; fires_until: string | null; fired_at: string | null }[] {
   const when = (v: unknown): string | null => {
     if (typeof v !== "string" || v.length > 40) return null;
@@ -1669,7 +1726,6 @@ function fileReminders(cues: any[]): { fires_after: string; fires_until: string 
     let fires_until = when(c.fires_until);
     if (fires_until && fires_until < fires_after) fires_until = null;
     out.push({ fires_after, fires_until, fired_at: when(c.fired_at) });
-    if (out.length >= 20) break;
   }
   return out;
 }
@@ -1677,4 +1733,14 @@ function fileReminders(cues: any[]): { fires_after: string; fires_until: string 
 function reminderKey(memoryId: string, after: string | null, until: string | null): string {
   const t = (v: string | null) => (v ? new Date(v).toISOString() : "");
   return `${memoryId}|${t(after)}|${t(until)}`;
+}
+
+/** The most reminders one memory may bring in an import. A file with more is
+ *  refused before anything is saved, never cut short. */
+const MAX_IMPORTED_REMINDERS = 1000;
+
+/** How an import tells a memory already here from a new one: its summary and
+ *  its text as a write stores them (one line, trimmed). */
+function importKey(summary: string, body: string | null): string {
+  return normalizeText(oneLine(summary)) + "\u0000" + (body?.trim() ?? "");
 }
