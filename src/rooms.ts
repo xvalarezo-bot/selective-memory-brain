@@ -14,6 +14,8 @@ import { oneLine, parseTurn, quoteBody, quoted, ROOM_FENCE, ROOM_TOPIC_FENCE, sa
 
 export const ROOM_MAX_TURN_CHARS = 50_000;
 export const ROOM_MAX_TOTAL_CHARS = 1_500_000;
+/** A chair's close claim left by a server that stopped mid-close lapses after this. */
+const CLOSE_CLAIM_LAPSE_MS = 5 * 60_000;
 
 export interface Room {
   id: string;
@@ -202,11 +204,18 @@ export class Rooms {
         throw new BrainError("waiting for chair approval. Ask the owner to choose Let them close in the web app.", 409);
     } else {
       // Claim the close first, so posts pause before the turns are read.
+      // The claim is exclusive: a second close can't take over one still
+      // saving, or both would race to finish with different summaries. A
+      // claim left by a server that stopped mid-close lapses after a while.
       claim = randomUUID();
-      const { data, error } = await this.db.from("rooms").update(room.state === "open" ? { state: "closing", close_claim: claim } : { close_claim: claim })
-        .eq("owner_id", this.ownerId).eq("id", roomId).eq("state", room.state).select(ROOM_COLUMNS);
+      const stale = new Date(Date.now() - CLOSE_CLAIM_LAPSE_MS).toISOString();
+      const now = new Date().toISOString();
+      const { data, error } = await this.db.from("rooms")
+        .update(room.state === "open" ? { state: "closing", close_claim: claim, close_claimed_at: now } : { close_claim: claim, close_claimed_at: now })
+        .eq("owner_id", this.ownerId).eq("id", roomId).eq("state", room.state)
+        .or(`close_claim.is.null,close_claimed_at.is.null,close_claimed_at.lt.${stale}`).select(ROOM_COLUMNS);
       fail("claim room close", error);
-      if (!data?.length) throw new BrainError("this room changed while closing it. Look at it again, then close it.", 409);
+      if (!data?.length) throw new BrainError("this room is being closed right now, or it changed. Look at it again in a minute.", 409);
       reopenOnFail = room.state === "open";
       room = data[0] as Room;
       try {
@@ -236,18 +245,34 @@ export class Rooms {
         cues: summary.cues?.length ? summary.cues : [room.topic],
         salience: 0.7,
       }], { fromApp: !opts.chair, distinct: true });
-      const { data: outcome, error } = await this.db.rpc("room_finish_close", {
-        p_owner: this.ownerId, p_room: roomId, p_claim: claim, p_approved_at: claim ? null : room.chair_approved_at,
-        p_last_seq: turns.at(-1)?.seq ?? 0, p_closed_by: opts.chair ? `chair (${actor})` : actor, p_memory: saved.id,
-      });
-      fail("close room", error);
+      let outcome: unknown;
+      try {
+        const { data, error } = await this.db.rpc("room_finish_close", {
+          p_owner: this.ownerId, p_room: roomId, p_claim: claim, p_approved_at: claim ? null : room.chair_approved_at,
+          p_last_seq: turns.at(-1)?.seq ?? 0, p_closed_by: opts.chair ? `chair (${actor})` : actor, p_memory: saved.id,
+        });
+        fail("close room", error);
+        outcome = data;
+      } catch (err) {
+        // The answer was lost, so the close may have happened. What the room
+        // holds now decides: closed on this summary is a close that worked.
+        const now = await this.get(roomId).catch(() => undefined);
+        if (now?.state === "closed" && now.summary_memory_id === saved.id) outcome = "closed";
+        else if (now === undefined || now === null || now.state === "closed") {
+          // It can't be told, or another close finished: keep the summary.
+          saved = undefined;
+          throw err;
+        } else throw err;
+      }
       if (outcome !== "closed")
         throw new BrainError("this room changed while saving the summary (a new post, a chair note, or it was reopened), so it was not closed. Read it again, then close it.", 409);
     } catch (err) {
       // Nothing was closed: a summary this close just made would describe a
-      // meeting that is still going, so it is taken back. One that was already
-      // here (the same close made before) stays.
-      if (saved && !saved.merged) await this.db.from("memories").delete().eq("owner_id", this.ownerId).eq("id", saved.id);
+      // meeting that is still going, so it is taken back, unless a room uses
+      // it (an identical close that finished first reused it). One that was
+      // already here (the same close made before) stays.
+      if (saved && !saved.merged)
+        await this.db.rpc("room_drop_summary", { p_owner: this.ownerId, p_room: roomId, p_memory: saved.id });
       if (claim) await this.releaseClaim(roomId, claim, reopenOnFail);
       throw err;
     }
@@ -258,7 +283,7 @@ export class Rooms {
   /** Undo the chair's claim on a close that failed: only this close's own
    *  claim, and the room goes back to open only if this close moved it. */
   private async releaseClaim(roomId: string, claim: string, reopen: boolean) {
-    await this.db.from("rooms").update(reopen ? { state: "open", close_claim: null } : { close_claim: null })
+    await this.db.from("rooms").update(reopen ? { state: "open", close_claim: null, close_claimed_at: null } : { close_claim: null, close_claimed_at: null })
       .eq("owner_id", this.ownerId).eq("id", roomId).eq("state", "closing").eq("close_claim", claim);
   }
 
@@ -308,7 +333,7 @@ export class Rooms {
   private async setState(roomId: string, from: Room["state"], to: Room["state"]) {
     const { data, error } = await this.db.from("rooms").update({
       // Reopening also cancels the chair's own close if one is still saving.
-      state: to, chair_approved_at: to === "closing" ? new Date().toISOString() : null, close_claim: null,
+      state: to, chair_approved_at: to === "closing" ? new Date().toISOString() : null, close_claim: null, close_claimed_at: null,
     }).eq("owner_id", this.ownerId).eq("id", roomId).eq("state", from).select(ROOM_COLUMNS);
     fail("update room", error);
     if (!data?.length) throw new BrainError(`room is not ${from}`, 409);

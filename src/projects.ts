@@ -449,8 +449,19 @@ export class Projects {
         bodies.slice(1).map((body, i) => memory(closingPartSummary(board.title, i + 2, bodies.length), body)),
         { fromApp: opts.fromApp, distinct: true }) : [];
       const first = closingBodies(board, outcome, rest.map(r => ({ id: r.id, summary: r.summary })))[0];
-      const [saved] = await this.brain.write(board.closed_by ?? actor,
-        [memory(`Project "${board.title}" closed: ${outcome.split("\n")[0]}`, first)], { fromApp: opts.fromApp, distinct: true });
+      let saved;
+      try {
+        [saved] = await this.brain.write(board.closed_by ?? actor,
+          [memory(`Project "${board.title}" closed: ${outcome.split("\n")[0]}`, first)], { fromApp: opts.fromApp, distinct: true });
+      } catch (err) {
+        // The outcome could not be saved (the brain may be full), so the
+        // later parts this close just made would describe a close that
+        // never happened: they come out again. Parts already here from an
+        // earlier attempt of this same close stay for the next one.
+        const made = rest.filter(r => !r.merged).map(r => r.id);
+        if (made.length) await this.db.from("memories").delete().eq("owner_id", this.ownerId).in("id", made);
+        throw err;
+      }
       memoryId = saved.id;
     } catch (err) {
       // The summary could not be saved: put the board back as it was.
