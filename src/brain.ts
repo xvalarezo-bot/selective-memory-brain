@@ -1099,13 +1099,17 @@ export class Brain {
   }
 
   /** Active memories here that an input matches, keyed by the input's
-   *  importKey: the same summary and text, or the same summary as a memory
-   *  the owner approved (whose text an import never changes). */
+   *  importKey: the same summary and text, the same summary as a memory the
+   *  owner approved (whose text an import never changes), or, for a file
+   *  memory with no text, the same summary (a write would keep the text). */
   private async sameMemories(inputs: MemoryInput[]): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     const norms = [...new Set(inputs.map(m => normalizeText(m.summary)))];
     const wanted = new Set(inputs.map(m => importKey(m.summary, m.body ?? null)));
     const approvedByNorm = new Map<string, string>();
+    /** Any active memory by summary: a file memory with no text matches it,
+     *  since a write keeps the text a memory has when it is said with none. */
+    const anyByNorm = new Map<string, string>();
     // Groups small enough to keep the request's address short.
     for (let i = 0; i < norms.length;) {
       const group: string[] = [];
@@ -1118,12 +1122,16 @@ export class Brain {
         const key = r.summary_norm + "\u0000" + ((r.body as string | null)?.trim() ?? "");
         if (wanted.has(key) && !out.has(key)) out.set(key, r.id);
         if (r.owner_approved) approvedByNorm.set(r.summary_norm as string, r.id as string);
+        if (!anyByNorm.has(r.summary_norm as string)) anyByNorm.set(r.summary_norm as string, r.id as string);
       }
     }
     for (const m of inputs) {
       const key = importKey(m.summary, m.body ?? null);
-      const approved = approvedByNorm.get(normalizeText(oneLine(m.summary)));
+      const norm = normalizeText(oneLine(m.summary));
+      const approved = approvedByNorm.get(norm);
       if (!out.has(key) && approved) out.set(key, approved);
+      const any = m.body ? undefined : anyByNorm.get(norm);
+      if (!out.has(key) && any) out.set(key, any);
     }
     return out;
   }
