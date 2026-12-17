@@ -999,6 +999,8 @@ export class Brain {
     const inputs: MemoryInput[] = [];
     /** Each imported memory's reminders from the file, by its place in inputs. */
     const reminders: { fires_after: string; fires_until: string | null; fired_at: string | null }[][] = [];
+    /** Every hand-picked cue of each imported memory, by its place in inputs. */
+    const allCues: string[][] = [];
     /** The id each imported memory had in the file, by its place in inputs. */
     const oldIds: (string | null)[] = [];
     let skipped = 0;
@@ -1013,8 +1015,11 @@ export class Brain {
       // in the file leaves nothing half imported.
       const label = `memory "${summary.slice(0, 60)}" in the file: `;
       if (cueProblem(summary)) throw new BrainError(`${label}the summary is only common words, and the summary is always a cue too`);
-      const kept = dedupe(cues.map(c => oneLine(c)).filter(Boolean)).slice(0, MAX_CUES);
-      for (const c of kept) {
+      const every = dedupe(cues.map(c => oneLine(c)).filter(Boolean));
+      if (every.length > MAX_IMPORTED_CUES)
+        throw new BrainError(`${label}it has ${every.length} cues; import at most ${MAX_IMPORTED_CUES} per memory`);
+      const kept = every.slice(0, MAX_CUES);
+      for (const c of every) {
         const problem = cueProblem(c);
         if (problem) throw new BrainError(label + problem);
         if (c.length > 200) throw new BrainError(`${label}each cue must be 200 characters or fewer`);
@@ -1033,6 +1038,7 @@ export class Brain {
       });
       oldIds.push(typeof m?.id === "string" ? m.id : null);
       reminders.push(due);
+      allCues.push(every);
     }
     let imported = 0, merged = 0;
     // The file's ids mean nothing here: each memory gets a new id, or the id
@@ -1047,14 +1053,16 @@ export class Brain {
         const chunk = inputs.slice(i, i + 50);
         // A memory already here with the same summary and the same text was
         // saved by an earlier run of this file that stopped part way: it is
-        // not written again, so running the file again adds no evidence. Any
-        // of the file's cues it lacks are added.
+        // not written again, so running the file again adds no evidence. Nor
+        // is one the owner approved with other text: an import never rewrites
+        // what the owner approved, so saying it again would only add evidence,
+        // and again on every retry. Any of the file's cues it lacks are added.
         const same = await this.sameMemories(chunk);
         const fresh: number[] = [];
         const matched: { id: string; input: MemoryInput }[] = [];
         chunk.forEach((m, k) => {
           const id = same.get(importKey(m.summary, m.body ?? null));
-          if (id) { merged++; savedAs[i + k] = id; matched.push({ id, input: m }); } else fresh.push(k);
+          if (id) { merged++; savedAs[i + k] = id; matched.push({ id, input: { ...m, cues: allCues[i + k] } }); } else fresh.push(k);
         });
         await this.addMissingCues(matched);
         if (!fresh.length) continue;
@@ -1068,6 +1076,10 @@ export class Brain {
           r.merged ? merged++ : imported++;
           savedAs[i + fresh[j]] = r.id;
         });
+        // A write takes at most MAX_CUES cues: the rest of a memory's cues go
+        // in beside it, as a repeat would add them, without evidence.
+        await this.addMissingCues(fresh.filter(k => allCues[i + k].length > MAX_CUES)
+          .map(k => ({ id: savedAs[i + k], input: { ...chunk[k], cues: allCues[i + k] } })));
       }
     } catch (e) {
       // What the failed chunk had saved before it stopped is counted too, so
@@ -1086,24 +1098,32 @@ export class Brain {
     return { imported, merged, skipped, links, links_skipped, dream_rejections };
   }
 
-  /** Active memories here whose summary and text match one of the inputs,
-   *  keyed by normalized summary and body. */
+  /** Active memories here that an input matches, keyed by the input's
+   *  importKey: the same summary and text, or the same summary as a memory
+   *  the owner approved (whose text an import never changes). */
   private async sameMemories(inputs: MemoryInput[]): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     const norms = [...new Set(inputs.map(m => normalizeText(m.summary)))];
     const wanted = new Set(inputs.map(m => importKey(m.summary, m.body ?? null)));
+    const approvedByNorm = new Map<string, string>();
     // Groups small enough to keep the request's address short.
     for (let i = 0; i < norms.length;) {
       const group: string[] = [];
       let size = 0;
       while (i < norms.length && (group.length === 0 || size + norms[i].length < 3000)) { size += norms[i].length + 3; group.push(norms[i++]); }
-      const { data, error } = await this.db.from("memories").select("id, summary_norm, body")
+      const { data, error } = await this.db.from("memories").select("id, summary_norm, body, owner_approved")
         .eq("owner_id", this.ownerId).eq("status", "active").in("summary_norm", group);
       fail("read memories", error);
       for (const r of data ?? []) {
         const key = r.summary_norm + "\u0000" + ((r.body as string | null)?.trim() ?? "");
         if (wanted.has(key) && !out.has(key)) out.set(key, r.id);
+        if (r.owner_approved) approvedByNorm.set(r.summary_norm as string, r.id as string);
       }
+    }
+    for (const m of inputs) {
+      const key = importKey(m.summary, m.body ?? null);
+      const approved = approvedByNorm.get(normalizeText(oneLine(m.summary)));
+      if (!out.has(key) && approved) out.set(key, approved);
     }
     return out;
   }
@@ -1738,6 +1758,10 @@ function reminderKey(memoryId: string, after: string | null, until: string | nul
 /** The most reminders one memory may bring in an import. A file with more is
  *  refused before anything is saved, never cut short. */
 const MAX_IMPORTED_REMINDERS = 1000;
+/** Hand-picked cues one memory in an import file may hold. A single write
+ *  takes MAX_CUES; a memory said again gathers more, and an export holds them
+ *  all, so the import adds the rest the way a repeat would, without evidence. */
+const MAX_IMPORTED_CUES = 500;
 
 /** How an import tells a memory already here from a new one: its summary and
  *  its text as a write stores them (one line, trimmed). */

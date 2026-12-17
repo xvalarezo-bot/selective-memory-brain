@@ -61,7 +61,7 @@ test("57 spent windows do not count as waiting after the due reminder fires", as
   assert.equal((await brain.wake("Alpha",now)).reminders.length,1)
   assert.equal((await brain.status(now)).reminders_waiting,0)
 })
-test("57 the web API accepts its own export with 530 long bodies", { timeout: 180000, todo: "needs bounded, resumable uploads: plan sent to Xavier" }, async () => {
+test("57 the web API accepts its own export with 530 long bodies", { timeout: 180000, todo: "needs restores in pieces with a saved run: the PR on top of this one" }, async () => {
   const source = await signUp(), target = await signUp()
   const h = await startServer()
   try {
