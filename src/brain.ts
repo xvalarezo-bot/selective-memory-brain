@@ -112,6 +112,13 @@ export interface WriteOptions {
    *  writes are owner-approved and an app's are not; an import says false and
    *  restores the file's own flag afterwards. */
   ownerApproved?: boolean;
+  /** Merge only into a memory with the same summary AND the same body: that
+   *  is the same save made again (after a crash, or a retry), so it is handed
+   *  back as it is, with no new evidence. A memory with the same summary but
+   *  other text is never touched; this one is saved beside it. Closing
+   *  summaries use it, so a project or meeting with a similar name can't
+   *  overwrite an earlier one's outcome. */
+  distinct?: boolean;
 }
 
 export interface WakeResult {
@@ -353,7 +360,7 @@ export class Brain {
     for (const raw of inputs) {
       // One line: a newline in a summary could pass for a heading of the
       // server's own output in every other app's sweep.
-      const summary = oneLine(raw.summary);
+      let summary = oneLine(raw.summary);
       if (!summary) throw new BrainError("every memory needs a summary");
       if (cueProblem(summary)) throw new BrainError(`memory "${summary.slice(0, 60)}": the summary is always a cue too, and it is only common words; say what the memory is about`);
       if (summary.length > 500) throw new BrainError("summary is longer than 500 characters; put detail in body");
@@ -375,6 +382,10 @@ export class Brain {
       const supersedes = [...new Set((raw.supersedes ?? []).map(v => String(v).trim()).filter(Boolean))];
       if (supersedes.length > 20) throw new BrainError("a memory can supersede at most 20 others");
       if (supersedes.some(v => !isUuid(v))) throw new BrainError("supersedes takes memory ids");
+      // A distinct save never merges into other text, and an active summary
+      // is unique, so one that another memory already uses gets a number:
+      // "… (2)", "… (3)". The same save made again lands on the same number.
+      if (opts.distinct) summary = await this.distinctSummary(summary, body);
       const summaryNorm = normalizeText(summary);
 
       // Same summary as an active memory: merge into it instead of duplicating.
@@ -382,9 +393,10 @@ export class Brain {
       const findSame = async (status: "active" | "staged") => {
         const { data, error } = await this.db.from("memories")
           .select("id, body, owner_approved, salience, strength, evidence_count, valence, claim_kind, staged_supersedes").eq("owner_id", this.ownerId)
-          .eq("status", status).eq("summary_norm", summaryNorm).limit(1);
+          .eq("status", status).eq("summary_norm", summaryNorm).limit(opts.distinct ? 50 : 1);
         fail("look for duplicate", error);
-        return data ?? [];
+        // A distinct save is the same as another only when its body is the same too.
+        return (data ?? []).filter(r => !opts.distinct || (r.body ?? null) === body).slice(0, 1);
       };
       let staging = reviewStaging;
       let approved = ownerWrite;
@@ -398,6 +410,12 @@ export class Brain {
         staging = true;
         approved = false;
         existing = await findSame("staged");
+      }
+
+      // The same save made again: it is already here, exactly as it was saved.
+      if (opts.distinct && existing.length) {
+        results.push({ id: existing[0].id as string, summary, merged: true, superseded: [], staged: staging, ...(heldBeside ? { held_beside: heldBeside } : {}) });
+        continue;
       }
 
       // Cues are embedded before anything is saved, so a failing embedder
@@ -491,6 +509,22 @@ export class Brain {
       results.push({ id, summary, merged, superseded, staged: staging, ...(heldBeside ? { held_beside: heldBeside } : {}) });
     }
     return results;
+  }
+
+  /** The summary a distinct save uses: the first of "summary", "summary (2)",
+   *  "summary (3)"… that no active or staged memory uses, or that one already
+   *  holding exactly this body (the same save made again). */
+  private async distinctSummary(summary: string, body: string | null): Promise<string> {
+    for (let k = 1; k <= 100; k++) {
+      const tag = k === 1 ? "" : ` (${k})`;
+      const candidate = k === 1 ? summary : `${summary.slice(0, 500 - tag.length).trimEnd()}${tag}`;
+      const { data, error } = await this.db.from("memories").select("body").eq("owner_id", this.ownerId)
+        .in("status", ["active", "staged"]).eq("summary_norm", normalizeText(candidate)).limit(50);
+      fail("look for duplicate", error);
+      const rows = data ?? [];
+      if (!rows.length || rows.some(r => (r.body ?? null) === body)) return candidate;
+    }
+    throw new BrainError("too many memories already have this summary; give it a more specific one", 409);
   }
 
   // ------------------------------------------------------------- sweep
