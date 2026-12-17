@@ -3,6 +3,14 @@ import { api, signOut, type Me } from "../api";
 import { useReauth } from "../reauth";
 import { ErrorNote } from "../ui";
 import { useT } from "../i18n";
+import { restoreFile, type RestoreTransport } from "../restore";
+
+/** A restore in pieces, through the web app's own requests. */
+const webRestore: RestoreTransport = {
+  start: body => api("/import/runs", { body }),
+  piece: (id, n, body) => api(`/import/runs/${encodeURIComponent(id)}/pieces/${n}`, { method: "PUT", body }),
+  status: id => api(`/import/runs/${encodeURIComponent(id)}`),
+};
 
 export function PrivacyPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const { t } = useT();
@@ -57,10 +65,14 @@ export function DataCard({ onChange }: { onChange: () => void }) {
   }
   async function importFile(file: File) {
     try {
-      const json = JSON.parse(await file.text());
-      const r = await api<{ imported: number; merged: number; skipped: number }>("/import", { body: json });
-      setNotice(t.privacy.imported(r.imported, r.merged, r.skipped)); setError(null); onChange();
-    } catch (e: any) { setError(e instanceof SyntaxError ? t.privacy.badJson : e.message); }
+      // Sent in pieces, with the progress kept on the server: a large file
+      // can't time out, and a dropped connection or reload picks it up.
+      setError(null);
+      const r = await restoreFile(await file.text(), webRestore, {
+        onProgress: (k, n) => { if (n > 1) setNotice(t.privacy.restoring(k, n)); },
+      });
+      setNotice(t.privacy.imported(r.imported, r.merged, r.skipped)); onChange();
+    } catch (e: any) { setNotice(null); setError(e instanceof SyntaxError ? t.privacy.badJson : e.message); onChange(); }
   }
   return (
     <div className="card stack">

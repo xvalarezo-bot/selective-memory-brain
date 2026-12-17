@@ -7,6 +7,7 @@ import { Brain } from "../../src/brain.js"
 import { createEmbedder } from "../../src/embeddings.js"
 import { Rooms } from "../../src/rooms.js"
 import { Projects } from "../../src/projects.js"
+import { restoreFile } from "../../web/src/restore.js"
 
 before(() => assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(new URL(process.env.SUPABASE_URL!).hostname)))
 
@@ -61,7 +62,9 @@ test("57 spent windows do not count as waiting after the due reminder fires", as
   assert.equal((await brain.wake("Alpha",now)).reminders.length,1)
   assert.equal((await brain.status(now)).reminders_waiting,0)
 })
-test("57 the web API accepts its own export with 530 long bodies", { timeout: 180000, todo: "needs restores in pieces with a saved run: the PR on top of this one" }, async () => {
+// The TODO is now the restore in pieces the web app uses: the same 530 long
+// records, too large for one request, come back in pieces of at most 4 MB.
+test("57 the web API accepts its own export with 530 long bodies", { timeout: 180000 }, async () => {
   const source = await signUp(), target = await signUp()
   const h = await startServer()
   try {
@@ -70,14 +73,25 @@ test("57 the web API accepts its own export with 530 long bodies", { timeout: 18
     const file = await web(h,source,"/export")
     assert.equal(file.status,200)
     assert.equal(file.body.memories.length,530)
-    const result = await web(h,target,"/import",{body:file.body})
-    assert.equal(result.status,200,"Import of "+Buffer.byteLength(JSON.stringify(file.body))+" bytes returned "+result.status)
-    assert.equal(result.body.imported,530)
+    const call = async (path: string, init: { method?: string; body?: unknown } = {}) => {
+      const r = await web(h,target,path,init)
+      if (r.status >= 300) throw Object.assign(new Error(String(r.body?.error ?? r.status)), { status: r.status })
+      return r.body
+    }
+    const progress: string[] = []
+    const result = await restoreFile(JSON.stringify(file.body), {
+      start: body => call("/import/runs", { body }),
+      piece: (id, n, body) => call(`/import/runs/${id}/pieces/${n}`, { method: "PUT", body }),
+      status: id => call(`/import/runs/${id}`),
+    }, { onProgress: (k, n) => progress.push(k+" of "+n) })
+    assert.ok(progress.length > 3, progress.join(", "))
+    assert.equal(result.imported,530)
+    assert.equal((await admin().from("memories").select("id",{count:"exact",head:true}).eq("owner_id",target.id).eq("evidence_count",1)).count,530)
   } finally { await h.stop() }
 })
 
-// Until large restores are sent in pieces, a file over the limit is refused
-// in plain words, with nothing saved, rather than with a bare 500.
+// A single request over the limit is still refused in plain words, with
+// nothing saved, rather than with a bare 500.
 test("57 an import over 10 MB is refused in plain words", { timeout: 60000 }, async () => {
   const user = await signUp()
   const h = await startServer()

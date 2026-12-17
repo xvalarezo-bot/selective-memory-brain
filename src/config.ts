@@ -24,6 +24,8 @@ export interface AppConfig {
   rateLimits?: RateLimits;
   /** How recent a sign-in must be for delete, full export and new tokens. Tests shorten it; the server uses REAUTH_WINDOW_MS. */
   reauthWindowMs?: number;
+  /** How long a restore piece may take before the server answers "still saving" (202). Tests shorten it. */
+  importAnswerMs?: number;
 }
 
 /** Requests one account may make, whichever of its tokens or sessions makes
