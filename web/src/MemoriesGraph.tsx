@@ -515,10 +515,14 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
 
   // A new set of memories can leave the preview pointing past the end.
   const spotted = useRef<string | null>(null);   // the memory last found for Show it in Memory Sky
+  // Its card, once the owner closed it. It stays closed: a new set of memories
+  // (another Sky size, a reload) never opens it again.
+  const spotClosed = useRef<string | null>(null);
   const lastBackground = useRef(background);
   useEffect(() => {
     setFocus(null); setPinned(false); setActive(0);
-    spotted.current = null;   // a memory being found opens again in the new set
+    // A memory being found whose card is still open opens again in the new set.
+    if (spotClosed.current !== spotted.current) spotted.current = null;
     if (lastBackground.current !== background) resetZoom();
     lastBackground.current = background;
   }, [background]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -526,10 +530,11 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
   // Show it in Memory Sky: once the memory is in the sky, bring the sky into
   // view and open its card, the same card a tap opens.
   useEffect(() => {
-    if (!spot) { spotted.current = null; return; }
+    if (!spot) { spotted.current = null; spotClosed.current = null; return; }
     const i = ids.indexOf(spot);
     if (i < 0 || spotted.current === spot) return;
     spotted.current = spot;
+    spotClosed.current = null;
     if (onlyHits) setOnlyHits(false);
     resetZoom();
     setFocus(i); setActive(i); setPinned(true);
@@ -613,7 +618,11 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
   }
 
   function show(i: number) { exploring.current = true; setFocus(i); setActive(i); }
-  function hide() { setFocus(null); setPinned(false); }
+  function hide() {
+    // Closing the card of the memory found for Show it in Memory Sky keeps it closed.
+    if (spotted.current) spotClosed.current = spotted.current;
+    setFocus(null); setPinned(false);
+  }
   function openStar(i: number) {
     hide();
     setExpanded(false);

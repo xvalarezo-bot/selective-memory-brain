@@ -36,12 +36,25 @@ const idInUrl = (): string | null => {
 /** Narrow screens show the list or the open memory, one at a time. */
 const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width: 1000px)").matches;
 
-export function MemoriesPage({ onChange, sharing = false }: { onChange: () => void; sharing?: boolean }) {
+/** A read of the active count, numbered in the order the reads began. */
+export type CountTicket = { turn: number; uid: string | null };
+
+export function MemoriesPage({ onChange, sharing = false, count = null, onCountRead, onCountReadDone }: {
+  onChange: () => void; sharing?: boolean;
+  /** The newest active count the app has read (from /me or from this screen), and when that read began. */
+  count?: { n: number; turn: number } | null;
+  /** Numbers a read of the active count as it begins; the answer goes back with onCountReadDone. */
+  onCountRead?: () => CountTicket;
+  onCountReadDone?: (n: number, ticket: CountTicket) => void;
+}) {
   const { t } = useT();
   const [view, setViewState] = useState<View>(savedView);
   const setView = (v: View) => { setViewState(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* this visit only */ } };
   const [status, setStatusState] = useState<"active" | "archived">("active");
-  const [page, setPage] = useState(0);                       // the list's page, from 0
+  const [page, setPage] = useState(0);                       // the list's page asked for, from 0
+  // The page whose rows are on screen. A page that fails to load leaves the
+  // rows of the page before it, so the pager names that one, not the one asked for.
+  const [shownPage, setShownPage] = useState(0);
   const setStatus = (s: "active" | "archived") => { setStatusState(s); setPage(0); };
   const [graphSize, setGraphSizeState] = useState<GraphSize>(savedSize);
   const setGraphSize = (v: GraphSize) => { setGraphSizeState(v); try { localStorage.setItem(SIZE_KEY, v); } catch { /* this visit only */ } };
@@ -55,8 +68,17 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
   // A memory to find in the Sky, from "Show it in Memory Sky".
   const [spot, setSpot] = useState<string | null>(null);
   const [searched, setSearched] = useState<"empty" | null>(null);
-  const [counts, setCounts] = useState<{ active: number; archived: number } | null>(null);
-  const [hits, setHits] = useState<Hit[] | null>(null);
+  // Each tab's count. activeTurn is the count ticket of the read that gave the
+  // active one, so a newer count from the menu (see count above) can stand in for it.
+  const [counts, setCounts] = useState<{ active: number; archived: number; activeTurn: number } | null>(null);
+  const [hits, setHitsState] = useState<Hit[] | null>(null);
+  // The words the results on screen were found for, not what the box says now.
+  const [hitsFor, setHitsFor] = useState("");
+  // Only the newest search may show its answer. Anything that clears the
+  // results (the Sky, the timeline, a tab, Clear) also drops a search still on
+  // its way, so an older answer never replaces a newer one or covers the Sky.
+  const searchTurn = useRef(0);
+  const setHits = (h: Hit[] | null) => { searchTurn.current++; setHitsState(h); };
   const [draft, setDraftState] = useState<Draft | null>(null);
   const [opened, setOpenedState] = useState<Open | null>(null);
   const [opening, setOpening] = useState(false);
@@ -67,11 +89,15 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
   const turn = useRef(0);
   const setDraft = (d: Draft | null) => { turn.current++; setOpening(false); setDraftState(d); };
   const setOpened = (o: Open | null) => { turn.current++; setOpening(false); setOpenedState(o); };
+  // What went wrong with a step on this screen (a search, a restore…). Reading
+  // the memories again, in the background or not, never clears it; moving to
+  // another tab, page or view does.
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  // The list itself didn't load: never shown as "no memories".
-  const [loadFailed, setLoadFailed] = useState(false);
+  // Why the list itself didn't load: never shown as "no memories".
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const loadFailed = !!loadError;
   const searchBox = useRef<HTMLInputElement>(null);
   const readerTitle = useRef<HTMLHeadingElement>(null);
   // Where the list was when a memory opened on a narrow screen, to come back to it.
@@ -80,8 +106,12 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
   // Only the newest request may update the list, so switching tabs quickly
   // never shows an older answer.
   const latest = useRef(0);
+  // When this screen's newest read of the active count began (see count above).
+  const askedTurn = useRef(0);
   const load = useCallback(async () => {
     const n = ++latest.current;
+    const ticket = onCountRead?.();
+    if (ticket) askedTurn.current = ticket.turn;
     setLoading(true);
     const get = (s: string, offset: number, limit: number) =>
       api<{ memories: Memory[]; total: number }>(`/memories?status=${s}&limit=${limit}&offset=${offset}`);
@@ -97,15 +127,32 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
       if (n !== latest.current) return;
       // A page past the end (memories deleted meanwhile) moves back to the last one.
       if (view !== "graph" && r.memories.length === 0 && page > 0 && r.total > 0) { setPage(clampPage(page, r.total)); return; }
-      setMemories(r.memories); setTotal(r.total); setError(null); setLoadFailed(false);
+      setMemories(r.memories); setTotal(r.total); setLoadError(null);
+      if (view !== "graph") setShownPage(page);
       setLoadedFor(`${view}:${status}`);
-      setCounts(c => ({ ...(c ?? { active: 0, archived: 0 }), [status]: r.total, ...(o ? { [other]: o.total } : {}) }));
-    } catch (e: any) { if (n === latest.current) { setError(e.message); setLoadFailed(true); } }
+      // The menu's count is this one now, unless a newer read of it has come back.
+      const active = status === "active" ? r.total : o?.total;
+      setCounts(c => ({ ...(c ?? { active: 0, archived: 0, activeTurn: 0 }), [status]: r.total, ...(o ? { [other]: o.total } : {}),
+        ...(active !== undefined ? { activeTurn: ticket?.turn ?? 0 } : {}) }));
+      if (ticket && active !== undefined) onCountReadDone?.(active, ticket);
+    } catch (e: any) { if (n === latest.current) setLoadError(e.message); }
     finally { if (n === latest.current) { setLoading(false); setProgress(null); } }
-  }, [status, view, graphSize, page]);
+  }, [status, view, graphSize, page]); // eslint-disable-line react-hooks/exhaustive-deps
   const [reloads, setReloads] = useState(0);
   const reload = () => setReloads(n => n + 1);
   useEffect(() => { void load(); }, [load, reloads]);
+  // A newer read of the active count (the menu's /me) that differs from what this
+  // screen shows reads the memories again, so the menu and the screen show one number.
+  useEffect(() => {
+    if (!count || loading || !counts || count.turn <= askedTurn.current || count.n === counts.active) return;
+    reload();
+  }, [count, loading, counts]);
+  // The Active tab's number. When the count beside it couldn't be read (on the
+  // Archived tab it takes a request of its own), a newer count from the menu stands
+  // in, so the tab and the menu never disagree.
+  const activeCount = counts && count && count.turn > counts.activeTurn ? count.n : counts?.active ?? null;
+  // A step's error belongs to the tab, page and view it happened on.
+  useEffect(() => { setError(null); }, [status, page, view]);
 
   /** Reads a memory into the panel beside the list. Nothing changes until Edit. */
   const read = useCallback(async (id: string) => {
@@ -195,8 +242,13 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
     e.preventDefault();
     if (!query.trim()) { setHits(null); setSearched("empty"); searchBox.current?.focus(); return; }
     setSearched(null);
-    try { setHits((await api<{ hits: Hit[] }>(`/search?q=${encodeURIComponent(query)}`)).hits); setError(null); }
-    catch (err: any) { setError(err.message); }
+    const mine = ++searchTurn.current;
+    const words = query;
+    try {
+      const found = (await api<{ hits: Hit[] }>(`/search?q=${encodeURIComponent(words)}`)).hits;
+      if (mine !== searchTurn.current) return;
+      setHitsState(found); setHitsFor(words); setError(null);
+    } catch (err: any) { if (mine === searchTurn.current) setError(err.message); }
   }
 
   async function save(d: Draft) {
@@ -225,8 +277,12 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
     if (opened?.m.id === id) close();
   }
 
+  /** Moves the list to a page. Asking again for a page that failed to load tries it again. */
+  const toPage = (p: number) => { if (p === page) { setLoadError(null); reload(); } else setPage(p); };
+  // The page filters pick from the rows on screen, so they start over when other
+  // rows come in: a page that failed to load keeps both its rows and its filters.
   const [[app, kind], setFilters] = useState(["", ""]);
-  useEffect(() => { setFilters(["", ""]); }, [status, page, view]);
+  useEffect(() => { setFilters(["", ""]); }, [status, shownPage, view]);
   const filtered = memories.filter(m => (!app || m.actor === app) && (!kind || m.type === kind));
   // Usable only for the view and tab they were loaded for. While another Sky
   // size loads, the Sky keeps what it draws and says so; a list page never
@@ -298,20 +354,21 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
           {(["active", "archived"] as const).map(s => (
             <button key={s} aria-pressed={status === s} className={status === s ? "active" : ""} onClick={() => { setStatus(s); setHits(null); setSpot(null); }}>
               {s === "active" ? t.memories.active : t.memories.archived}
-              {counts && <span className="count">{counts[s]}</span>}
+              {counts && <span className="count">{s === "active" ? activeCount : counts.archived}</span>}
             </button>
           ))}
         </div>
         {view !== "graph" && <span className="muted small">{t.memories.newest}</span>}
       </div>}
-      <ErrorNote error={error} onRetry={loadFailed ? () => { setError(null); reload(); } : undefined} />
+      <ErrorNote error={loadError} onRetry={() => { setLoadError(null); reload(); }} />
+      <ErrorNote error={error} />
       {notice && <p className="ok" role="status" data-testid="memory-notice">{notice}</p>}
 
       <div className={`mem-split${reading ? " reading" : ""}${view === "graph" && !reading ? " single" : ""}`}>
         <div className="mem-list-col">
           {hits && (
             <div className="list" data-testid="search-results">
-              <p className="muted small" role="status">{t.memories.matches(hits.length, query)} <button className="linklike" onClick={() => { setHits(null); setQuery(""); }}>{t.memories.clear}</button></p>
+              <p className="muted small" role="status">{t.memories.matches(hits.length, hitsFor)} <button className="linklike" onClick={() => { setHits(null); setQuery(""); }}>{t.memories.clear}</button></p>
               {hits.map(h => (
                 <button key={h.id} className={`row mem-card${h.id === openId ? " selected" : ""}`} aria-current={h.id === openId ? "true" : undefined} data-memory={h.id} onClick={() => open(h.id)}>
                   <span className="mem-card-top"><span className="kind">{t.typesShort[h.type]}</span><AppName actor={h.actor} /></span>
@@ -337,7 +394,7 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
           {shown && shown.length > 0 && view === "list" && (
             <div className="list" data-testid="memory-list">
               <p className="muted small">{t.memories.count(total, status)}</p>
-              <Pager page={page} total={total} onPage={setPage} disabled={loading} />
+              <Pager page={shownPage} total={total} onPage={toPage} disabled={loading} />
               <details className="page-filters">
                 <summary>{t.memories.pageFilters}{(app || kind) && ` · ${filtered.length}/${shown.length}`}</summary>
                 <div className="review-filters">
@@ -352,10 +409,10 @@ export function MemoriesPage({ onChange, sharing = false }: { onChange: () => vo
                   <button className="btn small" aria-label={t.memories.restoreLabel(m.summary)} onClick={() => void setMemoryStatus(m.id, "active")}>{t.memories.restore}</button>
                 </div>
               ))}
-              {total > LIST_PAGE && <Pager page={page} total={total} onPage={p => { setPage(p); window.scrollTo?.({ top: 0 }); }} disabled={loading} bottom />}
+              {total > LIST_PAGE && <Pager page={shownPage} total={total} onPage={p => { toPage(p); window.scrollTo?.({ top: 0 }); }} disabled={loading} bottom />}
             </div>
           )}
-          {view === "timeline" && !hits && <Timeline onOpen={open} reloads={reloads} openId={openId} allActive={counts?.active ?? null} />}
+          {view === "timeline" && !hits && <Timeline onOpen={open} reloads={reloads} openId={openId} allActive={activeCount} />}
         </div>
         {(view !== "graph" || reading) && reader}
       </div>
@@ -801,6 +858,10 @@ function Timeline({ onOpen, reloads, openId, allActive }: { onOpen: (id: string)
   const [around, setAround] = useState(() => new Date().toISOString().slice(0, 10));
   const [days, setDays] = useState(7);
   const [rows, setRows] = useState<TimelineRow[] | null>(null);
+  // The window (date and days) the rows on screen belong to. Rows from another
+  // window are never drawn: while a new date loads there is nothing old to click.
+  const [rowsFor, setRowsFor] = useState("");
+  const windowKey = `${around}|${days}`;
   const [inWindow, setInWindow] = useState(0);
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -808,19 +869,20 @@ function Timeline({ onOpen, reloads, openId, allActive }: { onOpen: (id: string)
   useEffect(() => {
     let live = true;
     // Nothing from an earlier window stays on screen, or is counted, once it no longer applies.
-    const clear = () => { setRows(null); setMore(false); setInWindow(0); };
+    const clear = () => { setRows(null); setMore(false); setInWindow(0); setRowsFor(""); };
     const at = new Date(`${around}T12:00:00`);
     if (Number.isNaN(at.getTime())) { clear(); setLoading(false); setError(null); return; }
     setLoading(true);
     api<{ rows: TimelineRow[]; more: boolean; total?: number }>(`/timeline?around=${encodeURIComponent(at.toISOString())}&days=${days}`)
-      .then(r => { if (live) { setRows(r.rows); setMore(r.more); setInWindow(r.total ?? r.rows.length); setError(null); } })
+      .then(r => { if (live) { setRows(r.rows); setRowsFor(`${around}|${days}`); setMore(r.more); setInWindow(r.total ?? r.rows.length); setError(null); } })
       .catch(e => { if (live) { clear(); setError(e.message); } })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [around, days, reloads]);
 
+  const current = rowsFor === windowKey;
   const groups = new Map<string, TimelineRow[]>();
-  for (const r of rows ?? []) {
+  for (const r of current ? rows ?? [] : []) {
     const key = new Date(r.created_at).toLocaleDateString(lang, { weekday: "short", year: "numeric", month: "short", day: "numeric" });
     groups.set(key, [...(groups.get(key) ?? []), r]);
   }
@@ -840,13 +902,14 @@ function Timeline({ onOpen, reloads, openId, allActive }: { onOpen: (id: string)
       {rows && !loading && <p className="muted small" role="status" data-testid="timeline-count">
         {more ? t.timeline.countSome(rows.length, inWindow) : t.timeline.count(inWindow)}{allActive !== null && ` ${t.timeline.ofAll(allActive)}`}
       </p>}
-      {rows && !loading && rows.length === 0 && <Empty title={t.timeline.empty} />}
+      {rows && current && !loading && rows.length === 0 && <Empty title={t.timeline.empty} />}
       <ol className="days">
         {[...groups].map(([day, items]) => (
           <li key={day}>
             <h3 className="day">{day}</h3>
             <ul>{items.map(r => (
-              <li key={r.id}><button className={`row${r.id === openId ? " selected" : ""}`} aria-current={r.id === openId ? "true" : undefined} data-memory={r.id} onClick={() => onOpen(r.id)}>
+              <li key={r.id}><button className={`row${r.id === openId ? " selected" : ""}`} aria-current={r.id === openId ? "true" : undefined} data-memory={r.id}
+                disabled={loading} onClick={() => onOpen(r.id)}>
                 <span className="row-title">{r.summary}</span>
                 <span className="row-meta">{new Date(r.created_at).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" })} · {t.types[r.type]}</span>
               </button></li>
@@ -854,7 +917,7 @@ function Timeline({ onOpen, reloads, openId, allActive }: { onOpen: (id: string)
           </li>
         ))}
       </ol>
-      {more && <p className="muted small">{t.timeline.more}</p>}
+      {more && current && <p className="muted small">{t.timeline.more}</p>}
     </div>
   );
 }

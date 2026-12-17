@@ -11,7 +11,7 @@ import { MorePage } from "./pages/More";
 import { ProfilePage } from "./pages/Profile";
 import { LangProvider, useT } from "./i18n";
 import { AuthPage } from "./pages/Auth";
-import { MemoriesPage } from "./pages/Memories";
+import { MemoriesPage, type CountTicket } from "./pages/Memories";
 import { RecallPage } from "./pages/Recall";
 import { RoomsPage } from "./pages/Rooms";
 import { ReviewPage } from "./pages/Review";
@@ -130,14 +130,25 @@ function Shell() {
   const accepting = useRef<Promise<unknown>>(Promise.resolve());
   const uid = useRef<string | null>(null);
   uid.current = session?.user.id ?? null;
+  // Active memories, as the menu shows them: the count from the newest read,
+  // whether /me's or the Memories screen's list, so the two never disagree.
+  const countTurn = useRef(0);
+  const [activeCount, setActiveCount] = useState<{ uid: string; n: number; turn: number } | null>(null);
+  const countRead = useCallback((): CountTicket => ({ turn: ++countTurn.current, uid: uid.current }), []);
+  const countReadDone = useCallback((n: number, ticket: CountTicket) => {
+    const asked = ticket.uid;
+    if (!asked || asked !== uid.current) return;
+    setActiveCount(c => (c && c.uid === asked && c.turn > ticket.turn ? c : { uid: asked, n, turn: ticket.turn }));
+  }, []);
   /** Reads /me again. With `rethrow`, a failure is also thrown to the caller, so a
    *  screen waiting on the new /me (the beta notice) can say so and offer its buttons again. */
   const refreshMe = useCallback(async (opts?: { rethrow?: boolean }) => {
     const asked = uid.current;
     await accepting.current;
     try {
+      const ticket = countRead();
       const fresh = await api<Me>("/me");
-      if (asked && asked === uid.current) { setMeOf({ uid: asked, me: fresh }); setMeError(null); }
+      if (asked && asked === uid.current) { setMeOf({ uid: asked, me: fresh }); setMeError(null); countReadDone(fresh.memory_count, ticket); }
     } catch (e: any) {
       // A screen already showing keeps its counts; only a first load that fails says so, with a way out.
       if (asked === uid.current) setMeError(e?.message ?? t.failed);
@@ -203,6 +214,7 @@ function Shell() {
   if (path !== "/add" && pendingInvite()) { navigate("/add"); return null; }
   if (path !== "/add" && (path === "/" || !(NAV.some(n => path.startsWith(n.to)) || EXTRA.includes(path)))) { navigate("/memories"); return null; }
 
+  const liveCount = activeCount && activeCount.uid === session.user.id ? activeCount : null;
   const waiting = me.staged_count + me.todo_staged_count + me.project_staged_count + (me.link_staged_count ?? 0) + (me.dream_pending_count ?? 0);
   const screens = NAV.filter(n => n.key !== "shared" || me.sharing);
   const here = screens.find(n => path.startsWith(n.to));
@@ -248,7 +260,7 @@ function Shell() {
         <Link to="/profile" className={`account${path === "/profile" ? " active" : ""}`} aria-current={path === "/profile" ? "page" : undefined}
           aria-label={t.shell.openProfile(who)} data-testid="account-link">
           {avatar}
-          <span className="account-text"><strong title={who}>{who}</strong><span>{t.shell.count(me.memory_count, me.memory_limit)}</span></span>
+          <span className="account-text"><strong title={who}>{who}</strong><span data-testid="account-count">{t.shell.count(liveCount ? liveCount.n : me.memory_count, me.memory_limit)}</span></span>
         </Link>
       </aside>
       <div className="main-col">
@@ -273,7 +285,8 @@ function Shell() {
           <p className="beta-banner" data-testid="beta-main"><DisclaimerText text={t.beta.main} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
           {problem && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
           {path === "/add" && <AddFriendPage />}
-          {path.startsWith("/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing} />}
+          {path.startsWith("/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing}
+            count={liveCount} onCountRead={countRead} onCountReadDone={countReadDone} />}
           {path.startsWith("/friends") && <FriendsPage me={me} onChange={refreshMe} />}
           {path.startsWith("/shared") && <SharedPage me={me} onChange={refreshMe} />}
           {path.startsWith("/todos") && <TodosPage key={session.user.id} me={me} onChange={refreshMe} />}
