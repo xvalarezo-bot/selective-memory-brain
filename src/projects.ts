@@ -388,7 +388,8 @@ export class Projects {
   }
 
   /** Close a project with an outcome. Saves ONE summary memory with the given
-   *  cues, then clears the board and its log. Closing again changes nothing.
+   *  cues (with numbered parts after it only when the board holds more than
+   *  one memory's body), then clears the board and its log. Closing again changes nothing.
    *  An app can't close a project while the owner has review on: the owner
    *  closes it from the web app. */
   async close(actor: string, id: string, input: { outcome: unknown; cues: unknown }, opts: { fromApp?: boolean } = {}): Promise<CloseReceipt> {
@@ -433,15 +434,34 @@ export class Projects {
     const outcome = board.closing_outcome ?? "";
     let memoryId: string;
     try {
-      // The same outcome always makes the same summary, so a close finished
-      // again after a crash merges into the memory it already saved.
-      const [saved] = await this.brain.write(board.closed_by ?? actor, [{
-        summary: `Project "${board.title}" closed: ${outcome.split("\n")[0]}`.slice(0, 500),
-        body: closingBody(board, outcome),
-        type: "episodic",
-        cues: board.closing_cues ?? [],
-        salience: 0.7,
-      }], { fromApp: opts.fromApp });
+      // A board can hold more than one memory's body, so the summary may take
+      // several memories; the first is the outcome, and says where the rest are.
+      // The same board and outcome always make the same memories, so a close
+      // finished again after a crash finds the ones it already saved. Saved
+      // as distinct: another project with a similar name and outcome keeps its own.
+      const bodies = closingBodies(board, outcome);
+      const memory = (summary: string, body: string) => ({
+        summary: summary.slice(0, 500), body, type: "episodic" as const, cues: board.closing_cues ?? [], salience: 0.7,
+      });
+      // The later parts are saved first, so the first part can name each one
+      // by the summary and id it was actually saved with.
+      const rest = bodies.length > 1 ? await this.brain.write(board.closed_by ?? actor,
+        bodies.slice(1).map((body, i) => memory(closingPartSummary(board.title, i + 2, bodies.length), body)),
+        { fromApp: opts.fromApp, distinct: true }) : [];
+      const first = closingBodies(board, outcome, rest.map(r => ({ id: r.id, summary: r.summary })))[0];
+      let saved;
+      try {
+        [saved] = await this.brain.write(board.closed_by ?? actor,
+          [memory(`Project "${board.title}" closed: ${outcome.split("\n")[0]}`, first)], { fromApp: opts.fromApp, distinct: true });
+      } catch (err) {
+        // The outcome could not be saved (the brain may be full), so the
+        // later parts this close just made would describe a close that
+        // never happened: they come out again. Parts already here from an
+        // earlier attempt of this same close stay for the next one.
+        const made = rest.filter(r => !r.merged).map(r => r.id);
+        if (made.length) await this.db.from("memories").delete().eq("owner_id", this.ownerId).in("id", made);
+        throw err;
+      }
       memoryId = saved.id;
     } catch (err) {
       // The summary could not be saved: put the board back as it was.
@@ -672,13 +692,74 @@ export function describeEntry(e: Pick<LogEntry, "kind" | "text" | "n">): string 
   }
 }
 
-/** The closing summary's body: the outcome, then what the board held. */
+/** Most text one memory's body holds (the database checks it too). */
+const BODY_MAX = 20000;
+
+/** The closing summary's body: the outcome, then what the board held. A board
+ *  can hold more than one body's worth, so this is the first part only when
+ *  it all fits; closingBodies gives every part. */
 export function closingBody(p: Project, outcome: string): string {
-  const parts = [`Outcome: ${outcome}`, `Goal: ${p.goal ?? ""}`];
-  if (p.steps.length)
-    parts.push(`Steps:\n${p.steps.map(s => `${s.n}. [${s.done ? "x" : " "}] ${s.text}`).join("\n")}`);
-  if (p.decisions.length) parts.push(`Decisions:\n${p.decisions.map(d => `- ${d.text} (${d.by})`).join("\n")}`);
-  if (p.blockers.length) parts.push(`Open blockers at close:\n${p.blockers.map(b => `- ${b.text}`).join("\n")}`);
-  parts.push(`Opened by ${p.opened_by} at ${p.created_at}; closed by ${p.closed_by ?? ""}.`);
-  return parts.join("\n\n").slice(0, 20000);
+  return closingBodies(p, outcome)[0];
+}
+
+/** The summary line of each part after the first. */
+export function closingPartSummary(title: string, part: number, of: number): string {
+  return `Project "${title}" closed (part ${part} of ${of})`;
+}
+
+/** The closing summary as one or more bodies, each within one memory's limit.
+ *  Nothing the board held is cut: what doesn't fit goes on in the next part,
+ *  and the first part names the others. Each part ends with when the project
+ *  was opened and by whom, so two projects never make the same part. */
+export function closingBodies(p: Project, outcome: string, saved?: { id: string; summary: string }[]): string[] {
+  const footer = `Opened by ${p.opened_by} at ${p.created_at}; closed by ${p.closed_by ?? ""}.`;
+  const blocks: { head: string; items: string[] }[] = [
+    { head: "", items: [`Outcome: ${outcome}`] },
+    { head: "", items: [`Goal: ${p.goal ?? ""}`] },
+  ];
+  if (p.steps.length) blocks.push({ head: "Steps:", items: p.steps.map(s => `${s.n}. [${s.done ? "x" : " "}] ${s.text}`) });
+  if (p.decisions.length) blocks.push({ head: "Decisions:", items: p.decisions.map(d => `- ${d.text} (${d.by})`) });
+  if (p.blockers.length) blocks.push({ head: "Open blockers at close:", items: p.blockers.map(b => `- ${b.text}`) });
+
+  // Room for the paragraphs of one part, leaving space for its footer and the
+  // line that says which part it is or names the others (a title is at most
+  // 120 characters, and a board fills at most a few parts).
+  const room = BODY_MAX - footer.length - 1500;
+  const parts: string[][] = [];
+  let paras: string[] = [];
+  let size = 0;
+  let open: { head: string; lines: string[] } | null = null;
+  const flush = () => {
+    if (open) paras.push([open.head, ...open.lines].filter(Boolean).join("\n"));
+    open = null;
+  };
+  const nextPart = () => { flush(); parts.push(paras); paras = []; size = 0; };
+  for (const b of blocks) {
+    b.items.forEach((item, i) => {
+      if (open && size + item.length + 1 > room) nextPart();
+      if (!open) {
+        const head = !b.head ? "" : i === 0 ? b.head : `${b.head.slice(0, -1)} (continued):`;
+        const cost = 2 + (head ? head.length + 1 : 0);
+        if (paras.length && size + cost + item.length > room) nextPart();
+        open = { head, lines: [] };
+        size += cost;
+      }
+      open!.lines.push(item);
+      size += item.length + 1;
+    });
+    flush();
+  }
+  nextPart();
+
+  const n = parts.length;
+  if (n === 1) return [[...parts[0], footer].join("\n\n")];
+  // The other parts by the summaries and ids they were saved with: a part's
+  // summary can get a number if an earlier project of the same name used it.
+  const rest = saved?.length === n - 1
+    ? saved.map(m => `"${m.summary}" (memory ${m.id})`).join(", ")
+    : n === 2 ? `"${closingPartSummary(p.title, 2, 2)}"`
+    : `"${closingPartSummary(p.title, 2, n)}" to "${closingPartSummary(p.title, n, n)}"`;
+  return parts.map((paras, i) => (i === 0
+    ? [...paras, `Continued in ${n - 1} more memor${n === 2 ? "y" : "ies"} saved with this one: ${rest}.`, footer]
+    : [`Part ${i + 1} of ${n} of the closing summary of project "${p.title}".`, ...paras, footer]).join("\n\n"));
 }
