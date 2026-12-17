@@ -12,8 +12,14 @@
 --    changed since the closer read the transcript: still closing, still the
 --    same claim or grant, and the same last turn. Then it marks the room
 --    closed and clears its turns in the same step. Otherwise nothing changes.
+-- 4. A chair's claim is exclusive: a second close can't take it over while
+--    the first is still saving (close_claimed_at lets a claim left by a
+--    crashed server be taken after a few minutes).
+-- 5. room_drop_summary takes back a summary a close made but could not use,
+--    only if no room points to it, under that room's lock.
 
 alter table public.rooms add column if not exists close_claim uuid;
+alter table public.rooms add column if not exists close_claimed_at timestamptz;
 
 -- Answers (jsonb): {"outcome": "added", "seq": n} or {"outcome": x} where x is
 --   missing  no such room for this owner
@@ -75,7 +81,7 @@ begin
   select coalesce(max(seq), 0) into v_last from public.room_turns where owner_id = p_owner and room_id = p_room;
   if v_last <> p_last_seq then return 'changed'; end if;
   update public.rooms set state = 'closed', closed_at = now(), closed_by = p_closed_by,
-    summary_memory_id = p_memory, close_claim = null
+    summary_memory_id = p_memory, close_claim = null, close_claimed_at = null
     where owner_id = p_owner and id = p_room;
   delete from public.room_turns where owner_id = p_owner and room_id = p_room;
   return 'closed';
@@ -83,3 +89,23 @@ end;
 $$;
 revoke execute on function public.room_finish_close(uuid, uuid, uuid, timestamptz, integer, text, uuid) from public, anon, authenticated;
 grant execute on function public.room_finish_close(uuid, uuid, uuid, timestamptz, integer, text, uuid) to service_role;
+
+-- A close that did not happen takes back the summary it made, unless a room
+-- (this one, closed by another close that reused it, or any other) uses it.
+-- Answers: dropped or kept.
+create or replace function public.room_drop_summary(p_owner uuid, p_room uuid, p_memory uuid) returns text
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+begin
+  perform 1 from public.rooms where owner_id = p_owner and id = p_room for update;
+  if exists (select 1 from public.rooms where owner_id = p_owner and summary_memory_id = p_memory) then
+    return 'kept';
+  end if;
+  delete from public.memories where owner_id = p_owner and id = p_memory;
+  return 'dropped';
+end;
+$$;
+revoke execute on function public.room_drop_summary(uuid, uuid, uuid) from public, anon, authenticated;
+grant execute on function public.room_drop_summary(uuid, uuid, uuid) to service_role;
