@@ -1279,20 +1279,15 @@ export class Brain {
     // receipt of what it saved, stay until a new run may start.
     const wait = mayStart();
     if (wait) throw new BrainError(`too many imports this hour; try again in ${wait} seconds`, 429);
-    if (had) {
-      const { error } = await this.db.from("import_runs").delete().eq("owner_id", this.ownerId).eq("id", had.id);
-      fail("restart restore", error);
-    }
-    const { data, error } = await this.db.from("import_runs").insert({
-      owner_id: this.ownerId, fingerprint, pieces_total: pieces, memory_pieces: memoryPieces, memories_declared: memories,
-    }).select("id").single();
-    if (error?.code === "23505") {
-      // Another tab started the same file at the same moment: use its run.
-      const other = await find();
-      if (other) return this.importRunStatus(other.id as string);
-    }
+    // The old run goes and the new one starts in one transaction: a start
+    // that fails part way leaves the old run and its receipt as they were.
+    // Two tabs starting at once get the same new run.
+    const { data, error } = await this.db.rpc("import_run_start", {
+      p_owner: this.ownerId, p_fingerprint: fingerprint, p_pieces: pieces, p_memory_pieces: memoryPieces,
+      p_memories: memories, p_replace: had ? had.id : null,
+    });
     fail("start restore", error);
-    return this.importRunStatus(data!.id as string);
+    return this.importRunStatus((data as { id: string }).id);
   }
 
   /** Where a restore stands: which pieces are saved, and what they saved. */
@@ -1377,6 +1372,10 @@ export class Brain {
     if (c.state === "done") return { state: "done", result: c.result ?? {} };
     const claim = c.claim!;
     try {
+      // While memory is paused no piece saves anything, links and rejected
+      // dreams included. The claim is let go, so the same piece finishes
+      // once memory is resumed.
+      await this.assertNotPaused();
       let result: Record<string, number>, ids: Record<string, string> = {};
       if (parsed) {
         const saved = await this.saveImport(parsed, (done, total, why) =>
@@ -1400,6 +1399,8 @@ export class Brain {
         });
         fail("restore links", lErr);
         const outcome = (fin as any)?.outcome;
+        // Paused between the check above and this write: nothing was saved.
+        if (outcome === "paused") throw new BrainError("memory is paused by its owner, so nothing was saved. They can resume it in the web app.", 423);
         if (outcome === "lost") return { state: "working" };
         if (outcome === "done") return this.importPiece(runId, piece, body, opts);
         return { state: "done", result: (fin as any).result as Record<string, number> };

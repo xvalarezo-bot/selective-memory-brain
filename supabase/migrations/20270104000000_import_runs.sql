@@ -211,7 +211,8 @@ grant execute on function public.import_chunk_write(uuid, integer, text, jsonb, 
 -- memories were deleted since are skipped. p_links: [{from, to, type, note}],
 -- ids already mapped to this account's; p_dreams: [{a_id, b_id, kind, score}],
 -- a_id < b_id; p_skipped: the file's links already left out on the server.
--- Answers import_piece_finish's answer with the piece's "result".
+-- Answers import_piece_finish's answer with the piece's "result", or outcome
+-- "paused" with nothing saved while memory is paused.
 create or replace function public.import_links_write(
   p_owner uuid, p_run uuid, p_piece integer, p_claim uuid, p_links jsonb, p_dreams jsonb,
   p_skipped integer, p_max_per_memory integer, p_max_per_account integer
@@ -237,6 +238,11 @@ begin
   if not found then return jsonb_build_object('outcome', 'lost', 'run_done', false); end if;
   if v_piece.committed_at is not null then return jsonb_build_object('outcome', 'done', 'run_done', false); end if;
   if v_piece.claim is distinct from p_claim then return jsonb_build_object('outcome', 'lost', 'run_done', false); end if;
+  -- Nothing is saved while memory is paused. The share lock holds a pause
+  -- that comes now until this piece is saved, so it is either before or after.
+  if exists (select 1 from public.brain_settings where owner_id = p_owner and paused for share) then
+    return jsonb_build_object('outcome', 'paused', 'run_done', false);
+  end if;
   for v_link in select * from jsonb_array_elements(coalesce(p_links, '[]'::jsonb)) loop
     v_out := public.memory_link_add(p_owner, (v_link->>'from')::uuid, (v_link->>'to')::uuid, v_link->>'type',
       v_link->>'note', 'import', false, p_max_per_memory, p_max_per_account);
@@ -253,6 +259,42 @@ begin
     || jsonb_build_object('result', v_result);
 end;
 $$;
+
+-- Start a restore run, replacing the account's run for the same file when
+-- p_replace names it (a run started over or restored again). The old run goes
+-- and the new one is made in one transaction, so a failure leaves the old run
+-- and its receipts as they were. Starts of the same file are taken one at a
+-- time: one that finds a run other than the one it expected to replace (or
+-- any run, when it expected none) answers with that run, so starts made at
+-- the same moment end on the same new run. Answers {"id", "created"}.
+create or replace function public.import_run_start(
+  p_owner uuid, p_fingerprint text, p_pieces integer, p_memory_pieces integer, p_memories integer, p_replace uuid
+) returns jsonb
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+declare
+  v_current uuid;
+  v_id uuid;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('import_run:' || p_owner::text || ':' || p_fingerprint, 0));
+  select id into v_current from public.import_runs where owner_id = p_owner and fingerprint = p_fingerprint for update;
+  if v_current is not null and v_current is distinct from p_replace then
+    return jsonb_build_object('id', v_current, 'created', false);
+  end if;
+  if v_current is not null then
+    delete from public.import_runs where owner_id = p_owner and id = v_current;
+  end if;
+  insert into public.import_runs (owner_id, fingerprint, pieces_total, memory_pieces, memories_declared)
+  values (p_owner, p_fingerprint, p_pieces, p_memory_pieces, p_memories)
+  returning id into v_id;
+  return jsonb_build_object('id', v_id, 'created', true);
+end;
+$$;
+
+revoke execute on function public.import_run_start(uuid, text, integer, integer, integer, uuid) from public, anon, authenticated;
+grant execute on function public.import_run_start(uuid, text, integer, integer, integer, uuid) to service_role;
 
 revoke execute on function public.import_links_write(uuid, uuid, integer, uuid, jsonb, jsonb, integer, integer, integer) from public, anon, authenticated;
 grant execute on function public.import_links_write(uuid, uuid, integer, uuid, jsonb, jsonb, integer, integer, integer) to service_role;
