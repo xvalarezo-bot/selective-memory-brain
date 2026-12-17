@@ -50,6 +50,14 @@ begin
       v_approved := coalesce((v_op->>'approved')::boolean, false);
       v_super := coalesce(array(select jsonb_array_elements_text(coalesce(v_op->'supersedes', '[]')))::uuid[], '{}');
       if v_op->>'op' = 'insert' then
+        -- The plan was made before this lock. A memory with this summary that
+        -- another save made since (a pending review item has no unique index
+        -- to catch it) means the plan is stale: plan again, so this one merges
+        -- into it (or, for a distinct save with other text, takes the next number).
+        if exists (select 1 from public.memories where owner_id = p_owner and status = v_op->>'status'
+                     and summary_norm = v_op->>'summary_norm') then
+          raise exception 'memory_write_batch: retry' using errcode = 'P0001';
+        end if;
         insert into public.memories (owner_id, actor, owner_approved, type, summary, summary_norm, body, origin_body,
                                      salience, strength, valence, claim_kind, status, staged_supersedes, staged_reason)
         values (p_owner, p_actor, v_approved, v_op->>'type', v_op->>'summary', v_op->>'summary_norm',
