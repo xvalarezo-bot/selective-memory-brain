@@ -356,6 +356,111 @@ test("Sky defaults to slow flight, waits 30 seconds after the last input and sle
   await ctx.close();
 });
 
+test("Sky link lines start off, Lines draws the whole web and back, the choice survives a reload, and no line carries a name", { skip, timeout: 60_000 }, async () => {
+  // Reduced motion keeps the picture still, so a change in pixels is the lines.
+  const { ctx, page, problems } = await context({ ...DESKTOP, reducedMotion: "reduce" });
+  // Count any text drawn on a canvas: link lines must never carry a name or label.
+  await ctx.addInitScript({ content: `
+    globalThis.skyText = 0;
+    for (const name of ["fillText", "strokeText"]) {
+      const real = CanvasRenderingContext2D.prototype[name];
+      CanvasRenderingContext2D.prototype[name] = function (...args) { globalThis.skyText++; return real.apply(this, args); };
+    }` });
+  await signIn(page);
+  await open(page, "/memories");
+  const lines = page.getByTestId("sky-lines");
+  await lines.waitFor();
+  const stage = page.locator(".mgraph-stage");
+  await page.locator(".mgraph-stage canvas").waitFor();
+  await page.mouse.move(5, 5);
+  const graph = () => page.evaluate(() => (document.querySelector(".mgraph-stage canvas") as HTMLCanvasElement).toDataURL());
+  const settle = () => page.evaluate(() => new Promise<void>(done => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => done())), 300)));
+  await settle();
+  assert.equal(await lines.getAttribute("aria-pressed"), "false", "lines start off");
+  assert.equal(await stage.getAttribute("data-lines"), "picked", "only a picked star's lines draw");
+  const off = await graph();
+
+  await lines.click();
+  await page.mouse.move(5, 5);
+  await settle();
+  assert.equal(await lines.getAttribute("aria-pressed"), "true");
+  assert.equal(await stage.getAttribute("data-lines"), "all");
+  const on = await graph();
+  assert.notEqual(on, off, "turning Lines on draws the web");
+
+  await lines.click();
+  await page.mouse.move(5, 5);
+  await settle();
+  assert.equal(await stage.getAttribute("data-lines"), "picked");
+  assert.equal(await graph(), off, "turning Lines off takes the web away again");
+
+  await lines.click();
+  await open(page, "/memories");
+  await lines.waitFor();
+  await page.locator(".mgraph-stage canvas").waitFor();
+  await settle();
+  assert.equal(await lines.getAttribute("aria-pressed"), "true", "the choice survives a reload");
+  assert.equal(await stage.getAttribute("data-lines"), "all");
+  assert.equal(await page.evaluate(() => (globalThis as unknown as { skyText: number }).skyText), 0, "no text is drawn on the lines");
+  await lines.click();
+  assert.equal(await page.evaluate(() => localStorage.getItem("memorySkyLines")), "off");
+  assert.deepEqual(problems, []);
+  await ctx.close();
+});
+
+test("on phones 320 to 390px wide, in English and Spanish, Motion and Lines stay clear of the zoom buttons and a tap on Lines turns Lines on", { skip, timeout: 120_000 }, async () => {
+  const { ctx, page, problems } = await context({ ...PHONE, reducedMotion: "reduce" });
+  await signIn(page);
+  const failed: string[] = [];
+  for (const lang of ["en", "es"] as const) {
+    await page.evaluate(l => localStorage.setItem("lang", l), lang);   // the language is kept only on this device
+    const name = lang === "en" ? "Lines" : "Líneas";
+    for (const width of [320, 360, 375, 390]) {
+      await page.setViewportSize({ width, height: 740 });
+      await page.evaluate(() => localStorage.setItem("memorySkyLines", "off"));
+      await open(page, "/memories");
+      const lines = page.getByRole("button", { name, exact: true });
+      await lines.waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.lang), lang);
+      await page.waitForTimeout(150);
+      const where = `${width}px ${lang}`;
+      const r = await page.evaluate(() => {
+        // elementFromPoint only sees the viewport: bring the row into view first.
+        document.querySelector("[data-testid=sky-lines]")!.scrollIntoView({ block: "center" });
+        const box = (el: Element) => { const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height }; };
+        const stage = box(document.querySelector(".mgraph-stage")!);
+        const left = [...document.querySelectorAll(".sky-toggles .btn")].map(box);
+        const right = [...document.querySelectorAll(".mgraph-zoom .btn")].map(box);
+        const meet = (a: ReturnType<typeof box>, b: ReturnType<typeof box>) =>
+          a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+        const lines = document.querySelector<HTMLElement>("[data-testid=sky-lines]")!;
+        const lb = lines.getBoundingClientRect();
+        const top = document.elementFromPoint(lb.x + lb.width / 2, lb.y + lb.height / 2);
+        return {
+          overlaps: left.flatMap((a, i) => right.flatMap((b, j) => meet(a, b) ? [`toggle ${i} meets zoom ${j}`] : [])),
+          small: [...left, ...right].filter(b => b.w < 43.5 || b.h < 43.5).length,
+          outside: [...left, ...right].filter(b => b.x < stage.x || b.x + b.w > stage.x + stage.w + .5).length,
+          onTop: !!top && lines.contains(top),
+        };
+      });
+      for (const o of r.overlaps) failed.push(`${where}: ${o}`);
+      if (r.small) failed.push(`${where}: ${r.small} button(s) under 44px`);
+      if (r.outside) failed.push(`${where}: ${r.outside} button(s) outside the Sky`);
+      if (!r.onTop) failed.push(`${where}: Lines is covered`);
+      const zoom = await page.locator(".mgraph-stage").getAttribute("data-zoom");
+      await lines.tap();
+      if (await lines.getAttribute("aria-pressed") !== "true") failed.push(`${where}: a tap on Lines did not turn it on`);
+      await page.waitForTimeout(150);
+      if (await page.locator(".mgraph-stage").getAttribute("data-zoom") !== zoom) failed.push(`${where}: a tap on Lines zoomed`);
+      if (await page.getByRole("button", { name: lang === "en" ? "Motion" : "Movimiento", exact: true }).count() !== 1)
+        failed.push(`${where}: Motion lost its name`);
+    }
+  }
+  assert.deepEqual(failed, []);
+  assert.deepEqual(problems, []);
+  await ctx.close();
+});
+
 test("a phone can open a star from its sheet while history is pending, or tap the visible star again", { skip, timeout: 60_000 }, async () => {
   const { ctx, page, problems } = await context({ ...PHONE, reducedMotion: "reduce" });
   let releaseBody!: () => void, releaseHistory!: () => void;

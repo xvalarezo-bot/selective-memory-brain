@@ -2,8 +2,8 @@ import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState
 import { api, type Hit, type Memory, type MemoryLink } from "./api";
 import { cueLinks, degrees, fit, layoutEdges, realLinks, constellation, frameMatches, pinBox, strengthAlpha, woken } from "./graphLayout";
 import { GRAPH_SIZES, linkBatches, type GraphSize } from "./memoryPages";
-import { driveSky, SkyCameras, useSkyMotion } from "./skyCamera";
-import { approach, DEPTH, skyLayer, starSprite, project, frameSky, smooth, newCamera, skyRanks } from "./memorySky";
+import { driveSky, SkyCameras, useSkyLines, useSkyMotion } from "./skyCamera";
+import { approach, DEPTH, linesCapped, restLines, skyLayer, starSprite, project, frameSky, smooth, newCamera, skyRanks } from "./memorySky";
 import type { Strings } from "./i18n";
 
 // Canvas and accessible targets share the same camera and four depth offsets.
@@ -13,7 +13,6 @@ const COLOR: Record<Memory["type"], string> = { semantic: "147, 197, 253", episo
 const LIT = "255, 196, 92";
 const LINK = "226, 232, 240";
 const CUE = "170, 202, 255";
-const REST_LINKS = 6000;   // above this many threads, only the selected neighbourhood draws
 const CONTRA = "248, 113, 113";
 const PICK = "#bbaaff";   // the selection colour, bright enough on the night sky
 const PAD = 28;
@@ -105,7 +104,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
   const pointer = useRef("mouse");
   const kick = useRef<(move?: boolean) => void>(() => {});
   // What the drawing needs from React, read on each frame.
-  const view = useRef({ lit, focus: null as number | null, pinned: false, pick: -1, near: new Set<number>(), pos: { px: new Float64Array(0), py: new Float64Array(0) } as { px: Float64Array; py: Float64Array } });
+  const view = useRef({ lit, lines: false, focus: null as number | null, pinned: false, pick: -1, near: new Set<number>(), pos: { px: new Float64Array(0), py: new Float64Array(0) } as { px: Float64Array; py: Float64Array } });
   // Zoom and pan: s is the scale about the picture's middle, then (x, y) moves it.
   // The flight (phase) carries on from the last visit; zoom and pan never do:
   // every Sky opens fitted, so a zoom from another screen can't hide the stars.
@@ -113,6 +112,8 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
   const zoom = useRef<ReturnType<typeof newCamera>>(null!);
   if (!zoom.current) zoom.current = Object.assign(cameras?.[scene] ?? newCamera(), { s: 1, x: 0, y: 0 });
   const motion = useSkyMotion();
+  const lines = useSkyLines();
+  useEffect(() => { view.current.lines = lines.shown; kick.current(); }, [lines.shown]);
   const arrival = useRef(0);
   const framing = useRef(false);
   const exploring = useRef(false);
@@ -372,10 +373,13 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
       const quiet = wake.nodes.size > 0 || selected >= 0;    // something is lit: the rest goes dim
       ctx.clearRect(0, 0, w, h);
 
-      // Every shared cue and link shows as a faint thread at rest (one path,
-      // so a few thousand cost one stroke). A very dense sky keeps only the
-      // threads around what is selected or awake, below.
-      if (!isolated && links.length + real.length <= REST_LINKS) {
+      // With Lines on, every shared cue and link shows as a faint thread at
+      // rest (one path, so a few thousand cost one stroke). With Lines off (the
+      // default) or a very dense sky, only the threads around what is selected
+      // or awake draw, below. No line ever carries a name or label.
+      const web = restLines(view.current.lines, isolated, links.length + real.length);
+      box.dataset.lines = web ? "all" : "picked";
+      if (web) {
         ctx.lineWidth = 1;
         ctx.setLineDash([2, 3]);
         ctx.strokeStyle = `rgba(${CUE}, ${quiet ? .16 : .3})`;
@@ -711,14 +715,23 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
               onClick={() => onSize(v)}>{v === "all" ? t.graph.sizeAll : v}</button>
           ))}
         </div>
+        <div className="sky-toggles">
         <button type="button" className="btn small sky-motion" data-testid="sky-motion"
           title={motion.reduced ? t.graph.reduced : t.graph.motion} aria-pressed={motion.enabled}
           disabled={motion.reduced} onClick={() => { zoom.current.resume = 0; motion.toggle(); }}>
           <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
             <path d={motion.enabled ? "M3 2h3v12H3zM10 2h3v12h-3z" : "M4 2l10 6-10 6z"} />
           </svg>
-          {t.graph.motion}
+          <span className="sky-toggle-label">{t.graph.motion}</span>
         </button>
+        <button type="button" className="btn small sky-lines" data-testid="sky-lines"
+          title={lines.shown ? t.graph.linesHide : t.graph.linesShow} aria-pressed={lines.shown} onClick={lines.toggle}>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <path d="M3 12L8 4l5 8" strokeDasharray={lines.shown ? undefined : "2 2"} />
+          </svg>
+          <span className="sky-toggle-label">{t.graph.lines}</span>
+        </button>
+        </div>
         <div className="mgraph-zoom">
           <button type="button" className="btn small" aria-label={t.graph.zoomOut} title={t.graph.zoomOut} onClick={() => zoomAt(1 / ZOOM_STEP)}>−</button>
           <button type="button" className="btn small" data-testid="graph-fit" onClick={fitAll}>{t.graph.zoomReset}</button>
@@ -779,6 +792,8 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
           {size !== "all" && <> <button type="button" className="linklike" onClick={() => onSize("all")}>{t.graph.showAll}</button></>}</span>}
       </div>
       {!isolated && memories.length > 1 && links.length === 0 && real.length === 0 && <p className="muted small">{t.graph.noLinks}</p>}
+      {linesCapped(lines.shown, isolated, links.length + real.length) &&
+        <p className="muted small" data-testid="lines-capped">{t.graph.linesCapped(links.length + real.length)}</p>}
       <div className="mgraph-foot">
 
         <ul className="mgraph-legend" aria-hidden="true">
