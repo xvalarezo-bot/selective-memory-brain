@@ -1085,6 +1085,9 @@ export class Brain {
       reminders.push(due);
       allCues.push(every);
     }
+    // While memory is paused nothing of a file is saved: not even the cues
+    // a memory already here would get, before any write could refuse.
+    await this.assertNotPaused();
     let imported = 0, merged = 0;
     // The file's ids mean nothing here: each memory gets a new id, or the id
     // of the memory it merged into. Links are restored through that map.
