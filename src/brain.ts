@@ -1127,6 +1127,9 @@ export class Brain {
   private async saveImport(p: ParsedImport, stopped: (done: number, total: number, why: string) => string,
     receipt?: { run: string; piece: number; claim: string }) {
     const { inputs, allCues, oldIds } = p;
+    // While memory is paused nothing of a file is saved: not even the cues
+    // a memory already here would get, before any write could refuse.
+    await this.assertNotPaused();
     let imported = 0, merged = 0;
     // The file's ids mean nothing here: each memory gets a new id, or the id
     // of the memory it merged into. Links are restored through that map.
