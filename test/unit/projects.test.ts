@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Brain, type WakeResult } from "../../src/brain.js";
 import {
-  PROJECT_LIMITS, Projects, applyChange, closingBody, currentStep, parseChange, type Project,
+  PROJECT_LIMITS, Projects, applyChange, closingBodies, closingBody, currentStep, parseChange, type Project,
 } from "../../src/projects.js";
 
 const ID = "00000000-0000-4000-8000-0000000000aa";
@@ -110,6 +110,22 @@ test("the closing summary holds the outcome and what the board held", () => {
   const body = closingBody(p, "Shed built and painted.");
   assert.match(body, /^Outcome: Shed built and painted\.\n\nGoal: A shed that keeps the tools dry\n\nSteps:\n1\. \[x\] measure\n\nDecisions:\n- pine, not cedar \(ChatGPT\)/);
   assert.match(Projects.formatClose({ project: { ...p, status: "closed", closed_at: AT }, memory_id: "m1", already_closed: true }), /^already closed .*nothing changed/);
+});
+
+test("a board too large for one memory goes on in numbered parts, and nothing is cut", () => {
+  const small = project({ closed_by: "Claude", decisions: [{ text: "pine, not cedar", by: "ChatGPT", at: AT }] });
+  assert.deepEqual(closingBodies(small, "Done."), [closingBody(small, "Done.")]);
+  const decisions = Array.from({ length: 50 }, (_, i) => ({ text: `Synthetic decision D${i}: ` + "d".repeat(470), by: "e2e", at: AT }));
+  const steps = Array.from({ length: 50 }, (_, i) => ({ n: i + 1, text: `Synthetic step S${i}: ` + "s".repeat(280), done: false, done_by: null, done_at: null }));
+  const big = project({ closed_by: "Claude", decisions, steps });
+  const parts = closingBodies(big, "Synthetic: done.");
+  assert.ok(parts.length > 1);
+  for (const b of parts) assert.ok(b.length <= 20000, `part is ${b.length} characters`);
+  const all = parts.join("\n");
+  for (let i = 0; i < 50; i++) { assert.ok(all.includes(`D${i}:`)); assert.ok(all.includes(`S${i}:`)); }
+  assert.match(parts[0], new RegExp(`Continued in ${parts.length - 1} more memor`));
+  assert.match(parts[1], new RegExp(`^Part 2 of ${parts.length} of the closing summary`));
+  assert.match(parts.at(-1)!, /Opened by .* closed by Claude\.$/);
 });
 
 test("wake lists active projects with their next step, and nothing while paused", () => {
