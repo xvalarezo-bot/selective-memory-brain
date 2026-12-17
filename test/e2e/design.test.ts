@@ -425,6 +425,8 @@ test("on phones 320 to 390px wide, in English and Spanish, Motion and Lines stay
       await page.waitForTimeout(150);
       const where = `${width}px ${lang}`;
       const r = await page.evaluate(() => {
+        // elementFromPoint only sees the viewport: bring the row into view first.
+        document.querySelector("[data-testid=sky-lines]")!.scrollIntoView({ block: "center" });
         const box = (el: Element) => { const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height }; };
         const stage = box(document.querySelector(".mgraph-stage")!);
         const left = [...document.querySelectorAll(".sky-toggles .btn")].map(box);
