@@ -24,6 +24,8 @@ let root: { render(n: unknown): void; unmount(): void };
 let appSupabase: any;
 /** Every call the page makes to the auth server's verify endpoint, in order. */
 const verifyCalls: string[] = [];
+/** When set, answers the page's verify calls in place of the auth server. */
+let verifyHook: ((input: any, init?: any) => Promise<Response>) | null = null;
 
 before(async () => {
   assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(new URL(process.env.SUPABASE_URL!).hostname));
@@ -32,7 +34,7 @@ before(async () => {
   GlobalRegistrator.register({ url: `${h.base}/`, settings: { navigation: { disableMainFrameNavigation: true } } });
   globalThis.fetch = ((input: any, init?: any) => {
     const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
-    if (url.includes("/auth/v1/verify")) verifyCalls.push(url);
+    if (url.includes("/auth/v1/verify")) { verifyCalls.push(url); if (verifyHook) return verifyHook(input, init); }
     return nodeFetch(typeof input === "string" && input.startsWith("/") ? `${h.base}${input}` : input, init);
   }) as typeof fetch;
   (window as any).fetch = globalThis.fetch;
@@ -300,6 +302,88 @@ test("an incomplete link says so, calls nothing, and leads to sign in", async ()
     assert.equal(byTestId("confirm-button"), null);
   }
   assert.deepEqual(verifyCalls, []);
+  await tap("confirm-sign-in");
+  await until("sign-in form", () => byTestId("beta-signin"));
+});
+
+test("a Site URL saved with a slash at its end (//auth/confirm): confirm, reset and an expired link all work", async () => {
+  // The email's address is then http://host//auth/confirm?…, and the page's path is "//auth/confirm".
+  const twoSlashes = (tokenHash: string, type: string) => `${h.base}/${link(tokenHash, type)}`;
+
+  const acct = await unconfirmedAccount();
+  await openFresh(twoSlashes(acct.tokenHash, "email"));
+  assert.equal(window.location.pathname, "//auth/confirm");
+  await tap("confirm-button");
+  await until("beta notice", () => byTestId("beta-gate"));
+  assert.equal(await confirmed(acct.id), true);
+  assert.equal(byTestId("confirm-problem"), null);
+  assert.equal(new URL(window.location.href).origin, new URL(h.base).origin);
+  assert.doesNotMatch(window.location.href, /token_hash/);
+
+  const reset = await resetFor();
+  await openFresh(twoSlashes(reset.tokenHash, "recovery"));
+  await tap("confirm-button");
+  await until("new-password screen", () => byTestId("recover-page"));
+  assert.equal((await session())?.user.email, reset.email);
+
+  const old = await resetFor();
+  await sql(`update auth.users set recovery_sent_at = now() - interval '2 hours' where id = '${uuid(old.id)}'`);
+  await openFresh(twoSlashes(old.tokenHash, "recovery"));
+  await tap("confirm-button");
+  const problem = await until("problem", () => byTestId("confirm-problem"));
+  assert.equal(problem.dataset.problem, "expired");
+  assert.equal(byTestId("confirm-button"), null);
+  assert.doesNotMatch(window.location.href, /token_hash/);
+  await tap("confirm-new-reset");
+  await until("reset form", () => byTestId("reset-form"));
+});
+
+test("no answer from the auth server: the page cancels the request, stops waiting and says the link may have been used", async () => {
+  // (Read loosely, so the test also runs, and fails on the hang itself, where the setting doesn't exist yet.)
+  const confirmSettings = (await import("../../web/src/api.ts" as string)).confirmSettings ?? { timeoutMs: 0 };
+  const before = confirmSettings.timeoutMs;
+  const acct = await resetFor();
+  let cancelled = false;
+  confirmSettings.timeoutMs = 400;
+  verifyHook = (_input, init) => new Promise<Response>((_, reject) => {
+    init?.signal?.addEventListener("abort", () => { cancelled = true; reject(new DOMException("The operation was aborted.", "AbortError")); });
+  });
+  try {
+    await openFresh(link(acct.tokenHash, "recovery"));
+    await tap("confirm-button");
+    const problem = await until("problem", () => byTestId("confirm-problem"), 4000);
+    assert.equal(problem.dataset.problem, "timeout");
+    assert.equal(cancelled, true, "the request itself was cancelled, not just ignored");
+    assert.match(problem.textContent ?? "", /isn't clear whether this link was used/);
+    assert.doesNotMatch(problem.textContent ?? "", /wasn't used/);
+    assert.ok(byTestId("confirm-new-reset"), "a way out besides the button");
+    assert.equal((byTestId("confirm-button") as HTMLButtonElement).disabled, false, "the button can be tapped again");
+  } finally { verifyHook = null; confirmSettings.timeoutMs = before; }
+  // The cancelled request never reached the server, so the next tap works.
+  await tap("confirm-button");
+  await until("new-password screen", () => byTestId("recover-page"));
+});
+
+test("a lost answer: the server used the link, and the page says it may have been, not that it wasn't", async () => {
+  const acct = await unconfirmedAccount();
+  verifyHook = async (input, init) => {
+    const r = await nodeFetch(input, init);
+    await r.arrayBuffer();
+    throw new TypeError("Failed to fetch");
+  };
+  try {
+    await openFresh(link(acct.tokenHash, "email"));
+    await tap("confirm-button");
+    const problem = await until("problem", () => byTestId("confirm-problem"));
+    assert.equal(problem.dataset.problem, "network");
+    assert.equal(await confirmed(acct.id), true, "the server did use the link");
+    assert.match(problem.textContent ?? "", /isn't clear whether your email was confirmed/);
+    assert.doesNotMatch(problem.textContent ?? "", /wasn't used/);
+  } finally { verifyHook = null; }
+  // Tapped again, the link shows as used, and the message points to signing in.
+  await tap("confirm-button");
+  const again = await until("used", () => byTestId("confirm-problem")?.dataset.problem === "expired" ? byTestId("confirm-problem") : null);
+  assert.match(again.textContent ?? "", /sign in with your password/);
   await tap("confirm-sign-in");
   await until("sign-in form", () => byTestId("beta-signin"));
 });

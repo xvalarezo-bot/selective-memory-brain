@@ -12,7 +12,15 @@ export const configured = !!cfg?.supabaseUrl && !!cfg?.supabaseAnonKey;
 export const publicUrl = cfg?.publicUrl ?? window.location.origin;
 /** The version of the beta disclaimer the server asks people to accept now. */
 export const disclaimerVersion = cfg?.disclaimerVersion ?? "";
-const auth = startAuth(options => createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: options }));
+/** Cancels the email link check in flight (see verifyEmailLink). */
+let verifyAbort: AbortController | null = null;
+/** The auth client's fetch: the email link check gets a signal that can cancel it. */
+const authFetch: typeof fetch = (input, init) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (verifyAbort && /\/auth\/v1\/verify(?:[?#]|$)/.test(url)) init = { ...init, signal: verifyAbort.signal };
+  return globalThis.fetch(input, init);
+};
+const auth = startAuth(options => createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: options, global: { fetch: authFetch } }));
 export const supabase = auth.client;
 /** What went wrong with the sign-in link this page was opened from, if anything. */
 export const linkProblem: Promise<LinkProblem | null> = auth.linkProblem;
@@ -118,6 +126,30 @@ export const REAUTH_HEADER = "X-Reauth";
 export const apiSettings = { timeoutMs: 20_000 };
 
 const words = () => STRINGS[currentLang()].errors;
+
+/** How long the confirm page waits for the auth server before it stops waiting. */
+export const confirmSettings = { timeoutMs: 20_000 };
+
+/**
+ * Uses an email link's token (see confirm-link.ts). With no answer within
+ * `ms`, the request is cancelled, so the page never waits with no way out, and
+ * `timedOut` is set. A cancelled or lost answer can't say whether the auth
+ * server used the link: the page has to say so.
+ */
+export async function verifyEmailLink(tokenHash: string, type: "email" | "signup" | "recovery", ms = confirmSettings.timeoutMs) {
+  const controller = new AbortController();
+  verifyAbort = controller;
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    const { data, error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type });
+    return { session: data.session, error: error as unknown, timedOut: controller.signal.aborted };
+  } catch (e) {
+    return { session: null, error: e, timedOut: controller.signal.aborted };
+  } finally {
+    clearTimeout(timer);
+    if (verifyAbort === controller) verifyAbort = null;
+  }
+}
 
 /** Waits for `p`, or fails once `ms` have passed. */
 export function withTimeout<T>(p: Promise<T>, ms = apiSettings.timeoutMs): Promise<T> {

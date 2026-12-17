@@ -50,7 +50,8 @@ export const isRecoveryLink = (link: ConfirmLink) => link.type === "recovery";
 export type ConfirmProblem =
   | "expired"  // the auth server says the link expired, was already used, or never existed
   | "rate"     // too many tries: wait a minute
-  | "network"  // the request never reached the auth server: nothing was used, try again
+  | "network"  // no answer came back: the link may or may not have been used
+  | "timeout"  // no answer in time, so the request was cancelled: the same doubt
   | "failed";  // anything else
 
 export function confirmProblem(err: unknown): ConfirmProblem {
@@ -71,5 +72,9 @@ export function clearConfirmLink() {
   if (!url.searchParams.has("token_hash") && !url.searchParams.has("type")) return;
   url.searchParams.delete("token_hash");
   url.searchParams.delete("type");
-  window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+  // The whole address, not just its path: a Site URL saved with a slash at its
+  // end gives the path "//auth/confirm", which as a relative address names the
+  // host "auth", so the browser refuses it. A failure here must not stop the
+  // page, so it is caught; the token then stays in this tab's address only.
+  try { window.history.replaceState(window.history.state, "", url.href); } catch { /* keep going */ }
 }

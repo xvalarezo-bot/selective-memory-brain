@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { Session } from "@supabase/supabase-js";
-import { supabase } from "../api";
+import { verifyEmailLink } from "../api";
 import { clearConfirmLink, confirmProblem, isRecoveryLink, readConfirmLink, type ConfirmLink, type ConfirmProblem } from "../confirm-link";
 import { useT } from "../i18n";
 import { Brand, LangToggle, navigate } from "../ui";
@@ -22,20 +22,18 @@ export function ConfirmPage({ session, onRecovery }: { session: Session | null; 
   async function confirm() {
     if (!link || busy) return;
     setBusy(true); setProblem(null);
-    let failed: ConfirmProblem | null = null;
-    try {
-      const { data, error } = await supabase.auth.verifyOtp({ token_hash: link.tokenHash, type: link.type });
-      if (error || !data.session) failed = confirmProblem(error);
-      else {
-        // Marked before the address changes, so the next screen is the new-password one.
-        if (isRecoveryLink(link)) onRecovery(data.session.user.id);
-        clearConfirmLink();
-        navigate("/");
-        return;
-      }
-    } catch (e) { failed = confirmProblem(e); }
-    // A used or expired link can't be tried again: it leaves the address. A
-    // network failure or a rate limit used nothing, so the button stays for another tap.
+    const { session: signedIn, error, timedOut } = await verifyEmailLink(link.tokenHash, link.type);
+    if (signedIn && !error) {
+      // Marked before the address changes, so the next screen is the new-password one.
+      if (isRecoveryLink(link)) onRecovery(signedIn.user.id);
+      clearConfirmLink();
+      navigate("/");
+      return;
+    }
+    const failed: ConfirmProblem = timedOut ? "timeout" : confirmProblem(error);
+    // A used or expired link can't be tried again: it leaves the address. After
+    // a rate limit, a lost answer or no answer in time, the button stays for
+    // another tap; the message says when the link may already have been used.
     if (failed === "expired") clearConfirmLink();
     setProblem(failed);
     setBusy(false);
@@ -52,6 +50,8 @@ export function ConfirmPage({ session, onRecovery }: { session: Session | null; 
   const recovery = isRecoveryLink(link);
   const used = problem === "expired";
   const message = problem === "expired" ? (recovery ? t.confirm.expiredRecovery : t.confirm.expiredEmail)
+    : problem === "network" ? (recovery ? t.confirm.networkRecovery : t.confirm.networkEmail)
+    : problem === "timeout" ? (recovery ? t.confirm.timeoutRecovery : t.confirm.timeoutEmail)
     : problem ? t.confirm[problem] : null;
   return (
     <Frame>

@@ -57,3 +57,14 @@ test("the email templates and the deploy guide give the same two links, and they
   assert.deepEqual(readConfirmLink(fill(confirmLink)), { tokenHash: PKCE, type: "email" });
   assert.deepEqual(readConfirmLink(fill(resetLink)), { tokenHash: PKCE, type: "recovery" });
 });
+
+test("after a lost or late answer, both languages say the link may have been used, never that it wasn't", async () => {
+  const { STRINGS } = await import("../../web/src/i18n.js");
+  for (const lang of ["en", "es"] as const) {
+    const c = STRINGS[lang].confirm;
+    for (const m of [c.networkEmail, c.networkRecovery, c.timeoutEmail, c.timeoutRecovery]) {
+      assert.match(m, lang === "en" ? /isn't clear/i : /no está claro/i);
+      assert.doesNotMatch(m, lang === "en" ? /wasn't used/ : /no se usó/);
+    }
+  }
+});
