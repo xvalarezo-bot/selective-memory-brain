@@ -705,6 +705,9 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof BrainError) return void res.status(err.status).json({ error: err.message });
     if ((err as any)?.type === "entity.parse.failed") return void res.status(400).json({ error: "invalid JSON" });
+    // Said plainly, so an import too large for one request isn't a bare 500.
+    if ((err as any)?.type === "entity.too.large")
+      return void res.status(413).json({ error: "this upload is larger than 10 MB, so nothing was saved" });
     console.error("request failed", err);
     res.status(500).json({ error: "internal error" });
   });
