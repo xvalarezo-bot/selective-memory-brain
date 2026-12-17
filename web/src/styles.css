@@ -780,6 +780,17 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
     linear-gradient(155deg, #02040c 5%, #070f22 54%, #02050d 91%);
 }
 .sky-toggles { position: absolute; bottom: .7rem; left: .7rem; z-index: 3; display: flex; gap: .25rem; }
+/* A narrow Sky keeps the bottom row clear of the zoom buttons: Motion, then
+   Lines, drop their words but keep them as the button's name, and stay 44px. */
+.mgraph-stage { container-type: inline-size; }
+@container (max-width: 380px) {
+  .sky-motion .sky-toggle-label { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .sky-motion.btn { min-width: var(--tap); padding-inline: .3rem; }
+}
+@container (max-width: 320px) {
+  .sky-lines .sky-toggle-label { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .sky-lines.btn { min-width: var(--tap); padding-inline: .3rem; }
+}
 .sky-toggles .btn {
   background: var(--night-2); border-color: #485777; color: var(--night-text);
 }

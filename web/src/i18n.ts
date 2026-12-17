@@ -630,6 +630,7 @@ const en = {
   graph: {
     motion: "Motion", reduced: "Motion off · reduced motion is enabled on your device",
     lines: "Lines", linesShow: "Show every link line", linesHide: "Hide the link lines. A star you pick still shows its own.",
+    linesCapped: (n: number) => `Lines is on, but ${n.toLocaleString("en-US")} lines are too many to draw at once (the limit is 6,000). Pick a star to see its own lines.`,
     label: "Memory Sky. Each star is a memory. Pick a star to see its lines, or turn on Lines to see them all. A faint line joins two memories that share a cue, and a solid line is a link you or your apps made.",
     stats: (n: number, links: number) => `${n} memor${n === 1 ? "y" : "ies"} · ${links} cue link${links === 1 ? "" : "s"}`,
     partial: (shown: number, total: number) => `Showing the newest ${shown} of ${total}.`,
@@ -1588,6 +1589,7 @@ const es: Strings = {
   graph: {
     motion: "Movimiento", reduced: "Sin movimiento · tu dispositivo tiene activada la reducción de movimiento",
     lines: "Líneas", linesShow: "Mostrar todas las líneas de enlace", linesHide: "Ocultar las líneas de enlace. Una estrella que elijas sigue mostrando las suyas.",
+    linesCapped: n => `Líneas está activado, pero ${n.toLocaleString("es-ES")} líneas son demasiadas para dibujarlas a la vez (el límite es 6000). Elige una estrella para ver sus líneas.`,
     label: "Cielo de recuerdos. Cada estrella es un recuerdo. Elige una estrella para ver sus líneas, o activa Líneas para verlas todas. Una línea tenue une dos recuerdos que comparten una pista, y una línea sólida es un enlace que hiciste tú o tus apps.",
     stats: (n, links) => `${n} recuerdo${n === 1 ? "" : "s"} · ${links} enlace${links === 1 ? "" : "s"} por pistas`,
     partial: (shown, total) => `Se muestran los ${shown} más recientes de ${total}.`,

@@ -13,6 +13,12 @@ export function restLines(show: boolean, isolated: boolean, count: number): bool
   return show && !isolated && count <= REST_LINKS;
 }
 
+/** Lines is on but the sky has too many threads to draw them all: say so,
+ * so the pressed button never looks broken. */
+export function linesCapped(show: boolean, isolated: boolean, count: number): boolean {
+  return show && !isolated && count > REST_LINKS;
+}
+
 export function skyLayer(id: string): number {
   let hash = 2166136261;
   for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);

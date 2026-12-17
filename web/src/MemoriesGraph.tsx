@@ -3,7 +3,7 @@ import { api, type Hit, type Memory, type MemoryLink } from "./api";
 import { cueLinks, degrees, fit, layoutEdges, realLinks, constellation, frameMatches, pinBox, strengthAlpha, woken } from "./graphLayout";
 import { GRAPH_SIZES, linkBatches, type GraphSize } from "./memoryPages";
 import { driveSky, SkyCameras, useSkyLines, useSkyMotion } from "./skyCamera";
-import { approach, DEPTH, restLines, skyLayer, starSprite, project, frameSky, smooth, newCamera, skyRanks } from "./memorySky";
+import { approach, DEPTH, linesCapped, restLines, skyLayer, starSprite, project, frameSky, smooth, newCamera, skyRanks } from "./memorySky";
 import type { Strings } from "./i18n";
 
 // Canvas and accessible targets share the same camera and four depth offsets.
@@ -722,14 +722,14 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
           <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
             <path d={motion.enabled ? "M3 2h3v12H3zM10 2h3v12h-3z" : "M4 2l10 6-10 6z"} />
           </svg>
-          {t.graph.motion}
+          <span className="sky-toggle-label">{t.graph.motion}</span>
         </button>
         <button type="button" className="btn small sky-lines" data-testid="sky-lines"
           title={lines.shown ? t.graph.linesHide : t.graph.linesShow} aria-pressed={lines.shown} onClick={lines.toggle}>
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
             <path d="M3 12L8 4l5 8" strokeDasharray={lines.shown ? undefined : "2 2"} />
           </svg>
-          {t.graph.lines}
+          <span className="sky-toggle-label">{t.graph.lines}</span>
         </button>
         </div>
         <div className="mgraph-zoom">
@@ -792,6 +792,8 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
           {size !== "all" && <> <button type="button" className="linklike" onClick={() => onSize("all")}>{t.graph.showAll}</button></>}</span>}
       </div>
       {!isolated && memories.length > 1 && links.length === 0 && real.length === 0 && <p className="muted small">{t.graph.noLinks}</p>}
+      {linesCapped(lines.shown, isolated, links.length + real.length) &&
+        <p className="muted small" data-testid="lines-capped">{t.graph.linesCapped(links.length + real.length)}</p>}
       <div className="mgraph-foot">
 
         <ul className="mgraph-legend" aria-hidden="true">

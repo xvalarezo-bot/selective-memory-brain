@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { approach, DEPTH, skyLayer, advance, newCamera, IDLE_MS, LOOP_MS, project, frameSky, skyRanks, restLines, REST_LINKS } from "../../web/src/memorySky.js";
+import { approach, DEPTH, skyLayer, advance, newCamera, IDLE_MS, LOOP_MS, project, frameSky, skyRanks, restLines, linesCapped, REST_LINKS } from "../../web/src/memorySky.js";
 
 test("memory depth survives reordering and uses every parallax plane", () => {
   const ids = Array.from({ length: 1000 }, (_, i) => `memory-${i}`);
@@ -62,4 +62,13 @@ test("the whole web of link lines draws only when Lines is on, outside the woken
   assert.equal(restLines(true, false, REST_LINKS), true, "on: up to the cap");
   assert.equal(restLines(true, false, REST_LINKS + 1), false, "past the cap only the picked star's lines draw");
   assert.equal(restLines(true, true, 3), false, "showing only what woke keeps just their lines");
+});
+
+test("Lines on over the cap says why the web is hidden, and only then", () => {
+  // Synthetic count from the review: 9,214 lines with Lines on.
+  assert.equal(linesCapped(true, false, 9214), true);
+  assert.equal(restLines(true, false, 9214), false, "the cap still holds");
+  assert.equal(linesCapped(true, false, REST_LINKS), false, "at the cap the web draws");
+  assert.equal(linesCapped(false, false, 9214), false, "Lines off: nothing to explain");
+  assert.equal(linesCapped(true, true, 9214), false, "woken-only view keeps just their lines");
 });
