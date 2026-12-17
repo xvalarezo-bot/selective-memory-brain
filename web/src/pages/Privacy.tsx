@@ -1,16 +1,18 @@
-import { useRef, useState } from "react";
-import { api, signOut, type Me } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { api, protectedSignIn, signOut, type Dispatch, type Me } from "../api";
 import { useReauth } from "../reauth";
 import { ErrorNote } from "../ui";
 import { useT } from "../i18n";
-import { restoreFile, type RestoreTransport } from "../restore";
+import { RestoreCancelled, restoreFile, type RestoreTransport } from "../restore";
 
-/** A restore in pieces, through the web app's own requests. */
-const webRestore: RestoreTransport = {
-  start: body => api("/import/runs", { body }),
-  piece: (id, n, body) => api(`/import/runs/${encodeURIComponent(id)}/pieces/${n}`, { method: "PUT", body }),
-  status: id => api(`/import/runs/${encodeURIComponent(id)}`),
-};
+/** A restore in pieces, through the web app's own requests, every one of them
+ *  bound to the account and sign-in session the restore was started on: if
+ *  another account signs in, or this one signs out, nothing more is sent. */
+const webRestore = (bound: Dispatch): RestoreTransport => ({
+  start: body => api("/import/runs", { ...bound, body }),
+  piece: (id, n, body) => api(`/import/runs/${encodeURIComponent(id)}/pieces/${n}`, { ...bound, method: "PUT", body }),
+  status: id => api(`/import/runs/${encodeURIComponent(id)}`, bound),
+});
 
 export function PrivacyPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const { t } = useT();
@@ -52,6 +54,11 @@ export function DataCard({ onChange }: { onChange: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  /** The file last restored, when it had been restored in full before. */
+  const [again, setAgain] = useState<File | null>(null);
+  /** The restore under way, if any; leaving the page calls it off. */
+  const running = useRef<{ live: boolean } | null>(null);
+  useEffect(() => () => { if (running.current) running.current.live = false; }, []);
   const reauth = useReauth();
   async function exportAll() {
     try {
@@ -63,16 +70,33 @@ export function DataCard({ onChange }: { onChange: () => void }) {
       a.click(); URL.revokeObjectURL(url);
     } catch (e: any) { setError(e.message); }
   }
-  async function importFile(file: File) {
+  async function importFile(file: File, restoreAgain = false) {
+    if (running.current) running.current.live = false;
+    const job = { live: true };
+    running.current = job;
+    setAgain(null);
     try {
       // Sent in pieces, with the progress kept on the server: a large file
-      // can't time out, and a dropped connection or reload picks it up.
+      // can't time out, and a dropped connection or reload picks it up. The
+      // account is fixed before the file is read: every piece goes to it, or
+      // the restore stops.
       setError(null);
-      const r = await restoreFile(await file.text(), webRestore, {
-        onProgress: (k, n) => { if (n > 1) setNotice(t.privacy.restoring(k, n)); },
+      const as = await protectedSignIn();
+      const live = () => job.live;
+      const text = await file.text();
+      const r = await restoreFile(text, webRestore({ as, live }), {
+        live, again: restoreAgain,
+        onProgress: (k, n) => { if (n > 1 && live()) setNotice(t.privacy.restoring(k, n)); },
       });
-      setNotice(t.privacy.imported(r.imported, r.merged, r.skipped)); onChange();
-    } catch (e: any) { setNotice(null); setError(e instanceof SyntaxError ? t.privacy.badJson : e.message); onChange(); }
+      if (!live()) return;
+      if (r.previously) { setNotice(t.privacy.restoredBefore(r.imported, r.merged, r.skipped)); setAgain(file); }
+      else setNotice(t.privacy.imported(r.imported, r.merged, r.skipped));
+      onChange();
+    } catch (e: any) {
+      // Called off because the page went away: nobody is here to tell.
+      if (e instanceof RestoreCancelled && !job.live) return;
+      setNotice(null); setError(e instanceof SyntaxError ? t.privacy.badJson : e.message); onChange();
+    } finally { if (running.current === job) running.current = null; }
   }
   return (
     <div className="card stack">
@@ -80,6 +104,7 @@ export function DataCard({ onChange }: { onChange: () => void }) {
       <p>{t.privacy.dataBody}</p>
       <ErrorNote error={error} />
       {notice && <p className="ok">{notice}</p>}
+      {again && <div><button className="btn" onClick={() => void importFile(again, true)}>{t.privacy.restoreAgain}</button></div>}
       {reauth.prompt}
       <div className="actions">
         <button className="btn" onClick={exportAll}>{t.privacy.export}</button>

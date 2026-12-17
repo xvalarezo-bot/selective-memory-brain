@@ -121,7 +121,26 @@ export interface WriteOptions {
    *  summaries use it, so a project or meeting with a similar name can't
    *  overwrite an earlier one's outcome. */
   distinct?: boolean;
+  /** A chunk of a restore piece: the write and its receipt are saved in one
+   *  transaction (import_chunk_write), and only while the piece's claim holds.
+   *  `map` turns what each written memory became into the chunk's receipt. */
+  chunk?: ChunkReceipt;
 }
+
+/** Where one chunk of a restore piece is saved, and how its receipt reads. */
+interface ChunkReceipt {
+  run: string; piece: number; chunk: number; claim: string;
+  map: (written: ChunkEntry[]) => ChunkEntry[];
+}
+/** One memory of a chunk's receipt: one already here (`id`), or the `op`-th
+ *  result of the chunk's write (`repeat`: an earlier memory of the same write). */
+type ChunkEntry = { id: string } | { op: number; repeat: boolean };
+
+/** The piece's claim lapsed and another request holds it now. */
+class ClaimLost extends Error {}
+/** This chunk's receipt was saved already, by a try this one didn't see: the
+ *  piece is sent again, and that try reads the receipt. */
+class ChunkStored extends Error { constructor() { super("part of this piece was saved by another try; send it again"); } }
 
 export interface WakeResult {
   /** null while memory is paused: no session is recorded. */
@@ -359,12 +378,20 @@ export class Brain {
     for (let attempt = 0; attempt < 3; attempt++) {
       const plan = await this.planWrite(items, { reviewStaging, ownerWrite, distinct: !!opts.distinct, stagedReason: opts.stagedReason });
       let saved: { id: string; merged: boolean; superseded: string[] }[] = [];
+      // A repeat of an earlier memory of this same write merged into it.
+      const isRepeat = (r: (typeof plan.results)[number]) =>
+        !!plan.ops[r.op!] && r.fixed === undefined && plan.results.findIndex(x => x.op === r.op) !== plan.results.indexOf(r);
       if (plan.ops.length) {
-        const { data, error } = await this.db.rpc("memory_write_batch", {
-          p_owner: this.ownerId, p_max: this.opts.maxMemories ?? 0, p_actor: actor, p_ops: plan.ops,
-        });
+        const base = { p_owner: this.ownerId, p_max: this.opts.maxMemories ?? 0, p_actor: actor, p_ops: plan.ops };
+        const c = opts.chunk;
+        const { data, error } = c
+          ? await this.db.rpc("import_chunk_write", { ...base, p_run: c.run, p_piece: c.piece, p_chunk: c.chunk, p_claim: c.claim,
+              p_map: c.map(plan.results.map(r => r.op === undefined ? { id: r.fixed!.id } : { op: r.op, repeat: isRepeat(r) })) })
+          : await this.db.rpc("memory_write_batch", base);
         fail("save memories", error);
         const outcome = (data as { outcome?: string } | null)?.outcome;
+        if (outcome === "lost") throw new ClaimLost();
+        if (outcome === "stored") throw new ChunkStored();
         if (outcome === "retry") continue;
         if (outcome === "full")
           throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories, so nothing in this write was saved; archive some first`, 403);
@@ -375,8 +402,7 @@ export class Brain {
         if (r.op === undefined) return r.fixed!;
         const s = saved[r.op];
         const held = r.heldBeside ?? (r.heldBesideRef !== undefined ? saved[r.heldBesideRef].id : undefined);
-        // A repeat of an earlier memory of this same write merged into it.
-        const repeat = plan.ops[r.op] && r.fixed === undefined && plan.results.findIndex(x => x.op === r.op) !== plan.results.indexOf(r);
+        const repeat = isRepeat(r);
         return { id: s.id, summary: r.summary, merged: s.merged || repeat, superseded: repeat ? [] : s.superseded ?? [], staged: r.staged,
           ...(held ? { held_beside: held } : {}) };
       });
@@ -1098,7 +1124,8 @@ export class Brain {
    *  new and how many were already here, and the map from each memory's id in
    *  the file to the id it has here. `stopped` words the error when a save
    *  fails part way (how many are here, of how many, and why). */
-  private async saveImport(p: ParsedImport, stopped: (done: number, total: number, why: string) => string) {
+  private async saveImport(p: ParsedImport, stopped: (done: number, total: number, why: string) => string,
+    receipt?: { run: string; piece: number; claim: string }) {
     const { inputs, allCues, oldIds } = p;
     let imported = 0, merged = 0;
     // The file's ids mean nothing here: each memory gets a new id, or the id
@@ -1111,6 +1138,11 @@ export class Brain {
     try {
       for (let i = 0; i < inputs.length; i += 50) {
         const chunk = inputs.slice(i, i + 50);
+        const at = receipt && { ...receipt, chunk: i / 50 };
+        // A chunk of a restore piece saved by an earlier try: its receipt says
+        // what each memory became, so it counts as it did then, and nothing
+        // is written again. Only cues it may not have reached are added.
+        if (at && await this.applyChunkReceipt(at, i, chunk, allCues, savedAs, n => { imported += n.imported; merged += n.merged; })) continue;
         // A memory already here with the same summary and the same text was
         // saved by an earlier run of this file that stopped part way: it is
         // not written again, so running the file again adds no evidence. Nor
@@ -1125,12 +1157,18 @@ export class Brain {
           if (id) { merged++; savedAs[i + k] = id; matched.push({ id, input: { ...m, cues: allCues[i + k] } }); } else fresh.push(k);
         });
         await this.addMissingCues(matched);
-        if (!fresh.length) continue;
+        if (!fresh.length) {
+          // Nothing to write, but the receipt is kept all the same, so a later
+          // try reads what this chunk counted instead of working it out again.
+          if (at) await this.saveEmptyChunk(at, chunk.map((m, k) => ({ id: savedAs[i + k] })));
+          continue;
+        }
         // A file's owner_approved is ignored: anyone can write that flag into a
         // file, and it would make a procedural memory a standing rule at wake.
         // The owner approves imported memories again in the web app.
         writing = fresh.map(k => chunk[k]);
-        const saved = await this.write("import", writing, { ownerApproved: false });
+        const saved = await this.write("import", writing, { ownerApproved: false, ...(at ? { chunk: { ...at,
+          map: written => chunk.map((_, k) => { const j = fresh.indexOf(k); return j < 0 ? { id: savedAs[i + k] } : written[j]; }) } } : {}) });
         writing = [];
         saved.forEach((r, j) => {
           r.merged ? merged++ : imported++;
@@ -1142,6 +1180,7 @@ export class Brain {
           .map(k => ({ id: savedAs[i + k], input: { ...chunk[k], cues: allCues[i + k] } })));
       }
     } catch (e) {
+      if (e instanceof ClaimLost) throw e;
       // What the failed chunk had saved before it stopped is counted too, so
       // the message says how many of the file's memories are here now.
       let partial = 0;
@@ -1155,11 +1194,46 @@ export class Brain {
     return { imported, merged, newId };
   }
 
+  /** Count a chunk from the receipt an earlier try of its piece saved, and
+   *  add any of the file's cues its memories lack. False when there is none. */
+  private async applyChunkReceipt(at: { run: string; piece: number; chunk: number }, i: number, chunk: MemoryInput[],
+    allCues: string[][], savedAs: string[], count: (n: { imported: number; merged: number }) => void): Promise<boolean> {
+    const { data, error } = await this.db.from("import_run_chunks").select("map, results")
+      .eq("owner_id", this.ownerId).eq("run_id", at.run).eq("piece", at.piece).eq("chunk", at.chunk).maybeSingle();
+    fail("read restore receipt", error);
+    if (!data) return false;
+    const map = data.map as ChunkEntry[], results = data.results as { id: string; merged: boolean }[];
+    if (!Array.isArray(map) || map.length !== chunk.length) throw new BrainError("this piece's saved receipt doesn't match it; start the restore again from the file", 409);
+    const n = { imported: 0, merged: 0 };
+    map.forEach((e, k) => {
+      if ("id" in e) { savedAs[i + k] = e.id; n.merged++; return; }
+      const r = results[e.op];
+      savedAs[i + k] = r.id;
+      r.merged || e.repeat ? n.merged++ : n.imported++;
+    });
+    count(n);
+    await this.addMissingCues(chunk.map((m, k) => ({ id: savedAs[i + k], input: { ...m, cues: allCues[i + k] } })));
+    return true;
+  }
+
+  /** Keep the receipt of a chunk whose memories were all here already. */
+  private async saveEmptyChunk(at: { run: string; piece: number; chunk: number; claim: string }, map: ChunkEntry[]) {
+    const { data, error } = await this.db.rpc("import_chunk_write", {
+      p_owner: this.ownerId, p_max: this.opts.maxMemories ?? 0, p_actor: "import", p_ops: [],
+      p_run: at.run, p_piece: at.piece, p_chunk: at.chunk, p_claim: at.claim, p_map: map,
+    });
+    fail("save restore receipt", error);
+    const outcome = (data as { outcome?: string } | null)?.outcome;
+    if (outcome === "lost") throw new ClaimLost();
+    if (outcome === "stored") throw new ChunkStored();
+    if (outcome !== "saved") throw new BrainError("saving a restore receipt returned an unexpected answer", 502);
+  }
+
   /** Start restoring a large file in pieces, or pick up the run already
    *  under way for this account and file (by its SHA-256 fingerprint), from
    *  another tab, a reload or a fresh sign-in. `mayStart` is asked only when a
    *  new run would be made: it answers 0, or the seconds to wait. */
-  async startImportRun(p: { fingerprint?: unknown; pieces?: unknown; memory_pieces?: unknown; memories?: unknown },
+  async startImportRun(p: { fingerprint?: unknown; pieces?: unknown; memory_pieces?: unknown; memories?: unknown; again?: unknown },
     mayStart: () => number = () => 0): Promise<ImportRunStatus> {
     const fingerprint = typeof p.fingerprint === "string" ? p.fingerprint.toLowerCase() : "";
     if (!/^[0-9a-f]{64}$/.test(fingerprint)) throw new BrainError("fingerprint must be the file's SHA-256, in hex");
@@ -1175,16 +1249,20 @@ export class Brain {
     const { error: gone } = await this.db.from("import_runs").delete().lt("expires_at", new Date().toISOString());
     fail("remove lapsed restores", gone);
     const find = async () => {
-      const { data, error } = await this.db.from("import_runs").select("id, pieces_total, memory_pieces, memories_declared")
+      const { data, error } = await this.db.from("import_runs").select("id, status, pieces_total, memory_pieces, memories_declared")
         .eq("owner_id", this.ownerId).eq("fingerprint", fingerprint).maybeSingle();
       fail("read restore", error);
       return data;
     };
     const had = await find();
-    if (had && had.pieces_total === pieces && had.memory_pieces === memoryPieces && had.memories_declared === memories)
+    // A finished run answers as finished, so a reload never saves the file
+    // twice. Restoring the same file again on purpose (`again`) starts a new
+    // run, which brings back memories deleted since.
+    const again = p.again === true && had?.status === "done";
+    if (had && !again && had.pieces_total === pieces && had.memory_pieces === memoryPieces && had.memories_declared === memories)
       return this.importRunStatus(had.id as string);
     // The same file split another way (an older app): the pieces don't line
-    // up, so the run starts over. What it saved stays, and is found again
+    // up, so the run starts over. So does a finished run restored again. What it saved stays, and is found again
     // without evidence when its pieces come again.
     if (had) {
       const { error } = await this.db.from("import_runs").delete().eq("owner_id", this.ownerId).eq("id", had.id);
@@ -1212,16 +1290,32 @@ export class Brain {
       .eq("owner_id", this.ownerId).eq("id", runId).maybeSingle();
     fail("read restore", error);
     if (!run || new Date(run.expires_at as string) < new Date()) throw new BrainError("no restore with that id; it may have lapsed, so start it again", 404);
-    const { data: pieces, error: pErr } = await this.db.from("import_run_pieces").select("piece, result")
-      .eq("owner_id", this.ownerId).eq("run_id", runId).not("committed_at", "is", null).order("piece");
-    fail("read restore pieces", pErr);
+    // A run has up to 2,000 pieces, more than one page of rows.
+    const rows = await pageAll<{ piece: number; result: unknown; committed_at: string | null; claim: string | null; last_error: string | null }>((from, to) =>
+      this.db.from("import_run_pieces").select("piece, result, committed_at, claim, last_error")
+        .eq("owner_id", this.ownerId).eq("run_id", runId).order("piece").range(from, to), "read restore pieces");
+    const pieces = rows.filter(r => r.committed_at !== null);
     const totals = { memories: 0, imported: 0, merged: 0, skipped: 0, links: 0, links_skipped: 0, dream_rejections: 0 };
-    for (const r of pieces ?? []) for (const k of Object.keys(totals) as (keyof typeof totals)[]) totals[k] += Number((r.result as any)?.[k] ?? 0);
+    for (const r of pieces) for (const k of Object.keys(totals) as (keyof typeof totals)[]) totals[k] += Number((r.result as any)?.[k] ?? 0);
+    // A piece whose last try failed and that nobody is saving now.
+    const failed = rows.filter(r => r.committed_at === null && r.claim === null && r.last_error)
+      .map(r => this.restoreFailure(r.piece, r.last_error as RestoreErrorCode));
     return {
       id: run.id as string, status: run.status as "running" | "done",
       pieces: run.pieces_total as number, memory_pieces: run.memory_pieces as number, memories: run.memories_declared as number,
-      done: (pieces ?? []).map(r => r.piece as number), totals, expires_at: run.expires_at as string,
+      done: pieces.map(r => r.piece), totals, expires_at: run.expires_at as string, failed,
     };
+  }
+
+  /** Why a piece's last try failed, in words the app can show: built here
+   *  from the code alone. `final` failures need the owner to act first. */
+  private restoreFailure(piece: number, code: RestoreErrorCode): RestoreFailure {
+    const at = `piece ${piece + 1}`;
+    if (code === "cap_full") return { piece, code, final: true, message:
+      `this brain holds at most ${this.opts.maxMemories} active memories, so the restore stopped at ${at}. Archive some memories, then import the same file again to carry on.` };
+    if (code === "paused") return { piece, code, final: true, message:
+      `memory is paused, so the restore stopped at ${at}. Resume it on this page, then import the same file again to carry on.` };
+    return { piece, code, final: false, message: `${at} could not be saved this time; it is tried again` };
   }
 
   /** Save one piece of a restore. Pieces 0 to memory_pieces-1 hold memories
@@ -1273,7 +1367,8 @@ export class Brain {
       let result: Record<string, number>, ids: Record<string, string> = {};
       if (parsed) {
         const saved = await this.saveImport(parsed, (done, total, why) =>
-          `piece ${piece + 1} stopped after ${done} of its ${total} memories (${why}). The ones saved stay; sending the piece again finishes it without saving any twice.`);
+          `piece ${piece + 1} stopped after ${done} of its ${total} memories (${why}). The ones saved stay; sending the piece again finishes it without saving any twice.`,
+          { run: runId, piece, claim });
         ids = Object.fromEntries(saved.newId);
         result = { memories: listLength, imported: saved.imported, merged: saved.merged, skipped: parsed.skipped };
       } else {
@@ -1294,8 +1389,13 @@ export class Brain {
       if (outcome === "done") return this.importPiece(runId, piece, body, opts);
       return { state: "done", result };
     } catch (e) {
-      // Let a retry take the piece straight away; what was saved stays.
-      await this.db.from("import_run_pieces").update({ claim: null, claimed_at: null })
+      // Another request holds the piece now: it answers for it.
+      if (e instanceof ClaimLost) return { state: "working" };
+      // Let a retry take the piece straight away; what was saved stays, with
+      // its receipts. Why it stopped is kept as a short code, never the
+      // file's content, so the app can say what to do when nobody waited for
+      // this answer.
+      await this.db.from("import_run_pieces").update({ claim: null, claimed_at: null, last_error: restoreErrorCode(e), last_error_at: new Date().toISOString() })
         .eq("owner_id", this.ownerId).eq("run_id", runId).eq("piece", piece).eq("claim", claim);
       throw e;
     }
@@ -2007,6 +2107,17 @@ export interface ImportRunStatus {
   done: number[];
   totals: { memories: number; imported: number; merged: number; skipped: number; links: number; links_skipped: number; dream_rejections: number };
   expires_at: string;
+  /** Pieces whose last try failed and that nobody is saving now. */
+  failed: RestoreFailure[];
+}
+
+export type RestoreErrorCode = "cap_full" | "paused" | "conflict" | "failed";
+export interface RestoreFailure { piece: number; code: RestoreErrorCode; final: boolean; message: string }
+
+/** Why a restore piece failed, as a code that holds nothing of the file. */
+function restoreErrorCode(e: unknown): RestoreErrorCode {
+  const status = e instanceof BrainError ? e.status : 0;
+  return status === 403 ? "cap_full" : status === 423 ? "paused" : status === 409 ? "conflict" : "failed";
 }
 
 export type ImportPieceAnswer = { state: "done"; result: Record<string, number> } | { state: "working" };

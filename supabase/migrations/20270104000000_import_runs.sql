@@ -9,11 +9,15 @@
 -- the ids they were saved as, which links in later pieces need.
 --
 -- A piece is claimed before it is saved, so two retries of the same piece
--- never save it twice at once. Its receipt and the ids it saved are recorded
--- in one step. Saving a piece again after a lost answer finds its memories
--- already here (the import skips a memory that is already here, without
--- evidence), and a piece with a receipt answers with that receipt. A piece
--- number can't be reused with different content.
+-- never save it twice at once. A piece is saved in chunks of up to 50
+-- memories, and each chunk's memories and its receipt (which memory each of
+-- the chunk's memories became, and whether it was new) are saved in one
+-- transaction by import_chunk_write. Sending a piece again after a lost answer
+-- or an interruption reads the receipts of the chunks already saved and saves
+-- only the rest, so the counts and the evidence are the same as one clean
+-- run. A piece with a receipt answers with that receipt. A piece number can't
+-- be reused with different content. A piece whose save failed keeps a short
+-- code for why (never the file's content), so the app can say what to do.
 --
 -- Runs lapse a week after their last piece and are removed with the account.
 
@@ -42,15 +46,36 @@ create table public.import_run_pieces (
   claimed_at   timestamptz,
   result       jsonb,
   committed_at timestamptz,
+  last_error   text check (last_error in ('cap_full', 'paused', 'conflict', 'failed')),
+  last_error_at timestamptz,
   primary key (run_id, piece)
 );
 create index import_run_pieces_owner_idx on public.import_run_pieces (owner_id);
 
+-- The receipt of one saved chunk of a piece: for each of its memories, in
+-- order, {"id": …} for one already here (not written, no evidence) or
+-- {"op": n, "repeat": bool} for the n-th entry of results, which is what
+-- memory_write_batch answered for the write.
+create table public.import_run_chunks (
+  run_id   uuid not null,
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  piece    integer not null,
+  chunk    integer not null check (chunk >= 0),
+  map      jsonb not null,
+  results  jsonb not null,
+  saved_at timestamptz not null default now(),
+  primary key (run_id, piece, chunk),
+  foreign key (run_id, piece) references public.import_run_pieces(run_id, piece) on delete cascade
+);
+create index import_run_chunks_owner_idx on public.import_run_chunks (owner_id);
+
 alter table public.import_runs enable row level security;
 alter table public.import_run_pieces enable row level security;
+alter table public.import_run_chunks enable row level security;
 create policy "owner reads import runs" on public.import_runs for select to authenticated using (owner_id = (select auth.uid()));
 create policy "owner reads import run pieces" on public.import_run_pieces for select to authenticated using (owner_id = (select auth.uid()));
 revoke insert, update, delete on public.import_runs, public.import_run_pieces from anon, authenticated;
+revoke all on public.import_run_chunks from anon, authenticated;
 
 -- Claim a piece before saving it. Answers (jsonb, "state"):
 --   missing   no live run with that id for this owner
@@ -126,7 +151,8 @@ begin
     return jsonb_build_object('outcome', 'done', 'run_done', v_run.status = 'done');
   end if;
   if v_piece.claim is distinct from p_claim then return jsonb_build_object('outcome', 'lost', 'run_done', false); end if;
-  update public.import_run_pieces set result = p_result, committed_at = now(), claim = null, claimed_at = null
+  update public.import_run_pieces set result = p_result, committed_at = now(), claim = null, claimed_at = null,
+    last_error = null, last_error_at = null
    where run_id = p_run and piece = p_piece;
   select count(*) into v_done from public.import_run_pieces where run_id = p_run and committed_at is not null;
   update public.import_runs set id_map = id_map || coalesce(p_ids, '{}'::jsonb), updated_at = now(),
@@ -136,6 +162,46 @@ begin
 end;
 $$;
 
+-- Save one chunk of a claimed piece and its receipt in one transaction, so
+-- an interruption leaves both or neither. p_ops goes to memory_write_batch as
+-- it is (empty when every memory of the chunk is already here). Answers what
+-- memory_write_batch answers ({"outcome": "saved" | "full" | "retry", …});
+-- {"outcome": "lost"} when the claim lapsed and another request holds the
+-- piece; {"outcome": "stored"} when this chunk's receipt is already saved.
+create or replace function public.import_chunk_write(
+  p_owner uuid, p_max integer, p_actor text, p_ops jsonb,
+  p_run uuid, p_piece integer, p_chunk integer, p_claim uuid, p_map jsonb
+) returns jsonb
+language plpgsql
+security invoker
+set search_path = public, extensions, pg_temp
+as $$
+declare
+  v_piece public.import_run_pieces%rowtype;
+  v_out jsonb;
+begin
+  select * into v_piece from public.import_run_pieces
+   where owner_id = p_owner and run_id = p_run and piece = p_piece for update;
+  if not found or v_piece.committed_at is not null or v_piece.claim is distinct from p_claim then
+    return jsonb_build_object('outcome', 'lost');
+  end if;
+  if exists (select 1 from public.import_run_chunks where run_id = p_run and piece = p_piece and chunk = p_chunk) then
+    return jsonb_build_object('outcome', 'stored');
+  end if;
+  if jsonb_array_length(coalesce(p_ops, '[]'::jsonb)) > 0 then
+    v_out := public.memory_write_batch(p_owner, p_max, p_actor, p_ops);
+    if v_out->>'outcome' is distinct from 'saved' then return v_out; end if;
+  else
+    v_out := jsonb_build_object('outcome', 'saved', 'results', '[]'::jsonb);
+  end if;
+  insert into public.import_run_chunks (run_id, owner_id, piece, chunk, map, results)
+  values (p_run, p_owner, p_piece, p_chunk, p_map, coalesce(v_out->'results', '[]'::jsonb));
+  return v_out;
+end;
+$$;
+
+revoke execute on function public.import_chunk_write(uuid, integer, text, jsonb, uuid, integer, integer, uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.import_chunk_write(uuid, integer, text, jsonb, uuid, integer, integer, uuid, jsonb) to service_role;
 revoke execute on function public.import_piece_claim(uuid, uuid, integer, text, integer) from public, anon, authenticated;
 grant execute on function public.import_piece_claim(uuid, uuid, integer, text, integer) to service_role;
 revoke execute on function public.import_piece_finish(uuid, uuid, integer, uuid, jsonb, jsonb) from public, anon, authenticated;

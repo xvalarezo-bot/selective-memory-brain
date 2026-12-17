@@ -114,9 +114,10 @@ test("5,001 short records restore in pieces, resume after a dropped connection a
     assert.equal(link!.length, 1, "a link from the first piece to the last");
     assert.equal(await count("dream_proposals", user.id, q => q.eq("status", "rejected")), 1);
 
-    // A reload after it finished: nothing is sent again and nothing changes.
+    // A reload after it finished: nothing is sent again and nothing changes,
+    // and the answer says the file was restored before.
     const again: number[] = [];
-    assert.deepEqual(await restoreFile(text, transport(h, user, { calls: again }), { sleep: instant }), totals);
+    assert.deepEqual(await restoreFile(text, transport(h, user, { calls: again }), { sleep: instant }), { ...totals, previously: true });
     assert.deepEqual(again, []);
     assert.equal(await count("memories", user.id, q => q.neq("evidence_count", 1)), 0);
   } finally { await h.stop(); }
