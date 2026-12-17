@@ -174,6 +174,8 @@ export class BrainError extends Error {
   constructor(message: string, readonly status = 400) { super(message); this.name = "BrainError"; }
 }
 
+const pausedError = () => new BrainError("memory is paused by its owner, so nothing was saved. They can resume it in the web app.", 423);
+
 const MEMORY_COLUMNS = "id, actor, owner_approved, type, summary, body, salience, strength, fire_count, status, created_at, updated_at, last_fired_at, " +
   "valence, claim_kind, evidence_count, archive_reason, archived_at, superseded_by" + ", staged_supersedes, staged_reason";
 const MAX_CUES = 12;
@@ -246,8 +248,18 @@ export class Brain {
   }
 
   private async assertNotPaused() {
-    if ((await this.settings()).paused)
-      throw new BrainError("memory is paused by its owner, so nothing was saved. They can resume it in the web app.", 423);
+    if ((await this.settings()).paused) throw pausedError();
+  }
+
+  /** Add an import's cues and reminders to memories already saved. Refused
+   *  (423), with nothing added, while memory is paused: a pause waits for an
+   *  add under way, so none lands after the owner sees memory paused. */
+  private async addImportedCues(rows: Record<string, unknown>[], what: string) {
+    const { data, error } = await this.db.rpc("import_cues_add", { p_owner: this.ownerId, p_rows: rows });
+    fail(what, error);
+    const outcome = (data as { outcome?: string } | null)?.outcome;
+    if (outcome === "paused") throw pausedError();
+    if (outcome !== "saved") throw new BrainError(`${what} returned an unexpected answer`, 502);
   }
 
   /** For AI apps: while paused, nothing is recalled or changed. The owner can
@@ -363,7 +375,7 @@ export class Brain {
     if (inputs.length > 100) throw new BrainError("write at most 100 memories per call");
     const settings = await this.settings();
     if (settings.paused)
-      throw new BrainError("memory is paused by its owner, so nothing was saved. They can resume it in the web app.", 423);
+      throw pausedError();
     // With review on, what an AI app writes waits as staged: it can't wake, it
     // changes no active memory, and the memories it replaces stay until approval.
     const reviewStaging = !!opts.fromApp && settings.review_writes;
@@ -391,6 +403,7 @@ export class Brain {
         fail("save memories", error);
         const outcome = (data as { outcome?: string } | null)?.outcome;
         if (outcome === "lost") throw new ClaimLost();
+        if (outcome === "paused") throw pausedError();
         if (outcome === "stored") throw new ChunkStored();
         if (outcome === "retry") continue;
         if (outcome === "full")
@@ -1236,6 +1249,7 @@ export class Brain {
     fail("save restore receipt", error);
     const outcome = (data as { outcome?: string } | null)?.outcome;
     if (outcome === "lost") throw new ClaimLost();
+    if (outcome === "paused") throw pausedError();
     if (outcome === "stored") throw new ChunkStored();
     if (outcome !== "saved") throw new BrainError("saving a restore receipt returned an unexpected answer", 502);
   }
@@ -1400,7 +1414,7 @@ export class Brain {
         fail("restore links", lErr);
         const outcome = (fin as any)?.outcome;
         // Paused between the check above and this write: nothing was saved.
-        if (outcome === "paused") throw new BrainError("memory is paused by its owner, so nothing was saved. They can resume it in the web app.", 423);
+        if (outcome === "paused") throw pausedError();
         if (outcome === "lost") return { state: "working" };
         if (outcome === "done") return this.importPiece(runId, piece, body, opts);
         return { state: "done", result: (fin as any).result as Record<string, number> };
@@ -1489,11 +1503,10 @@ export class Brain {
     if (!add.length) return;
     const vectors = await this.embedder.embedMany(add.map(a => a.text));
     if (vectors.length !== add.length) throw new BrainError("embedding returned the wrong number of vectors", 502);
-    const { error } = await this.db.from("memory_cues").insert(add.map((a, k) => ({
-      memory_id: a.memory_id, owner_id: this.ownerId, kind: "semantic", auto: false,
+    await this.addImportedCues(add.map((a, k) => ({
+      memory_id: a.memory_id, kind: "semantic", auto: false,
       cue_text: a.text, cue_norm: normalizeText(a.text), embedding: toPgVector(vectors[k]),
-    })));
-    fail("save cues", error);
+    })), "save cues");
   }
 
   /** Restore each imported memory's reminders from the file, as they were:
@@ -1521,8 +1534,7 @@ export class Brain {
       });
     }
     for (let i = 0; i < rows.length; i += 500) {
-      const { error } = await this.db.from("memory_cues").insert(rows.slice(i, i + 500));
-      fail("restore reminders", error);
+      await this.addImportedCues(rows.slice(i, i + 500), "restore reminders");
     }
   }
 

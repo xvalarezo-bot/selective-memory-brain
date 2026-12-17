@@ -20,6 +20,10 @@
 -- counts the same. A piece with a receipt answers with that receipt. A piece number can't
 -- be reused with different content. A piece whose save failed keeps a short
 -- code for why (never the file's content), so the app can say what to do.
+-- Every restore write (memory chunks, links, cues and reminders) locks the
+-- owner's settings row and checks paused in its own transaction, so once a
+-- pause is confirmed nothing more is saved, and a write that took the row
+-- first finishes before the pause does.
 --
 -- Runs lapse a week after their last piece and are removed with the account.
 
@@ -164,12 +168,56 @@ begin
 end;
 $$;
 
+-- Whether the owner has memory paused, with their settings row locked for
+-- share until the caller's transaction ends. The row is made (with the
+-- defaults an account without one already has) when missing, so there is
+-- always a row to lock: a pause that comes while a restore write holds the
+-- lock waits for it to commit, and a pause committed first is seen here.
+create or replace function public.import_paused_locked(p_owner uuid) returns boolean
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+declare
+  v_paused boolean;
+begin
+  insert into public.brain_settings (owner_id) values (p_owner) on conflict (owner_id) do nothing;
+  select paused into v_paused from public.brain_settings where owner_id = p_owner for share;
+  return coalesce(v_paused, false);
+end;
+$$;
+
+revoke execute on function public.import_paused_locked(uuid) from public, anon, authenticated;
+grant execute on function public.import_paused_locked(uuid) to service_role;
+
+-- Add cues and reminders an import brings to memories already saved (rows
+-- as memory_cues columns; owner_id is always p_owner). Like the other
+-- restore writes, nothing is added while memory is paused: answers
+-- {"outcome": "paused"} then, otherwise {"outcome": "saved"}.
+create or replace function public.import_cues_add(p_owner uuid, p_rows jsonb) returns jsonb
+language plpgsql
+security invoker
+set search_path = public, extensions, pg_temp
+as $$
+begin
+  if public.import_paused_locked(p_owner) then return jsonb_build_object('outcome', 'paused'); end if;
+  insert into public.memory_cues (memory_id, owner_id, kind, auto, cue_text, cue_norm, embedding, fires_after, fires_until, fired_at)
+  select r.memory_id, p_owner, r.kind, coalesce(r.auto, false), r.cue_text, r.cue_norm, r.embedding, r.fires_after, r.fires_until, r.fired_at
+    from jsonb_populate_recordset(null::public.memory_cues, coalesce(p_rows, '[]'::jsonb)) as r;
+  return jsonb_build_object('outcome', 'saved');
+end;
+$$;
+
+revoke execute on function public.import_cues_add(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.import_cues_add(uuid, jsonb) to service_role;
+
 -- Save one chunk of a claimed piece and its receipt in one transaction, so
 -- an interruption leaves both or neither. p_ops goes to memory_write_batch as
 -- it is (empty when every memory of the chunk is already here). Answers what
 -- memory_write_batch answers ({"outcome": "saved" | "full" | "retry", …});
 -- {"outcome": "lost"} when the claim lapsed and another request holds the
--- piece; {"outcome": "stored"} when this chunk's receipt is already saved.
+-- piece; {"outcome": "stored"} when this chunk's receipt is already saved;
+-- {"outcome": "paused"} with nothing saved while memory is paused.
 create or replace function public.import_chunk_write(
   p_owner uuid, p_max integer, p_actor text, p_ops jsonb,
   p_run uuid, p_piece integer, p_chunk integer, p_claim uuid, p_map jsonb
@@ -190,6 +238,8 @@ begin
   if exists (select 1 from public.import_run_chunks where run_id = p_run and piece = p_piece and chunk = p_chunk) then
     return jsonb_build_object('outcome', 'stored');
   end if;
+  -- Nothing is saved while memory is paused, and a pause waits for this.
+  if public.import_paused_locked(p_owner) then return jsonb_build_object('outcome', 'paused'); end if;
   if jsonb_array_length(coalesce(p_ops, '[]'::jsonb)) > 0 then
     v_out := public.memory_write_batch(p_owner, p_max, p_actor, p_ops);
     if v_out->>'outcome' is distinct from 'saved' then return v_out; end if;
@@ -238,9 +288,8 @@ begin
   if not found then return jsonb_build_object('outcome', 'lost', 'run_done', false); end if;
   if v_piece.committed_at is not null then return jsonb_build_object('outcome', 'done', 'run_done', false); end if;
   if v_piece.claim is distinct from p_claim then return jsonb_build_object('outcome', 'lost', 'run_done', false); end if;
-  -- Nothing is saved while memory is paused. The share lock holds a pause
-  -- that comes now until this piece is saved, so it is either before or after.
-  if exists (select 1 from public.brain_settings where owner_id = p_owner and paused for share) then
+  -- Nothing is saved while memory is paused, and a pause waits for this.
+  if public.import_paused_locked(p_owner) then
     return jsonb_build_object('outcome', 'paused', 'run_done', false);
   end if;
   for v_link in select * from jsonb_array_elements(coalesce(p_links, '[]'::jsonb)) loop
