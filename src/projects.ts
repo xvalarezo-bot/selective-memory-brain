@@ -440,16 +440,18 @@ export class Projects {
       // finished again after a crash finds the ones it already saved. Saved
       // as distinct: another project with a similar name and outcome keeps its own.
       const bodies = closingBodies(board, outcome);
-      const saved = await this.brain.write(board.closed_by ?? actor, bodies.map((body, i) => ({
-        summary: (i === 0
-          ? `Project "${board.title}" closed: ${outcome.split("\n")[0]}`
-          : closingPartSummary(board.title, i + 1, bodies.length)).slice(0, 500),
-        body,
-        type: "episodic" as const,
-        cues: board.closing_cues ?? [],
-        salience: 0.7,
-      })), { fromApp: opts.fromApp, distinct: true });
-      memoryId = saved[0].id;
+      const memory = (summary: string, body: string) => ({
+        summary: summary.slice(0, 500), body, type: "episodic" as const, cues: board.closing_cues ?? [], salience: 0.7,
+      });
+      // The later parts are saved first, so the first part can name each one
+      // by the summary and id it was actually saved with.
+      const rest = bodies.length > 1 ? await this.brain.write(board.closed_by ?? actor,
+        bodies.slice(1).map((body, i) => memory(closingPartSummary(board.title, i + 2, bodies.length), body)),
+        { fromApp: opts.fromApp, distinct: true }) : [];
+      const first = closingBodies(board, outcome, rest.map(r => ({ id: r.id, summary: r.summary })))[0];
+      const [saved] = await this.brain.write(board.closed_by ?? actor,
+        [memory(`Project "${board.title}" closed: ${outcome.split("\n")[0]}`, first)], { fromApp: opts.fromApp, distinct: true });
+      memoryId = saved.id;
     } catch (err) {
       // The summary could not be saved: put the board back as it was.
       await this.db.from("projects").update({ status: "active", closing_at: null, closing_outcome: null, closing_cues: null, closed_by: null })
@@ -698,7 +700,7 @@ export function closingPartSummary(title: string, part: number, of: number): str
  *  Nothing the board held is cut: what doesn't fit goes on in the next part,
  *  and the first part names the others. Each part ends with when the project
  *  was opened and by whom, so two projects never make the same part. */
-export function closingBodies(p: Project, outcome: string): string[] {
+export function closingBodies(p: Project, outcome: string, saved?: { id: string; summary: string }[]): string[] {
   const footer = `Opened by ${p.opened_by} at ${p.created_at}; closed by ${p.closed_by ?? ""}.`;
   const blocks: { head: string; items: string[] }[] = [
     { head: "", items: [`Outcome: ${outcome}`] },
@@ -709,8 +711,9 @@ export function closingBodies(p: Project, outcome: string): string[] {
   if (p.blockers.length) blocks.push({ head: "Open blockers at close:", items: p.blockers.map(b => `- ${b.text}`) });
 
   // Room for the paragraphs of one part, leaving space for its footer and the
-  // line that says which part it is (a title is at most 120 characters).
-  const room = BODY_MAX - footer.length - 400;
+  // line that says which part it is or names the others (a title is at most
+  // 120 characters, and a board fills at most a few parts).
+  const room = BODY_MAX - footer.length - 1500;
   const parts: string[][] = [];
   let paras: string[] = [];
   let size = 0;
@@ -739,7 +742,11 @@ export function closingBodies(p: Project, outcome: string): string[] {
 
   const n = parts.length;
   if (n === 1) return [[...parts[0], footer].join("\n\n")];
-  const rest = n === 2 ? `"${closingPartSummary(p.title, 2, 2)}"`
+  // The other parts by the summaries and ids they were saved with: a part's
+  // summary can get a number if an earlier project of the same name used it.
+  const rest = saved?.length === n - 1
+    ? saved.map(m => `"${m.summary}" (memory ${m.id})`).join(", ")
+    : n === 2 ? `"${closingPartSummary(p.title, 2, 2)}"`
     : `"${closingPartSummary(p.title, 2, n)}" to "${closingPartSummary(p.title, n, n)}"`;
   return parts.map((paras, i) => (i === 0
     ? [...paras, `Continued in ${n - 1} more memor${n === 2 ? "y" : "ies"} saved with this one: ${rest}.`, footer]

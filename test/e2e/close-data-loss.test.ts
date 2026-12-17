@@ -158,12 +158,12 @@ test("finding 6: two posts at the same moment each hear about the other", async 
   const room = (await a.open("Claude", "Synthetic simultaneous posts")).room;
   await b.read("ChatGPT", room.id);
   // B reads the room, then A's post lands before B saves its own.
-  const realTurns = b.turns.bind(b);
+  const realLastSeen = (b as any).lastSeen.bind(b);
   let first = true;
-  (b as any).turns = async (id: string, after = 0) => {
-    const rows = await realTurns(id, after);
+  (b as any).lastSeen = async (id: string, actor: string) => {
+    const seen = await realLastSeen(id, actor);
     if (first) { first = false; await a.post("Claude", room.id, turn("Synthetic: A-POINT", "no"), "TURN"); }
-    return rows;
+    return seen;
   };
   const r = await b.post("ChatGPT", room.id, turn("Synthetic: B-POINT", "no"), "TURN");
   assert.ok(r.since.some(t => t.content.includes("A-POINT")), "B is told about A's post");
