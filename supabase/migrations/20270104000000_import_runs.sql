@@ -15,7 +15,9 @@
 -- transaction by import_chunk_write. Sending a piece again after a lost answer
 -- or an interruption reads the receipts of the chunks already saved and saves
 -- only the rest, so the counts and the evidence are the same as one clean
--- run. A piece with a receipt answers with that receipt. A piece number can't
+-- run. A links piece saves its links, its rejected dreams and its receipt in
+-- one transaction too (import_links_write), so a retry after an interruption
+-- counts the same. A piece with a receipt answers with that receipt. A piece number can't
 -- be reused with different content. A piece whose save failed keeps a short
 -- code for why (never the file's content), so the app can say what to do.
 --
@@ -202,6 +204,58 @@ $$;
 
 revoke execute on function public.import_chunk_write(uuid, integer, text, jsonb, uuid, integer, integer, uuid, jsonb) from public, anon, authenticated;
 grant execute on function public.import_chunk_write(uuid, integer, text, jsonb, uuid, integer, integer, uuid, jsonb) to service_role;
+-- Save a links piece and its receipt in one transaction: its links (through
+-- memory_link_add, as one at a time would), its rejected dreams, and the
+-- piece's receipt. An interruption leaves all or none, so a retry counts the
+-- links it saves itself, not ones an earlier try left. Links and dreams whose
+-- memories were deleted since are skipped. p_links: [{from, to, type, note}],
+-- ids already mapped to this account's; p_dreams: [{a_id, b_id, kind, score}],
+-- a_id < b_id; p_skipped: the file's links already left out on the server.
+-- Answers import_piece_finish's answer with the piece's "result".
+create or replace function public.import_links_write(
+  p_owner uuid, p_run uuid, p_piece integer, p_claim uuid, p_links jsonb, p_dreams jsonb,
+  p_skipped integer, p_max_per_memory integer, p_max_per_account integer
+) returns jsonb
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+declare
+  v_piece public.import_run_pieces%rowtype;
+  v_link jsonb;
+  v_out jsonb;
+  v_links integer := 0;
+  v_skipped integer := coalesce(p_skipped, 0);
+  v_dreams integer := 0;
+  v_result jsonb;
+begin
+  -- The run first, then the piece: the order import_piece_claim and
+  -- import_piece_finish take them in.
+  perform 1 from public.import_runs where owner_id = p_owner and id = p_run for update;
+  if not found then return jsonb_build_object('outcome', 'lost', 'run_done', false); end if;
+  select * into v_piece from public.import_run_pieces where run_id = p_run and piece = p_piece for update;
+  if not found then return jsonb_build_object('outcome', 'lost', 'run_done', false); end if;
+  if v_piece.committed_at is not null then return jsonb_build_object('outcome', 'done', 'run_done', false); end if;
+  if v_piece.claim is distinct from p_claim then return jsonb_build_object('outcome', 'lost', 'run_done', false); end if;
+  for v_link in select * from jsonb_array_elements(coalesce(p_links, '[]'::jsonb)) loop
+    v_out := public.memory_link_add(p_owner, (v_link->>'from')::uuid, (v_link->>'to')::uuid, v_link->>'type',
+      v_link->>'note', 'import', false, p_max_per_memory, p_max_per_account);
+    if v_out->>'outcome' = 'created' then v_links := v_links + 1; else v_skipped := v_skipped + 1; end if;
+  end loop;
+  insert into public.dream_proposals (owner_id, a_id, b_id, kind, score, reason, status, created_by, decided_at)
+  select p_owner, d.a_id, d.b_id, d.kind, d.score, 'rejected before an import', 'rejected', 'import', now()
+    from jsonb_to_recordset(coalesce(p_dreams, '[]'::jsonb)) as d(a_id uuid, b_id uuid, kind text, score real)
+   where (select count(*) from public.memories m where m.owner_id = p_owner and m.id in (d.a_id, d.b_id)) = 2
+  on conflict (owner_id, a_id, b_id) do nothing;
+  get diagnostics v_dreams = row_count;
+  v_result := jsonb_build_object('links', v_links, 'links_skipped', v_skipped, 'dream_rejections', v_dreams);
+  return public.import_piece_finish(p_owner, p_run, p_piece, p_claim, v_result, '{}'::jsonb)
+    || jsonb_build_object('result', v_result);
+end;
+$$;
+
+revoke execute on function public.import_links_write(uuid, uuid, integer, uuid, jsonb, jsonb, integer, integer, integer) from public, anon, authenticated;
+grant execute on function public.import_links_write(uuid, uuid, integer, uuid, jsonb, jsonb, integer, integer, integer) to service_role;
 revoke execute on function public.import_piece_claim(uuid, uuid, integer, text, integer) from public, anon, authenticated;
 grant execute on function public.import_piece_claim(uuid, uuid, integer, text, integer) to service_role;
 revoke execute on function public.import_piece_finish(uuid, uuid, integer, uuid, jsonb, jsonb) from public, anon, authenticated;

@@ -1192,7 +1192,7 @@ export class Brain {
       const why = e instanceof Error ? e.message : String(e);
       throw new BrainError(stopped(done, inputs.length, why), e instanceof BrainError ? e.status : 502);
     }
-    savedAs.forEach((id, k) => { const old = oldIds[k]; if (old) newId.set(old, id); });
+    savedAs.forEach((id, k) => { const old = oldIds[k]; if (old && id) newId.set(old, id); });
     await this.importReminders(savedAs, p.reminders);
     return { imported, merged, newId };
   }
@@ -1215,7 +1215,15 @@ export class Brain {
       r.merged || e.repeat ? n.merged++ : n.imported++;
     });
     count(n);
-    await this.addMissingCues(chunk.map((m, k) => ({ id: savedAs[i + k], input: { ...m, cues: allCues[i + k] } })));
+    // A memory this chunk saved may have been deleted since, by its owner,
+    // to make room. It stays deleted: no cue, reminder or link goes to it.
+    const ids = [...new Set(savedAs.slice(i, i + chunk.length))];
+    const { data: here, error: lookError } = await this.db.from("memories").select("id")
+      .eq("owner_id", this.ownerId).in("id", ids);
+    fail("read restored memories", lookError);
+    const kept = new Set((here ?? []).map(r => r.id as string));
+    for (let k = i; k < i + chunk.length; k++) if (!kept.has(savedAs[k])) savedAs[k] = "";
+    await this.addMissingCues(chunk.flatMap((m, k) => savedAs[i + k] ? [{ id: savedAs[i + k], input: { ...m, cues: allCues[i + k] } }] : []));
     return true;
   }
 
@@ -1267,12 +1275,14 @@ export class Brain {
     // The same file split another way (an older app): the pieces don't line
     // up, so the run starts over. So does a finished run restored again. What it saved stays, and is found again
     // without evidence when its pieces come again.
+    // A start the hourly limit refuses changes nothing: the old run, and the
+    // receipt of what it saved, stay until a new run may start.
+    const wait = mayStart();
+    if (wait) throw new BrainError(`too many imports this hour; try again in ${wait} seconds`, 429);
     if (had) {
       const { error } = await this.db.from("import_runs").delete().eq("owner_id", this.ownerId).eq("id", had.id);
       fail("restart restore", error);
     }
-    const wait = mayStart();
-    if (wait) throw new BrainError(`too many imports this hour; try again in ${wait} seconds`, 429);
     const { data, error } = await this.db.from("import_runs").insert({
       owner_id: this.ownerId, fingerprint, pieces_total: pieces, memory_pieces: memoryPieces, memories_declared: memories,
     }).select("id").single();
@@ -1379,9 +1389,20 @@ export class Brain {
           .eq("owner_id", this.ownerId).eq("id", runId).single();
         fail("read restore", mErr);
         const newId = new Map(Object.entries((map!.id_map ?? {}) as Record<string, string>));
-        const { links, links_skipped } = await this.importLinks(body, newId, opts.maxLinks ?? 0);
-        const dream_rejections = await this.importDreamRejections(body, newId);
-        result = { links, links_skipped, dream_rejections };
+        // Links, rejected dreams and the piece's receipt are saved in one
+        // step: an interruption leaves all of them or none, so a retry counts
+        // only what it saves itself.
+        const plan = this.planLinks(body, newId);
+        const { data: fin, error: lErr } = await this.db.rpc("import_links_write", {
+          p_owner: this.ownerId, p_run: runId, p_piece: piece, p_claim: claim, p_links: plan.links,
+          p_dreams: this.planDreamRejections(body, newId), p_skipped: plan.skipped,
+          p_max_per_memory: LINKS_PER_MEMORY, p_max_per_account: opts.maxLinks ?? 0,
+        });
+        fail("restore links", lErr);
+        const outcome = (fin as any)?.outcome;
+        if (outcome === "lost") return { state: "working" };
+        if (outcome === "done") return this.importPiece(runId, piece, body, opts);
+        return { state: "done", result: (fin as any).result as Record<string, number> };
       }
       const { data: fin, error: fErr } = await this.db.rpc("import_piece_finish", {
         p_owner: this.ownerId, p_run: runId, p_piece: piece, p_claim: claim, p_result: result, p_ids: ids,
@@ -1508,18 +1529,30 @@ export class Brain {
    *  their new ids, as the owner's own (approved) links. A link to a memory
    *  that was not imported (archived, or not in the file), one that would join
    *  a memory to itself after a merge, or one past a cap is skipped. */
-  private async importLinks(data: unknown, newId: Map<string, string>, maxLinks: number) {
+  /** The file's links between memories it restored, in this account's ids,
+   *  and how many it leaves out (not active, unknown memory or type). */
+  private planLinks(data: unknown, newId: Map<string, string>) {
     const raw: any[] = Array.isArray((data as any)?.memory_links) ? (data as any).memory_links : [];
-    let links = 0, links_skipped = 0;
+    const links: { from: string; to: string; type: string; note: string | null }[] = [];
+    let skipped = 0;
     for (const l of raw.slice(0, 20000)) {
-      if (l?.status && l.status !== "active") { links_skipped++; continue; }
+      if (l?.status && l.status !== "active") { skipped++; continue; }
       const from = newId.get(String(l?.from_id)), to = newId.get(String(l?.to_id));
       const type = String(l?.type ?? "");
-      if (!from || !to || from === to || !LINK_TYPE_SET.has(type)) { links_skipped++; continue; }
+      if (!from || !to || from === to || !LINK_TYPE_SET.has(type)) { skipped++; continue; }
       const note = typeof l?.note === "string" && l.note.trim() ? l.note.replace(/\s+/g, " ").trim().slice(0, 300) : null;
       const [a, b] = SYMMETRIC.has(type) && to < from ? [to, from] : [from, to];
+      links.push({ from: a, to: b, type, note });
+    }
+    return { links, skipped };
+  }
+
+  private async importLinks(data: unknown, newId: Map<string, string>, maxLinks: number) {
+    const plan = this.planLinks(data, newId);
+    let links = 0, links_skipped = plan.skipped;
+    for (const l of plan.links) {
       const { data: r, error } = await this.db.rpc("memory_link_add", {
-        p_owner: this.ownerId, p_from: a, p_to: b, p_type: type, p_note: note, p_actor: "import", p_staged: false,
+        p_owner: this.ownerId, p_from: l.from, p_to: l.to, p_type: l.type, p_note: l.note, p_actor: "import", p_staged: false,
         p_max_per_memory: LINKS_PER_MEMORY, p_max_per_account: maxLinks,
       });
       fail("restore link", error);
@@ -1532,9 +1565,9 @@ export class Brain {
    *  later dream pass does not propose a pair the owner already turned down.
    *  Waiting and approved proposals are not restored: a new pass finds the
    *  waiting ones again, and an approved one came back as its link. */
-  private async importDreamRejections(data: unknown, newId: Map<string, string>): Promise<number> {
+  private planDreamRejections(data: unknown, newId: Map<string, string>) {
     const raw: any[] = Array.isArray((data as any)?.dream_proposals) ? (data as any).dream_proposals : [];
-    const rows: Record<string, unknown>[] = [];
+    const rows: { a_id: string; b_id: string; kind: "duplicate" | "related"; score: number }[] = [];
     const seen = new Set<string>();
     for (const d of raw.slice(0, 20000)) {
       if (d?.status !== "rejected") continue;
@@ -1545,11 +1578,18 @@ export class Brain {
       seen.add(a + b);
       const score = Number(d?.score);
       rows.push({
-        owner_id: this.ownerId, a_id: a, b_id: b, kind: d?.kind === "duplicate" ? "duplicate" : "related",
-        score: Number.isFinite(score) ? Math.max(-1, Math.min(1, score)) : 0, reason: "rejected before an import",
-        status: "rejected", created_by: "import", decided_at: new Date().toISOString(),
+        a_id: a, b_id: b, kind: d?.kind === "duplicate" ? "duplicate" : "related",
+        score: Number.isFinite(score) ? Math.max(-1, Math.min(1, score)) : 0,
       });
     }
+    return rows;
+  }
+
+  private async importDreamRejections(data: unknown, newId: Map<string, string>): Promise<number> {
+    const decided_at = new Date().toISOString();
+    const rows = this.planDreamRejections(data, newId).map(r => ({
+      owner_id: this.ownerId, ...r, reason: "rejected before an import", status: "rejected", created_by: "import", decided_at,
+    }));
     let n = 0;
     for (let i = 0; i < rows.length; i += 500) {
       const { data: ins, error } = await this.db.from("dream_proposals")
