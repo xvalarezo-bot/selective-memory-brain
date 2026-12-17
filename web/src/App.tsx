@@ -3,6 +3,8 @@ import { useMemo, useCallback, useEffect, useRef, useState } from "react";
 import { api, configured, forgetSignInEnded, linkProblem, readSession, recoveryLink, signInEnded, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
 import { ErrorBoundary, CrashNote, CrashPage } from "./ErrorBoundary";
 import { LinkProblemNote, NewPasswordPage } from "./pages/Password";
+import { ConfirmPage } from "./pages/Confirm";
+import { isConfirmPath } from "./confirm-link";
 import { clearRecovering, markRecovering, onRecoveryDoneElsewhere, recoveringAccount, recoveryDone } from "./recovery";
 import type { LinkProblem } from "./auth-url";
 import { Brand, LangToggle, Link, ThemeButton, initials, navigate, usePath } from "./ui";
@@ -182,6 +184,10 @@ function Shell() {
       onRetry={() => setStartTry(n => n + 1)} onSignOut={() => { void signOut("local").then(() => setStartTry(n => n + 1)); }} />;
     return <main className="center-page"><p className="muted" role="status">{t.shell.loading}</p></main>;
   }
+
+  // An email's confirm or reset link: a page with one button, signed in or out, in any browser.
+  // It comes first, so a link opened where another account is signed in (or mid-reset) is still shown.
+  if (isConfirmPath(path)) return <ConfirmPage session={session} onRecovery={setRecoveringFor} />;
 
   // A reset link signed the person in: a new password comes before anything else, the consent screen included.
   if (session && recoveringFor === session.user.id) return <NewPasswordPage email={session.user.email ?? ""}

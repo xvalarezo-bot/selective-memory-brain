@@ -11,6 +11,9 @@ for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
       shows `memories`, `memory_cues`, `rooms` and the other tables, each marked *RLS enabled*.
 - [ ] **Auth URLs set** under Authentication > URL Configuration: Site URL is your `PUBLIC_URL`,
       Redirect URLs include `PUBLIC_URL/**`.
+- [ ] **Email templates set** under Authentication > Emails > Templates: *Confirm signup* and
+      *Reset password* link to `/auth/confirm` with `token_hash` and `type`, as in
+      [DEPLOY.md](DEPLOY.md), so the links work in any browser.
 - [ ] **Email decided.** Only you: the built-in sender is fine. Other people: your own SMTP provider
       under Authentication > Emails, or confirmation emails will stop after a few an hour.
 - [ ] **Sign-up decided.** If the server is only for you, turn off *Allow new users to sign up* under
