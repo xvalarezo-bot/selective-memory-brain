@@ -434,6 +434,127 @@ test("the Memories graph draws real memories, previews on hover, lights a recall
   assert.deepEqual(problems, []);
 });
 
+test("Fit puts the whole sky back and Recall opens fitted, the detail's menu fits a phone, Show it in Memory Sky opens a readable card", { skip }, async () => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`${h.base}/memories`);
+  await see("3 active memories");
+  await button("Sky").click();
+  const stage = page.locator(".mgraph-stage");
+  await stage.locator("canvas").waitFor();
+  const zoom = () => page.evaluate(() => (document.querySelector(".mgraph-stage") as HTMLElement | null)?.dataset.zoom ?? null);
+  await page.waitForFunction(() => (document.querySelector(".mgraph-stage") as HTMLElement | null)?.dataset.zoom === "1.00");
+  await button("Zoom in").click();
+  await button("Zoom in").click();
+  await page.waitForFunction(() => Number((document.querySelector(".mgraph-stage") as HTMLElement).dataset.zoom) > 1.2);
+  await page.getByTestId("graph-fit").click();
+  await page.waitForFunction(() => (document.querySelector(".mgraph-stage") as HTMLElement).dataset.zoom === "1.00");
+  // A zoom left on Memories doesn't follow into Recall.
+  await button("Zoom in").click();
+  await page.waitForFunction(() => Number((document.querySelector(".mgraph-stage") as HTMLElement).dataset.zoom) > 1);
+  await page.locator('a[href="/recall"]:visible').first().click();
+  await page.waitForURL(/\/recall$/);
+  await stage.locator("canvas").waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await zoom(), "1.00", "Recall opens with the whole sky in view");
+
+  // On a phone the detail's menu opens fully on screen, with every action reachable.
+  await page.setViewportSize({ width: 375, height: 740 });
+  await page.goto(`${h.base}/memories`);
+  await see("3 active memories");
+  await button("List").click();
+  await page.locator('[data-testid="memory-list"] .row', { hasText: "Lake days need SPF 50" }).click();
+  const reader = page.getByTestId("memory-reader");
+  await reader.locator(".reader-title", { hasText: "Lake days need SPF 50" }).waitFor();
+  await reader.getByRole("button", { name: "More actions" }).click();
+  const menu = page.getByTestId("menu-pop");
+  await menu.waitFor();
+  for (const name of ["Archive", "Delete"]) {
+    const b = (await menu.getByRole("menuitem", { name, exact: true }).boundingBox())!;
+    assert.ok(b && b.x >= 0 && b.y >= 0 && b.x + b.width <= 375 && b.y + b.height <= 740, `${name} is on screen: ${JSON.stringify(b)}`);
+  }
+  assert.equal(await page.evaluate(() => {
+    const b = [...document.querySelectorAll('[data-testid="menu-pop"] [role="menuitem"]')].at(-1)!.getBoundingClientRect();
+    return document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.closest('[role="menuitem"]')?.textContent?.trim();
+  }), "Delete", "nothing covers the menu");
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "detached" });
+
+  // Show it in Memory Sky: the Sky opens with that memory's card, and the card's words show.
+  await reader.getByRole("button", { name: "Show it in Memory Sky" }).click();
+  const card = page.locator("#mgraph-preview.pinned");
+  await card.waitFor();
+  await card.getByText("Lake days need SPF 50").waitFor();
+  await card.scrollIntoViewIfNeeded();
+  // The card stays open while the sky waits and then moves on behind it.
+  await page.waitForTimeout(1500);
+  assert.equal(await page.locator("#mgraph-preview.pinned").count(), 1, "the card stays until it's closed");
+  // Plain expressions only in here: the test runner's helpers don't exist in the page.
+  const look = await page.evaluate(() => {
+    const c = document.querySelector("#mgraph-preview.pinned") as HTMLElement;
+    const title = c.querySelector("strong") as HTMLElement;
+    const details = c.querySelector(".sky-preview-details") as HTMLElement;
+    const r = title.getBoundingClientRect(), cr = c.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.x + Math.min(r.width / 2, 20), r.y + r.height / 2);
+    return {
+      inside: r.top >= cr.top - 1 && r.bottom <= cr.bottom + 1 && r.height > 0,
+      detailsHeight: details.clientHeight, mask: getComputedStyle(details).maskImage,
+      seen: !!hit && c.contains(hit), textColor: getComputedStyle(title).color, cardColor: getComputedStyle(c).backgroundColor,
+      opacity: Number(getComputedStyle(c).opacity),
+    };
+  });
+  const lum = (css: string) => { const [rr, g, b] = css.match(/\d+(\.\d+)?/g)!.map(Number); return (0.2126 * rr + 0.7152 * g + 0.0722 * b) / 255; };
+  const [textLum, cardLum] = [lum(look.textColor), lum(look.cardColor)];
+  assert.ok(look.inside, "the title sits inside the card");
+  assert.ok(look.detailsHeight > 20, `the card's words have room (${look.detailsHeight}px)`);
+  assert.ok(!look.mask || look.mask === "none", "no mask over the card's words");
+  assert.ok(look.seen, "nothing covers the card's title");
+  assert.ok(look.opacity > 0.9 && textLum - cardLum > 0.5, `light words on the night card (${look.textColor} on ${look.cardColor})`);
+  assert.equal(await page.getByTestId("memory-reader").count(), 0, "the detail steps aside for the Sky");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await button("List").click();   // the tests after this one start from the list
+  assert.deepEqual(problems, []);
+});
+
+test("a new screen opens at its top, its heading clear of the sticky header, on a phone", { skip }, async () => {
+  await page.setViewportSize({ width: 375, height: 740 });
+  await page.goto(`${h.base}/memories`);
+  await see("3 active memories");
+  const clear = async (path: string) => {
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await page.locator(`a[href="${path}"]:visible`).first().click();
+    await page.waitForURL(new RegExp(`${path}$`));
+    const h1 = page.locator("main h1").first();
+    await h1.waitFor();
+    await page.waitForTimeout(150);
+    const r = await h1.evaluate(el => {
+      const b = el.getBoundingClientRect(), top = document.querySelector(".topbar")!.getBoundingClientRect().bottom;
+      const hit = document.elementFromPoint(b.x + Math.min(b.width / 2, 30), b.y + b.height / 2);
+      return { top: b.top, header: top, seen: !!hit && el.contains(hit), y: window.scrollY };
+    });
+    assert.ok(r.top >= r.header - 1 && r.seen, `${path}: heading at ${r.top}px, header ends at ${r.header}px, scrolled ${r.y}px`);
+  };
+  await clear("/more");
+  await clear("/todos");
+  await clear("/more");
+  await clear("/friends");
+  await clear("/more");
+  await clear("/profile");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  assert.deepEqual(problems, []);
+});
+
+test("a legal page follows the Dark look picked in the app", { skip }, async () => {
+  const p = await (await browser.newContext({ colorScheme: "light" })).newPage();
+  watch(p);
+  await p.goto(`${h.base}/legal/privacy?lang=en&theme=dark`);
+  assert.equal(await p.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(17, 27, 43)");
+  await p.locator('footer a[href^="/legal/terms"]').click();
+  await p.waitForURL(/\/legal\/terms\?lang=en&theme=dark$/);
+  assert.equal(await p.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(17, 27, 43)", "the look stays on the next legal page");
+  await p.context().close();
+  assert.deepEqual(problems, []);
+});
+
 test("the signed-in app switches to Spanish and stays Spanish after a reload", { skip }, async () => {
   await page.goto(`${h.base}/memories`);
   await see("3 active memories");

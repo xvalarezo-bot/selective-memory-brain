@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type Ref } from "react";
 import { api, type Hit, type Memory } from "../api";
 import { useT } from "../i18n";
-import { AppName, Empty, ErrorNote, navigate } from "../ui";
+import { AppName, Empty, ErrorNote, Loading, navigate } from "../ui";
 import { Icon } from "../icons";
 import { MemoriesGraph } from "../MemoriesGraph";
 import { graphWant, loadPages, type GraphSize, type Page } from "../memoryPages";
@@ -34,6 +34,7 @@ export function RecallPage() {
         </button>
       </header>
       <ErrorNote error={webError} />
+      {showWeb && !web && loading && <Loading />}
       <RecallWorkspace web={showWeb ? web : null} size={size} onSize={setSize} loading={loading}
         onOpen={id => navigate(`/memories?m=${id}`)} />
     </section>
@@ -42,9 +43,11 @@ export function RecallPage() {
 
 /** Both screens run the same read-only sweep. Changing the background, picking
  * a result and entering Focus are presentation changes, never new sweeps. */
-export function RecallWorkspace({ web, size, onSize, loading, onOpen, library, reading, editing, inputRef }: {
+export function RecallWorkspace({ web, size, onSize, loading, onOpen, library, reading, editing, inputRef, spot }: {
   web: Page<Memory> | null; size: GraphSize; onSize: (size: GraphSize) => void;
   loading: boolean; onOpen: (id: string) => void; library?: "active" | "archived"; reading?: string | null; editing?: boolean; inputRef?: Ref<HTMLInputElement>;
+  /** A memory to find and show in the Sky (Show it in Memory Sky). */
+  spot?: string | null;
 }) {
   const { t } = useT();
   const [message, setMessage] = useState("");
@@ -91,9 +94,10 @@ export function RecallWorkspace({ web, size, onSize, loading, onOpen, library, r
           {message && <button type="button" className="btn ghost small" aria-label={t.graph.clear} onClick={() => change("")}>×</button>}
           <button className="btn primary" type="submit" disabled={!message.trim() || busy}>{library ? t.graph.wake : t.recall.run}</button>
         </form>
+        {busy && <p className="loading small" role="status" data-testid="waking"><span className="loading-dots" aria-hidden="true"><i /><i /><i /></span>{t.recall.waking}</p>}
         {error && <p className="error" role="alert" data-testid="wake-error">{t.graph.wakeError(error)}</p>}
         {web && <MemoriesGraph held={!!reading || !!editing} scene={library ?? "recall"}
-          memories={web.memories} total={web.total} t={t} hits={hits} highlight={reading ?? picked}
+          memories={web.memories} total={web.total} t={t} hits={hits} highlight={reading ?? picked ?? spot ?? null} spot={spot ?? null}
           onPick={setPicked} onOpen={onOpen} size={size} onSize={onSize} loading={loading} />}
       </div>
       {panel && <div className="recall-results-col">

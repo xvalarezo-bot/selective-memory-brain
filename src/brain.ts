@@ -1340,12 +1340,13 @@ export class Brain {
   async timeline(around: Date, windowDays: number, limit = 100) {
     const lo = new Date(around.getTime() - windowDays * 864e5).toISOString();
     const hi = new Date(around.getTime() + windowDays * 864e5).toISOString();
-    const { data, error } = await this.db.from("memories").select("id, created_at, type, summary")
+    const { data, error, count } = await this.db.from("memories").select("id, created_at, type, summary", { count: "exact" })
       .eq("owner_id", this.ownerId).eq("status", "active").gte("created_at", lo).lte("created_at", hi)
       .order("created_at", { ascending: true }).order("id", { ascending: true }).limit(limit + 1);
     fail("read timeline", error);
     const rows = (data ?? []) as { id: string; created_at: string; type: string; summary: string }[];
-    return { rows: rows.slice(0, limit), more: rows.length > limit };
+    // total: every active memory made in the window, not only the ones listed.
+    return { rows: rows.slice(0, limit), more: rows.length > limit, total: count ?? rows.length };
   }
 
   /** One memory with everything about it: its first version, what replaced it

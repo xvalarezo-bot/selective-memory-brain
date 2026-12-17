@@ -47,6 +47,22 @@ test("the privacy policy covers what the go-live rules ask for", async () => {
   }
 });
 
+test("a legal page follows the look picked in the app, keeps it on its links, and stays free of scripts", async () => {
+  const dark = await (await fetch(`${h.base}/legal/terms?lang=en&theme=dark`)).text();
+  assert.match(dark, /<html lang="en" data-theme="dark">/);
+  assert.match(dark, /:root\[data-theme=dark\]\{color-scheme:dark;--bg:#111b2b/, "the dark colours apply without the device asking");
+  assert.match(dark, /href="\/legal\/privacy\?lang=en&amp;theme=dark"/, "the other legal pages keep the look");
+  assert.match(dark, /href="\/legal\/terms\?lang=es&amp;theme=dark"/, "the other language keeps the look");
+  assert.doesNotMatch(dark, /<script/i);
+  const light = await (await fetch(`${h.base}/legal/privacy?lang=es&theme=light`)).text();
+  assert.match(light, /<html lang="es" data-theme="light">/);
+  assert.match(light, /:root:not\(\[data-theme=light\]\)/, "Light wins over a dark device");
+  // Anything else follows the device, and is never echoed into the page.
+  const odd = await (await fetch(`${h.base}/legal/privacy?lang=en&theme=%22%3E%3Cb%3E`)).text();
+  assert.match(odd, /<html lang="en">/);
+  assert.doesNotMatch(odd, /&amp;theme=|"><b>/);
+});
+
 test("security.txt names the project contact and an expiry", async () => {
   const r = await fetch(`${h.base}/.well-known/security.txt`);
   assert.equal(r.status, 200);

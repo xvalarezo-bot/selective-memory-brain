@@ -4,8 +4,13 @@ import { Icon } from "./icons";
 import { THEMES, useTheme } from "./theme";
 
 export function navigate(to: string) {
+  const from = window.location.pathname;
   window.history.pushState({}, "", to);
   window.dispatchEvent(new PopStateEvent("popstate"));
+  // A new screen starts at its top, as a new page would. Without this a long
+  // screen left scrolled down opened the next one with its heading under the
+  // sticky header. Back and Forward keep the browser's own scroll restore.
+  if (new URL(to, window.location.href).pathname !== from) window.scrollTo?.({ top: 0 });
 }
 
 export function usePath(): string {
