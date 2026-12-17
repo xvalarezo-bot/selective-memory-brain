@@ -559,6 +559,26 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   api.post("/import", limitWith(importLimit, ownerKey), h(async (req, res) => {
     res.json(await brainFor(req.ownerId!).importMemories(req.body, { maxLinks: cfg.maxLinks }));
   }));
+  // A large file is restored in pieces, with the progress kept on the server,
+  // so a dropped connection, a reload or a fresh sign-in picks it up where it
+  // stopped. Starting a new run counts as one import; picking one up doesn't.
+  api.post("/import/runs", h(async (req, res) => {
+    res.json(await brainFor(req.ownerId!).startImportRun(req.body ?? {}, () => importLimit.take(req.ownerId!)));
+  }));
+  api.get("/import/runs/:id", h(async (req, res) => {
+    res.json(await brainFor(req.ownerId!).importRunStatus(String(req.params.id)));
+  }));
+  api.put("/import/runs/:id/pieces/:piece", h(async (req, res) => {
+    const piece = /^\d{1,5}$/.test(String(req.params.piece)) ? Number(req.params.piece) : -1;
+    const work = brainFor(req.ownerId!).importPiece(String(req.params.id), piece, req.body, { maxLinks: cfg.maxLinks });
+    // A piece that takes longer than this is answered "still saving" (202)
+    // and finishes here regardless; the app follows it on the run's status.
+    let timer: NodeJS.Timeout | undefined;
+    const slow = new Promise<"slow">(r => { timer = setTimeout(() => r("slow"), cfg.importAnswerMs ?? 8_000); });
+    const answer = await Promise.race([work, slow]).finally(() => clearTimeout(timer));
+    if (answer === "slow") { work.catch(() => {}); return void res.status(202).json({ state: "working" }); }
+    res.status(answer.state === "done" ? 200 : 202).json(answer);
+  }));
   api.get("/export", reauth, h(async (req, res) => {
     res.set("Content-Disposition", 'attachment; filename="brain-export.json"').json(await brainFor(req.ownerId!).exportAll());
   }));

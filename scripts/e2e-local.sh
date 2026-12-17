@@ -22,5 +22,7 @@ esac
 echo "Resetting the local database to the migrations…"
 $SUPABASE db reset --local
 export SUPABASE_URL="$API_URL" SUPABASE_ANON_KEY="$ANON_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY"
+# The local database itself, for tests that hold two sessions open at once.
+export LOCAL_DB_URL="$DB_URL"
 npm run build
 npm run test:e2e

@@ -3,6 +3,7 @@
 // Every method runs against the service-role client, so every query here
 // filters by this.ownerId itself. Never add a query without that filter.
 
+import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Embedder } from "./embeddings.js";
 import { toPgVector } from "./embeddings.js";
@@ -120,7 +121,26 @@ export interface WriteOptions {
    *  summaries use it, so a project or meeting with a similar name can't
    *  overwrite an earlier one's outcome. */
   distinct?: boolean;
+  /** A chunk of a restore piece: the write and its receipt are saved in one
+   *  transaction (import_chunk_write), and only while the piece's claim holds.
+   *  `map` turns what each written memory became into the chunk's receipt. */
+  chunk?: ChunkReceipt;
 }
+
+/** Where one chunk of a restore piece is saved, and how its receipt reads. */
+interface ChunkReceipt {
+  run: string; piece: number; chunk: number; claim: string;
+  map: (written: ChunkEntry[]) => ChunkEntry[];
+}
+/** One memory of a chunk's receipt: one already here (`id`), or the `op`-th
+ *  result of the chunk's write (`repeat`: an earlier memory of the same write). */
+type ChunkEntry = { id: string } | { op: number; repeat: boolean };
+
+/** The piece's claim lapsed and another request holds it now. */
+class ClaimLost extends Error {}
+/** This chunk's receipt was saved already, by a try this one didn't see: the
+ *  piece is sent again, and that try reads the receipt. */
+class ChunkStored extends Error { constructor() { super("part of this piece was saved by another try; send it again"); } }
 
 export interface WakeResult {
   /** null while memory is paused: no session is recorded. */
@@ -153,6 +173,8 @@ export const WAKE_PROJECT_LIMIT = 10;
 export class BrainError extends Error {
   constructor(message: string, readonly status = 400) { super(message); this.name = "BrainError"; }
 }
+
+const pausedError = () => new BrainError("memory is paused by its owner, so nothing was saved. They can resume it in the web app.", 423);
 
 const MEMORY_COLUMNS = "id, actor, owner_approved, type, summary, body, salience, strength, fire_count, status, created_at, updated_at, last_fired_at, " +
   "valence, claim_kind, evidence_count, archive_reason, archived_at, superseded_by" + ", staged_supersedes, staged_reason";
@@ -226,8 +248,18 @@ export class Brain {
   }
 
   private async assertNotPaused() {
-    if ((await this.settings()).paused)
-      throw new BrainError("memory is paused by its owner, so nothing was saved. They can resume it in the web app.", 423);
+    if ((await this.settings()).paused) throw pausedError();
+  }
+
+  /** Add an import's cues and reminders to memories already saved. Refused
+   *  (423), with nothing added, while memory is paused: a pause waits for an
+   *  add under way, so none lands after the owner sees memory paused. */
+  private async addImportedCues(rows: Record<string, unknown>[], what: string) {
+    const { data, error } = await this.db.rpc("import_cues_add", { p_owner: this.ownerId, p_rows: rows });
+    fail(what, error);
+    const outcome = (data as { outcome?: string } | null)?.outcome;
+    if (outcome === "paused") throw pausedError();
+    if (outcome !== "saved") throw new BrainError(`${what} returned an unexpected answer`, 502);
   }
 
   /** For AI apps: while paused, nothing is recalled or changed. The owner can
@@ -343,7 +375,7 @@ export class Brain {
     if (inputs.length > 100) throw new BrainError("write at most 100 memories per call");
     const settings = await this.settings();
     if (settings.paused)
-      throw new BrainError("memory is paused by its owner, so nothing was saved. They can resume it in the web app.", 423);
+      throw pausedError();
     // With review on, what an AI app writes waits as staged: it can't wake, it
     // changes no active memory, and the memories it replaces stay until approval.
     const reviewStaging = !!opts.fromApp && settings.review_writes;
@@ -358,12 +390,21 @@ export class Brain {
     for (let attempt = 0; attempt < 3; attempt++) {
       const plan = await this.planWrite(items, { reviewStaging, ownerWrite, distinct: !!opts.distinct, stagedReason: opts.stagedReason });
       let saved: { id: string; merged: boolean; superseded: string[] }[] = [];
+      // A repeat of an earlier memory of this same write merged into it.
+      const isRepeat = (r: (typeof plan.results)[number]) =>
+        !!plan.ops[r.op!] && r.fixed === undefined && plan.results.findIndex(x => x.op === r.op) !== plan.results.indexOf(r);
       if (plan.ops.length) {
-        const { data, error } = await this.db.rpc("memory_write_batch", {
-          p_owner: this.ownerId, p_max: this.opts.maxMemories ?? 0, p_actor: actor, p_ops: plan.ops,
-        });
+        const base = { p_owner: this.ownerId, p_max: this.opts.maxMemories ?? 0, p_actor: actor, p_ops: plan.ops };
+        const c = opts.chunk;
+        const { data, error } = c
+          ? await this.db.rpc("import_chunk_write", { ...base, p_run: c.run, p_piece: c.piece, p_chunk: c.chunk, p_claim: c.claim,
+              p_map: c.map(plan.results.map(r => r.op === undefined ? { id: r.fixed!.id } : { op: r.op, repeat: isRepeat(r) })) })
+          : await this.db.rpc("memory_write_batch", base);
         fail("save memories", error);
         const outcome = (data as { outcome?: string } | null)?.outcome;
+        if (outcome === "lost") throw new ClaimLost();
+        if (outcome === "paused") throw pausedError();
+        if (outcome === "stored") throw new ChunkStored();
         if (outcome === "retry") continue;
         if (outcome === "full")
           throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories, so nothing in this write was saved; archive some first`, 403);
@@ -374,8 +415,7 @@ export class Brain {
         if (r.op === undefined) return r.fixed!;
         const s = saved[r.op];
         const held = r.heldBeside ?? (r.heldBesideRef !== undefined ? saved[r.heldBesideRef].id : undefined);
-        // A repeat of an earlier memory of this same write merged into it.
-        const repeat = plan.ops[r.op] && r.fixed === undefined && plan.results.findIndex(x => x.op === r.op) !== plan.results.indexOf(r);
+        const repeat = isRepeat(r);
         return { id: s.id, summary: r.summary, merged: s.merged || repeat, superseded: repeat ? [] : s.superseded ?? [], staged: r.staged,
           ...(held ? { held_beside: held } : {}) };
       });
@@ -1037,27 +1077,32 @@ export class Brain {
     // The limit counts the memories that would be imported: an export also
     // holds archived ones, which are skipped. It matches the largest brain
     // the app allows, so the app always takes back its own export.
-    const limit = Math.max(DEFAULT_MAX_MEMORIES, this.opts.maxMemories ?? 0);
+    const limit = this.importLimit();
     if (list.length > 10 * limit) throw new BrainError(`import at most ${limit} memories at a time`);
     const importable = list.filter(m => !m?.status || m.status === "active").length;
     if (importable > limit) throw new BrainError(`import at most ${limit} memories at a time`);
-    const inputs: MemoryInput[] = [];
-    /** Each imported memory's reminders from the file, by its place in inputs. */
-    const reminders: { fires_after: string; fires_until: string | null; fired_at: string | null }[][] = [];
-    /** Every hand-picked cue of each imported memory, by its place in inputs. */
-    const allCues: string[][] = [];
-    /** The id each imported memory had in the file, by its place in inputs. */
-    const oldIds: (string | null)[] = [];
-    let skipped = 0;
+    const parsed = this.parseImport(list);
+    const { imported, merged, newId } = await this.saveImport(parsed, (done, total, why) =>
+      `the import stopped after ${done} of ${total} memories (${why}). The ones saved stay; importing the same file again finishes it without saving any twice.`);
+    const { links, links_skipped } = await this.importLinks(data, newId, opts.maxLinks ?? 0);
+    const dream_rejections = await this.importDreamRejections(data, newId);
+    return { imported, merged, skipped: parsed.skipped, links, links_skipped, dream_rejections };
+  }
+
+  /** The most memories one import (or one restore in pieces) may bring in. */
+  private importLimit() { return Math.max(DEFAULT_MAX_MEMORIES, this.opts.maxMemories ?? 0); }
+
+  /** Read and check a file's memories. Everything is checked before anything
+   *  is saved, so a bad memory late in the file leaves nothing half imported. */
+  private parseImport(list: any[]): ParsedImport {
+    const out: ParsedImport = { inputs: [], reminders: [], allCues: [], oldIds: [], skipped: 0 };
     for (const m of list) {
       const summary = typeof m?.summary === "string" ? oneLine(m.summary) : "";
       const cueSource: any[] = Array.isArray(m?.cues) ? m.cues : Array.isArray(m?.memory_cues) ? m.memory_cues : [];
       const cues = cueSource
         .filter(c => typeof c === "string" || (c?.kind !== "temporal" && !c?.auto))
         .map(c => (typeof c === "string" ? c : c?.cue_text)).filter((c): c is string => typeof c === "string" && !!c.trim());
-      if (!summary || summary.length > 500 || (m?.status && m.status !== "active")) { skipped++; continue; }
-      // Everything is checked before anything is saved, so a bad memory late
-      // in the file leaves nothing half imported.
+      if (!summary || summary.length > 500 || (m?.status && m.status !== "active")) { out.skipped++; continue; }
       const label = `memory "${summary.slice(0, 60)}" in the file: `;
       if (cueProblem(summary)) throw new BrainError(`${label}the summary is only common words, and the summary is always a cue too`);
       const every = dedupe(cues.map(c => oneLine(c)).filter(Boolean));
@@ -1075,16 +1120,26 @@ export class Brain {
       const due = fileReminders(cueSource);
       if (due.length > MAX_IMPORTED_REMINDERS)
         throw new BrainError(`${label}it has ${due.length} reminders; import at most ${MAX_IMPORTED_REMINDERS} per memory`);
-      inputs.push({
+      out.inputs.push({
         summary, body,
         type: ["episodic", "semantic", "procedural"].includes(m.type) ? m.type : "semantic",
         cues: kept.length ? kept : [summary.slice(0, 200)],
         salience: typeof m.salience === "number" ? m.salience : 0.5,
       });
-      oldIds.push(typeof m?.id === "string" ? m.id : null);
-      reminders.push(due);
-      allCues.push(every);
+      out.oldIds.push(typeof m?.id === "string" ? m.id : null);
+      out.reminders.push(due);
+      out.allCues.push(every);
     }
+    return out;
+  }
+
+  /** Save checked memories with their cues and reminders. Gives how many were
+   *  new and how many were already here, and the map from each memory's id in
+   *  the file to the id it has here. `stopped` words the error when a save
+   *  fails part way (how many are here, of how many, and why). */
+  private async saveImport(p: ParsedImport, stopped: (done: number, total: number, why: string) => string,
+    receipt?: { run: string; piece: number; claim: string }) {
+    const { inputs, allCues, oldIds } = p;
     // While memory is paused nothing of a file is saved: not even the cues
     // a memory already here would get, before any write could refuse.
     await this.assertNotPaused();
@@ -1099,6 +1154,11 @@ export class Brain {
     try {
       for (let i = 0; i < inputs.length; i += 50) {
         const chunk = inputs.slice(i, i + 50);
+        const at = receipt && { ...receipt, chunk: i / 50 };
+        // A chunk of a restore piece saved by an earlier try: its receipt says
+        // what each memory became, so it counts as it did then, and nothing
+        // is written again. Only cues it may not have reached are added.
+        if (at && await this.applyChunkReceipt(at, i, chunk, allCues, savedAs, n => { imported += n.imported; merged += n.merged; })) continue;
         // A memory already here with the same summary and the same text was
         // saved by an earlier run of this file that stopped part way: it is
         // not written again, so running the file again adds no evidence. Nor
@@ -1113,12 +1173,18 @@ export class Brain {
           if (id) { merged++; savedAs[i + k] = id; matched.push({ id, input: { ...m, cues: allCues[i + k] } }); } else fresh.push(k);
         });
         await this.addMissingCues(matched);
-        if (!fresh.length) continue;
+        if (!fresh.length) {
+          // Nothing to write, but the receipt is kept all the same, so a later
+          // try reads what this chunk counted instead of working it out again.
+          if (at) await this.saveEmptyChunk(at, chunk.map((m, k) => ({ id: savedAs[i + k] })));
+          continue;
+        }
         // A file's owner_approved is ignored: anyone can write that flag into a
         // file, and it would make a procedural memory a standing rule at wake.
         // The owner approves imported memories again in the web app.
         writing = fresh.map(k => chunk[k]);
-        const saved = await this.write("import", writing, { ownerApproved: false });
+        const saved = await this.write("import", writing, { ownerApproved: false, ...(at ? { chunk: { ...at,
+          map: written => chunk.map((_, k) => { const j = fresh.indexOf(k); return j < 0 ? { id: savedAs[i + k] } : written[j]; }) } } : {}) });
         writing = [];
         saved.forEach((r, j) => {
           r.merged ? merged++ : imported++;
@@ -1130,20 +1196,248 @@ export class Brain {
           .map(k => ({ id: savedAs[i + k], input: { ...chunk[k], cues: allCues[i + k] } })));
       }
     } catch (e) {
+      if (e instanceof ClaimLost) throw e;
       // What the failed chunk had saved before it stopped is counted too, so
       // the message says how many of the file's memories are here now.
       let partial = 0;
       if (writing.length) partial = await this.sameMemories(writing).then(m => m.size, () => 0);
       const done = imported + merged + partial;
       const why = e instanceof Error ? e.message : String(e);
-      throw new BrainError(`the import stopped after ${done} of ${inputs.length} memories (${why}). The ones saved stay; importing the same file again finishes it without saving any twice.`,
-        e instanceof BrainError ? e.status : 502);
+      throw new BrainError(stopped(done, inputs.length, why), e instanceof BrainError ? e.status : 502);
     }
-    savedAs.forEach((id, k) => { const old = oldIds[k]; if (old) newId.set(old, id); });
-    await this.importReminders(savedAs, reminders);
-    const { links, links_skipped } = await this.importLinks(data, newId, opts.maxLinks ?? 0);
-    const dream_rejections = await this.importDreamRejections(data, newId);
-    return { imported, merged, skipped, links, links_skipped, dream_rejections };
+    savedAs.forEach((id, k) => { const old = oldIds[k]; if (old && id) newId.set(old, id); });
+    await this.importReminders(savedAs, p.reminders);
+    return { imported, merged, newId };
+  }
+
+  /** Count a chunk from the receipt an earlier try of its piece saved, and
+   *  add any of the file's cues its memories lack. False when there is none. */
+  private async applyChunkReceipt(at: { run: string; piece: number; chunk: number }, i: number, chunk: MemoryInput[],
+    allCues: string[][], savedAs: string[], count: (n: { imported: number; merged: number }) => void): Promise<boolean> {
+    const { data, error } = await this.db.from("import_run_chunks").select("map, results")
+      .eq("owner_id", this.ownerId).eq("run_id", at.run).eq("piece", at.piece).eq("chunk", at.chunk).maybeSingle();
+    fail("read restore receipt", error);
+    if (!data) return false;
+    const map = data.map as ChunkEntry[], results = data.results as { id: string; merged: boolean }[];
+    if (!Array.isArray(map) || map.length !== chunk.length) throw new BrainError("this piece's saved receipt doesn't match it; start the restore again from the file", 409);
+    const n = { imported: 0, merged: 0 };
+    map.forEach((e, k) => {
+      if ("id" in e) { savedAs[i + k] = e.id; n.merged++; return; }
+      const r = results[e.op];
+      savedAs[i + k] = r.id;
+      r.merged || e.repeat ? n.merged++ : n.imported++;
+    });
+    count(n);
+    // A memory this chunk saved may have been deleted since, by its owner,
+    // to make room. It stays deleted: no cue, reminder or link goes to it.
+    const ids = [...new Set(savedAs.slice(i, i + chunk.length))];
+    const { data: here, error: lookError } = await this.db.from("memories").select("id")
+      .eq("owner_id", this.ownerId).in("id", ids);
+    fail("read restored memories", lookError);
+    const kept = new Set((here ?? []).map(r => r.id as string));
+    for (let k = i; k < i + chunk.length; k++) if (!kept.has(savedAs[k])) savedAs[k] = "";
+    await this.addMissingCues(chunk.flatMap((m, k) => savedAs[i + k] ? [{ id: savedAs[i + k], input: { ...m, cues: allCues[i + k] } }] : []));
+    return true;
+  }
+
+  /** Keep the receipt of a chunk whose memories were all here already. */
+  private async saveEmptyChunk(at: { run: string; piece: number; chunk: number; claim: string }, map: ChunkEntry[]) {
+    const { data, error } = await this.db.rpc("import_chunk_write", {
+      p_owner: this.ownerId, p_max: this.opts.maxMemories ?? 0, p_actor: "import", p_ops: [],
+      p_run: at.run, p_piece: at.piece, p_chunk: at.chunk, p_claim: at.claim, p_map: map,
+    });
+    fail("save restore receipt", error);
+    const outcome = (data as { outcome?: string } | null)?.outcome;
+    if (outcome === "lost") throw new ClaimLost();
+    if (outcome === "paused") throw pausedError();
+    if (outcome === "stored") throw new ChunkStored();
+    if (outcome !== "saved") throw new BrainError("saving a restore receipt returned an unexpected answer", 502);
+  }
+
+  /** Start restoring a large file in pieces, or pick up the run already
+   *  under way for this account and file (by its SHA-256 fingerprint), from
+   *  another tab, a reload or a fresh sign-in. `mayStart` is asked only when a
+   *  new run would be made: it answers 0, or the seconds to wait. */
+  async startImportRun(p: { fingerprint?: unknown; pieces?: unknown; memory_pieces?: unknown; memories?: unknown; again?: unknown },
+    mayStart: () => number = () => 0): Promise<ImportRunStatus> {
+    const fingerprint = typeof p.fingerprint === "string" ? p.fingerprint.toLowerCase() : "";
+    if (!/^[0-9a-f]{64}$/.test(fingerprint)) throw new BrainError("fingerprint must be the file's SHA-256, in hex");
+    const whole = (v: unknown, lo: number, hi: number, what: string) => {
+      if (!Number.isSafeInteger(v) || (v as number) < lo || (v as number) > hi) throw new BrainError(`${what} must be a whole number from ${lo} to ${hi}`);
+      return v as number;
+    };
+    const pieces = whole(p.pieces, 1, MAX_RESTORE_PIECES, "pieces");
+    const memoryPieces = whole(p.memory_pieces, 1, pieces, "memory_pieces");
+    const limit = this.importLimit();
+    const memories = whole(p.memories, 0, limit, "memories");
+    // A run nobody came back to lapses; lapsed runs of any account go here.
+    const { error: gone } = await this.db.from("import_runs").delete().lt("expires_at", new Date().toISOString());
+    fail("remove lapsed restores", gone);
+    const find = async () => {
+      const { data, error } = await this.db.from("import_runs").select("id, status, pieces_total, memory_pieces, memories_declared")
+        .eq("owner_id", this.ownerId).eq("fingerprint", fingerprint).maybeSingle();
+      fail("read restore", error);
+      return data;
+    };
+    const had = await find();
+    // A finished run answers as finished, so a reload never saves the file
+    // twice. Restoring the same file again on purpose (`again`) starts a new
+    // run, which brings back memories deleted since.
+    const again = p.again === true && had?.status === "done";
+    if (had && !again && had.pieces_total === pieces && had.memory_pieces === memoryPieces && had.memories_declared === memories)
+      return this.importRunStatus(had.id as string);
+    // The same file split another way (an older app): the pieces don't line
+    // up, so the run starts over. So does a finished run restored again. What it saved stays, and is found again
+    // without evidence when its pieces come again.
+    // A start the hourly limit refuses changes nothing: the old run, and the
+    // receipt of what it saved, stay until a new run may start.
+    const wait = mayStart();
+    if (wait) throw new BrainError(`too many imports this hour; try again in ${wait} seconds`, 429);
+    // The old run goes and the new one starts in one transaction: a start
+    // that fails part way leaves the old run and its receipt as they were.
+    // Two tabs starting at once get the same new run.
+    const { data, error } = await this.db.rpc("import_run_start", {
+      p_owner: this.ownerId, p_fingerprint: fingerprint, p_pieces: pieces, p_memory_pieces: memoryPieces,
+      p_memories: memories, p_replace: had ? had.id : null,
+    });
+    fail("start restore", error);
+    return this.importRunStatus((data as { id: string }).id);
+  }
+
+  /** Where a restore stands: which pieces are saved, and what they saved. */
+  async importRunStatus(runId: string): Promise<ImportRunStatus> {
+    if (!isUuid(runId)) throw new BrainError("no restore with that id", 404);
+    const { data: run, error } = await this.db.from("import_runs")
+      .select("id, status, pieces_total, memory_pieces, memories_declared, expires_at")
+      .eq("owner_id", this.ownerId).eq("id", runId).maybeSingle();
+    fail("read restore", error);
+    if (!run || new Date(run.expires_at as string) < new Date()) throw new BrainError("no restore with that id; it may have lapsed, so start it again", 404);
+    // A run has up to 2,000 pieces, more than one page of rows.
+    const rows = await pageAll<{ piece: number; result: unknown; committed_at: string | null; claim: string | null; last_error: string | null }>((from, to) =>
+      this.db.from("import_run_pieces").select("piece, result, committed_at, claim, last_error")
+        .eq("owner_id", this.ownerId).eq("run_id", runId).order("piece").range(from, to), "read restore pieces");
+    const pieces = rows.filter(r => r.committed_at !== null);
+    const totals = { memories: 0, imported: 0, merged: 0, skipped: 0, links: 0, links_skipped: 0, dream_rejections: 0 };
+    for (const r of pieces) for (const k of Object.keys(totals) as (keyof typeof totals)[]) totals[k] += Number((r.result as any)?.[k] ?? 0);
+    // A piece whose last try failed and that nobody is saving now.
+    const failed = rows.filter(r => r.committed_at === null && r.claim === null && r.last_error)
+      .map(r => this.restoreFailure(r.piece, r.last_error as RestoreErrorCode));
+    return {
+      id: run.id as string, status: run.status as "running" | "done",
+      pieces: run.pieces_total as number, memory_pieces: run.memory_pieces as number, memories: run.memories_declared as number,
+      done: pieces.map(r => r.piece), totals, expires_at: run.expires_at as string, failed,
+    };
+  }
+
+  /** Why a piece's last try failed, in words the app can show: built here
+   *  from the code alone. `final` failures need the owner to act first. */
+  private restoreFailure(piece: number, code: RestoreErrorCode): RestoreFailure {
+    const at = `piece ${piece + 1}`;
+    if (code === "cap_full") return { piece, code, final: true, message:
+      `this brain holds at most ${this.opts.maxMemories} active memories, so the restore stopped at ${at}. Archive some memories, then import the same file again to carry on.` };
+    if (code === "paused") return { piece, code, final: true, message:
+      `memory is paused, so the restore stopped at ${at}. Resume it on this page, then import the same file again to carry on.` };
+    return { piece, code, final: false, message: `${at} could not be saved this time; it is tried again` };
+  }
+
+  /** Save one piece of a restore. Pieces 0 to memory_pieces-1 hold memories
+   *  (`{ memories: [...] }`); the rest hold links and rejected dreams, and wait
+   *  until every memory piece is saved, so each link finds both its memories.
+   *  The same piece sent again answers with what it saved the first time. */
+  async importPiece(runId: string, piece: number, body: unknown, opts: { maxLinks?: number } = {}): Promise<ImportPieceAnswer> {
+    if (!isUuid(runId)) throw new BrainError("no restore with that id", 404);
+    if (!Number.isSafeInteger(piece) || piece < 0) throw new BrainError("the piece number must be a whole number from 0");
+    const text = JSON.stringify(body ?? null);
+    if (Buffer.byteLength(text) > RESTORE_PIECE_BYTES) throw new BrainError(`a piece may be at most ${RESTORE_PIECE_BYTES} bytes`, 413);
+    const hash = createHash("sha256").update(text).digest("hex");
+    const { data: run, error } = await this.db.from("import_runs").select("memory_pieces, pieces_total")
+      .eq("owner_id", this.ownerId).eq("id", runId).maybeSingle();
+    fail("read restore", error);
+    if (!run) throw new BrainError("no restore with that id; it may have lapsed, so start it again", 404);
+    const memoryPiece = piece < (run.memory_pieces as number);
+    // Checked in full before the piece is claimed, so a bad piece leaves no trace.
+    let parsed: ParsedImport | null = null, listLength = 0;
+    if (memoryPiece) {
+      const list: any[] = Array.isArray((body as any)?.memories) ? (body as any).memories : [];
+      if (!list.length) throw new BrainError("a memory piece holds { memories: [...] } with at least one memory");
+      if (list.length > RESTORE_PIECE_MEMORIES) throw new BrainError(`a piece may hold at most ${RESTORE_PIECE_MEMORIES} memories`, 413);
+      const cueCount = list.reduce((n, m) => n + (Array.isArray(m?.cues) ? m.cues.length : 0) + (Array.isArray(m?.memory_cues) ? m.memory_cues.length : 0), 0);
+      if (cueCount > RESTORE_PIECE_CUES) throw new BrainError(`a piece may hold at most ${RESTORE_PIECE_CUES} cues and reminders`, 413);
+      parsed = this.parseImport(list);
+      listLength = list.length;
+    } else {
+      const b = body as any;
+      if (b?.memories !== undefined) throw new BrainError("this piece holds links; memories go in the first pieces");
+      for (const k of ["memory_links", "dream_proposals"]) {
+        if (b?.[k] !== undefined && !Array.isArray(b[k])) throw new BrainError(`${k} must be a list`);
+        if ((b?.[k]?.length ?? 0) > RESTORE_PIECE_LINKS) throw new BrainError(`a piece may hold at most ${RESTORE_PIECE_LINKS} ${k}`, 413);
+      }
+    }
+    const { data: claimed, error: cErr } = await this.db.rpc("import_piece_claim", {
+      p_owner: this.ownerId, p_run: runId, p_piece: piece, p_hash: hash, p_lapse_seconds: Math.ceil(RESTORE_CLAIM_LAPSE_MS / 1000),
+    });
+    fail("claim restore piece", cErr);
+    const c = claimed as { state: string; claim?: string; result?: Record<string, number> };
+    if (c.state === "missing") throw new BrainError("no restore with that id; it may have lapsed, so start it again", 404);
+    if (c.state === "range") throw new BrainError(`this restore has pieces 0 to ${(run.pieces_total as number) - 1}`);
+    if (c.state === "mismatch") throw new BrainError("this piece was sent before with other content; start the restore again from the file", 409);
+    if (c.state === "early") throw new BrainError("links come after every memory piece is saved", 409);
+    if (c.state === "busy") return { state: "working" };
+    if (c.state === "done") return { state: "done", result: c.result ?? {} };
+    const claim = c.claim!;
+    try {
+      // While memory is paused no piece saves anything, links and rejected
+      // dreams included. The claim is let go, so the same piece finishes
+      // once memory is resumed.
+      await this.assertNotPaused();
+      let result: Record<string, number>, ids: Record<string, string> = {};
+      if (parsed) {
+        const saved = await this.saveImport(parsed, (done, total, why) =>
+          `piece ${piece + 1} stopped after ${done} of its ${total} memories (${why}). The ones saved stay; sending the piece again finishes it without saving any twice.`,
+          { run: runId, piece, claim });
+        ids = Object.fromEntries(saved.newId);
+        result = { memories: listLength, imported: saved.imported, merged: saved.merged, skipped: parsed.skipped };
+      } else {
+        const { data: map, error: mErr } = await this.db.from("import_runs").select("id_map")
+          .eq("owner_id", this.ownerId).eq("id", runId).single();
+        fail("read restore", mErr);
+        const newId = new Map(Object.entries((map!.id_map ?? {}) as Record<string, string>));
+        // Links, rejected dreams and the piece's receipt are saved in one
+        // step: an interruption leaves all of them or none, so a retry counts
+        // only what it saves itself.
+        const plan = this.planLinks(body, newId);
+        const { data: fin, error: lErr } = await this.db.rpc("import_links_write", {
+          p_owner: this.ownerId, p_run: runId, p_piece: piece, p_claim: claim, p_links: plan.links,
+          p_dreams: this.planDreamRejections(body, newId), p_skipped: plan.skipped,
+          p_max_per_memory: LINKS_PER_MEMORY, p_max_per_account: opts.maxLinks ?? 0,
+        });
+        fail("restore links", lErr);
+        const outcome = (fin as any)?.outcome;
+        // Paused between the check above and this write: nothing was saved.
+        if (outcome === "paused") throw pausedError();
+        if (outcome === "lost") return { state: "working" };
+        if (outcome === "done") return this.importPiece(runId, piece, body, opts);
+        return { state: "done", result: (fin as any).result as Record<string, number> };
+      }
+      const { data: fin, error: fErr } = await this.db.rpc("import_piece_finish", {
+        p_owner: this.ownerId, p_run: runId, p_piece: piece, p_claim: claim, p_result: result, p_ids: ids,
+      });
+      fail("record restore piece", fErr);
+      const outcome = (fin as any)?.outcome;
+      if (outcome === "lost") return { state: "working" };
+      if (outcome === "done") return this.importPiece(runId, piece, body, opts);
+      return { state: "done", result };
+    } catch (e) {
+      // Another request holds the piece now: it answers for it.
+      if (e instanceof ClaimLost) return { state: "working" };
+      // Let a retry take the piece straight away; what was saved stays, with
+      // its receipts. Why it stopped is kept as a short code, never the
+      // file's content, so the app can say what to do when nobody waited for
+      // this answer.
+      await this.db.from("import_run_pieces").update({ claim: null, claimed_at: null, last_error: restoreErrorCode(e), last_error_at: new Date().toISOString() })
+        .eq("owner_id", this.ownerId).eq("run_id", runId).eq("piece", piece).eq("claim", claim);
+      throw e;
+    }
   }
 
   /** Active memories here that an input matches, keyed by the input's
@@ -1209,11 +1503,10 @@ export class Brain {
     if (!add.length) return;
     const vectors = await this.embedder.embedMany(add.map(a => a.text));
     if (vectors.length !== add.length) throw new BrainError("embedding returned the wrong number of vectors", 502);
-    const { error } = await this.db.from("memory_cues").insert(add.map((a, k) => ({
-      memory_id: a.memory_id, owner_id: this.ownerId, kind: "semantic", auto: false,
+    await this.addImportedCues(add.map((a, k) => ({
+      memory_id: a.memory_id, kind: "semantic", auto: false,
       cue_text: a.text, cue_norm: normalizeText(a.text), embedding: toPgVector(vectors[k]),
-    })));
-    fail("save cues", error);
+    })), "save cues");
   }
 
   /** Restore each imported memory's reminders from the file, as they were:
@@ -1241,8 +1534,7 @@ export class Brain {
       });
     }
     for (let i = 0; i < rows.length; i += 500) {
-      const { error } = await this.db.from("memory_cues").insert(rows.slice(i, i + 500));
-      fail("restore reminders", error);
+      await this.addImportedCues(rows.slice(i, i + 500), "restore reminders");
     }
   }
 
@@ -1250,18 +1542,30 @@ export class Brain {
    *  their new ids, as the owner's own (approved) links. A link to a memory
    *  that was not imported (archived, or not in the file), one that would join
    *  a memory to itself after a merge, or one past a cap is skipped. */
-  private async importLinks(data: unknown, newId: Map<string, string>, maxLinks: number) {
+  /** The file's links between memories it restored, in this account's ids,
+   *  and how many it leaves out (not active, unknown memory or type). */
+  private planLinks(data: unknown, newId: Map<string, string>) {
     const raw: any[] = Array.isArray((data as any)?.memory_links) ? (data as any).memory_links : [];
-    let links = 0, links_skipped = 0;
+    const links: { from: string; to: string; type: string; note: string | null }[] = [];
+    let skipped = 0;
     for (const l of raw.slice(0, 20000)) {
-      if (l?.status && l.status !== "active") { links_skipped++; continue; }
+      if (l?.status && l.status !== "active") { skipped++; continue; }
       const from = newId.get(String(l?.from_id)), to = newId.get(String(l?.to_id));
       const type = String(l?.type ?? "");
-      if (!from || !to || from === to || !LINK_TYPE_SET.has(type)) { links_skipped++; continue; }
+      if (!from || !to || from === to || !LINK_TYPE_SET.has(type)) { skipped++; continue; }
       const note = typeof l?.note === "string" && l.note.trim() ? l.note.replace(/\s+/g, " ").trim().slice(0, 300) : null;
       const [a, b] = SYMMETRIC.has(type) && to < from ? [to, from] : [from, to];
+      links.push({ from: a, to: b, type, note });
+    }
+    return { links, skipped };
+  }
+
+  private async importLinks(data: unknown, newId: Map<string, string>, maxLinks: number) {
+    const plan = this.planLinks(data, newId);
+    let links = 0, links_skipped = plan.skipped;
+    for (const l of plan.links) {
       const { data: r, error } = await this.db.rpc("memory_link_add", {
-        p_owner: this.ownerId, p_from: a, p_to: b, p_type: type, p_note: note, p_actor: "import", p_staged: false,
+        p_owner: this.ownerId, p_from: l.from, p_to: l.to, p_type: l.type, p_note: l.note, p_actor: "import", p_staged: false,
         p_max_per_memory: LINKS_PER_MEMORY, p_max_per_account: maxLinks,
       });
       fail("restore link", error);
@@ -1274,9 +1578,9 @@ export class Brain {
    *  later dream pass does not propose a pair the owner already turned down.
    *  Waiting and approved proposals are not restored: a new pass finds the
    *  waiting ones again, and an approved one came back as its link. */
-  private async importDreamRejections(data: unknown, newId: Map<string, string>): Promise<number> {
+  private planDreamRejections(data: unknown, newId: Map<string, string>) {
     const raw: any[] = Array.isArray((data as any)?.dream_proposals) ? (data as any).dream_proposals : [];
-    const rows: Record<string, unknown>[] = [];
+    const rows: { a_id: string; b_id: string; kind: "duplicate" | "related"; score: number }[] = [];
     const seen = new Set<string>();
     for (const d of raw.slice(0, 20000)) {
       if (d?.status !== "rejected") continue;
@@ -1287,11 +1591,18 @@ export class Brain {
       seen.add(a + b);
       const score = Number(d?.score);
       rows.push({
-        owner_id: this.ownerId, a_id: a, b_id: b, kind: d?.kind === "duplicate" ? "duplicate" : "related",
-        score: Number.isFinite(score) ? Math.max(-1, Math.min(1, score)) : 0, reason: "rejected before an import",
-        status: "rejected", created_by: "import", decided_at: new Date().toISOString(),
+        a_id: a, b_id: b, kind: d?.kind === "duplicate" ? "duplicate" : "related",
+        score: Number.isFinite(score) ? Math.max(-1, Math.min(1, score)) : 0,
       });
     }
+    return rows;
+  }
+
+  private async importDreamRejections(data: unknown, newId: Map<string, string>): Promise<number> {
+    const decided_at = new Date().toISOString();
+    const rows = this.planDreamRejections(data, newId).map(r => ({
+      owner_id: this.ownerId, ...r, reason: "rejected before an import", status: "rejected", created_by: "import", decided_at,
+    }));
     let n = 0;
     for (let i = 0; i < rows.length; i += 500) {
       const { data: ins, error } = await this.db.from("dream_proposals")
@@ -1818,6 +2129,54 @@ const MAX_IMPORTED_REMINDERS = 1000;
  *  takes MAX_CUES; a memory said again gathers more, and an export holds them
  *  all, so the import adds the rest the way a repeat would, without evidence. */
 const MAX_IMPORTED_CUES = 500;
+
+/** One piece of a restore in pieces: at most this many bytes as JSON, and at
+ *  most this much work, so each piece saves well within a request's time. */
+export const RESTORE_PIECE_BYTES = 4 * 1024 * 1024;
+export const RESTORE_PIECE_MEMORIES = 200;
+/** Cues and reminders in one memory piece, counted as the file lists them. */
+export const RESTORE_PIECE_CUES = 2000;
+/** Links, and dream proposals, in one links piece (each). */
+export const RESTORE_PIECE_LINKS = 2000;
+const MAX_RESTORE_PIECES = 2000;
+/** A piece claimed by a request that then stopped answering is free again after this. */
+const RESTORE_CLAIM_LAPSE_MS = 2 * 60_000;
+
+interface ParsedImport {
+  inputs: MemoryInput[];
+  /** Each imported memory's reminders from the file, by its place in inputs. */
+  reminders: { fires_after: string; fires_until: string | null; fired_at: string | null }[][];
+  /** Every hand-picked cue of each imported memory, by its place in inputs. */
+  allCues: string[][];
+  /** The id each imported memory had in the file, by its place in inputs. */
+  oldIds: (string | null)[];
+  skipped: number;
+}
+
+export interface ImportRunStatus {
+  id: string;
+  status: "running" | "done";
+  pieces: number;
+  memory_pieces: number;
+  memories: number;
+  /** The pieces saved so far. */
+  done: number[];
+  totals: { memories: number; imported: number; merged: number; skipped: number; links: number; links_skipped: number; dream_rejections: number };
+  expires_at: string;
+  /** Pieces whose last try failed and that nobody is saving now. */
+  failed: RestoreFailure[];
+}
+
+export type RestoreErrorCode = "cap_full" | "paused" | "conflict" | "failed";
+export interface RestoreFailure { piece: number; code: RestoreErrorCode; final: boolean; message: string }
+
+/** Why a restore piece failed, as a code that holds nothing of the file. */
+function restoreErrorCode(e: unknown): RestoreErrorCode {
+  const status = e instanceof BrainError ? e.status : 0;
+  return status === 403 ? "cap_full" : status === 423 ? "paused" : status === 409 ? "conflict" : "failed";
+}
+
+export type ImportPieceAnswer = { state: "done"; result: Record<string, number> } | { state: "working" };
 
 /** How an import tells a memory already here from a new one: its summary and
  *  its text as a write stores them (one line, trimmed). */
