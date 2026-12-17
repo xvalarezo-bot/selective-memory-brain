@@ -1,17 +1,21 @@
 // The meeting room: one shared thread where the AI apps connected to an
 // account talk a question through, with the account owner as chair.
 //
-// States: open -> closing (chair approved closing in the web app) -> closed.
+// States: open -> closing (chair approved closing in the web app, or the
+// chair's own close is saving) -> closed.
 // An AI can close the room only when the chair approved and every AI that
 // posted a TURN said "Ready: yes" in its latest TURN and the closer has read
 // every turn. Closing saves the summary as a memory and deletes the turns.
 
+import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { Brain, BrainError, isUuid, pageAll } from "./brain.js";
 import { oneLine, parseTurn, quoteBody, quoted, ROOM_FENCE, ROOM_TOPIC_FENCE, safeLine } from "./text.js";
 
 export const ROOM_MAX_TURN_CHARS = 50_000;
 export const ROOM_MAX_TOTAL_CHARS = 1_500_000;
+/** A chair's close claim left by a server that stopped mid-close lapses after this. */
+const CLOSE_CLAIM_LAPSE_MS = 5 * 60_000;
 
 export interface Room {
   id: string;
@@ -144,25 +148,18 @@ export class Rooms {
       if ("error" in parsed) throw new BrainError(parsed.error);
       ready = parsed.ready; handoff = parsed.handoff;
     }
-    const existing = await this.turns(roomId);
-    const total = existing.reduce((n, t) => n + t.content.length, 0);
-    if (total + content.length > ROOM_MAX_TOTAL_CHARS)
-      throw new BrainError("the room is full (1.5 MB); close it with a summary and open a new one");
-    const unseen = existing.filter(t => t.seq > 0);
     const lastSeen = await this.lastSeen(roomId, actor);
-    let seq = (existing.at(-1)?.seq ?? 0) + 1;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const { error } = await this.db.from("room_turns").insert({
-        room_id: roomId, owner_id: this.ownerId, seq, actor, post_type: postType,
-        content, prompt: prompt?.slice(0, 5000) || null, ready, handoff,
-      });
-      if (!error) break;
-      if (error.code !== "23505" || attempt === 4) fail("post turn", error);
-      const latest = await this.turns(roomId, seq - 1);
-      seq = (latest.at(-1)?.seq ?? seq) + 1;
-    }
-    const since = [...unseen.filter(t => t.seq > lastSeen && t.actor !== actor), ...(await this.turns(roomId, seq))];
-    await this.markSeen(roomId, actor, seq);
+    // Added under the room's lock: the number, the room's state and its size
+    // are checked in the same step, so a post never lands in a room that has
+    // started closing, where the close would delete it.
+    const seq = await this.addTurn(roomId, {
+      actor, post_type: postType, content, prompt: prompt?.slice(0, 5000) || null, ready, handoff,
+    }, false);
+    // Everything posted since this app last looked, read after its own post,
+    // so a post saved at the same moment by another app is never skipped.
+    const after = await this.turns(roomId, lastSeen);
+    const since = after.filter(t => t.seq !== seq && !(t.actor === actor && t.seq < seq));
+    await this.markSeen(roomId, actor, Math.max(seq, after.at(-1)?.seq ?? 0));
     return { room, seq, since };
   }
 
@@ -175,9 +172,13 @@ export class Rooms {
     return { room, turns, presence: await this.presence(roomId), consensus: consensus(turns) };
   }
 
-  /** Close with a summary that becomes a memory. Turns are deleted afterwards. */
+  /** Close with a summary that becomes a memory. Turns are deleted afterwards.
+   *  The room closes only if nothing changed since the closer read the
+   *  transcript: a post, a chair note or a reopen in the meantime keeps the
+   *  room and its turns, takes back the summary just saved, and the close
+   *  is refused so it can be done again. */
   async close(actor: string, roomId: string, summary: { summary: string; body?: string | null; cues: string[] }, opts: { chair?: boolean } = {}) {
-    const room = await this.get(roomId);
+    let room = await this.get(roomId);
     if (!room) throw new BrainError("room not found", 404);
     if (room.state === "closed") throw new BrainError("this room is already closed");
     // Under review an app can't close the room: the summary would only be
@@ -186,8 +187,14 @@ export class Rooms {
     if (!opts.chair && (await this.brain.settings()).review_writes)
       throw new BrainError("the owner has review on, so apps can't close the meeting room: the summary would be a memory they haven't approved, and the turns would be gone. " +
         "Tell the user the room is ready to close; they close it in the web app with the summary.", 409);
-    const turns = await this.turns(roomId);
+    const text = oneLine(summary.summary);
+    if (!text) throw new BrainError("summary is required");
+    let turns: Turn[];
+    // The chair's own close in flight: it pauses posts but grants apps nothing.
+    let claim: string | null = null;
+    let reopenOnFail = false;
     if (!opts.chair) {
+      turns = await this.turns(roomId);
       const lastSeq = turns.at(-1)?.seq ?? 0;
       if ((await this.lastSeen(roomId, actor)) < lastSeq)
         throw new BrainError("read every turn first (brain_room_read), then close");
@@ -195,29 +202,89 @@ export class Rooms {
       requireReady(turns);
       if (room.state !== "closing" || !room.chair_approved_at)
         throw new BrainError("waiting for chair approval. Ask the owner to choose Let them close in the web app.", 409);
+    } else {
+      // Claim the close first, so posts pause before the turns are read.
+      // The claim is exclusive: a second close can't take over one still
+      // saving, or both would race to finish with different summaries. A
+      // claim left by a server that stopped mid-close lapses after a while.
+      claim = randomUUID();
+      const stale = new Date(Date.now() - CLOSE_CLAIM_LAPSE_MS).toISOString();
+      const now = new Date().toISOString();
+      const { data, error } = await this.db.from("rooms")
+        .update(room.state === "open" ? { state: "closing", close_claim: claim, close_claimed_at: now } : { close_claim: claim, close_claimed_at: now })
+        .eq("owner_id", this.ownerId).eq("id", roomId).eq("state", room.state)
+        .or(`close_claim.is.null,close_claimed_at.is.null,close_claimed_at.lt.${stale}`).select(ROOM_COLUMNS);
+      fail("claim room close", error);
+      if (!data?.length) throw new BrainError("this room is being closed right now, or it changed. Look at it again in a minute.", 409);
+      reopenOnFail = room.state === "open";
+      room = data[0] as Room;
+      try {
+        turns = await this.turns(roomId);
+      } catch (err) {
+        await this.releaseClaim(roomId, claim, reopenOnFail);
+        throw err;
+      }
     }
-    if (!summary.summary?.trim()) throw new BrainError("summary is required");
-    const transcriptNote = turns.length
-      ? `\n\nParticipants: ${[...new Set(turns.map(t => safeLine(t.actor)))].join(", ")}. ${turns.length} posts.` : "";
-    const [saved] = await this.brain.write(actor, [{
-      summary: `Meeting "${room.topic}": ${summary.summary.trim()}`.slice(0, 500),
-      body: ((summary.body ?? "").trim() + transcriptNote).trim() || null,
-      type: "episodic",
-      cues: summary.cues?.length ? summary.cues : [room.topic],
-      salience: 0.7,
-    }], { fromApp: !opts.chair });
-    const update = this.db.from("rooms").update({
-      state: "closed", closed_at: new Date().toISOString(), closed_by: opts.chair ? `chair (${actor})` : actor,
-      summary_memory_id: saved.id,
-    }).eq("owner_id", this.ownerId).eq("id", roomId).neq("state", "closed");
-    // Keep it open revokes this approval even if a summary was being written.
-    if (!opts.chair) update.eq("state", "closing").eq("chair_approved_at", room.chair_approved_at!);
-    const { data: closed, error } = await update.select(ROOM_COLUMNS);
-    fail("close room", error);
-    if (!closed?.length) throw new BrainError("this room changed while saving the summary. Check the saved memory before retrying.", 409);
-    const { error: delErr } = await this.db.from("room_turns").delete().eq("owner_id", this.ownerId).eq("room_id", roomId);
-    fail("clear turns", delErr);
-    return { room: closed[0] as Room, memory_id: saved.id, staged: saved.staged };
+    let saved: Awaited<ReturnType<Brain["write"]>>[number] | undefined;
+    try {
+      // A summary too long for one line keeps its whole text in the body.
+      const head = `Meeting "${oneLine(room.topic)}": `;
+      const line = head.length + text.length <= 500 ? head + text : `${(head + text).slice(0, 499).trimEnd()}…`;
+      const note = [
+        turns.length ? `Participants: ${[...new Set(turns.map(t => safeLine(t.actor)))].join(", ")}. ${turns.length} posts.` : null,
+        `Room opened by ${safeLine(room.opened_by)} at ${room.opened_at}.`,
+      ].filter(Boolean).join(" ");
+      const body = [line === head + text ? null : `Summary: ${text}`, (summary.body ?? "").trim() || null, note]
+        .filter(Boolean).join("\n\n");
+      // Saved as distinct: a meeting with the same topic and summary as an
+      // earlier one is a new meeting, and the earlier memory stays as it was.
+      [saved] = await this.brain.write(actor, [{
+        summary: line,
+        body,
+        type: "episodic",
+        cues: summary.cues?.length ? summary.cues : [room.topic],
+        salience: 0.7,
+      }], { fromApp: !opts.chair, distinct: true });
+      let outcome: unknown;
+      try {
+        const { data, error } = await this.db.rpc("room_finish_close", {
+          p_owner: this.ownerId, p_room: roomId, p_claim: claim, p_approved_at: claim ? null : room.chair_approved_at,
+          p_last_seq: turns.at(-1)?.seq ?? 0, p_closed_by: opts.chair ? `chair (${actor})` : actor, p_memory: saved.id,
+        });
+        fail("close room", error);
+        outcome = data;
+      } catch (err) {
+        // The answer was lost, so the close may have happened. What the room
+        // holds now decides: closed on this summary is a close that worked.
+        const now = await this.get(roomId).catch(() => undefined);
+        if (now?.state === "closed" && now.summary_memory_id === saved.id) outcome = "closed";
+        else if (now === undefined || now === null || now.state === "closed") {
+          // It can't be told, or another close finished: keep the summary.
+          saved = undefined;
+          throw err;
+        } else throw err;
+      }
+      if (outcome !== "closed")
+        throw new BrainError("this room changed while saving the summary (a new post, a chair note, or it was reopened), so it was not closed. Read it again, then close it.", 409);
+    } catch (err) {
+      // Nothing was closed: a summary this close just made would describe a
+      // meeting that is still going, so it is taken back, unless a room uses
+      // it (an identical close that finished first reused it). One that was
+      // already here (the same close made before) stays.
+      if (saved && !saved.merged)
+        await this.db.rpc("room_drop_summary", { p_owner: this.ownerId, p_room: roomId, p_memory: saved.id });
+      if (claim) await this.releaseClaim(roomId, claim, reopenOnFail);
+      throw err;
+    }
+    const closed = await this.get(roomId);
+    return { room: closed as Room, memory_id: saved.id, staged: saved.staged };
+  }
+
+  /** Undo the chair's claim on a close that failed: only this close's own
+   *  claim, and the room goes back to open only if this close moved it. */
+  private async releaseClaim(roomId: string, claim: string, reopen: boolean) {
+    await this.db.from("rooms").update(reopen ? { state: "open", close_claim: null, close_claimed_at: null } : { close_claim: null, close_claimed_at: null })
+      .eq("owner_id", this.ownerId).eq("id", roomId).eq("state", "closing").eq("close_claim", claim);
   }
 
   /** Chair actions from the web app. */
@@ -234,11 +301,26 @@ export class Rooms {
     if (!room || room.state === "closed") throw new BrainError("no live room with that id", 404);
     const text = content.trim();
     if (!text || text.length > 5000) throw new BrainError("note must be 1 to 5000 characters");
-    const last = (await this.turns(roomId)).at(-1)?.seq ?? 0;
-    const { error } = await this.db.from("room_turns").insert({
-      room_id: roomId, owner_id: this.ownerId, seq: last + 1, actor: "chair", post_type: "CHAIR", content: text,
+    // A note can land while apps are closing on the chair's grant, or while
+    // the chair's own close is saving: that close then sees a turn it never
+    // read, keeps the room and the note, and asks to be done again.
+    await this.addTurn(roomId, { actor: "chair", post_type: "CHAIR", content: text, prompt: null, ready: null, handoff: null }, true);
+  }
+
+  /** Add one turn under the room's lock. */
+  private async addTurn(roomId: string, t: { actor: string; post_type: Turn["post_type"]; content: string; prompt: string | null; ready: boolean | null; handoff: string | null }, allowClosing: boolean): Promise<number> {
+    const { data, error } = await this.db.rpc("room_add_turn", {
+      p_owner: this.ownerId, p_room: roomId, p_actor: t.actor, p_post_type: t.post_type, p_content: t.content,
+      p_prompt: t.prompt, p_ready: t.ready, p_handoff: t.handoff, p_allow_closing: allowClosing, p_max_total: ROOM_MAX_TOTAL_CHARS,
     });
-    fail("post chair note", error);
+    fail("post turn", error);
+    const r = data as { outcome: string; seq?: number };
+    if (r.outcome === "added") return r.seq!;
+    if (r.outcome === "missing") throw new BrainError("room not found", 404);
+    if (r.outcome === "full") throw new BrainError("the room is full (1.5 MB); close it with a summary and open a new one");
+    if (r.outcome === "closing")
+      throw new BrainError("the chair approved closing this room, so posts are paused. Read all turns and check everyone is ready before brain_room_close");
+    throw new BrainError("this room is closed");
   }
 
   async discard(roomId: string): Promise<boolean> {
@@ -250,7 +332,8 @@ export class Rooms {
 
   private async setState(roomId: string, from: Room["state"], to: Room["state"]) {
     const { data, error } = await this.db.from("rooms").update({
-      state: to, chair_approved_at: to === "closing" ? new Date().toISOString() : null,
+      // Reopening also cancels the chair's own close if one is still saving.
+      state: to, chair_approved_at: to === "closing" ? new Date().toISOString() : null, close_claim: null, close_claimed_at: null,
     }).eq("owner_id", this.ownerId).eq("id", roomId).eq("state", from).select(ROOM_COLUMNS);
     fail("update room", error);
     if (!data?.length) throw new BrainError(`room is not ${from}`, 409);
