@@ -359,9 +359,20 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 .review-body { color: var(--muted); font-size: .9375rem; white-space: pre-wrap; max-height: 8rem; overflow: hidden; }
 .review-item { gap: .45rem; }
 .review-item .pill { align-self: flex-start; }
-.todo-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
-.todo-form input:not([type=date]) { flex: 1 1 14rem; min-width: 0; }
+.todo-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: flex-end; }
+.todo-field { font-size: .875rem; min-width: 0; }
+.todo-field input { font-weight: 400; }
+.todo-form .todo-text { flex: 1 1 14rem; }
+.todo-form .todo-due { flex: 0 1 auto; }
 .todo-form input[type=date] { width: auto; }
+.todo-note { flex-direction: row; flex-wrap: wrap; align-items: center; padding: .5rem .75rem; margin-bottom: 1rem; }
+.todo-note > span { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.todo-edit { display: grid; gap: .6rem; flex: 1 1 100%; min-width: 0; padding-left: .25rem; }
+.todo-due-row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.todo-due-row input { flex: 1 1 10rem; min-width: 0; width: auto; }
+.todo-tools { gap: .25rem; }
+.todo-done { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.todo-done .actions { margin-left: auto; }
 .todo-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
 .todo-deadline { display: flex; align-items: center; gap: .5rem; }
 .todo-deadline time { flex: none; }
@@ -388,13 +399,17 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 .todo-body .row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .65rem; }
 @media (max-width: 540px) {
   .todo-form { padding: .75rem; }
-  .todo-form input:not([type=date]) { flex-basis: 100%; }
-  .todo-form input[type=date] { flex: 1; min-width: 0; }
+  .todo-form .todo-text { flex-basis: 100%; }
+  .todo-form .todo-due { flex: 1; }
+  .todo-form input[type=date] { width: 100%; min-width: 0; }
+  .todo-form .btn { flex: 1 1 100%; }
+  .todo-done .actions { margin-left: 0; flex-basis: 100%; }
   .todo-item { gap: .45rem; padding: .8rem .65rem .8rem .3rem; align-items: flex-start; }
   .todo-item:not(:has(.todo-grip)) { padding-left: .8rem; }
   .todo-item .actions { padding-left: .5rem; }
 }
 .todo-done .row-title { text-decoration: line-through; color: var(--muted); }
+.todo-done .todo-body .row-title { overflow-wrap: anywhere; }
 .project-board { display: grid; gap: 1rem; margin-bottom: 1rem; }
 .project-board .card { margin-bottom: 0; min-width: 0; }
 .project-next { font-size: 1.0625rem; font-weight: 650; background: var(--chip); color: var(--chip-ink); border-radius: var(--r-control); padding: .6rem .8rem; }

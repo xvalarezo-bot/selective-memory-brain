@@ -218,6 +218,65 @@ export class TodoList {
     return { id: t.id, text: t.text, completed_at: t.completed_at!, completed_by: t.completed_by!, already_done: true };
   }
 
+  // ------------------------------------------------- the owner's own edits (web app only)
+
+  /** The owner changes an open or completed to-do's text, its due day, or
+   *  both. One waiting for review is changed in Review, not here. */
+  async edit(id: string, input: { text?: unknown; due?: string | null }): Promise<Todo> {
+    await this.assertNotPaused("nothing was changed");
+    const fields: { text?: string; due_on?: string | null } = {};
+    if (input.text !== undefined) fields.text = cleanTodoText(input.text);
+    if (input.due !== undefined) fields.due_on = parseDueOn(input.due);
+    if (!Object.keys(fields).length) throw new BrainError("send text, due, or both");
+    const current = await this.get(id);
+    if (!current) throw new BrainError("no to-do with that id", 404);
+    if (current.status === "staged") throw new BrainError("that to-do waits for your review; approve or turn it down in Review first", 409);
+    const { data, error } = await this.db.from("todos").update(fields)
+      .eq("owner_id", this.ownerId).eq("id", id).in("status", ["open", "done"]).select(TODO_COLUMNS);
+    fail("edit to-do", error);
+    const t = (data ?? [])[0] as Todo | undefined;
+    if (!t) throw new BrainError("that to-do changed while saving; refresh and try again", 409);
+    return t;
+  }
+
+  /** The owner deletes an open or completed to-do for good. One waiting for
+   *  review is turned down in Review instead. Deleting it again is not found. */
+  async remove(id: string): Promise<boolean> {
+    if (!isUuid(String(id))) return false;
+    await this.assertNotPaused("nothing was deleted");
+    const { data, error } = await this.db.from("todos").delete()
+      .eq("owner_id", this.ownerId).eq("id", id).in("status", ["open", "done"]).select("id");
+    fail("delete to-do", error);
+    return !!data?.length;
+  }
+
+  /** The owner puts a completed to-do back on the open list, as it was before
+   *  it was completed (its text, due day and who added it stay). Reopening
+   *  an open one changes nothing. It counts toward the open cap again. */
+  async reopen(id: string): Promise<Todo> {
+    await this.assertNotPaused("nothing was reopened");
+    const current = await this.get(id);
+    if (!current) throw new BrainError("no to-do with that id", 404);
+    if (current.status === "staged") throw new BrainError("that to-do waits for your review; it isn't open yet", 409);
+    if (current.status === "open") return current;
+    if (this.opts.maxOpen) {
+      const { count, error } = await this.db.from("todos").select("id", { count: "exact", head: true })
+        .eq("owner_id", this.ownerId).in("status", ["open", "staged"]);
+      fail("count open to-dos", error);
+      if ((count ?? 0) >= this.opts.maxOpen)
+        throw new BrainError(`this brain holds at most ${this.opts.maxOpen} open to-dos; complete some first`, 403);
+    }
+    const { data, error } = await this.db.from("todos")
+      .update({ status: "open", completed_at: null, completed_by: null })
+      .eq("owner_id", this.ownerId).eq("id", id).eq("status", "done").select(TODO_COLUMNS);
+    fail("reopen to-do", error);
+    const t = (data ?? [])[0] as Todo | undefined;
+    if (t) return t;
+    const again = await this.get(id);
+    if (again?.status === "open") return again;
+    throw new BrainError("that to-do changed while reopening it; refresh and try again", 409);
+  }
+
   async get(id: string): Promise<Todo | null> {
     if (!isUuid(String(id))) return null;
     const { data, error } = await this.db.from("todos").select(TODO_COLUMNS)

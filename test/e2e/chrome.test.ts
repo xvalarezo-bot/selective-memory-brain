@@ -956,3 +956,82 @@ test("on a phone: a 24-character nickname and 20-character username keep Unblock
   assert.deepEqual(misses, []);
   assert.deepEqual(problems, []);
 });
+
+test("on a phone: To-dos with Edit, Delete, Reopen and Undo fit 320 to 390px in English and Spanish, with 44px buttons, and Esc asks before dropping an edit", { skip, timeout: 120_000 }, async () => {
+  const u = await signUp();
+  const { error: oErr } = await admin().from("brain_settings").upsert({ owner_id: u.id, onboarded: true, review_writes: false });
+  if (oErr) throw new Error(`settings: ${oErr.message}`);
+  const long = `Synthetic: ${"renew-the-parking-permit-at-city-hall".repeat(2)} before the end of the month`;
+  const first = (await web(h, u, "/todos", { body: { text: long, due: "2099-03-01" } })).body.id;
+  await web(h, u, "/todos", { body: { text: "Synthetic: call the plumber" } });
+  const done = (await web(h, u, "/todos", { body: { text: "Synthetic: return the library book", due: "2026-11-30" } })).body.id;
+  await web(h, u, `/todos/${done}/complete`, { method: "POST" });
+  const misses: string[] = [];
+  for (const lang of ["EN", "ES"]) {
+    const ctx = await browser.newContext({ viewport: { width: 320, height: 760 }, isMobile: true, hasTouch: true });
+    const p = await ctx.newPage();
+    watch(p);
+    const dialogs: string[] = [];
+    // Esc's question is answered "keep editing"; the rest are not asked here.
+    p.on("dialog", d => { dialogs.push(d.message()); void d.dismiss(); });
+    try {
+      await p.goto(`${h.base}/`);
+      const tab = p.getByRole("tab", { name: "Sign in" });
+      if (await tab.count()) await tab.click();
+      await p.getByLabel("Email").first().fill(u.email);
+      await p.getByLabel("Password").first().fill(u.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      await p.goto(`${h.base}/profile`);
+      await p.getByRole("button", { name: lang, exact: true }).first().click();
+      await p.waitForFunction(l => document.documentElement.lang === l, lang.toLowerCase());
+      await p.goto(`${h.base}/todos`);
+      await p.getByTestId("todo-done-item").first().waitFor({ timeout: 10_000 });
+      // The add form's labels are on screen, not only read out.
+      for (const id of ["todo-new-text", "todo-new-due"]) {
+        const label = await p.getByTestId(id).evaluate(el => el.closest("label")?.getBoundingClientRect().height ?? 0);
+        if (label < 30) misses.push(`${lang}: ${id} has no visible label`);
+      }
+      const check = async (width: number, what: string) => {
+        await p.setViewportSize({ width, height: 760 });
+        await p.waitForTimeout(80);
+        const r = await p.evaluate(() => {
+          const client = document.documentElement.clientWidth;
+          const small = [...document.querySelectorAll('[data-testid="todo-item"] button, [data-testid="todo-done-item"] button, [data-testid="todo-edit"] button, .todo-form button, [data-testid="todo-note"] button')]
+            .map(b => ({ b, r: b.getBoundingClientRect() })).filter(x => x.r.width > 0)
+            .filter(x => x.r.height < 43.5 || x.r.left < 0 || x.r.right > client + 0.5)
+            .map(x => `${(x.b.textContent ?? "").trim() || x.b.getAttribute("aria-label")} ${Math.round(x.r.width)}x${Math.round(x.r.height)} at ${Math.round(x.r.left)}`);
+          return { scroll: document.documentElement.scrollWidth, client, small };
+        });
+        if (r.scroll > r.client + 1) misses.push(`${lang} ${what} ${width}px: page is ${r.scroll}px wide`);
+        for (const s of r.small) misses.push(`${lang} ${what} ${width}px: ${s}`);
+      };
+      for (const width of [320, 375, 390]) await check(width, "list");
+      // Edit the long one, change it, then Esc: asked, and the change is kept.
+      await p.getByTestId("todo-item").first().getByRole("button", { name: lang === "EN" ? "Edit" : "Editar", exact: true }).tap();
+      const form = p.getByTestId("todo-edit");
+      await form.waitFor();
+      for (const width of [320, 375, 390]) await check(width, "edit");
+      const text = form.locator("input:not([type=date])");
+      await text.fill(`${long} (changed)`);
+      await text.press("Escape");
+      await p.waitForTimeout(200);
+      if (dialogs.length !== 1) misses.push(`${lang}: Esc asked ${dialogs.length} times`);
+      if (!(await form.count()) || (await text.inputValue()) !== `${long} (changed)`) misses.push(`${lang}: Esc dropped the edit`);
+      await form.getByRole("button", { name: lang === "EN" ? "Cancel" : "Cancelar", exact: true }).tap();
+      await p.waitForTimeout(200);
+      dialogs.length = 0;
+      // Done shows Undo on screen, and Undo puts it back.
+      await p.getByTestId("todo-item").filter({ hasText: "call the plumber" }).getByRole("button", { name: lang === "EN" ? "Done" : "Hecho", exact: true }).tap();
+      await p.getByTestId("todo-undo").waitFor({ timeout: 10_000 });
+      for (const width of [320, 375, 390]) await check(width, "undo");
+      await p.getByTestId("todo-undo").tap();
+      await p.getByTestId("todo-item").filter({ hasText: "call the plumber" }).waitFor({ timeout: 10_000 });
+    } finally { await ctx.close(); }
+  }
+  const row = (await admin().from("todos").select("text").eq("id", first).single()).data as any;
+  assert.equal(row.text, long, "nothing was saved by Esc or Cancel");
+  assert.deepEqual(misses, []);
+  assert.deepEqual(problems, []);
+});
