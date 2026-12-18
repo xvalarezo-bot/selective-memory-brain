@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { api, type Friend, type FriendListing, type HeldRequest, type Invite, type Me, type Person, type Profile } from "../api";
 import { UsernameForm } from "../Username";
 import { Qr } from "../Qr";
@@ -18,6 +18,84 @@ export function useHandle() {
 export const day = (iso: string, lang: Lang) => new Date(iso).toLocaleDateString(lang, { month: "short", day: "numeric", year: "numeric" });
 const clock = (iso: string, lang: Lang) => new Date(iso).toLocaleTimeString(lang, { hour: "numeric", minute: "2-digit" });
 
+/** Starts a read and gives a check that it is still the newest one. A read that
+ *  answers after a newer read began is dropped, errors included, so an old
+ *  answer never puts back a blocked friend or a setting that was changed since. */
+export function useNewestRead() {
+  const newest = useRef(0);
+  return useCallback(() => { const mine = ++newest.current; return () => mine === newest.current; }, []);
+}
+
+/** What the last block or unblock did, shown at the top of the screen so the
+ *  result is in view wherever the button was. */
+export type SocialDone = { kind: "blocked" | "unblocked"; who: string; username: string | null };
+export type Act = (f: () => Promise<unknown>, done?: SocialDone) => Promise<void>;
+
+/** Runs one friend action at a time: every action button is off while it runs,
+ *  the screen reads its lists again afterwards, and a block or unblock leaves
+ *  a note at the top that scrolls into view. A failure shows there too. */
+export function useSocialActs(reload: () => Promise<void>, setError: (e: string | null) => void) {
+  const [busy, setBusy] = useState(false);
+  const running = useRef(false);
+  const [done, setDone] = useState<SocialDone | null>(null);
+  const top = useRef<HTMLDivElement>(null);
+  // After the lists have redrawn, bring the note into view (on a phone the button was far below it).
+  const show = () => { setTimeout(() => top.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }), 0); };
+  const act: Act = async (f, after) => {
+    if (running.current) return;
+    running.current = true; setBusy(true); setDone(null); setError(null);
+    try {
+      try { await f(); } catch (e: any) { setError(e.message); show(); return; }
+      if (after) setDone(after);
+      await reload();
+      if (after) show();
+    } finally { running.current = false; setBusy(false); }
+  };
+  const block = (who: string, username: string | null, path: string) =>
+    act(() => api(path, { body: {} }), { kind: "blocked", who, username });
+  const unblock = (who: string, username: string) =>
+    act(() => api(`/blocks/${encodeURIComponent(username)}`, { method: "DELETE" }), { kind: "unblocked", who, username });
+  return { busy, done, top, act, block, unblock };
+}
+
+/** The note a block or unblock leaves, with Unblock right there after a block. */
+export function SocialDoneNote({ done, busy, top, unblock }: {
+  done: SocialDone | null; busy: boolean; top: RefObject<HTMLDivElement | null>; unblock: (who: string, username: string) => Promise<void>;
+}) {
+  const { t } = useT();
+  return <div ref={top} className="action-done" aria-live="polite">
+    {done && <div className="notice stack" role="status" data-testid={`social-${done.kind}`}>
+      <p>{done.kind === "blocked" ? t.friends.blockedDone(done.who) : t.friends.unblockedDone(done.who)}</p>
+      {done.kind === "blocked" && done.username && <div className="actions">
+        <button className="btn small" disabled={busy} data-testid="social-undo-block"
+          onClick={() => void unblock(done.who, done.username!)}>{t.friends.unblockWho(done.who)}</button>
+      </div>}
+    </div>}
+  </div>;
+}
+
+/** Everyone this account blocked, each with an Unblock button. Shown even when
+ *  empty, so the place to unblock someone is always on the screen. */
+export function BlockedList({ blocked, busy, unblock }: { blocked: Person[]; busy: boolean; unblock: (who: string, username: string) => Promise<void> }) {
+  const { t } = useT();
+  return <section className="stack blocked-section" aria-labelledby="blocked" data-testid="blocked-section">
+    <h2 id="blocked">{blocked.length ? t.friends.blockedCount(blocked.length) : t.friends.blockedTitle}</h2>
+    <p className="muted small">{t.friends.blockedLead}</p>
+    {blocked.length === 0
+      ? <p className="muted" data-testid="friends-blocked-none">{t.friends.blockedNone}</p>
+      : <div className="list compact" data-testid="friends-blocked">
+          {blocked.map((p, i) => {
+            const who = handleOf(p, t.friends.deleted);
+            return <article key={p.username ?? `gone-${i}`} className="row static row-with-action" data-testid="blocked-person">
+              <div className="row"><span className="row-title">{who}</span></div>
+              {p.username && <button className="btn small" disabled={busy} aria-label={t.friends.unblockWho(who)} data-testid="unblock"
+                onClick={() => void unblock(who, p.username!)}>{t.friends.unblock}</button>}
+            </article>;
+          })}
+        </div>}
+  </section>;
+}
+
 /** Friends: requests (accepted here and nowhere else), adding by username,
  *  email, QR code or link, nicknames, and blocks. */
 export function FriendsPage({ onChange }: { me: Me; onChange: () => void }) {
@@ -26,58 +104,58 @@ export function FriendsPage({ onChange }: { me: Me; onChange: () => void }) {
   const [list, setList] = useState<FriendListing | null>(null);
   const [blocked, setBlocked] = useState<Person[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // A failed read offers Try again, also when the lists are already on screen.
+  const [readFailed, setReadFailed] = useState(false);
 
+  const newestRead = useNewestRead();
   const load = useCallback(async () => {
+    const current = newestRead();
     try {
       const p = await api<Profile>("/profile");
+      if (!current()) return;
       setProfile(p);
       if (p.username) {
-        setList(await api<FriendListing>("/friends"));
-        setBlocked((await api<{ blocked: Person[] }>("/blocks")).blocked);
+        const [l, b] = await Promise.all([api<FriendListing>("/friends"), api<{ blocked: Person[] }>("/blocks")]);
+        if (!current()) return;
+        setList(l); setBlocked(b.blocked);
       }
-      setError(null);
-    } catch (e: any) { setError(e.message); }
-  }, []);
+      setError(null); setReadFailed(false);
+    } catch (e: any) { if (current()) { setError(e.message); setReadFailed(true); } }
+  }, [newestRead]);
   useEffect(() => { void load(); }, [load]);
   const changed = async () => { await load(); onChange(); };
-  /** Runs one action and reloads; a failure shows at the top of the page. */
-  const act = async (f: () => Promise<unknown>) => {
-    try { await f(); await changed(); } catch (e: any) { setError(e.message); }
-  };
+  const { busy, done, top, act, block, unblock } = useSocialActs(changed, setError);
+  // After a failed read the lists may be out of date, so their buttons wait for Try again.
+  const listBusy = busy || readFailed;
 
   return (
-    <section data-testid="friends-page">
+    <section data-testid="friends-page" aria-busy={busy}>
       <header className="page-head"><div>
         <h1>{t.friends.title}</h1>
         <p className="muted">{t.friends.lead}</p>
+        {blocked.length > 0 && <button type="button" className="btn small ghost" data-testid="jump-blocked"
+          onClick={() => document.getElementById("blocked")?.scrollIntoView?.({ block: "start", behavior: "smooth" })}>{t.friends.jumpBlocked(blocked.length)}</button>}
       </div></header>
-      <ErrorNote error={error} onRetry={!profile || (profile.username && !list) ? () => { setError(null); void load(); } : undefined} />
+      <ErrorNote error={error} onRetry={readFailed ? () => { setError(null); void load(); } : undefined} />
+      <SocialDoneNote done={done} busy={busy} top={top} unblock={unblock} />
       {!profile && !error && <Loading />}
       {profile && !profile.username && <div className="card narrow-col stack">
         <p>{t.friends.pickFirst}</p>
         <UsernameForm profile={profile} onSaved={() => void changed()} />
       </div>}
       {profile?.username && list && <>
-        <HeldRequests held={list.held ?? []} act={act} />
-        <Requests list={list} act={act} />
+        <HeldRequests held={list.held ?? []} act={act} busy={listBusy} />
+        <Requests list={list} act={act} busy={listBusy} block={block} />
         <AddFriend />
-        <FriendList friends={list.friends} act={act} />
+        <FriendList friends={list.friends} act={act} busy={listBusy} block={block} />
+        <BlockedList blocked={blocked} busy={listBusy} unblock={unblock} />
         {list.outgoing.length > 0 && <>
           <h2>{t.friends.sentTitle}</h2>
           <div className="list compact" data-testid="friends-sent">
             {list.outgoing.map(r => <article key={r.id} className="row static row-with-action">
               <div className="row"><span className="row-title">{handleOf(r.to, t.friends.deleted)}</span>
                 <span className="row-meta">{t.friends.waiting}</span></div>
-              <button className="btn small ghost" onClick={() => act(() => api(`/friends/requests/${r.id}/cancel`, { body: {} }))}>{t.friends.cancel}</button>
-            </article>)}
-          </div>
-        </>}
-        {blocked.length > 0 && <>
-          <h2>{t.friends.blockedTitle}</h2>
-          <div className="list compact" data-testid="friends-blocked">
-            {blocked.map((p, i) => <article key={p.username ?? `gone-${i}`} className="row static row-with-action">
-              <div className="row"><span className="row-title">{handleOf(p, t.friends.deleted)}</span></div>
-              {p.username && <button className="btn small" onClick={() => act(() => api(`/blocks/${encodeURIComponent(p.username!)}`, { method: "DELETE" }))}>{t.friends.unblock}</button>}
+              <button className="btn small ghost" disabled={listBusy} onClick={() => act(() => api(`/friends/requests/${r.id}/cancel`, { body: {} }))}>{t.friends.cancel}</button>
             </article>)}
           </div>
         </>}
@@ -90,7 +168,7 @@ export function FriendsPage({ onChange }: { me: Me; onChange: () => void }) {
 const handleOf = (p: { username: string | null }, deleted: string) => p.username ? `@${p.username}` : deleted;
 
 /** Waiting requests. Accepting asks again, with the stranger warning in view. */
-function Requests({ list, act }: { list: FriendListing; act: (f: () => Promise<unknown>) => Promise<void> }) {
+function Requests({ list, act, busy, block }: { list: FriendListing; act: Act; busy: boolean; block: BlockFn }) {
   const { t, lang } = useT();
   const [confirming, setConfirming] = useState<string | null>(null);
   if (!list.incoming.length) return null;
@@ -108,15 +186,16 @@ function Requests({ list, act }: { list: FriendListing; act: (f: () => Promise<u
                 <strong>{t.friends.strangerTitle}</strong>
                 <p>{t.friends.strangerBody}</p>
                 <div className="actions">
-                  <button className="btn primary" data-testid="friend-accept-confirm"
+                  <button className="btn primary" data-testid="friend-accept-confirm" disabled={busy}
                     onClick={() => { setConfirming(null); void act(() => api(`/friends/requests/${r.id}/accept`, { body: {} })); }}>{t.friends.confirmAccept(who)}</button>
                   <button className="btn ghost" onClick={() => setConfirming(null)}>{t.friends.cancel}</button>
                 </div>
               </div>
             : <div className="actions">
-                <button className="btn primary small" data-testid="friend-accept" onClick={() => setConfirming(r.id)}>{t.friends.accept}</button>
-                <button className="btn small" onClick={() => act(() => api(`/friends/requests/${r.id}/decline`, { body: {} }))}>{t.friends.decline}</button>
-                <button className="btn small danger" onClick={() => confirm(t.friends.blockConfirm(who)) && act(() => api(`/friends/requests/${r.id}/block`, { body: {} }))}>{t.friends.block}</button>
+                <button className="btn primary small" data-testid="friend-accept" disabled={busy} onClick={() => setConfirming(r.id)}>{t.friends.accept}</button>
+                <button className="btn small" disabled={busy} onClick={() => act(() => api(`/friends/requests/${r.id}/decline`, { body: {} }))}>{t.friends.decline}</button>
+                <button className="btn small danger" disabled={busy} data-testid="request-block"
+                  onClick={() => confirm(t.friends.blockConfirm(who)) && block(who, r.from.username, `/friends/requests/${r.id}/block`)}>{t.friends.block}</button>
               </div>}
         </article>;
       })}
@@ -126,7 +205,7 @@ function Requests({ list, act }: { list: FriendListing; act: (f: () => Promise<u
 
 /** Friend requests an app asked to send. Nothing has gone: each one goes
  *  only when the owner approves it here, once. There is no always-allow. */
-function HeldRequests({ held, act }: { held: HeldRequest[]; act: (f: () => Promise<unknown>) => Promise<void> }) {
+function HeldRequests({ held, act, busy }: { held: HeldRequest[]; act: Act; busy: boolean }) {
   const { t, lang } = useT();
   if (!held.length) return null;
   return <>
@@ -137,9 +216,9 @@ function HeldRequests({ held, act }: { held: HeldRequest[]; act: (f: () => Promi
         <span className="row-title handle-big">@{h.to.username}</span>
         <span className="row-meta">{t.friends.heldBy(h.asked_by)} · {t.friends.until(day(h.expires_at, lang))}</span>
         <div className="actions">
-          <button className="btn primary small" data-testid="friend-held-approve"
+          <button className="btn primary small" data-testid="friend-held-approve" disabled={busy}
             onClick={() => act(() => api(`/friends/held/${h.id}/approve`, { body: {} }))}>{t.friends.approveOnce}</button>
-          <button className="btn small" data-testid="friend-held-deny"
+          <button className="btn small" data-testid="friend-held-deny" disabled={busy}
             onClick={() => act(() => api(`/friends/held/${h.id}/deny`, { body: {} }))}>{t.friends.deny}</button>
         </div>
       </article>)}
@@ -183,10 +262,14 @@ function AddFriend() {
       <h2>{t.friends.addTitle}</h2>
       <form className="row-form" onSubmit={send}>
         <input value={who} onChange={e => setWho(e.target.value)} aria-label={t.friends.addLabel} placeholder={t.friends.addPlaceholder}
-          autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={320} data-testid="friend-add-input" />
+          autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={320} data-testid="friend-add-input" aria-describedby="add-qr-only-hint" />
         <button className="btn primary" type="submit" disabled={busy || !who.trim()}>{t.friends.send}</button>
       </form>
-      {note && <p className="ok" role="status" data-testid="friend-add-note">{note}</p>}
+      <p className="hint" id="add-qr-only-hint" data-testid="add-qr-only-hint">{t.friends.addQrOnlyHint}</p>
+      {note && <div role="status" data-testid="friend-add-note">
+        <p className="ok">{note}</p>
+        <p className="small">{t.friends.sentQrOnly}</p>
+      </div>}
       <ErrorNote error={error} />
 
       <InPersonCode />
@@ -252,17 +335,20 @@ export function InPersonCode() {
   </>;
 }
 
-export function FriendList({ friends, act }: { friends: Friend[]; act: (f: () => Promise<unknown>) => Promise<void> }) {
+/** Blocks someone by the given path and leaves the "blocked" note at the top. */
+export type BlockFn = (who: string, username: string | null, path: string) => Promise<void>;
+
+export function FriendList({ friends, act, busy, block }: { friends: Friend[]; act: Act; busy: boolean; block: BlockFn }) {
   const { t } = useT();
   return <>
     <h2>{t.friends.listTitle}</h2>
     {friends.length === 0
       ? <p className="muted" data-testid="friends-none">{t.friends.none}</p>
-      : <div className="list" data-testid="friends-list">{friends.map(f => <FriendRow key={f.username ?? ""} f={f} act={act} />)}</div>}
+      : <div className="list" data-testid="friends-list">{friends.map(f => <FriendRow key={f.username ?? ""} f={f} act={act} busy={busy} block={block} />)}</div>}
   </>;
 }
 
-function FriendRow({ f, act }: { f: Friend; act: (f: () => Promise<unknown>) => Promise<void> }) {
+function FriendRow({ f, act, busy, block }: { f: Friend; act: Act; busy: boolean; block: BlockFn }) {
   const { t, lang } = useT();
   const show = useHandle();
   const [nick, setNick] = useState(f.nickname ?? "");
@@ -275,11 +361,12 @@ function FriendRow({ f, act }: { f: Friend; act: (f: () => Promise<unknown>) => 
       <form className="row-form" onSubmit={e => { e.preventDefault(); void act(() => api(`/friends/${encodeURIComponent(f.username ?? "")}`, { method: "PATCH", body: { nickname: nick } })); }}>
         <input value={nick} maxLength={24} onChange={e => setNick(e.target.value)} aria-label={`${t.friends.nickname}: ${handleOf(f, t.friends.deleted)}`}
           placeholder={t.friends.nickname} aria-describedby={`nickname-hint-${f.username ?? ""}`} data-testid="friend-nickname" />
-        <button className="btn small" type="submit" disabled={nick === (f.nickname ?? "")}>{t.friends.saveNickname}</button>
+        <button className="btn small" type="submit" disabled={busy || nick === (f.nickname ?? "")}>{t.friends.saveNickname}</button>
       </form>
       <div className="actions">
-        <button className="btn small ghost" onClick={() => confirm(t.friends.removeConfirm(who)) && act(() => api(`/friends/${encodeURIComponent(f.username ?? "")}`, { method: "DELETE" }))}>{t.friends.remove}</button>
-        <button className="btn small danger" onClick={() => confirm(t.friends.blockConfirm(who)) && act(() => api(`/friends/${encodeURIComponent(f.username ?? "")}/block`, { body: {} }))}>{t.friends.block}</button>
+        <button className="btn small ghost" disabled={busy} onClick={() => confirm(t.friends.removeConfirm(who)) && act(() => api(`/friends/${encodeURIComponent(f.username ?? "")}`, { method: "DELETE" }))}>{t.friends.remove}</button>
+        <button className="btn small danger" disabled={busy} data-testid="friend-block"
+          onClick={() => confirm(t.friends.blockConfirm(who)) && block(who, f.username, `/friends/${encodeURIComponent(f.username ?? "")}/block`)}>{t.friends.block}</button>
       </div>
       <span id={`nickname-hint-${f.username ?? ""}`} className="hint">{t.friends.nicknameHint}</span>
     </article>
@@ -289,18 +376,23 @@ function FriendRow({ f, act }: { f: Friend; act: (f: () => Promise<unknown>) => 
 export function Settings({ profile, onSaved }: { profile: Profile; onSaved: (p: Profile) => void }) {
   const { t } = useT();
   const [error, setError] = useState<string | null>(null);
+  // One save at a time, so an older answer can't land after a newer one.
+  const [saving, setSaving] = useState(false);
   return (
     <div className="card stack narrow-col" data-testid="friends-settings">
       <h2>{t.friends.you}</h2>
       <p className="handle-big" data-testid="my-handle">@{profile.username}</p>
       <details><summary>{t.username.change}</summary><UsernameForm profile={profile} onSaved={onSaved} /></details>
       <label className="check">
-        <input type="checkbox" checked={profile.requests_qr_only} data-testid="qr-only" onChange={async e => {
+        <input type="checkbox" checked={profile.requests_qr_only} disabled={saving} data-testid="qr-only" onChange={async e => {
+          setSaving(true);
           try { onSaved(await api<Profile>("/profile", { method: "PATCH", body: { requests_qr_only: e.target.checked } })); setError(null); }
           catch (err: any) { setError(err.message); }
+          finally { setSaving(false); }
         }} />
         <span>{t.friends.qrOnly}<span className="hint"> {t.friends.qrOnlyHint}</span></span>
       </label>
+      {profile.requests_qr_only && <p className="notice" role="note" data-testid="qr-only-on">{t.friends.qrOnlyOn}</p>}
       <ErrorNote error={error} />
     </div>
   );
