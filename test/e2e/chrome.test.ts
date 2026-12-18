@@ -979,17 +979,16 @@ test("Memory Sky moves a few depth pictures per frame, not every star, on phones
     const ctx = await browser.newContext({ viewport: { width, height: 760 }, isMobile: true, hasTouch: true });
     const p = await ctx.newPage();
     watch(p);
-    // Count drawImage calls on the Sky's own canvas, frame by frame.
-    await p.addInitScript(l => {
-      try { localStorage.setItem("lang", l); } catch { /* */ }
-      const w = window as unknown as { __skyDraws: number };
-      w.__skyDraws = 0;
-      const draw = CanvasRenderingContext2D.prototype.drawImage;
-      CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, ...a: unknown[]) {
-        if (this.canvas.isConnected && this.canvas.closest(".mgraph-stage")) w.__skyDraws++;
-        return (draw as (...b: unknown[]) => void).apply(this, a);
-      } as typeof draw;
-    }, lang);
+    // Count drawImage calls on the Sky's own canvas, frame by frame. Plain
+    // script text, so the test runner's compiler adds no helpers to it.
+    await p.addInitScript(`
+      try { localStorage.setItem("lang", ${JSON.stringify(lang)}); } catch (e) {}
+      window.__skyDraws = 0;
+      var draw = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function () {
+        if (this.canvas.isConnected && this.canvas.closest(".mgraph-stage")) window.__skyDraws++;
+        return draw.apply(this, arguments);
+      };`);
     try {
       await p.goto(`${h.base}/`);
       const tab = p.getByRole("tab", { name: lang === "es" ? "Iniciar sesión" : "Sign in" });
@@ -1006,13 +1005,15 @@ test("Memory Sky moves a few depth pictures per frame, not every star, on phones
       await p.waitForTimeout(800);
       // Point across the sky so it drifts, and record how many images each frame drew.
       const area = (await stage.boundingBox())!;
-      await p.evaluate(() => {
-        const w = window as unknown as { __skyDraws: number; __perFrame: number[] };
-        w.__perFrame = [];
-        let last = w.__skyDraws;
-        const tick = () => { w.__perFrame.push(w.__skyDraws - last); last = w.__skyDraws; if (w.__perFrame.length < 90) requestAnimationFrame(tick); };
+      await p.evaluate(`(() => {
+        window.__perFrame = [];
+        var last = window.__skyDraws;
+        function tick() {
+          window.__perFrame.push(window.__skyDraws - last); last = window.__skyDraws;
+          if (window.__perFrame.length < 90) requestAnimationFrame(tick);
+        }
         requestAnimationFrame(tick);
-      });
+      })()`);
       for (const f of [.15, .85, .3, .7]) { await p.mouse.move(area.x + area.width * f, area.y + area.height * .5); await p.waitForTimeout(250); }
       await p.waitForFunction(() => (window as unknown as { __perFrame: number[] }).__perFrame.length >= 90, null, { timeout: 10_000 });
       const frames = await p.evaluate(() => (window as unknown as { __perFrame: number[] }).__perFrame.filter(n => n > 0));
