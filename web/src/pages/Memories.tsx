@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type TimelineRow } from "../api";
-import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Loading } from "../ui";
+import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Loading, localDay } from "../ui";
 import { Icon } from "../icons";
 import { useT } from "../i18n";
 import { RecallWorkspace } from "./Recall";
@@ -759,13 +759,18 @@ function LinksSection({ id, staged, onOpen, title, onLoaded }: {
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void load(); }, [load]);
 
-  function reset() { setAdding(false); setQuery(""); setFound(null); setOther(null); setType("related"); setNote(""); }
+  // Each search, and each reset, takes a new turn: only the newest search's answer is shown,
+  // so a slow answer for an older query never replaces the one for what is typed now.
+  const findTurn = useRef(0);
+  function reset() { findTurn.current++; setAdding(false); setQuery(""); setFound(null); setOther(null); setType("related"); setNote(""); }
   async function find() {
+    const turn = ++findTurn.current;
     if (!query.trim()) { setFound(null); return; }
     try {
       const r = await api<{ hits: Hit[] }>(`/search?q=${encodeURIComponent(query)}`);
+      if (turn !== findTurn.current) return;
       setFound(r.hits.filter(h => h.id !== id).slice(0, 6)); setError(null);
-    } catch (e: any) { setError(e.message); }
+    } catch (e: any) { if (turn === findTurn.current) setError(e.message); }
   }
   async function add() {
     if (!other) return;
@@ -855,7 +860,7 @@ function LinksSection({ id, staged, onOpen, title, onLoaded }: {
 /** Active memories laid out by the day they were made, around a chosen date. */
 function Timeline({ onOpen, reloads, openId, allActive }: { onOpen: (id: string) => void; reloads: number; openId?: string | null; allActive: number | null }) {
   const { t, lang } = useT();
-  const [around, setAround] = useState(() => new Date().toISOString().slice(0, 10));
+  const [around, setAround] = useState(() => localDay());
   const [days, setDays] = useState(7);
   const [rows, setRows] = useState<TimelineRow[] | null>(null);
   // The window (date and days) the rows on screen belong to. Rows from another
