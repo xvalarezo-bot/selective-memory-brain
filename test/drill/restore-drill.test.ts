@@ -2,18 +2,22 @@
 // of synthetic accounts, the stack is wiped back to a fresh project (only the
 // migrations, as `npx supabase db push` leaves a new Supabase project), and
 // backup/restore.sh rebuilds it. Every kept table must come back row for row,
-// the people must be able to sign in with their old passwords, their apps'
-// tokens must still work, and a damaged backup must restore nothing.
+// the people must be able to sign in with their old passwords, every app token
+// and invite link from the backup must be revoked, and a damaged, incomplete
+// or tampered backup, or a restore missing its checks, must restore nothing and
+// print no row.
 //
 // It WIPES the local database, so it runs only from scripts/e2e-local.sh, after
-// the end-to-end suite, and refuses anything but a local stack. Needs Docker:
-// pg_dump and psql run inside the stack's own database container, so their
-// version always matches the server's. Synthetic data only.
+// the end-to-end suite, and refuses anything but this repo's own local stack:
+// the database container named for this project's project_id, published on
+// the port LOCAL_DB_URL names. Needs Docker: pg_dump and psql run inside that
+// container, so their version always matches the server's. The export runs in
+// local mode only: no bucket, no metadata server, no upload. Synthetic data only.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync, cpSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,22 +32,35 @@ const dbUrl = process.env.LOCAL_DB_URL ?? "";
 if (!/^http:\/\/(127\.0\.0\.1|localhost):/.test(api) || !/@(127\.0\.0\.1|localhost):/.test(dbUrl))
   throw new Error("The restore drill wipes the database; it runs only against a local stack (npm run e2e:local).");
 
-const container = execFileSync("docker", ["ps", "--filter", "name=^supabase_db_", "--format", "{{.Names}}"], { encoding: "utf8" }).trim().split("\n")[0];
-if (!container) throw new Error("No local Supabase database container is running.");
+// This repo's stack only: the container `supabase start` names after the
+// project_id in supabase/config.jsonc, and only if it publishes LOCAL_DB_URL's port.
+const projectId = /"project_id"\s*:\s*"([A-Za-z0-9_.-]+)"/.exec(readFileSync(join(root, "supabase/config.jsonc"), "utf8"))?.[1];
+if (!projectId) throw new Error("No project_id in supabase/config.jsonc.");
+const container = `supabase_db_${projectId}`;
+const running = execFileSync("docker", ["ps", "--filter", `name=^${container}$`, "--format", "{{.Names}}"], { encoding: "utf8" }).trim();
+if (running !== container) throw new Error(`This project's database container (${container}) is not running.`);
+const published = execFileSync("docker", ["port", container, "5432/tcp"], { encoding: "utf8" }).trim().split("\n");
+if (!published.some(p => p.endsWith(`:${new URL(dbUrl).port}`)))
+  throw new Error(`LOCAL_DB_URL's port is not the one ${container} publishes; refusing to touch another stack.`);
 const inContainer = (user: string, pw: string) => `postgresql://${user}:${pw}@127.0.0.1:5432/postgres`;
 const ADMIN_URL = inContainer("postgres", "postgres");
 const sql = (q: string) => execFileSync("docker", ["exec", "-i", container, "psql", "-X", "-tA", "-v", "ON_ERROR_STOP=1", "-d", ADMIN_URL, "-c", q], { encoding: "utf8" }).trim();
 
-/** Tables whose rows a backup leaves out on purpose (backup/export.sh). */
-const LEFT_OUT = ["brain_sessions", "session_recalls", "oauth_codes", "room_presence", "social_attempts", "import_runs", "import_run_pieces", "import_run_chunks"];
+/** Tables whose rows a backup leaves out on purpose (backup/tables.txt, skip). */
+const LEFT_OUT = readFileSync(join(root, "backup/tables.txt"), "utf8").split("\n")
+  .map(l => l.trim().split(/\s+/)).filter(([t, k]) => t && !t.startsWith("#") && k === "skip").map(([t]) => t.replace("public.", ""));
+/** Restored, then revoked: compared without revoked_at. */
+const REVOKED = ["public.access_tokens", "public.friend_invites"];
 
 /** Row count and a fingerprint of every row, per table: what "the same data" means here. */
 function snapshot(): Map<string, string> {
   const tables = sql("select 'public.' || tablename from pg_tables where schemaname = 'public' order by 1").split("\n");
   tables.push("auth.users", "auth.identities");
   const out = new Map<string, string>();
-  for (const t of tables)
-    out.set(t, sql(`select count(*) || ' ' || md5(coalesce(string_agg(r::text, E'\\n' order by r::text), '')) from ${t} r`));
+  for (const t of tables) {
+    const row = REVOKED.includes(t) ? "(to_jsonb(r) - 'revoked_at')::text" : "r::text";
+    out.set(t, sql(`select count(*) || ' ' || md5(coalesce(string_agg(${row}, E'\\n' order by ${row}), '')) from ${t} r`));
+  }
   return out;
 }
 const rows = (t: string) => Number(sql(`select count(*) from ${t}`));
@@ -56,6 +73,7 @@ const word = `synthdrill${randomUUID().replace(/-/g, "").slice(0, 10)}`;
 let h: Harness;
 let ana: User, ben: User;
 let anaToken = "";
+let inviteToken = "";
 let anaMemories: string[] = [];
 let before_: Map<string, string>;
 let backupFile = "";
@@ -71,9 +89,27 @@ const resetToFreshProject = async () => {
   throw new Error("auth did not come back after the reset");
 };
 
-const restore = (file: string) => run("bash", [join(root, "backup/restore.sh"), file], {
-  env: { ...process.env, RESTORE_DATABASE_URL: ADMIN_URL, PSQL: `docker exec -i ${container} psql` },
-});
+const restore = (file: string, opts: { dir?: string; resetPasswords?: boolean } = {}) =>
+  run("bash", [join(opts.dir ?? join(root, "backup"), "restore.sh"), ...(opts.resetPasswords ? ["--reset-passwords"] : []), file], {
+    env: { ...process.env, RESTORE_DATABASE_URL: ADMIN_URL, PSQL: `docker exec -i ${container} psql` },
+  });
+/** A copy of backup/ with one file changed (or removed, with null). */
+const scriptsWith = (name: string, file: string, content: string | null) => {
+  const dir = join(work, name);
+  cpSync(join(root, "backup"), dir, { recursive: true });
+  if (content === null) rmSync(join(dir, file)); else writeFileSync(join(dir, file), content);
+  return dir;
+};
+const gz = (name: string, text: string) => { const f = join(work, name); writeFileSync(f, gzipSync(text)); return f; };
+/** The restore failed, printed neither the memory text nor an email, and saved nothing. */
+const refusedCleanly = (pattern: RegExp) => (e: any) => {
+  assert.match(e.stderr, pattern);
+  assert.ok(!e.stderr.includes(word) && !e.stdout.includes(word), "no memory text in the output");
+  assert.ok(!e.stderr.includes(ana.email), "no email in the output");
+  assert.equal(rows("auth.users"), 0, "nothing was saved");
+  assert.equal(rows("public.memory_cues"), 0, "nothing was saved");
+  return true;
+};
 
 before(async () => {
   sql("drop role if exists smb_backup");
@@ -95,6 +131,10 @@ test("a brain full of synthetic accounts: memories, cues, links, friends, projec
   assert.equal((await web(h, ben, `/friends/requests/${req.id}/accept`, { body: {} })).status, 200);
 
   anaToken = (await personalToken(h, ana, "write", "Claude")).token;
+  const inv = await web(h, ana, "/invites", { body: { kind: "link", days: 7 } });
+  assert.equal(inv.status, 201);
+  inviteToken = inv.body.token;
+  assert.equal((await web(h, ben, "/invites/peek", { body: { token: inviteToken } })).status, 200, "the link works before the backup");
   const c = await mcp(h, anaToken);
   const session = /session_id: (\S+)/.exec((await c.call("brain_wake", { actor: "Claude" })).text)![1];
   const w = await c.call("brain_write", { actor: "Claude", memories: [
@@ -116,15 +156,17 @@ test("a brain full of synthetic accounts: memories, cues, links, friends, projec
   await b.close();
 
   for (const t of ["memories", "memory_cues", "memory_links", "friendships", "profiles", "todos", "projects", "project_log",
-                   "rooms", "room_turns", "access_tokens", "brain_settings", "disclaimer_acceptances", "brain_sessions", "session_recalls"])
+                   "rooms", "room_turns", "access_tokens", "friend_invites", "brain_settings", "disclaimer_acceptances", "brain_sessions", "session_recalls"])
     assert.ok(rows(`public.${t}`) > 0, `seeded rows in ${t}`);
 });
 
 test("the export is one consistent file that holds the accounts and leaves out only running state", async () => {
   before_ = snapshot();
-  const r = await run("bash", [join(root, "backup/export.sh")], {
-    env: { ...process.env, BACKUP_DATABASE_URL: inContainer("smb_backup", readerPw), BACKUP_OUT: outDir, PG_DUMP: `docker exec -i ${container} pg_dump` },
-  });
+  // Local mode only: no bucket, and no way to reach a metadata server or Cloud Storage.
+  const env: NodeJS.ProcessEnv = { ...process.env, BACKUP_DATABASE_URL: inContainer("smb_backup", readerPw), BACKUP_OUT: outDir, PG_DUMP: `docker exec -i ${container} pg_dump` };
+  for (const k of ["BACKUP_BUCKET", "METADATA_TOKEN_URL", "GCS_UPLOAD_BASE"]) delete env[k];
+  const r = await run("bash", [join(root, "backup/export.sh")], { env });
+  assert.match(r.stdout, /^Saved /, "saved locally, never uploaded");
   assert.ok(!r.stdout.includes(word) && !r.stderr.includes(word), "the job's output names the file, never its contents");
   assert.ok(!r.stdout.includes(ana.email), "and no email");
   const files = readdirSync(outDir);
@@ -152,20 +194,46 @@ test("a fresh project rebuilt from the backup has every kept row, and nothing of
   assert.equal(rows("auth.users"), 0, "fresh project: no accounts");
   assert.equal(rows("public.memories"), 0, "fresh project: no memories");
 
-  // A damaged backup (the memories' rows gone, their cues left) restores nothing.
   const dump = gunzipSync(readFileSync(backupFile)).toString("utf8");
+  const copyBlock = (t: string) => new RegExp(`COPY ${t.replace(".", "\\.")} [^\\n]*\\n[\\s\\S]*?\\n\\\\\\.\\n`);
+
+  // Without its check step a restore refuses to start; with a step that never
+  // records it passed, it loads and then rolls everything back.
+  await assert.rejects(restore(backupFile, { dir: scriptsWith("no-check", "check.sql", null) }), refusedCleanly(/check\.sql is missing/));
+  await assert.rejects(restore(backupFile, { dir: scriptsWith("check-skipped", "check.sql", "-- :'restore_nonce' is never set\nselect 1;\n") }),
+    refusedCleanly(/the checks did not finish/));
+  await assert.rejects(restore(backupFile, { dir: scriptsWith("revoke-skipped", "revoke.sql", "-- :'restore_nonce' is never set\nselect 1;\n") }),
+    refusedCleanly(/the checks did not finish/));
+
+  // A damaged backup (the memories' rows gone, their cues left) restores nothing.
   const damaged = dump.replace(/(COPY public\.memories [^\n]*\n)[\s\S]*?\n\\\.\n/, "$1\\.\n");
   assert.notEqual(damaged, dump);
-  const damagedFile = join(work, "damaged.sql.gz");
-  writeFileSync(damagedFile, gzipSync(damaged));
-  await assert.rejects(restore(damagedFile), (e: any) => /point at missing rows/.test(e.stderr) && !e.stderr.includes(word));
-  assert.equal(rows("auth.users"), 0, "the whole restore rolled back");
-  assert.equal(rows("public.memory_cues"), 0);
+  await assert.rejects(restore(gz("damaged.sql.gz", damaged)), refusedCleanly(/point at missing rows: .*memory_cues_owner_memory_fkey/));
+
+  // A row the database rejects: the error names the code, constraint and line,
+  // never the row, though PostgreSQL's own message quotes it in full.
+  const header = /COPY public\.memories \(([^)]*)\) FROM stdin;\n/.exec(dump)!;
+  const ownerCol = header[1].split(", ").indexOf("owner_id");
+  assert.ok(ownerCol >= 0);
+  const lineStart = header.index + header[0].length;
+  const lineEnd = dump.indexOf("\n", lineStart);
+  const fields = dump.slice(lineStart, lineEnd).split("\t");
+  assert.ok(fields.join("\t").includes(word) || dump.includes(word));
+  fields[ownerCol] = "\\N";
+  const badRow = dump.slice(0, lineStart) + fields.join("\t") + dump.slice(lineEnd);
+  await assert.rejects(restore(gz("bad-row.sql.gz", badRow)),
+    refusedCleanly(/database error 23502 on memories \(COPY memories, line 1\)/));
+
+  // A backup without a core table, or with anything but data in it, is refused before loading.
+  const noIdentities = dump.replace(copyBlock("auth.identities"), "");
+  assert.notEqual(noIdentities, dump);
+  await assert.rejects(restore(gz("no-identities.sql.gz", noIdentities)), refusedCleanly(/no rows section for auth\.identities/));
+  const tampered = dump.replace(/\n(COPY public\.todos )/, "\nDELETE FROM public.memories;\n$1");
+  assert.notEqual(tampered, dump);
+  await assert.rejects(restore(gz("tampered.sql.gz", tampered)), refusedCleanly(/line \d+ is not something pg_dump writes/));
 
   // A backup that stopped early is refused before anything loads.
-  const cut = join(work, "cut.sql.gz");
-  writeFileSync(cut, gzipSync(dump.slice(0, Math.floor(dump.length / 2))));
-  await assert.rejects(restore(cut), (e: any) => /not a complete backup/.test(e.stderr));
+  await assert.rejects(restore(gz("cut.sql.gz", dump.slice(0, Math.floor(dump.length / 2)))), refusedCleanly(/not a complete backup/));
 
   const r = await restore(backupFile);
   assert.ok(!r.stdout.includes(word), "the restore prints counts, not contents");
@@ -174,13 +242,16 @@ test("a fresh project rebuilt from the backup has every kept row, and nothing of
     if (LEFT_OUT.includes(t.replace("public.", ""))) assert.match(after_.get(t)!, /^0 /, `${t} starts empty`);
     else assert.equal(after_.get(t), v, `${t} came back row for row`);
   }
+  assert.ok(rows("public.access_tokens") > 0);
+  assert.equal(rows("public.access_tokens where revoked_at is null"), 0, "every app token from the backup is revoked");
+  assert.equal(rows("public.friend_invites where revoked_at is null and used_at is null"), 0, "and every open invite link");
 
   // A second restore into the now-full project is refused and changes nothing.
   await assert.rejects(restore(backupFile), (e: any) => /fresh project/.test(e.stderr));
   assert.equal(rows("public.memories"), Number(before_.get("public.memories")!.split(" ")[0]));
 });
 
-test("on the rebuilt brain people sign in with their old passwords, apps keep their tokens, friends stay friends", async () => {
+test("on the rebuilt brain people sign in with their old passwords and reconnect their apps; friends stay friends", async () => {
   h = await startServer();
   ana.jwt = await freshSignIn(ana);
   ben.jwt = await freshSignIn(ben);
@@ -190,12 +261,30 @@ test("on the rebuilt brain people sign in with their old passwords, apps keep th
   assert.deepEqual(ids, [...anaMemories].sort(), "both of ana's memories, with their old ids, and none of ben's");
   assert.equal((await web(h, ben, "/friends")).body.friends.length, 1);
 
-  const c = await mcp(h, anaToken);
+  // The app's token from the backup, and the invite link, no longer work.
+  const old = await fetch(`${h.base}/mcp`, { method: "POST", headers: { Authorization: `Bearer ${anaToken}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+  assert.equal(old.status, 401, "a token from the backup is refused");
+  assert.equal((await web(h, ben, "/invites/peek", { body: { token: inviteToken } })).status, 404, "an invite link from the backup is dead");
+
+  // Reconnecting the app (a new token) reaches the restored memories, cues and all.
+  const c = await mcp(h, (await personalToken(h, ana, "write", "Claude")).token);
   const session = /session_id: (\S+)/.exec((await c.call("brain_wake", { actor: "Claude" })).text)![1];
   const hit = await c.call("brain_sweep", { message: `where is the shed key ${word}`, session_id: session });
-  assert.match(hit.text, new RegExp(word), "the app's old token still reads the restored memories, cues and all");
+  assert.match(hit.text, new RegExp(word), "a reconnected app reads the restored memories");
   assert.match((await c.call("brain_todo_list")).text, /oil the shed hinge/);
   assert.equal((await c.call("brain_write", { memories: [{ summary: "Synthetic: written after the restore", cues: ["after restore"] }] })).isError, false,
     "and can write again");
   await c.close();
+});
+
+test("with --reset-passwords, no password from the backup signs in", async () => {
+  await h.stop();
+  await resetToFreshProject();
+  const r = await restore(backupFile, { resetPasswords: true });
+  assert.match(r.stdout, /Passwords from the backup are cleared/);
+  assert.equal(rows("auth.users where coalesce(encrypted_password, '') <> ''"), 0);
+  h = await startServer();
+  await assert.rejects(freshSignIn(ana), /fresh sign-in failed/);
+  await assert.rejects(freshSignIn(ben), /fresh sign-in failed/);
 });

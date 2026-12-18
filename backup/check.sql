@@ -2,6 +2,7 @@
 -- load with triggers and foreign-key checks off. Checks every foreign key in
 -- the public and auth schemas and stops the restore (so it all rolls back) if
 -- any row points at a row that isn't there. Prints constraint names only.
+-- Its last line records that the check passed; restore.sh commits only then.
 do $check$
 declare
   c record;
@@ -36,3 +37,5 @@ begin
   end if;
 end
 $check$;
+-- Reached only if the check above raised nothing (psql stops at the first error).
+select set_config('smb.restore_checked', :'restore_nonce', true);

@@ -1,0 +1,55 @@
+# Every table a backup covers, and every table it leaves out on purpose.
+# A test fails when a migration adds a table that isn't listed here, so each new
+# table is a choice. Columns: table, then what a backup does with it:
+#   core  backed up, and a restore refuses a backup without it
+#   keep  backed up
+#   skip  left out: running state a rebuilt brain starts without
+# export.sh dumps core and keep tables by name, and refuses to save a dump that
+# lacks any of them. reader-role.sql lets the backup login read exactly these.
+
+auth.users                   core
+auth.identities              core
+public.profiles              core
+public.memories              core
+public.memory_cues           core
+public.friendships           core
+public.projects              core
+public.todos                 core
+public.rooms                 core
+public.room_turns            core
+
+public.access_tokens         keep
+public.blocks                keep
+public.brain_maintenance     keep
+public.brain_settings        keep
+public.disclaimer_acceptances keep
+public.dream_proposals       keep
+public.friend_holds          keep
+public.friend_invites        keep
+public.friend_requests       keep
+public.friend_sent           keep
+public.memory_links          keep
+public.memory_provenance     keep
+public.memory_shares         keep
+public.migration_links       keep
+public.migration_map         keep
+public.migration_runs        keep
+public.migration_todos       keep
+public.oauth_clients         keep
+public.project_log           keep
+public.sleep_cycles          keep
+public.username_holds        keep
+
+# wake sessions and what they already recalled
+public.brain_sessions        skip
+public.session_recalls       skip
+# half-used sign-in codes
+public.oauth_codes           skip
+# who is in a meeting room right now
+public.room_presence         skip
+# rate-limit counters
+public.social_attempts       skip
+# restores in progress
+public.import_runs           skip
+public.import_run_pieces     skip
+public.import_run_chunks     skip

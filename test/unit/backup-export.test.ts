@@ -1,6 +1,7 @@
 // backup/export.sh against a stand-in pg_dump and a stand-in Cloud Storage:
 // what it asks pg_dump for, where and how it uploads, and that it never
-// uploads a dump that didn't finish or replaces a file that is already there.
+// uploads a dump that didn't finish, lacks a listed table or holds anything
+// but table rows, or replaces a file that is already there.
 // The real dump and restore are proven by test/drill/restore-drill.test.ts.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -18,7 +19,19 @@ const root = join(import.meta.dirname, "..", "..");
 const script = join(root, "backup/export.sh");
 const work = mkdtempSync(join(tmpdir(), "smb-export-"));
 const SECRET = "synthetic-row-text-that-must-not-be-printed";
-const DUMP = `--\n-- PostgreSQL database dump\n--\nCOPY public.memories (id, summary) FROM stdin;\n1\t${SECRET}\n\\.\n\n--\n-- PostgreSQL database dump complete\n--\n`;
+
+/** backup/tables.txt: each table and whether it is backed up (core, keep) or left out (skip). */
+const listed = readFileSync(join(root, "backup/tables.txt"), "utf8").split("\n")
+  .map(l => l.trim().split(/\s+/)).filter(([t, k]) => t && !t.startsWith("#") && k);
+const BACKED_UP = listed.filter(([, k]) => k === "core" || k === "keep").map(([t]) => t);
+const LEFT_OUT = listed.filter(([, k]) => k === "skip").map(([t]) => t);
+
+/** A data-only dump shaped like pg_dump's, with a rows section for each table given. */
+const dumpOf = (tables: string[], extra = "") => "--\n-- PostgreSQL database dump\n--\n\n\\restrict k3y\n\n"
+  + "SET statement_timeout = 0;\nSELECT pg_catalog.set_config('search_path', '', false);\n\n"
+  + tables.map(t => `COPY ${t} (id, summary) FROM stdin;\n${t === "public.memories" ? `1\t${SECRET}\n` : ""}\\.\n\n`).join("")
+  + extra + "\\unrestrict k3y\n\n--\n-- PostgreSQL database dump complete\n--\n\n";
+const DUMP = dumpOf(BACKED_UP);
 
 /** A pg_dump that records its arguments and prints the given dump. */
 function fakePgDump(name: string, dump: string): string {
@@ -83,17 +96,55 @@ test("uploads one gzipped dump under a dated name, never over an existing file, 
   assert.ok(!r.stdout.includes("pw@"), "nor the database password");
 });
 
-test("asks pg_dump for data only: every public table, the sign-in records, without running state", async () => {
+test("asks pg_dump for data only, for each listed table by name, and fails if one is missing", async () => {
   answer = "ok";
   await exportWith(fakePgDump("args", DUMP));
   const args = readFileSync(join(work, "args.args"), "utf8").trim().split("\n");
-  for (const a of ["--data-only", "--table=public.*", "--table=auth.users", "--table=auth.identities"]) assert.ok(args.includes(a), a);
-  const left = args.filter(a => a.startsWith("--exclude-table-data=")).map(a => a.split("=")[1]).sort();
-  assert.deepEqual(left, ["public.brain_sessions", "public.import_run_chunks", "public.import_run_pieces", "public.import_runs",
-    "public.oauth_codes", "public.room_presence", "public.session_recalls", "public.social_attempts"]);
-  // Each left-out table must exist, or a renamed table's rows would quietly be kept.
+  for (const a of ["--data-only", "--strict-names"]) assert.ok(args.includes(a), a);
+  const asked = args.filter(a => a.startsWith("--table=")).map(a => a.slice("--table=".length)).sort();
+  assert.deepEqual(asked, [...BACKED_UP].sort());
+  assert.ok(!args.some(a => a.includes("*") || a.startsWith("--exclude")), "no patterns: every table is named");
+  for (const t of ["auth.users", "auth.identities", "public.memories", "public.memory_cues", "public.friendships",
+    "public.projects", "public.todos", "public.rooms", "public.room_turns", "public.access_tokens"]) assert.ok(asked.includes(t), t);
+});
+
+test("backup/tables.txt names every table the migrations create, once, and nothing else", () => {
   const migrations = readdirSync(join(root, "supabase/migrations")).map(f => readFileSync(join(root, "supabase/migrations", f), "utf8")).join("\n");
-  for (const t of left) assert.match(migrations, new RegExp(`create table ${t.replace(".", "\\.")} \\(`), t);
+  const created = [...migrations.matchAll(/create table (?:if not exists )?(public\.[a-z_]+)/gi)].map(m => m[1].toLowerCase());
+  const all = listed.map(([t]) => t);
+  assert.equal(new Set(all).size, all.length, "a table is listed twice");
+  for (const t of created) assert.ok(all.includes(t), `${t} is not in backup/tables.txt: back it up (keep) or leave it out (skip)`);
+  for (const t of all.filter(t => t.startsWith("public."))) assert.ok(created.includes(t), `${t} is listed but no migration creates it`);
+  assert.deepEqual(all.filter(t => !t.startsWith("public.")).sort(), ["auth.identities", "auth.users"]);
+  for (const [t, k] of listed) assert.ok(["core", "keep", "skip"].includes(k), `${t}: ${k}`);
+  for (const t of ["public.brain_sessions", "public.oauth_codes", "public.room_presence", "public.import_runs"]) assert.ok(LEFT_OUT.includes(t), t);
+});
+
+test("a dump that lacks a listed table is never uploaded", async () => {
+  answer = "ok";
+  const r = exportWith(fakePgDump("noid", dumpOf(BACKED_UP.filter(t => t !== "auth.identities"))));
+  await assert.rejects(r, (e: any) => /no rows section for auth\.identities/.test(e.stderr) && /Nothing was uploaded/.test(e.stderr)
+    && !e.stderr.includes(SECRET));
+  assert.equal(seen.length, 0);
+});
+
+test("a dump with anything but table rows in it is never uploaded", async () => {
+  answer = "ok";
+  for (const [name, extra] of [["sql", "DELETE FROM public.memories;\n"], ["meta", "\\! rm -rf /\n"],
+    ["twice", "COPY public.memories (id, summary) FROM stdin;\n\\.\n"]] as const) {
+    await assert.rejects(exportWith(fakePgDump(name, dumpOf(BACKED_UP, extra))),
+      (e: any) => /line \d+ is not something pg_dump writes|twice/.test(e.stderr) && !e.stderr.includes(SECRET), name);
+    assert.equal(seen.length, 0, name);
+  }
+});
+
+test("pg_dump failing (a listed table that isn't there) is never uploaded", async () => {
+  answer = "ok";
+  const bin = join(work, "fail.sh");
+  writeFileSync(bin, "#!/usr/bin/env bash\necho 'pg_dump: error: no matching tables were found for pattern' >&2\nexit 1\n");
+  chmodSync(bin, 0o755);
+  await assert.rejects(exportWith(bin), (e: any) => /pg_dump failed; nothing was uploaded/.test(e.stderr));
+  assert.equal(seen.length, 0);
 });
 
 test("a dump that stopped early is never uploaded", async () => {
@@ -116,5 +167,7 @@ test("refuses a folder that could reach outside the backup prefix, and a run wit
   await assert.rejects(exportWith(fakePgDump("p1", DUMP), { BACKUP_PREFIX: "../migration" }), (e: any) => e.code === 2);
   await assert.rejects(exportWith(fakePgDump("p2", DUMP), { BACKUP_PREFIX: "/abs" }), (e: any) => e.code === 2);
   await assert.rejects(exportWith(fakePgDump("p3", DUMP), { BACKUP_BUCKET: "" }), (e: any) => e.code === 2);
+  // A local run (tests, drills) never uploads, even with a bucket still set.
+  await assert.rejects(exportWith(fakePgDump("p4", DUMP), { BACKUP_OUT: work }), (e: any) => e.code === 2 && /not both/.test(e.stderr));
   assert.equal(seen.length, 0);
 });

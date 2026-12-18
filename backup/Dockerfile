@@ -5,8 +5,9 @@ FROM postgres:17-bookworm
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
-COPY export.sh /usr/local/bin/smb-export
-RUN chmod 0755 /usr/local/bin/smb-export
+# export.sh reads the table list and the dump check from its own folder.
+COPY export.sh tables.txt validate-dump.awk /opt/smb-backup/
+RUN chmod 0755 /opt/smb-backup/export.sh && chmod 0644 /opt/smb-backup/tables.txt /opt/smb-backup/validate-dump.awk
 USER postgres
 WORKDIR /tmp
-ENTRYPOINT ["/usr/local/bin/smb-export"]
+ENTRYPOINT ["/opt/smb-backup/export.sh"]

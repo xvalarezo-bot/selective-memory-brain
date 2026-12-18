@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Exports every row needed to rebuild all accounts (memories, cues, links,
-# friends, shares, projects, to-dos, meetings, tokens, settings and the sign-in
-# records) as one gzipped SQL file, and uploads it to a private Cloud Storage
+# Exports every row needed to rebuild all accounts (the tables listed in
+# backup/tables.txt: memories, cues, links, friends, shares, projects, to-dos,
+# meetings, tokens, settings and the sign-in records) as one gzipped SQL file, and uploads it to a private Cloud Storage
 # bucket under a new name, never over an existing file.
 #
 # Run by the scheduled Cloud Run job built from backup/Dockerfile. See
@@ -9,13 +9,15 @@
 #
 # Environment:
 #   BACKUP_DATABASE_URL  postgres URL of a read-only role (backup/reader-role.sql). Required.
-#   BACKUP_BUCKET        bucket name. Without it, BACKUP_OUT must name a local folder instead.
+#   BACKUP_BUCKET        bucket name. Without it, BACKUP_OUT must name a local folder instead
+#                        (never both: a local run never uploads).
 #   BACKUP_PREFIX        folder inside the bucket, default db-export
 #   BACKUP_OUT           local folder for the file when there is no bucket (tests, drills)
 #   PG_DUMP              pg_dump command, default pg_dump (17 or newer)
 #
 # It prints the file's name and size only, never any of its contents.
 set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
 
 : "${BACKUP_DATABASE_URL:?BACKUP_DATABASE_URL is not set}"
 BUCKET="${BACKUP_BUCKET:-}"
@@ -28,28 +30,20 @@ read -r -a PGD <<< "${PG_DUMP:-pg_dump}"
 if [[ -z "$BUCKET" && -z "$OUT" ]]; then
   echo "Set BACKUP_BUCKET (or BACKUP_OUT for a local file)." >&2; exit 2
 fi
+if [[ -n "$BUCKET" && -n "$OUT" ]]; then
+  echo "Set BACKUP_BUCKET or BACKUP_OUT, not both: a local run never uploads." >&2; exit 2
+fi
 case "$PREFIX" in
   ""|/*|*..*|*[!A-Za-z0-9/_.-]*) echo "BACKUP_PREFIX must be a plain folder name like db-export." >&2; exit 2 ;;
 esac
 
-# Rows that are only useful while something is running, so a rebuilt brain
-# starts without them: wake sessions and what they already recalled, half-used
-# sign-in codes, who is in a meeting room right now, rate-limit counters and
-# restores in progress. Their tables are still created by the migrations.
-EXCLUDE_DATA=(
-  public.brain_sessions
-  public.session_recalls
-  public.oauth_codes
-  public.room_presence
-  public.social_attempts
-  public.import_runs
-  public.import_run_pieces
-  public.import_run_chunks
-)
+# The tables to back up, by name (backup/tables.txt). --strict-names makes
+# pg_dump fail if any of them is missing, instead of quietly leaving it out.
+mapfile -t TABLES < <(awk '$1 !~ /^#/ && ($2 == "core" || $2 == "keep") { print $1 }' "$here/tables.txt")
+if [[ ${#TABLES[@]} -lt 2 ]]; then echo "No tables listed in $here/tables.txt." >&2; exit 2; fi
 
-args=(--data-only --no-owner --no-privileges --dbname="$BACKUP_DATABASE_URL"
-      --table='public.*' --table=auth.users --table=auth.identities)
-for t in "${EXCLUDE_DATA[@]}"; do args+=(--exclude-table-data="$t"); done
+args=(--data-only --no-owner --no-privileges --strict-names --dbname="$BACKUP_DATABASE_URL")
+for t in "${TABLES[@]}"; do args+=(--table="$t"); done
 
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 name="smb-${stamp}.sql.gz"
@@ -60,11 +54,17 @@ trap 'rm -rf "$work"' EXIT
 umask 077
 
 # One pg_dump run reads every table in one snapshot, so the file is consistent.
-"${PGD[@]}" "${args[@]}" > "$work/dump.sql"
+if ! "${PGD[@]}" "${args[@]}" > "$work/dump.sql"; then
+  echo "pg_dump failed; nothing was uploaded." >&2; exit 1
+fi
 
 # A dump that stopped early has no closing line; never keep or upload one.
 if ! tail -n 5 "$work/dump.sql" | grep -q -- "-- PostgreSQL database dump complete"; then
   echo "The dump did not finish; nothing was uploaded." >&2; exit 1
+fi
+# Every listed table must be in it, and nothing but data.
+if ! awk -v required="${TABLES[*]}" -f "$here/validate-dump.awk" "$work/dump.sql"; then
+  echo "Nothing was uploaded." >&2; exit 1
 fi
 gzip -9 -n -c "$work/dump.sql" > "$work/$name"
 rm -f "$work/dump.sql"

@@ -13,12 +13,15 @@ read, and explains how to rebuild a fresh project from one.
 - **Proof it restores:** `npm run e2e:local` ends with a drill
   ([test/drill/restore-drill.test.ts](../test/drill/restore-drill.test.ts)) that fills a local stack
   with synthetic accounts, backs it up with the same script, wipes it back to a fresh project and
-  restores it, then checks every table row for row, signs in with the old passwords and uses an
-  app's old token. CI runs it on every pull request.
+  restores it, then checks every table row for row, signs in with the old passwords and checks that
+  the apps' old tokens no longer work. It also feeds the restore damaged, incomplete and tampered
+  backups and checks that each restores nothing and prints no row. CI runs it on every pull request.
+- **When it fails:** two alerts email you (setup step 6).
 
 ## What a backup holds
 
-One `pg_dump --data-only` run, so every table comes from the same moment:
+One `pg_dump --data-only` run, so every table comes from the same moment. The tables are listed by
+name in [`backup/tables.txt`](../backup/tables.txt):
 
 | Kept | Left out (running state, rebuilt as people use the brain) |
 |---|---|
@@ -29,9 +32,15 @@ One `pg_dump --data-only` run, so every table comes from the same moment:
 | AI app connections and personal tokens (stored hashed) | restores in progress (`import_runs`, `import_run_pieces`, `import_run_chunks`) |
 | sign-in records: `auth.users` (email, hashed password) and `auth.identities` | open web sessions (`auth.sessions`, refresh tokens) |
 
-So after a rebuild people sign in to the web app again with their usual password, and their AI apps
-keep working without reconnecting. A new table added by a later migration is backed up
-automatically; only the tables above are left out.
+So after a rebuild people sign in to the web app again with their usual password and reconnect their
+AI apps: the restore revokes every app token and open invite link in the backup, so one revoked
+after the backup can't come back to life ([After a rebuild](#after-a-rebuild-what-comes-back-from-the-past)).
+
+A table that a later migration adds is not backed up until it's listed in `backup/tables.txt`, and a
+test fails until it is, so every new table is a choice. The job refuses to keep a backup that lacks
+any listed table, and the restore refuses one that lacks a core table (accounts, sign-in identities,
+profiles, memories, cues, friendships, projects, to-dos, rooms and their turns) or holds anything
+but table rows.
 
 The file holds every email address, hashed password and memory in the brain. Treat it like the
 database itself: keep it in the bucket and in Cloud Shell only, never on a laptop or in a chat, and
@@ -54,11 +63,13 @@ gcloud config set project $PROJECT_ID
 
 The job signs in as `smb_backup`, a login that can read every table and write nothing. Make a long
 random password, then create the login as `postgres` (Supabase dashboard > **Connect** >
-**Session pooler** gives the address; use your database password):
+**Session pooler** gives the address; use your database password). Both values are exported so
+`docker run -e` passes them in:
 
 ```bash
 read -rs ADMIN_URL      # postgresql://postgres.<ref>:<db-password>@<pooler-host>:5432/postgres?sslmode=require
 read -rs BACKUP_PW      # e.g. the output of: openssl rand -base64 32 | tr -d '/+='
+export ADMIN_URL BACKUP_PW
 docker run --rm -i -e ADMIN_URL -e BACKUP_PW -v "$PWD/backup:/backup:ro" postgres:17-bookworm \
   sh -c 'psql "$ADMIN_URL" -X -v ON_ERROR_STOP=1 -v password="$BACKUP_PW" -f /backup/reader-role.sql'
 ```
@@ -71,6 +82,12 @@ printf '%s' "postgresql://smb_backup.<ref>:$BACKUP_PW@<pooler-host>:5432/postgre
   | gcloud secrets create smb-backup-db-url --data-file=-
 unset ADMIN_URL BACKUP_PW
 ```
+
+**What this login can read.** It reads every table in the database, including ones a backup leaves
+out, such as Supabase's own sign-in sessions and refresh tokens. A narrower login isn't possible
+with these scripts: `postgres` can grant `SELECT` on `auth.users` but not use of the `auth` schema
+itself, so reading `auth.users` takes the built-in read-everything role. Keep its address in Secret
+Manager only, where just the job's account can read it (step 2).
 
 ### 2. The job's own account
 
@@ -176,6 +193,65 @@ gcloud scheduler jobs create http smb-backup-daily --location=$REGION \
 The job doesn't change when the server deploys; redeploy it only when `backup/` changes. To see that
 it keeps running: `gcloud run jobs executions list --job=smb-backup --region=$REGION --limit=7`.
 
+### 6. Alerts when a backup fails
+
+Two alert policies email you: one when a run of the job fails, one when Cloud Scheduler can't start
+it. First an email channel:
+
+```bash
+gcloud services enable monitoring.googleapis.com
+gcloud beta monitoring channels create --display-name="Backup alerts" --type=email \
+  --channel-labels=email_address=$OWNER
+CHANNEL=$(gcloud beta monitoring channels list --filter='displayName="Backup alerts"' --format='value(name)')
+```
+
+Then the two policies:
+
+```bash
+cat > backup-failed.json <<JSON
+{
+  "displayName": "Backup job failed",
+  "combiner": "OR",
+  "conditions": [{
+    "displayName": "A run of smb-backup failed",
+    "conditionThreshold": {
+      "filter": "resource.type = \"cloud_run_job\" AND resource.labels.job_name = \"smb-backup\" AND metric.type = \"run.googleapis.com/job/completed_execution_count\" AND metric.labels.result = \"failed\"",
+      "aggregations": [{ "alignmentPeriod": "300s", "perSeriesAligner": "ALIGN_SUM" }],
+      "comparison": "COMPARISON_GT", "thresholdValue": 0, "duration": "0s"
+    }
+  }],
+  "notificationChannels": ["$CHANNEL"]
+}
+JSON
+cat > backup-not-started.json <<JSON
+{
+  "displayName": "Backup schedule could not start the job",
+  "combiner": "OR",
+  "conditions": [{
+    "displayName": "smb-backup-daily logged an error",
+    "conditionMatchedLog": {
+      "filter": "resource.type=\"cloud_scheduler_job\" AND resource.labels.job_id=\"smb-backup-daily\" AND severity>=ERROR"
+    }
+  }],
+  "alertStrategy": { "notificationRateLimit": { "period": "3600s" } },
+  "notificationChannels": ["$CHANNEL"]
+}
+JSON
+gcloud alpha monitoring policies create --policy-from-file=backup-failed.json
+gcloud alpha monitoring policies create --policy-from-file=backup-not-started.json
+rm backup-failed.json backup-not-started.json
+```
+
+To test the first one, run the job once against a bucket that doesn't exist (only this run; the job
+keeps its settings):
+
+```bash
+gcloud run jobs execute smb-backup --region=$REGION --update-env-vars=BACKUP_BUCKET=$BUCKET-no-such-bucket
+```
+
+An alert email should arrive within a few minutes. Neither alert fires if the schedule is paused or
+deleted, so the monthly practice below is still worth doing.
+
 ## Rebuilding from a backup
 
 Use this when the Supabase project is gone or its data can't be trusted. It rebuilds every account
@@ -200,8 +276,12 @@ Anything saved after the backup was made is not in it.
    gcloud storage cp gs://$BUCKET/db-export/<yyyy/mm/dd>/smb-<stamp>.sql.gz ~/restore/
    ```
 
-3. **Restore.** Run the restore with psql 17, as `postgres` through the session pooler. It loads
-   everything in one transaction and saves nothing if any row points at a row that isn't there:
+3. **Restore.** Read [After a rebuild](#after-a-rebuild-what-comes-back-from-the-past) first: it
+   decides whether to add `--reset-passwords`. Run the restore with psql 17, as `postgres` through
+   the session pooler. It checks the file first, loads everything in one transaction, revokes every
+   app token and open invite link from the backup, and saves nothing if any row points at a row that
+   isn't there or any step doesn't finish. Its errors name an error code, table and constraint,
+   never a row:
 
    ```bash
    read -rs RESTORE_DATABASE_URL   # postgresql://postgres.<new-ref>:<db-password>@<pooler-host>:5432/postgres?sslmode=require
@@ -211,7 +291,8 @@ Anything saved after the backup was made is not in it.
    unset RESTORE_DATABASE_URL
    ```
 
-   It prints row counts for accounts, memories, cues, friendships, projects, to-dos and rooms.
+   It prints row counts for accounts, memories, cues, friendships, projects, to-dos and rooms. To
+   clear every password as well, put `--reset-passwords` before the file name.
 
 4. **Sign-in settings.** A new project starts with Supabase's defaults. Set the site and redirect
    URLs, both email templates and your SMTP sender again, as in [DEPLOY.md](DEPLOY.md#2-choose-a-public-address).
@@ -225,7 +306,45 @@ Anything saved after the backup was made is not in it.
    in a new version of the `smb-backup-db-url` secret
    (`gcloud secrets versions add smb-backup-db-url --data-file=-`), and run the job once by hand.
 
-7. **Clean up.** `rm -rf ~/restore`.
+7. **Tell people.** Everyone signs in again and reconnects their AI apps. With `--reset-passwords`,
+   everyone uses **Forgot password** first, so step 4's email settings must be in place.
+
+8. **Clean up.** `rm -rf ~/restore`.
+
+### After a rebuild: what comes back from the past
+
+A backup is the brain as it was when it was made. Anything security-related that changed after it
+comes back undone unless the restore or you undo it again:
+
+| What | After the restore | What to do |
+|---|---|---|
+| AI app tokens and connections, refresh tokens | revoked by the restore | people reconnect their apps |
+| invite links and QR codes not yet used | revoked by the restore | people make new ones |
+| web sign-in sessions | not in the backup | people sign in again |
+| passwords | each account's password from the backup works again, including one changed since because it leaked | if any password was changed for safety after the backup, or you can't tell, restore with `--reset-passwords` |
+| deleted accounts | an account deleted after the backup comes back, with its memories | see below |
+| email addresses | an email changed after the backup reverts | the person changes it again |
+
+**Accounts deleted after the backup.** The brain keeps no record of deletions outside its own
+database, so if the old project is gone there is no list to check, and an account deleted in that
+window comes back. If the old project can still be read (you're rebuilding because its data is
+damaged, not lost), delete again every restored account that the old project no longer has. In the
+old project's SQL editor, list its account ids:
+
+```sql
+select string_agg(quote_literal(id::text), ', ') from auth.users;
+```
+
+Then in the new project, with that list pasted in, see who would go, then delete them (their rows
+go with them):
+
+```sql
+select id, email, created_at from auth.users where id::text not in (<the list>);
+delete from auth.users where id::text not in (<the list>);
+```
+
+Anyone who tells you they deleted their account in that window can be deleted the same way, by
+email, from the dashboard's **Authentication > Users**.
 
 Rebuilding one account into a brain that still has the others is not covered here; for one person,
 the Privacy page's export and import move an account's memories.
