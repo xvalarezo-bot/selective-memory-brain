@@ -216,6 +216,10 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 /* The note a block or unblock leaves: scrolled to, it clears the sticky header. */
 .action-done { scroll-margin-block: calc(4.5rem + env(safe-area-inset-top)) 5rem; }
 .action-done > .notice { margin-bottom: 1rem; }
+/* A long nickname or username wraps instead of pushing Unblock off a phone screen. */
+.action-done p { overflow-wrap: anywhere; }
+.action-done .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.blocked-section .row-title { overflow-wrap: anywhere; }
 .blocked-section { margin: 1.25rem 0; }
 .blocked-section > h2 { margin: 0; }
 /* Who an approval or setup acts for, and the way out if that's the wrong account. */

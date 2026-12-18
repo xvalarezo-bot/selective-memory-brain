@@ -3,7 +3,7 @@ import { api, signOut, type FriendListing, type Me, type Person, type Profile } 
 import { useT } from "../i18n";
 import { UsernameForm } from "../Username";
 import { ErrorNote, LangToggle, Link, Loading, ThemeChoice, initials, navigate } from "../ui";
-import { BlockedList, FriendList, InPersonCode, Settings, SocialDoneNote, useSocialActs } from "./Friends";
+import { BlockedList, FriendList, InPersonCode, Settings, SocialDoneNote, useNewestRead, useSocialActs } from "./Friends";
 import { DataCard, DeleteCard, PauseCard } from "./Privacy";
 import { PasswordCard } from "./Password";
 
@@ -15,22 +15,30 @@ export function ProfilePage({ me, onChange }: { me: Me; onChange: () => void }) 
   const [friends, setFriends] = useState<FriendListing | null>(null);
   const [blocked, setBlocked] = useState<Person[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // A failed read offers Try again, also when the lists are already on screen.
+  const [readFailed, setReadFailed] = useState(false);
+  const newestRead = useNewestRead();
 
   const load = useCallback(async () => {
+    const current = newestRead();
     try {
       const p = await api<Profile>("/profile");
+      if (!current()) return;
       setProfile(p);
       if (p.username) {
         const [f, b] = await Promise.all([api<FriendListing>("/friends"), api<{ blocked: Person[] }>("/blocks")]);
+        if (!current()) return;
         setFriends(f); setBlocked(b.blocked);
       }
-      setError(null);
-    } catch (e: any) { setError(e.message); }
-  }, []);
+      setError(null); setReadFailed(false);
+    } catch (e: any) { if (current()) { setError(e.message); setReadFailed(true); } }
+  }, [newestRead]);
   useEffect(() => { void load(); }, [load]);
   // Blocking a friend here reads the lists again and says so at the top, with Unblock beside it.
   const { busy, done, top, act, block, unblock } = useSocialActs(async () => { await load(); onChange(); }, setError);
   const saved = (p: Profile) => { setProfile(p); void load(); onChange(); };
+  // After a failed read the lists may be out of date, so their buttons wait for Try again.
+  const listBusy = busy || readFailed;
 
   return (
     <section data-testid="profile-page">
@@ -38,7 +46,7 @@ export function ProfilePage({ me, onChange }: { me: Me; onChange: () => void }) 
         <h1>{t.profile.title}</h1>
         <p className="muted">{t.profile.lead}</p>
       </div></header>
-      <ErrorNote error={error} onRetry={!profile ? () => { setError(null); void load(); } : undefined} />
+      <ErrorNote error={error} onRetry={readFailed ? () => { setError(null); void load(); } : undefined} />
       <SocialDoneNote done={done} busy={busy} top={top} unblock={unblock} />
       {!profile && !error && <Loading />}
       {profile && <>
@@ -63,12 +71,12 @@ export function ProfilePage({ me, onChange }: { me: Me; onChange: () => void }) 
 
           {profile.username && friends && <div className="card stack" data-testid="profile-friends">
             <p className="muted">{t.profile.friendsLead}</p>
-            <FriendList friends={friends.friends} act={act} busy={busy} block={block} />
+            <FriendList friends={friends.friends} act={act} busy={listBusy} block={block} />
             <div><Link to="/friends" className="btn">{t.profile.manageFriends}</Link></div>
           </div>}
 
           {profile.username && friends && <div className="card stack" data-testid="profile-blocked">
-            <BlockedList blocked={blocked} busy={busy} unblock={unblock} />
+            <BlockedList blocked={blocked} busy={listBusy} unblock={unblock} />
           </div>}
 
           {me.email && <PasswordCard email={me.email} />}

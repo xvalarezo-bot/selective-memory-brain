@@ -13,7 +13,7 @@ import { existsSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { createClient } from "@supabase/supabase-js";
-import { acceptDisclaimer, admin, signUp, startServer, web, withUsername, type Harness } from "./harness.js";
+import { acceptDisclaimer, admin, handle, signUp, startServer, web, withUsername, type Harness } from "./harness.js";
 import { pkceChallenge } from "../../src/oauth.js";
 
 const CANDIDATES = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
@@ -855,5 +855,68 @@ test("on a phone: block redraws Friends with Unblock in view, QR/link-only is ex
     assert.equal(data.user, null, "the account is really gone");
     assert.equal(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, "fits the phone");
   } finally { await ctx.close(); }
+  assert.deepEqual(problems, []);
+});
+
+test("on a phone: a 24-character nickname and 20-character username keep Unblock on screen on Friends and Profile, in English and Spanish", { skip, timeout: 120_000 }, async () => {
+  const ana = await signUp();
+  await withUsername(h, ana);
+  const bea = await signUp();
+  const beaName = await withUsername(h, bea, (handle("l") + "bcdfhjkmnp").slice(0, 20));
+  assert.equal(beaName.length, 20);
+  const nickname = "My friend from Barcelona";
+  assert.equal(nickname.length, 24);
+  const { error: oErr } = await admin().from("brain_settings").upsert({ owner_id: ana.id, onboarded: true, review_writes: false });
+  if (oErr) throw new Error(`settings: ${oErr.message}`);
+  // Friends again, with the long nickname, before each block.
+  const befriend = async () => {
+    await web(h, ana, `/blocks/${beaName}`, { method: "DELETE" });
+    const code = (await web(h, bea, "/invites", { body: { kind: "in_person" } })).body;
+    assert.equal((await web(h, ana, "/invites/redeem", { body: { token: code.token } })).body.result, "friends");
+    assert.equal((await web(h, ana, `/friends/${beaName}`, { method: "PATCH", body: { nickname } })).status, 200);
+  };
+  const misses: string[] = [];
+  for (const lang of ["EN", "ES"]) {
+    const ctx = await browser.newContext({ viewport: { width: 320, height: 760 }, isMobile: true, hasTouch: true });
+    const p = await ctx.newPage();
+    watch(p);
+    p.on("dialog", d => void d.accept());
+    try {
+      await p.goto(`${h.base}/`);
+      const tab = p.getByRole("tab", { name: "Sign in" });
+      if (await tab.count()) await tab.click();
+      await p.getByLabel("Email").first().fill(ana.email);
+      await p.getByLabel("Password").first().fill(ana.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      await p.goto(`${h.base}/profile`);
+      await p.getByRole("button", { name: lang, exact: true }).first().click();
+      for (const screen of ["friends", "profile"]) {
+        await befriend();
+        await p.setViewportSize({ width: 320, height: 760 });
+        await p.goto(`${h.base}/${screen}`);
+        const b = p.getByTestId("friend-block").first();
+        await b.waitFor({ timeout: 10_000 });
+        await p.evaluate(() => document.fonts.ready);
+        const before = await p.evaluate(() => document.documentElement.scrollWidth);
+        await b.tap();
+        const undo = p.getByTestId("social-undo-block");
+        await undo.waitFor({ timeout: 10_000 });
+        await p.waitForTimeout(500);
+        for (const width of [320, 375, 390]) {
+          await p.setViewportSize({ width, height: 760 });
+          await p.waitForTimeout(80);
+          const box = await undo.boundingBox();
+          const row = await p.locator('[data-testid="blocked-person"] [data-testid="unblock"]').first().boundingBox();
+          const wide = await p.evaluate(() => document.documentElement.scrollWidth);
+          if (!box || box.x < 0 || box.x + box.width > width + 0.5) misses.push(`${lang} ${screen} ${width}px: the note's Unblock is off screen`);
+          if (!row || row.x < 0 || row.x + row.width > width + 0.5) misses.push(`${lang} ${screen} ${width}px: the list's Unblock is off screen`);
+          if (wide > Math.max(width, before) + 1) misses.push(`${lang} ${screen} ${width}px: page grew to ${wide}px after the block (was ${before}px)`);
+        }
+      }
+    } finally { await ctx.close(); }
+  }
+  assert.deepEqual(misses, []);
   assert.deepEqual(problems, []);
 });

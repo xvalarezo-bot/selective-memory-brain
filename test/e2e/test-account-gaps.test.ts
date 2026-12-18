@@ -98,8 +98,13 @@ test("a block whose re-read fails still says it worked and offers Try again", as
   await until("blocked note", () => byTest("social-blocked"));
   await until("error with retry", () => button("Try again"));
   assert.match(text(), /The server had a problem reading your friends\./);
+  // The list on screen is from before the block: its buttons wait for Try again.
+  assert.equal(blockButtonFor("robin_madeup")?.disabled, true);
+  assert.equal(blockButtonFor("kai_madeup")?.disabled, true);
+  assert.equal((byTest("social-undo-block") as HTMLButtonElement).disabled, false, "Unblock in the note still works");
   await click(button("Try again"));
   await until("redrawn", () => friendNames().length === 1 && blockedNames().length === 1);
+  assert.equal(blockButtonFor("kai_madeup")?.disabled, false);
 });
 
 // ------------------------------------------------------------------ 2. Unblock is easy to find

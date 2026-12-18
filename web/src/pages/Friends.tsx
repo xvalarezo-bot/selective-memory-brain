@@ -18,6 +18,14 @@ export function useHandle() {
 export const day = (iso: string, lang: Lang) => new Date(iso).toLocaleDateString(lang, { month: "short", day: "numeric", year: "numeric" });
 const clock = (iso: string, lang: Lang) => new Date(iso).toLocaleTimeString(lang, { hour: "numeric", minute: "2-digit" });
 
+/** Starts a read and gives a check that it is still the newest one. A read that
+ *  answers after a newer read began is dropped, errors included, so an old
+ *  answer never puts back a blocked friend or a setting that was changed since. */
+export function useNewestRead() {
+  const newest = useRef(0);
+  return useCallback(() => { const mine = ++newest.current; return () => mine === newest.current; }, []);
+}
+
 /** What the last block or unblock did, shown at the top of the screen so the
  *  result is in view wherever the button was. */
 export type SocialDone = { kind: "blocked" | "unblocked"; who: string; username: string | null };
@@ -99,20 +107,26 @@ export function FriendsPage({ onChange }: { me: Me; onChange: () => void }) {
   // A failed read offers Try again, also when the lists are already on screen.
   const [readFailed, setReadFailed] = useState(false);
 
+  const newestRead = useNewestRead();
   const load = useCallback(async () => {
+    const current = newestRead();
     try {
       const p = await api<Profile>("/profile");
+      if (!current()) return;
       setProfile(p);
       if (p.username) {
         const [l, b] = await Promise.all([api<FriendListing>("/friends"), api<{ blocked: Person[] }>("/blocks")]);
+        if (!current()) return;
         setList(l); setBlocked(b.blocked);
       }
       setError(null); setReadFailed(false);
-    } catch (e: any) { setError(e.message); setReadFailed(true); }
-  }, []);
+    } catch (e: any) { if (current()) { setError(e.message); setReadFailed(true); } }
+  }, [newestRead]);
   useEffect(() => { void load(); }, [load]);
   const changed = async () => { await load(); onChange(); };
   const { busy, done, top, act, block, unblock } = useSocialActs(changed, setError);
+  // After a failed read the lists may be out of date, so their buttons wait for Try again.
+  const listBusy = busy || readFailed;
 
   return (
     <section data-testid="friends-page" aria-busy={busy}>
@@ -130,18 +144,18 @@ export function FriendsPage({ onChange }: { me: Me; onChange: () => void }) {
         <UsernameForm profile={profile} onSaved={() => void changed()} />
       </div>}
       {profile?.username && list && <>
-        <HeldRequests held={list.held ?? []} act={act} busy={busy} />
-        <Requests list={list} act={act} busy={busy} block={block} />
+        <HeldRequests held={list.held ?? []} act={act} busy={listBusy} />
+        <Requests list={list} act={act} busy={listBusy} block={block} />
         <AddFriend />
-        <FriendList friends={list.friends} act={act} busy={busy} block={block} />
-        <BlockedList blocked={blocked} busy={busy} unblock={unblock} />
+        <FriendList friends={list.friends} act={act} busy={listBusy} block={block} />
+        <BlockedList blocked={blocked} busy={listBusy} unblock={unblock} />
         {list.outgoing.length > 0 && <>
           <h2>{t.friends.sentTitle}</h2>
           <div className="list compact" data-testid="friends-sent">
             {list.outgoing.map(r => <article key={r.id} className="row static row-with-action">
               <div className="row"><span className="row-title">{handleOf(r.to, t.friends.deleted)}</span>
                 <span className="row-meta">{t.friends.waiting}</span></div>
-              <button className="btn small ghost" disabled={busy} onClick={() => act(() => api(`/friends/requests/${r.id}/cancel`, { body: {} }))}>{t.friends.cancel}</button>
+              <button className="btn small ghost" disabled={listBusy} onClick={() => act(() => api(`/friends/requests/${r.id}/cancel`, { body: {} }))}>{t.friends.cancel}</button>
             </article>)}
           </div>
         </>}
@@ -362,15 +376,19 @@ function FriendRow({ f, act, busy, block }: { f: Friend; act: Act; busy: boolean
 export function Settings({ profile, onSaved }: { profile: Profile; onSaved: (p: Profile) => void }) {
   const { t } = useT();
   const [error, setError] = useState<string | null>(null);
+  // One save at a time, so an older answer can't land after a newer one.
+  const [saving, setSaving] = useState(false);
   return (
     <div className="card stack narrow-col" data-testid="friends-settings">
       <h2>{t.friends.you}</h2>
       <p className="handle-big" data-testid="my-handle">@{profile.username}</p>
       <details><summary>{t.username.change}</summary><UsernameForm profile={profile} onSaved={onSaved} /></details>
       <label className="check">
-        <input type="checkbox" checked={profile.requests_qr_only} data-testid="qr-only" onChange={async e => {
+        <input type="checkbox" checked={profile.requests_qr_only} disabled={saving} data-testid="qr-only" onChange={async e => {
+          setSaving(true);
           try { onSaved(await api<Profile>("/profile", { method: "PATCH", body: { requests_qr_only: e.target.checked } })); setError(null); }
           catch (err: any) { setError(err.message); }
+          finally { setSaving(false); }
         }} />
         <span>{t.friends.qrOnly}<span className="hint"> {t.friends.qrOnlyHint}</span></span>
       </label>
