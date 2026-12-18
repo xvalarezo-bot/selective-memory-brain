@@ -13,6 +13,7 @@ import { MorePage } from "./pages/More";
 import { ProfilePage } from "./pages/Profile";
 import { LangProvider, useT } from "./i18n";
 import { AuthPage } from "./pages/Auth";
+import { accountDeleted, accountDeletedId, forgetAccountDeleted } from "./goodbye";
 import { MemoriesPage, type CountTicket } from "./pages/Memories";
 import { RecallPage } from "./pages/Recall";
 import { RoomsPage } from "./pages/Rooms";
@@ -72,7 +73,11 @@ function Shell() {
   // Whether this page has had a session, so a sign-out (not a stale one at start) clears what waits on this device.
   const hadSession = useRef(false);
   const setSession = useCallback((s: Session | null) => {
-    if (s) { hadSession.current = true; forgetSignInEnded(); }
+    if (s) {
+      hadSession.current = true; forgetSignInEnded();
+      // Someone signed in after an account was deleted here: that note is done.
+      if (s.user.id !== accountDeletedId()) forgetAccountDeleted();
+    }
     setSessionState(s);
   }, []);
   const cameras = useMemo(newCameras, [session?.user.id]);
@@ -198,7 +203,7 @@ function Shell() {
 
   if (!session) {
     const invite = !!pendingInvite();
-    return <AuthPage note={invite ? t.add.signInFirst : signInEnded() ? t.errors.sessionEnded : undefined}
+    return <AuthPage note={invite ? t.add.signInFirst : accountDeleted() ? t.privacy.accountDeleted : signInEnded() ? t.errors.sessionEnded : undefined}
       onDismissNote={invite ? () => { clearInvite(); setInviteTick(n => n + 1); } : undefined} />;
   }
   if (!me) {

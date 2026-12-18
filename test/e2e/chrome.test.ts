@@ -747,3 +747,109 @@ test("a full export behind the password prompt goes through with the fresh sign-
     await short.stop();
   }
 });
+
+// The test-account gaps (to-do b634c384) on a phone, in real Chrome against the
+// real server: a block redraws the screen with its note in view, Unblock is in
+// reach, QR/link-only is explained in English and Spanish, and deleting the
+// account ends on a page that says so. Made-up accounts only.
+test("on a phone: block redraws Friends with Unblock in view, QR/link-only is explained, delete says the account is gone", { skip, timeout: 90_000 }, async () => {
+  const ana = await signUp();
+  await withUsername(h, ana);
+  const bea = await signUp();
+  const beaName = await withUsername(h, bea);
+  const { error: oErr } = await admin().from("brain_settings").upsert({ owner_id: ana.id, onboarded: true, review_writes: false });
+  if (oErr) throw new Error(`settings: ${oErr.message}`);
+  const code = (await web(h, bea, "/invites", { body: { kind: "in_person" } })).body;
+  assert.equal((await web(h, ana, "/invites/redeem", { body: { token: code.token } })).body.result, "friends");
+
+  for (const width of [320, 390]) {
+    const ctx = await browser.newContext({ viewport: { width, height: 760 } });
+    const p = await ctx.newPage();
+    watch(p);
+    p.on("dialog", d => void d.accept());
+    const inView = async (testid: string) => {
+      const b = await p.getByTestId(testid).boundingBox();
+      return !!b && b.y >= 0 && b.y + Math.min(b.height, 80) <= 760;
+    };
+    const tooSmall = () => p.evaluate(() => [...document.querySelectorAll('[data-testid="friends-page"] button')]
+      .map(b => b.getBoundingClientRect()).filter(r => r.width && r.height && (r.height < 43.5 || r.width < 43.5)).length);
+    try {
+      await p.goto(`${h.base}/`);
+      const tab = p.getByRole("tab", { name: "Sign in" });
+      if (await tab.count()) await tab.click();
+      await p.getByLabel("Email").first().fill(ana.email);
+      await p.getByLabel("Password").first().fill(ana.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+
+      await p.goto(`${h.base}/friends`);
+      await p.getByTestId("friend-name").first().waitFor({ timeout: 10_000 });
+      await p.getByTestId("friends-blocked-none").waitFor();
+      // Block from far down the list: the screen redraws and scrolls the note into view.
+      await p.getByTestId("friend-block").first().scrollIntoViewIfNeeded();
+      await p.getByTestId("friend-block").first().click();
+      await p.getByTestId("social-blocked").waitFor({ timeout: 10_000 });
+      await p.waitForTimeout(700);   // the smooth scroll
+      assert.ok(await inView("social-blocked"), `the block note is on screen at ${width}px`);
+      assert.match(await p.getByTestId("social-blocked").textContent() ?? "", new RegExp(`@${beaName} is blocked`));
+      assert.equal(await p.getByTestId("friend-name").count(), 0, "the friend left the list with no reload");
+      assert.equal(await p.locator('[data-testid="blocked-person"] .row-title').first().textContent(), `@${beaName}`);
+      assert.equal((await web(h, ana, "/blocks")).body.blocked[0].username, beaName);
+      assert.equal(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, `Friends fits ${width}px`);
+      assert.equal(await tooSmall(), 0, "every button on Friends is at least 44px to touch");
+
+      // Unblock from the note.
+      await p.getByTestId("social-undo-block").click();
+      await p.getByTestId("social-unblocked").waitFor({ timeout: 10_000 });
+      await p.getByTestId("friends-blocked-none").waitFor();
+      assert.deepEqual((await web(h, ana, "/blocks")).body.blocked, []);
+      // Unblocking doesn't make them friends again: a new code does, so the next width starts the same way.
+      const again = (await web(h, bea, "/invites", { body: { kind: "in_person" } })).body;
+      assert.equal((await web(h, ana, "/invites/redeem", { body: { token: again.token } })).body.result, "friends");
+
+      // QR/link-only, in Spanish: switched on, it says plainly what happens to a request by username.
+      await p.goto(`${h.base}/profile`);
+      await p.getByRole("button", { name: "ES", exact: true }).first().click();
+      await p.goto(`${h.base}/friends`);
+      await p.getByTestId("qr-only").check();
+      await p.getByTestId("qr-only-on").waitFor({ timeout: 10_000 });
+      assert.match(await p.getByTestId("qr-only-on").textContent() ?? "", /no te llegan, y no se le avisa a quien las envía/);
+      assert.match(await p.getByTestId("add-qr-only-hint").textContent() ?? "", /no verás ningún error/);
+      assert.equal(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, `Amigos fits ${width}px`);
+      await p.getByTestId("qr-only").uncheck();
+      await p.getByTestId("qr-only-on").waitFor({ state: "detached" });
+      await p.goto(`${h.base}/profile`);
+      await p.getByRole("button", { name: "EN", exact: true }).first().click();
+      await p.getByTestId("profile-blocked").waitFor();
+    } finally { await ctx.close(); }
+  }
+  assert.equal((await web(h, ana, "/profile")).body.requests_qr_only, false);
+
+  // Deleting the account on a phone ends on the sign-in screen saying so.
+  const gone = await signUp();
+  const { error: gErr } = await admin().from("brain_settings").upsert({ owner_id: gone.id, onboarded: true, review_writes: false });
+  if (gErr) throw new Error(`settings: ${gErr.message}`);
+  const ctx = await browser.newContext({ viewport: { width: 375, height: 740 } });
+  try {
+    // Not watched for console lines: signing out a deleted account can log a refused request, which is expected.
+    const p = await ctx.newPage();
+    await p.goto(`${h.base}/`);
+    const tab = p.getByRole("tab", { name: "Sign in" });
+    if (await tab.count()) await tab.click();
+    await p.getByLabel("Email").first().fill(gone.email);
+    await p.getByLabel("Password").first().fill(gone.password!);
+    await p.getByTestId("beta-accept").check();
+    await p.locator('form button[type="submit"]').first().click();
+    await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+    await p.goto(`${h.base}/privacy`);
+    await p.getByLabel("Confirm delete").fill("delete my brain");
+    await p.getByRole("button", { name: "Delete everything", exact: true }).click();
+    await p.getByTestId("auth-waiting").waitFor({ timeout: 15_000 });
+    assert.match(await p.getByTestId("auth-waiting").textContent() ?? "", /Your account is deleted\./);
+    const { data } = await admin().auth.admin.getUserById(gone.id);
+    assert.equal(data.user, null, "the account is really gone");
+    assert.equal(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, "fits the phone");
+  } finally { await ctx.close(); }
+  assert.deepEqual(problems, []);
+});

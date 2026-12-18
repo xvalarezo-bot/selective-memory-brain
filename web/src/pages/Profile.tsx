@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, signOut, type FriendListing, type Me, type Profile } from "../api";
+import { api, signOut, type FriendListing, type Me, type Person, type Profile } from "../api";
 import { useT } from "../i18n";
 import { UsernameForm } from "../Username";
 import { ErrorNote, LangToggle, Link, Loading, ThemeChoice, initials, navigate } from "../ui";
-import { FriendList, InPersonCode, Settings } from "./Friends";
+import { BlockedList, FriendList, InPersonCode, Settings, SocialDoneNote, useSocialActs } from "./Friends";
 import { DataCard, DeleteCard, PauseCard } from "./Privacy";
 import { PasswordCard } from "./Password";
 
@@ -13,20 +13,23 @@ export function ProfilePage({ me, onChange }: { me: Me; onChange: () => void }) 
   const { t } = useT();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [friends, setFriends] = useState<FriendListing | null>(null);
+  const [blocked, setBlocked] = useState<Person[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
       const p = await api<Profile>("/profile");
       setProfile(p);
-      if (p.username) setFriends(await api<FriendListing>("/friends"));
+      if (p.username) {
+        const [f, b] = await Promise.all([api<FriendListing>("/friends"), api<{ blocked: Person[] }>("/blocks")]);
+        setFriends(f); setBlocked(b.blocked);
+      }
       setError(null);
     } catch (e: any) { setError(e.message); }
   }, []);
   useEffect(() => { void load(); }, [load]);
-  const act = async (f: () => Promise<unknown>) => {
-    try { await f(); await load(); onChange(); } catch (e: any) { setError(e.message); }
-  };
+  // Blocking a friend here reads the lists again and says so at the top, with Unblock beside it.
+  const { busy, done, top, act, block, unblock } = useSocialActs(async () => { await load(); onChange(); }, setError);
   const saved = (p: Profile) => { setProfile(p); void load(); onChange(); };
 
   return (
@@ -36,6 +39,7 @@ export function ProfilePage({ me, onChange }: { me: Me; onChange: () => void }) 
         <p className="muted">{t.profile.lead}</p>
       </div></header>
       <ErrorNote error={error} onRetry={!profile ? () => { setError(null); void load(); } : undefined} />
+      <SocialDoneNote done={done} busy={busy} top={top} unblock={unblock} />
       {!profile && !error && <Loading />}
       {profile && <>
         <div className="card profile-head">
@@ -59,8 +63,12 @@ export function ProfilePage({ me, onChange }: { me: Me; onChange: () => void }) 
 
           {profile.username && friends && <div className="card stack" data-testid="profile-friends">
             <p className="muted">{t.profile.friendsLead}</p>
-            <FriendList friends={friends.friends} act={act} />
+            <FriendList friends={friends.friends} act={act} busy={busy} block={block} />
             <div><Link to="/friends" className="btn">{t.profile.manageFriends}</Link></div>
+          </div>}
+
+          {profile.username && friends && <div className="card stack" data-testid="profile-blocked">
+            <BlockedList blocked={blocked} busy={busy} unblock={unblock} />
           </div>}
 
           {me.email && <PasswordCard email={me.email} />}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, protectedSignIn, sameSignInId, signOut, type Dispatch, type Me, type SignInId } from "../api";
 import { useReauth } from "../reauth";
+import { markAccountDeleted } from "../goodbye";
 import { ErrorNote } from "../ui";
 import { useT } from "../i18n";
 import { RestoreCancelled, restoreFile, type RestoreTransport } from "../restore";
@@ -130,8 +131,10 @@ export function DeleteCard() {
   const reauth = useReauth();
   async function deleteAccount() {
     try {
-      const done = await reauth.run(async step => { await api("/account", { ...step, method: "DELETE", body: { confirm: "delete my brain" } }); return true; });
+      const done = await reauth.run(async step => { await api("/account", { ...step, method: "DELETE", body: { confirm: "delete my brain" } }); return step.as.userId; });
       if (!done) return;
+      // The sign-in screen that follows says the account was deleted, not just signed out.
+      markAccountDeleted(done);
       await signOut();
     } catch (e: any) { setError(e.message); }
   }
