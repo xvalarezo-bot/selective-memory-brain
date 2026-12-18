@@ -11,6 +11,10 @@ let deleted = false;
 // The server deleted this account, but the sign-in on this page couldn't be read
 // to check it was still that account, so nothing was signed out yet.
 let unchecked: string | null = null;
+// A manual and an automatic check can overlap. Only the latest one may
+// change the notice or initiate local sign-out.
+let revision = 0;
+let signedInUser: string | null = null;
 const listeners = new Set<() => void>();
 const notify = () => { for (const fn of [...listeners]) fn(); };
 
@@ -27,6 +31,18 @@ export function forgetAccountDeleted() {
   if (!deleted && deletedId === null) return;
   deleted = false; deletedId = null; notify();
 }
+/** An auth event can identify a different account even when reads fail. */
+export function observeDeletionSession(userId: string | null) {
+  signedInUser = userId;
+  if (!userId) return;
+  if (userId !== deletedId) forgetAccountDeleted();
+  if (unchecked && unchecked !== userId) {
+    ++revision;
+    unchecked = null;
+    notify();
+  }
+}
+
 /** The deleted account whose sign-in check is still owed, if any. */
 export const deletionUnchecked = () => unchecked;
 
@@ -36,12 +52,20 @@ export const deletionUnchecked = () => unchecked;
  *  after one retry, nothing is signed out and the check waits for
  *  checkDeletionAgain(). This never sends the deletion again. */
 export async function finishDeletion(userId: string): Promise<"done" | "other" | "unreadable"> {
+  if (signedInUser && signedInUser !== userId) return "other";
+  const mine = ++revision;
+  const current = () => mine === revision && (!signedInUser || signedInUser === userId);
   let now: SignInId | null;
   try { now = await currentSignIn(); }
   catch {
+    if (!current()) return "other";
     try { now = await currentSignIn(); }
-    catch { unchecked = userId; notify(); return "unreadable"; }
+    catch {
+      if (!current()) return "other";
+      unchecked = userId; notify(); return "unreadable";
+    }
   }
+  if (!current()) return "other";
   if (unchecked === userId) { unchecked = null; notify(); }
   if (now && now.userId !== userId) return "other";
   // The sign-in screen that follows says the account was deleted, not just signed out.

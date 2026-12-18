@@ -13,7 +13,7 @@ import { MorePage } from "./pages/More";
 import { ProfilePage } from "./pages/Profile";
 import { LangProvider, useT } from "./i18n";
 import { AuthPage } from "./pages/Auth";
-import { accountDeleted, accountDeletedId, checkDeletionAgain, deletionUnchecked, forgetAccountDeleted, subscribeDeletion } from "./goodbye";
+import { accountDeleted, checkDeletionAgain, deletionUnchecked, observeDeletionSession, subscribeDeletion } from "./goodbye";
 import { MemoriesPage, type CountTicket } from "./pages/Memories";
 import { RecallPage } from "./pages/Recall";
 import { RoomsPage } from "./pages/Rooms";
@@ -103,11 +103,8 @@ function Shell() {
   // Whether this page has had a session, so a sign-out (not a stale one at start) clears what waits on this device.
   const hadSession = useRef(false);
   const setSession = useCallback((s: Session | null) => {
-    if (s) {
-      hadSession.current = true; forgetSignInEnded();
-      // Someone signed in after an account was deleted here: that note is done.
-      if (s.user.id !== accountDeletedId()) forgetAccountDeleted();
-    }
+    observeDeletionSession(s?.user.id ?? null);
+    if (s) { hadSession.current = true; forgetSignInEnded(); }
     setSessionState(s);
   }, []);
   const cameras = useMemo(newCameras, [session?.user.id]);

@@ -14,6 +14,9 @@ const scenarios: Record<string, string> = {
   signedOut: "signing out before the deletion finishes",
   unreadable: "one failed read of the sign-in",
   stuck: "a sign-in that stays unreadable, then Check again",
+  delayed: "a manual check for A returns after B signs in",
+  failed: "a failed check for A returns after B signs in",
+  unavailable: "B signs in while session reads still fail",
   stuckOther: "a sign-in that stays unreadable, then another account",
 };
 
@@ -22,7 +25,7 @@ for (const [scenario, what] of Object.entries(scenarios)) {
     // A plain run of the file, not a nested test runner (which would skip it).
     const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: "test", TSX_TSCONFIG_PATH: "web/tsconfig.json", SCENARIO: scenario };
     delete env.NODE_TEST_CONTEXT;
-    const run = spawnSync(process.execPath, ["--import", "tsx", file], {
+    const run = spawnSync(process.execPath, ["--test-reporter=tap", "--import", "tsx", file], {
       env,
       encoding: "utf8", timeout: 90_000,
     });

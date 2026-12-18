@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { act } from "react";
-import { fake, startApp, stopApp, until, byTest, click, go, button, sleep, json, fakeSession, STORAGE_KEY, whoSent } from "./fake-app.js";
+import { fake, startApp, stopApp, until, byTest, click, go, button, sleep, json, fakeSession, STORAGE_KEY, whoSent, fakeMe } from "./fake-app.js";
 
 async function fill(el: HTMLElement, value: string) {
   await act(async () => {
@@ -145,6 +145,64 @@ if (scenario === "stuckOther") test("Check again leaves another account signed i
     assert.equal(state.sent, 1);
   } finally {
     restore();
+    state.release();
+    await stopApp();
+  }
+});
+
+// A pending check for A must not sign B out or put A's warning back after B signs in.
+// Stub the session read's return timing, matching pr63-completion.scenario.ts.
+if (["delayed", "failed", "unavailable"].includes(scenario)) test("another sign-in while checking A: " + scenario, async () => {
+  const state = await startDeletion("stuckOther");
+  const client = fake.apiModule.supabase.auth;
+  const read = client.getSession.bind(client);
+  const a = fakeSession();
+  const b = fakeSession({other: true});
+  let resume!: () => void;
+  const wait = new Promise<void>(resolve => { resume = resolve; });
+  let captured = false;
+  try {
+    breakSessionReads();
+    await act(async () => { state.release(); await sleep(150); });
+    await until("A's warning", () => byTest("deletion-unchecked"));
+    if (scenario !== "unavailable") {
+      client.getSession = async () => {
+        if (captured) return read();
+        captured = true;
+        const snapshot = await read();
+        assert.equal(snapshot.data.session?.user.id, a.user.id);
+        await wait;
+        if (scenario === "failed") throw new Error("Delayed failure");
+        return snapshot;
+      };
+      await click(byTest("deletion-check-again"));
+      await until("manual check has started", () => captured);
+    }
+    fake.api = path => path === "/me" ? json(fakeMe({id:b.user.id, email:b.user.email})) : undefined;
+    await act(async()=>{
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(b));
+      await client._notifyAllSubscribers("SIGNED_IN", b);
+      await sleep(70);
+    });
+    await act(async()=>{await sleep(60)});
+    if (scenario !== "unavailable") {
+      await until("new sign-in has cleared A's pending check", () => !byTest("deletion-unchecked"), 1200);
+      assert.equal(JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "null")?.user.id, b.user.id);
+      if (scenario === "failed") breakSessionReads();
+    }
+    await act(async()=>{resume();await sleep(170)});
+    const observed = {
+      bSignedIn:JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "null")?.user.id === b.user.id,
+      logoutB:fake.logoutCalls.some(c=>whoSent(c.auth)?.sub === b.user.id),
+      warning:!!byTest("deletion-unchecked"),
+      confirmed:result().confirmed,
+      deletionRequests:state.sent
+    };
+    console.log(scenario,JSON.stringify(observed));
+    assert.deepEqual(observed,{bSignedIn:true,logoutB:false,warning:false,confirmed:false,deletionRequests:1});
+  } finally {
+    resume();
+    client.getSession = read;
     state.release();
     await stopApp();
   }
