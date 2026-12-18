@@ -1009,7 +1009,7 @@ test("on a phone: To-dos with Edit, Delete, Reopen and Undo fit 320 to 390px in 
       };
       for (const width of [320, 375, 390]) await check(width, "list");
       // Edit the long one, change it, then Esc: asked, and the change is kept.
-      await p.getByTestId("todo-item").first().getByRole("button", { name: lang === "EN" ? "Edit" : "Editar", exact: true }).tap();
+      await p.getByTestId("todo-item").first().getByRole("button", { name: lang === "EN" ? /^Edit: / : /^Editar: / }).tap();
       const form = p.getByTestId("todo-edit");
       await form.waitFor();
       for (const width of [320, 375, 390]) await check(width, "edit");
@@ -1019,11 +1019,14 @@ test("on a phone: To-dos with Edit, Delete, Reopen and Undo fit 320 to 390px in 
       await p.waitForTimeout(200);
       if (dialogs.length !== 1) misses.push(`${lang}: Esc asked ${dialogs.length} times`);
       if (!(await form.count()) || (await text.inputValue()) !== `${long} (changed)`) misses.push(`${lang}: Esc dropped the edit`);
+      // Put the text back, so Cancel has nothing to ask about.
+      await text.fill(long);
       await form.getByRole("button", { name: lang === "EN" ? "Cancel" : "Cancelar", exact: true }).tap();
+      await form.waitFor({ state: "detached", timeout: 5_000 });
       await p.waitForTimeout(200);
       dialogs.length = 0;
       // Done shows Undo on screen, and Undo puts it back.
-      await p.getByTestId("todo-item").filter({ hasText: "call the plumber" }).getByRole("button", { name: lang === "EN" ? "Done" : "Hecho", exact: true }).tap();
+      await p.getByTestId("todo-item").filter({ hasText: "call the plumber" }).getByRole("button", { name: lang === "EN" ? /^Mark done: / : /^Marcar como hecho: / }).tap();
       await p.getByTestId("todo-undo").waitFor({ timeout: 10_000 });
       for (const width of [320, 375, 390]) await check(width, "undo");
       await p.getByTestId("todo-undo").tap();
