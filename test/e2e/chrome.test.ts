@@ -812,13 +812,17 @@ test("on a phone: block redraws Friends with Unblock in view, QR/link-only is ex
       await p.goto(`${h.base}/profile`);
       await p.getByRole("button", { name: "ES", exact: true }).first().click();
       await p.goto(`${h.base}/friends`);
-      await p.getByTestId("qr-only").check();
+      // The box turns on once the server has saved the setting, so click and wait for the notice.
+      await p.getByTestId("qr-only").click();
       await p.getByTestId("qr-only-on").waitFor({ timeout: 10_000 });
+      assert.equal(await p.getByTestId("qr-only").isChecked(), true);
+      assert.equal((await web(h, ana, "/profile")).body.requests_qr_only, true);
       assert.match(await p.getByTestId("qr-only-on").textContent() ?? "", /no te llegan, y no se le avisa a quien las envía/);
       assert.match(await p.getByTestId("add-qr-only-hint").textContent() ?? "", /no verás ningún error/);
       assert.equal(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, `Amigos fits ${width}px`);
-      await p.getByTestId("qr-only").uncheck();
-      await p.getByTestId("qr-only-on").waitFor({ state: "detached" });
+      await p.getByTestId("qr-only").click();
+      await p.getByTestId("qr-only-on").waitFor({ state: "detached", timeout: 10_000 });
+      assert.equal(await p.getByTestId("qr-only").isChecked(), false);
       await p.goto(`${h.base}/profile`);
       await p.getByRole("button", { name: "EN", exact: true }).first().click();
       await p.getByTestId("profile-blocked").waitFor();
