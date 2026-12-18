@@ -61,8 +61,9 @@ for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
 
 ## Keeping it running
 
-- [ ] **Backups.** Supabase's free plan gives you no backups you can restore yourself. Export from the Privacy page
-      now and then, or use a paid plan's daily backups.
+- [ ] **Backups.** Supabase's free plan gives you no backups you can restore yourself. Set up the
+      daily backup to a private bucket and read how to rebuild from it: [BACKUP.md](BACKUP.md).
+      Exports from the Privacy page are each person's own copy, not a backup of the brain.
 - [ ] **Free-plan pausing.** Supabase pauses free projects after a week without use; the server
       then fails its health check until you resume the project in the dashboard.
 - [ ] **Updates.** Pull the latest code, run `npx supabase db push --remote` if `supabase/migrations/` has

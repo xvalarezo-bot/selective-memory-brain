@@ -26,3 +26,6 @@ export SUPABASE_URL="$API_URL" SUPABASE_ANON_KEY="$ANON_KEY" SUPABASE_SERVICE_RO
 export LOCAL_DB_URL="$DB_URL"
 npm run build
 npm run test:e2e
+# Last, because it wipes the database again: back up, rebuild a fresh project
+# from the backup and check it (backup/, docs/BACKUP.md).
+npm run test:drill
