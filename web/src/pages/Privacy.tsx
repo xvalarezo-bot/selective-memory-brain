@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { api, protectedSignIn, sameSignInId, signOut, type Dispatch, type Me, type SignInId } from "../api";
+import { api, protectedSignIn, sameSignInId, type Dispatch, type Me, type SignInId } from "../api";
 import { useReauth } from "../reauth";
+import { finishDeletion } from "../goodbye";
 import { ErrorNote } from "../ui";
 import { useT } from "../i18n";
 import { RestoreCancelled, restoreFile, type RestoreTransport } from "../restore";
@@ -130,9 +131,12 @@ export function DeleteCard() {
   const reauth = useReauth();
   async function deleteAccount() {
     try {
-      const done = await reauth.run(async step => { await api("/account", { ...step, method: "DELETE", body: { confirm: "delete my brain" } }); return true; });
-      if (!done) return;
-      await signOut();
+      // The cleanup is part of the step, so it still runs if this page is left
+      // after the deletion was sent: the deleted account never stays signed in.
+      await reauth.run(async step => {
+        await api("/account", { ...step, method: "DELETE", body: { confirm: "delete my brain" } });
+        await finishDeletion(step.as.userId);
+      });
     } catch (e: any) { setError(e.message); }
   }
   return (

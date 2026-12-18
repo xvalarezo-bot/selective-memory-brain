@@ -213,6 +213,17 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 .row-form select { width: auto; }
 .notice { border: 1px solid var(--line-strong); background: var(--chip); color: var(--chip-ink); border-radius: var(--r-card); padding: 1rem; display: flex; flex-direction: column; gap: .5rem; }
 .notice.warn { border-color: var(--warn); background: var(--warn-soft); color: var(--ink); }
+/* The note a block or unblock leaves: scrolled to, it clears the sticky header. */
+.action-done { scroll-margin-block: calc(4.5rem + env(safe-area-inset-top)) 5rem; }
+.action-done > .notice { margin-bottom: 1rem; }
+/* A long nickname or username wraps instead of pushing Unblock off a phone screen. */
+.action-done p { overflow-wrap: anywhere; }
+/* A deleted account whose sign-in couldn't be checked yet: shown over every screen. */
+.deletion-check { position: fixed; z-index: 60; inset-inline: 1rem; top: calc(1rem + env(safe-area-inset-top)); max-width: 36rem; margin-inline: auto; box-shadow: 0 8px 24px rgb(0 0 0 / .18); overflow-wrap: anywhere; }
+.action-done .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.blocked-section .row-title { overflow-wrap: anywhere; }
+.blocked-section { margin: 1.25rem 0; }
+.blocked-section > h2 { margin: 0; }
 /* Who an approval or setup acts for, and the way out if that's the wrong account. */
 .signed-in { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .25rem 1rem; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: var(--r-card); }
 .signed-in p { margin: 0; overflow-wrap: anywhere; }
