@@ -140,6 +140,8 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 .pill.warn { background: var(--warn-soft); color: var(--warn); }
 .stack { display: flex; flex-direction: column; gap: 1rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+/* A long label (Spanish runs longer) wraps inside its button instead of pushing past a phone's edge. */
+.actions .btn, .stack > .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: center; }
 .spacer { flex: 1; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
 

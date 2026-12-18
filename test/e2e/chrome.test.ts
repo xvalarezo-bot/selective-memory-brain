@@ -299,6 +299,42 @@ test("the main pages fit a phone screen without sideways scrolling", { skip }, a
   assert.deepEqual(problems, []);
 });
 
+test("Profile, Friends and Privacy fit phones 320 to 390px wide in English and Spanish, long button labels included", { skip }, async () => {
+  const tooWide: string[] = [];
+  for (const lang of ["EN", "ES"]) {
+    // The language buttons sit in the top bar, which a phone hides: pick it on a wide screen.
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.goto(`${h.base}/profile`);
+    await page.waitForLoadState("networkidle");
+    await button(lang).click();
+    await page.waitForFunction(l => document.documentElement.lang === l, lang.toLowerCase());
+    for (const width of [320, 375, 390]) {
+      await page.setViewportSize({ width, height: 740 });
+      for (const path of ["/profile", "/friends", "/privacy"]) {
+        await page.goto(`${h.base}${path}`);
+        await page.waitForLoadState("networkidle");
+        const r = await page.evaluate(() => {
+          const client = document.documentElement.clientWidth;
+          const out = [...document.querySelectorAll("body *")].filter(el => {
+            const b = el.getBoundingClientRect();
+            return b.width > 0 && b.right > client + 1 && !(el.parentElement && el.parentElement.getBoundingClientRect().right > client + 1);
+          }).slice(0, 5).map(el => `${el.tagName.toLowerCase()}${el.className ? "." + String(el.className).split(" ").join(".") : ""} "${(el.textContent ?? "").trim().slice(0, 40)}" (right edge ${Math.round(el.getBoundingClientRect().right)}px)`);
+          return { scroll: document.documentElement.scrollWidth, client, out };
+        });
+        if (r.scroll > r.client + 1) tooWide.push(`${lang} ${path} is ${r.scroll}px wide at ${width}px: ${r.out.join(", ")}`);
+      }
+    }
+  }
+  // Back to English for the tests after this one.
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.goto(`${h.base}/profile`);
+  await button("EN").click();
+  await page.waitForFunction(() => document.documentElement.lang === "en");
+  await page.setViewportSize({ width: 375, height: 740 });
+  assert.deepEqual(tooWide, []);
+  assert.deepEqual(problems, []);
+});
+
 test("signing out returns to the landing page, and signing back in works", { skip }, async () => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(`${h.base}/profile`);
