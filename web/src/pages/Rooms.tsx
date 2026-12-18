@@ -6,8 +6,19 @@ import { AppName, CueEditor, ErrorNote, Link, Loading } from "../ui";
 interface RoomView {
   room: Room; turns: Turn[];
   presence: { actor: string; last_seen_seq: number; last_seen_at: string }[];
-  consensus: { all_ready: boolean; detail: string; participants: Record<string, boolean> };
+  consensus: { all_ready: boolean; detail: string; participants: Record<string, boolean>; missing?: string[] };
 }
+
+/** The most apps one meeting can invite; the server holds the same limit. */
+const MAX_INVITED = 8;
+/** Apps offered in the picker before any is connected. */
+const COMMON_APPS = ["Claude", "ChatGPT", "Gemini", "Grok"];
+const same = (a: string, b: string) => a.replace(/\s+/g, " ").trim().toLowerCase() === b.replace(/\s+/g, " ").trim().toLowerCase();
+/** The past meeting named in the address (?room=<id>), from a summary's link. */
+const roomInUrl = () => {
+  const id = new URLSearchParams(window.location.search).get("room");
+  return id && /^[0-9a-f-]{36}$/i.test(id) ? id : null;
+};
 
 export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
   const { t } = useT();
@@ -17,6 +28,31 @@ export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
   const [opening, setOpening] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Who the chair asks to take part, and the names offered: common apps and connected ones.
+  const [invited, setInvited] = useState<string[]>([]);
+  const [offered, setOffered] = useState<string[]>(COMMON_APPS);
+  const [other, setOther] = useState("");
+  const [wanted] = useState(roomInUrl);
+  const [extra, setExtra] = useState<Room | null>(null);
+  useEffect(() => {
+    // An app posts under its connection's name, so the connected names come first;
+    // the common ones are offered only when nothing is connected yet.
+    api<{ personal?: { name: string }[]; apps?: { name: string }[] }>("/tokens").then(r => {
+      const names: string[] = [];
+      for (const c of [...(r.apps ?? []), ...(r.personal ?? [])])
+        if (c.name?.trim() && !names.some(o => same(o, c.name))) names.push(c.name.replace(/\s+/g, " ").trim());
+      if (names.length) setOffered(prev => [...names, ...prev.filter(p => !COMMON_APPS.includes(p) && !names.some(n => same(n, p)))]);
+    }).catch(() => { /* the common names are enough */ });
+  }, []);
+  const toggle = (name: string) => setInvited(list => list.some(n => same(n, name))
+    ? list.filter(n => !same(n, name)) : list.length >= MAX_INVITED ? list : [...list, name]);
+  function addOther() {
+    const name = other.replace(/\s+/g, " ").trim();
+    if (!name || invited.length >= MAX_INVITED) return;
+    if (!offered.some(o => same(o, name))) setOffered(list => [...list, name.slice(0, 60)]);
+    if (!invited.some(n => same(n, name))) setInvited(list => [...list, name.slice(0, 60)]);
+    setOther("");
+  }
 
   const load = useCallback(async () => {
     try {
@@ -35,9 +71,9 @@ export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
     if (opening || !topic.trim()) return;
     setOpening(true); setError(null);
     try {
-      const { room } = await api<{ room: Room }>("/rooms", { body: { topic: topic.trim() } });
+      const { room } = await api<{ room: Room }>("/rooms", { body: invited.length ? { topic: topic.trim(), invited } : { topic: topic.trim() } });
       setRooms(previous => [room, ...(previous ?? []).filter(r => r.state === "closed")]);
-      setClosed(null); setTopic("");
+      setClosed(null); setTopic(""); setInvited([]);
     } catch (e) {
       setError(e instanceof ApiError && e.status === 429 ? t.rooms.rateError : t.rooms.openError);
     } finally { setOpening(false); }
@@ -53,9 +89,16 @@ export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
     finally { setDeleting(false); }
   }
 
+  // A summary's link names its meeting: keep that one in the list even when it is older than the last five.
+  useEffect(() => {
+    if (!wanted || !rooms || rooms.some(r => r.id === wanted)) return;
+    api<{ room: Room }>(`/rooms/${wanted}`).then(r => setExtra(r.room)).catch(() => setExtra(null));
+  }, [wanted, rooms]);
   const live = rooms?.find(r => r.state !== "closed");
-  const past = (rooms ?? []).filter(r => r.state === "closed")
+  const recent = (rooms ?? []).filter(r => r.state === "closed")
     .sort((a, b) => Date.parse(b.closed_at!) - Date.parse(a.closed_at!)).slice(0, 5);
+  const target = wanted ? (rooms ?? []).find(r => r.id === wanted && r.state === "closed") ?? (extra?.state === "closed" ? extra : null) : null;
+  const past = target && !recent.some(r => r.id === target.id) ? [...recent, target] : recent;
   return (
     <section>
       <header className="page-head"><div>
@@ -75,11 +118,32 @@ export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
             <button className="btn primary" type="submit" disabled={opening || !topic.trim()}>{t.rooms.open}</button>
           </div>
           <p id="meeting-hint" className="muted small">{t.rooms.startHint}</p>
+          <fieldset className="invite" data-testid="room-invite" disabled={opening}>
+            <legend>{t.rooms.invite}</legend>
+            <p className="muted small" id="invite-hint">{t.rooms.inviteHint}</p>
+            <div className="invite-apps">
+              {offered.map(name => {
+                const on = invited.some(n => same(n, name));
+                return <label key={name} className={on ? "invite-app on" : "invite-app"}>
+                  <input type="checkbox" checked={on} disabled={!on && invited.length >= MAX_INVITED} onChange={() => toggle(name)} />
+                  <span>{name}</span>
+                </label>;
+              })}
+            </div>
+            <div className="row-form">
+              <input aria-label={t.rooms.otherApp} placeholder={t.rooms.otherApp} maxLength={60} value={other}
+                onChange={e => setOther(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); addOther(); } }} />
+              <button className="btn" type="button" onClick={addOther} disabled={!other.trim() || invited.length >= MAX_INVITED}>{t.rooms.addApp}</button>
+            </div>
+            {invited.length >= MAX_INVITED && <p className="muted small" role="status">{t.rooms.inviteMax(MAX_INVITED)}</p>}
+          </fieldset>
         </form>
       </>}
-      {past.length > 0 && <details className="past card">
+      {past.length > 0 && <details className="past card" open={target ? true : undefined}>
         <summary>{t.rooms.past} <span className="pill">{past.length}</span></summary>
-        {past.map(r => <div className="past-row" key={r.id}>
+        {past.map(r => <div className={r.id === target?.id ? "past-row wanted" : "past-row"} key={r.id} id={`room-${r.id}`}
+          data-testid={r.id === target?.id ? "room-wanted" : undefined} aria-current={r.id === target?.id ? "true" : undefined}>
           <div><strong>{r.topic}</strong><div className="muted small">{t.rooms.state.closed} · {t.ago(r.closed_at)}</div></div>
           <div className="actions">
             {r.summary_memory_id && <Link className="btn small" to={`/memories?m=${r.summary_memory_id}`}>{t.rooms.summary}</Link>}
@@ -148,12 +212,19 @@ function RoomDetail({ id, appBlocked, onClosed, onGone }: {
       </div>
       {live && (
         <div className="readiness">
-          <strong role="status">{readiness(consensus.participants, t)}</strong>
+          {room.invited?.length ? <p className="muted small" data-testid="room-invited">{t.rooms.invited(room.invited)}</p> : null}
+          <strong role="status">{readiness(consensus.participants, consensus.missing ?? [], t)}</strong>
           <div className="participants">
             {Object.entries(consensus.participants).map(([actor, ready]) => (
               <span className="participant" key={actor}>
                 <AppName actor={actor} />
                 <span className={ready ? "pill ready" : "pill warn"}>{t.rooms.ready(ready)}</span>
+              </span>
+            ))}
+            {(consensus.missing ?? []).map(actor => (
+              <span className="participant" key={`missing-${actor}`}>
+                <AppName actor={actor} />
+                <span className="pill warn">{t.rooms.notHereYet}</span>
               </span>
             ))}
           </div>
@@ -208,9 +279,9 @@ function RoomDetail({ id, appBlocked, onClosed, onGone }: {
 }
 
 /** Who the room is waiting on, worked out here so it reads in the page's language. */
-function readiness(participants: Record<string, boolean>, t: Strings): string {
+function readiness(participants: Record<string, boolean>, missing: string[], t: Strings): string {
   const all = Object.keys(participants);
-  if (!all.length) return t.rooms.noTurnYet;
-  const waiting = all.filter(a => !participants[a]);
+  if (!all.length) return missing.length ? t.rooms.waitingOn(missing) : t.rooms.noTurnYet;
+  const waiting = [...all.filter(a => !participants[a]), ...missing];
   return waiting.length ? t.rooms.waitingOn(waiting) : t.rooms.allReady;
 }

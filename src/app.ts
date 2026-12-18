@@ -364,6 +364,9 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
       throw new BrainError(`This share can't be undone any more: undo works for ${UNDO_DAYS} days after accepting, while the memory is still active, unchanged, not approved and not linked. You can still delete the memory itself.`, 404);
     res.status(204).end();
   }));
+  api.get("/memories/:id/meeting", h(async (req, res) => {
+    res.json({ meeting: await roomsFor(req.ownerId!).bySummary(String(req.params.id)) });
+  }));
   api.get("/memories/:id/provenance", h(async (req, res) => {
     res.json({ provenance: await sharesFor(req.ownerId!).provenance(String(req.params.id)) });
   }));
@@ -586,8 +589,8 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   // Meeting rooms, chaired by the signed-in owner.
   api.post("/rooms", limiter(10, 60_000, ownerKey), h(async (req, res) => {
     if (typeof req.body?.topic !== "string") throw new BrainError("Meeting topic required.");
-    if (Object.keys(req.body).some(k => k !== "topic")) throw new BrainError("Only a topic is accepted.", 403);
-    const opened = await roomsFor(req.ownerId!).open("chair", req.body.topic);
+    if (Object.keys(req.body).some(k => k !== "topic" && k !== "invited")) throw new BrainError("Only a topic and the apps to invite are accepted.", 403);
+    const opened = await roomsFor(req.ownerId!).open("chair", req.body.topic, Rooms.cleanInvited(req.body.invited));
     res.status(opened.joined ? 200 : 201).json(opened);
   }));
   api.get("/rooms", h(async (req, res) => { res.json({ rooms: await roomsFor(req.ownerId!).list() }); }));
@@ -597,7 +600,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     if (!room) return void res.status(404).json({ error: "not found" });
     const turns = await rooms.turns(room.id);
     const { consensus } = await import("./rooms.js");
-    res.json({ room, turns, presence: await rooms.presence(room.id), consensus: consensus(turns) });
+    res.json({ room, turns, presence: await rooms.presence(room.id), consensus: consensus(turns, room.invited) });
   }));
   api.post("/rooms/:id/approve-close", h(async (req, res) => { res.json(await roomsFor(req.ownerId!).chairApproveClose(String(req.params.id))); }));
   api.post("/rooms/:id/reopen", h(async (req, res) => { res.json(await roomsFor(req.ownerId!).chairReopen(String(req.params.id))); }));

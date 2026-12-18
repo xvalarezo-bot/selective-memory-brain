@@ -13,7 +13,7 @@ import { existsSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { createClient } from "@supabase/supabase-js";
-import { acceptDisclaimer, admin, handle, signUp, startServer, web, withUsername, type Harness } from "./harness.js";
+import { acceptDisclaimer, admin, handle, personalToken, signUp, startServer, web, withUsername, type Harness } from "./harness.js";
 import { pkceChallenge } from "../../src/oauth.js";
 
 const CANDIDATES = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
@@ -741,6 +741,59 @@ test("a friend's QR code opened signed out waits through sign-up, then makes fri
 // server that counts a sign-in as recent for 3 seconds makes the app's own
 // sign-in stale, so the prompt shows. Its own page and context; the shared
 // problem list is left alone, since the expected 403 logs a console line.
+test("on a phone: the meeting picker fits 320 to 390px in English and Spanish with 44px tick boxes, and a summary's link opens its meeting", { skip, timeout: 120_000 }, async () => {
+  const u = await signUp();
+  const { error: oErr } = await admin().from("brain_settings").upsert({ owner_id: u.id, onboarded: true, review_writes: false });
+  if (oErr) throw new Error(`settings: ${oErr.message}`);
+  await personalToken(h, u, "write", "Claude");
+  await personalToken(h, u, "write", `Synthetic ${"long-app-name".repeat(3)}`.slice(0, 48));
+  const opened = await web(h, u, "/rooms", { body: { topic: "Synthetic: plan a picnic" } });
+  const closed = await web(h, u, `/rooms/${opened.body.room.id}/close`, { body: { summary: "Synthetic: picnic on Saturday", cues: ["picnic"] } });
+  if (closed.status !== 200) throw new Error(`close: ${JSON.stringify(closed.body)}`);
+  const mem = (await web(h, u, `/rooms/${opened.body.room.id}`)).body.room.summary_memory_id;
+  const misses: string[] = [];
+  for (const lang of ["EN", "ES"]) {
+    const ctx = await browser.newContext({ viewport: { width: 320, height: 760 }, isMobile: true, hasTouch: true });
+    const p = await ctx.newPage();
+    watch(p);
+    try {
+      await p.goto(`${h.base}/`);
+      const tab = p.getByRole("tab", { name: "Sign in" });
+      if (await tab.count()) await tab.click();
+      await p.getByLabel("Email").first().fill(u.email);
+      await p.getByLabel("Password").first().fill(u.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      await p.goto(`${h.base}/profile`);
+      await p.getByRole("button", { name: lang, exact: true }).first().click();
+      await p.waitForFunction(l => document.documentElement.lang === l, lang.toLowerCase());
+      await p.goto(`${h.base}/rooms`);
+      await p.getByTestId("room-invite").locator(".invite-app", { hasText: "Claude" }).waitFor({ timeout: 10_000 });
+      for (const width of [320, 375, 390]) {
+        await p.setViewportSize({ width, height: 760 });
+        await p.waitForTimeout(80);
+        const r = await p.evaluate(() => {
+          const client = document.documentElement.clientWidth;
+          const small = [...document.querySelectorAll('[data-testid="room-invite"] .invite-app, [data-testid="room-invite"] button, [data-testid="room-invite"] input:not([type=checkbox])')]
+            .map(b => ({ b, r: b.getBoundingClientRect() })).filter(x => x.r.width > 0)
+            .filter(x => x.r.height < 43.5 || x.r.left < 0 || x.r.right > client + 0.5)
+            .map(x => `${(x.b.textContent ?? "").trim() || x.b.getAttribute("aria-label")} ${Math.round(x.r.width)}x${Math.round(x.r.height)} at ${Math.round(x.r.left)}`);
+          return { scroll: document.documentElement.scrollWidth, client, small };
+        });
+        if (r.scroll > r.client + 1) misses.push(`${lang} ${width}px: page is ${r.scroll}px wide`);
+        for (const s of r.small) misses.push(`${lang} ${width}px: ${s}`);
+      }
+      await p.goto(`${h.base}/memories?m=${mem}`);
+      await p.getByTestId("from-meeting").getByRole("link").tap();
+      await p.getByTestId("room-wanted").waitFor({ timeout: 10_000 });
+      if (!p.url().includes("/rooms")) misses.push(`${lang}: the link went to ${p.url()}`);
+    } finally { await ctx.close(); }
+  }
+  assert.deepEqual(misses, []);
+  assert.deepEqual(problems, []);
+});
+
 test("a full export behind the password prompt goes through with the fresh sign-in, in real Chrome", { skip }, async () => {
   const short = await startServer({ reauthWindowMs: 3000 });
   const ctx = await browser.newContext({ acceptDownloads: true });
