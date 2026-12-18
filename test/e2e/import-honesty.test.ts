@@ -48,3 +48,24 @@ test("an export brought into a new account restores active memories and hand-add
     assert.equal(count, 0, `${t} are not restored`);
   }
 });
+
+test("review finding 5: the export leaves out friends, blocks and the to-do order, and import keeps the new account's own settings and username", async () => {
+  const a = await signUp(), b = await signUp();
+  const src = brainOf(a.id);
+  await src.write("Claude", [{ summary: "Synthetic: the plant needs water on Fridays", cues: ["plant"] }]);
+  const { data: todo } = await db.from("todos").insert({ owner_id: a.id, text: "Synthetic: buy soil", added_by: "web" }).select("id").single();
+  await db.from("brain_settings").upsert({ owner_id: a.id, paused: false, review_writes: true, todo_display_order: [todo.id] }, { onConflict: "owner_id" });
+  const file = JSON.parse(JSON.stringify(await src.exportAll()));
+  // What the Privacy page says the export holds, and what it leaves out.
+  for (const k of ["memories", "todos", "projects", "rooms", "memory_links", "brain_settings", "profiles"]) assert.ok(k in file, `the export holds ${k}`);
+  for (const k of Object.keys(file)) assert.ok(!/friend|block/i.test(k), `no friends or blocks in the export (${k})`);
+  assert.ok(!JSON.stringify(file.brain_settings).includes("todo_display_order"), "the to-do order isn't exported");
+  assert.ok(file.todos.some((t: any) => t.id === todo.id), "the to-do itself is there");
+
+  const before = (await db.from("brain_settings").select("review_writes, paused").eq("owner_id", b.id).maybeSingle()).data;
+  await brainOf(b.id).importMemories(file);
+  const after = (await db.from("brain_settings").select("review_writes, paused").eq("owner_id", b.id).maybeSingle()).data;
+  assert.deepEqual(after, before, "import keeps the new account's own settings");
+  const { data: prof } = await db.from("profiles").select("username").eq("owner_id", b.id).maybeSingle();
+  assert.equal(prof?.username ?? null, null, "import never copies a username");
+});

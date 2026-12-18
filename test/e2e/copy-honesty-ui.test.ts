@@ -1,6 +1,6 @@
 // Batch E, copy and honesty: the Privacy page no longer says no other
-// account can ever read a memory (friends can, once you send one and they
-// accept), the import note names what a file does not bring back, Delete
+// account can ever read a memory (a friend can read one once you approve
+// sending it; it becomes theirs when they accept), the import note names what a file does not bring back, Delete
 // account names everything it deletes, a past meeting's delete button says
 // what it removes, and the Source filter lists each app once. English and
 // Spanish. Runs against a made-up backend (fake-app.ts): all data is invented.
@@ -53,11 +53,17 @@ const row = (topic: string) => [...document.querySelectorAll(".past-row")].find(
 for (const lang of ["EN", "ES"] as const) {
   const w = lang === "EN"
     ? { oldLead: "No other account can read it", friend: "friend", skipsTitle: "Importing does not bring back:",
-        skips: ["Archived memories", "Cues the app made by itself", "To-dos", "Projects", "Meeting rooms"],
+        lead: "A friend can read a memory once you approve sending it. It becomes part of their brain when they accept it.",
+        oldAccept: "reaches a friend only when you approve sending it and they accept",
+        exportTitle: "The export leaves out:", exportSkips: ["Your friends", "The people you blocked", "The order you put your to-dos in"],
+        skips: ["Archived memories", "Cues the app made by itself", "To-dos", "Projects", "Meeting rooms", "Account settings", "Your username"],
         deleteNames: ["to-dos", "projects", "meetings", "friends", "connections"], kept: "stay in their brain",
         del: "Delete meeting", stays: "Its summary stays in your memories", none: "It has no saved summary" }
     : { oldLead: "Ninguna otra cuenta puede leerlo", friend: "amigo", skipsTitle: "Al importar no vuelven:",
-        skips: ["Los recuerdos archivados", "Las pistas que la app creó sola", "Las tareas", "Los proyectos", "Las salas de reunión"],
+        lead: "Un amigo puede leer un recuerdo en cuanto apruebas enviárselo. Pasa a formar parte de su cerebro cuando lo acepta.",
+        oldAccept: "llega a un amigo solo cuando apruebas enviarlo y lo acepta",
+        exportTitle: "La exportación no incluye:", exportSkips: ["Tus amigos", "Las personas que bloqueaste", "El orden en que pusiste tus tareas"],
+        skips: ["Los recuerdos archivados", "Las pistas que la app creó sola", "Las tareas", "Los proyectos", "Las salas de reunión", "Los ajustes de la cuenta", "Tu nombre de usuario"],
         deleteNames: ["tareas", "proyectos", "reuniones", "amigos", "conexiones"], kept: "se quedan en su cerebro",
         del: "Eliminar reunión", stays: "Su resumen se queda en tus recuerdos", none: "No tiene resumen guardado" };
 
@@ -67,6 +73,13 @@ for (const lang of ["EN", "ES"] as const) {
     const page = text();
     assert.ok(!page.includes(w.oldLead), "the old 'no other account' promise is gone");
     assert.ok(page.includes(w.friend), "the lead mentions friends");
+    // Review finding 4: a friend can read a sent memory before accepting it.
+    assert.ok(page.includes(w.lead), "the lead says a friend can read it once you approve the send");
+    assert.ok(!page.includes(w.oldAccept), "the old 'only after they accept' wording is gone");
+    // Review finding 5: what the export itself leaves out.
+    const out = document.querySelector('[data-testid="export-skips"]')!;
+    assert.ok(out.textContent!.includes(w.exportTitle));
+    assert.deepEqual([...out.querySelectorAll("li")].map(li => li.textContent), w.exportSkips);
     const skips = document.querySelector('[data-testid="import-skips"]')!;
     assert.ok(skips.textContent!.includes(w.skipsTitle));
     const items = [...skips.querySelectorAll("li")].map(li => li.textContent!);
@@ -101,6 +114,9 @@ test("the Source filter lists each app once: 'web' and 'web app' are You, and ca
   assert.equal(sourceKey("web app"), "you");
   assert.equal(sourceKey("Claude"), sourceKey(" claude "));
   assert.equal(sourceKey("Chat  GPT"), sourceKey("chat gpt"));
+  // Review finding 6: spacing and case never make a second "You".
+  for (const a of [" WEB ", "web  app", "Web App", "\tweb\n"]) assert.equal(sourceKey(a), "you", JSON.stringify(a));
+  assert.deepEqual(sources(["web", " WEB ", "web  app"], "You").map(([, l]: [string, string]) => l), ["You"]);
   const got = sources(["Claude", "web", "claude", "web app", "Grok", " Grok "], "You");
   assert.deepEqual(got.map(([, label]: [string, string]) => label), ["You", "Claude", "Grok"]);
 });

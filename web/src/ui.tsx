@@ -201,7 +201,8 @@ export function SignedInAs({ email, onSignOut }: { email: string | null | undefi
 
 /** Which app a memory came from, for its coloured dot. The name is always written beside it. */
 export function appOf(actor: string | null | undefined): "claude" | "chatgpt" | "gemini" | "grok" | "you" | "other" {
-  const a = (actor ?? "").toLowerCase();
+  // Spaces don't make a new app: " WEB " and "web  app" are this web app too.
+  const a = (actor ?? "").replace(/\s+/g, " ").trim().toLowerCase();
   if (a === "web" || a === "web app") return "you";
   if (a.includes("claude")) return "claude";
   if (a.includes("chatgpt") || a.includes("openai") || a.includes("gpt")) return "chatgpt";
