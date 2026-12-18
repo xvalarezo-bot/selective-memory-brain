@@ -411,6 +411,14 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 .project-log li { overflow-wrap: anywhere; font-size: .9375rem; }
 .project-log { max-height: 24rem; overflow-y: auto; }
 .project-item .row-title, .project-closed .row-title { overflow-wrap: anywhere; }
+.step-row { display: flex; gap: .5rem; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.step-row label { flex: 1 1 12rem; min-width: 0; }
+.step-actions { display: flex; gap: .4rem; flex: none; }
+.inline-edit { flex-wrap: wrap; }
+.inline-edit input { flex: 1 1 12rem; min-width: 0; }
+.title-row { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+.title-row h1 { overflow-wrap: anywhere; min-width: 0; }
+.log-search { max-width: 24rem; }
 .row-with-action { display: flex; gap: .5rem; align-items: center; }
 .row-with-action > .row { flex: 1; min-width: 0; }
 .status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; margin-bottom: 1rem; }

@@ -465,6 +465,23 @@ const en = {
     stepLabel: "New step",
     addStep: "Add step",
     markDone: (text: string) => `Mark step done: ${text}`,
+    markOpen: (text: string) => `Reopen step: ${text}`,
+    edit: "Edit",
+    editStep: (text: string) => `Edit step: ${text}`,
+    stepTextLabel: "Step",
+    delete: "Delete",
+    deleteStep: (text: string) => `Delete step: ${text}`,
+    deleteStepConfirm: (text: string) => `Delete the step "${text}"? The log keeps a line saying it was deleted.`,
+    save: "Save",
+    cancel: "Cancel",
+    discardEdit: "Throw away the changes you typed?",
+    rename: "Rename",
+    renameLabel: "New title",
+    logSearch: "Search the log",
+    logNewest: "Newest first.",
+    logShowAll: (n: number) => `Show all ${n}`,
+    logShowFewer: "Show fewer",
+    logNoMatch: "Nothing in the log matches.",
     doneBy: (actor: string) => `done by ${actor}`,
     blockers: "Blockers",
     noBlockers: "Nothing is blocking this project.",
@@ -494,7 +511,9 @@ const en = {
       kind === "opened" ? `opened "${text}"` : kind === "note" ? `note: ${text}` : kind === "add_step" ? `added step: ${text}`
         : kind === "step_done" ? `marked step ${n} done` : kind === "next_step" ? `next step: ${text}`
         : kind === "add_blocker" ? `blocker: ${text}` : kind === "clear_blocker" ? `cleared blocker ${n}`
-        : kind === "decision" ? `decision: ${text}` : `changed: ${text ?? ""}`,
+        : kind === "decision" ? `decision: ${text}` : kind === "reopen_step" ? `reopened step ${n}`
+        : kind === "edit_step" ? `changed step ${n} to: ${text}` : kind === "delete_step" ? `deleted step ${n}`
+        : kind === "rename" ? `renamed the project to "${text}"` : `changed: ${text ?? ""}`,
   },
   todos: {
     title: "To-dos",
@@ -1440,6 +1459,23 @@ const es: Strings = {
     stepLabel: "Nuevo paso",
     addStep: "Agregar paso",
     markDone: text => `Marcar paso como hecho: ${text}`,
+    markOpen: text => `Reabrir paso: ${text}`,
+    edit: "Editar",
+    editStep: text => `Editar paso: ${text}`,
+    stepTextLabel: "Paso",
+    delete: "Eliminar",
+    deleteStep: text => `Eliminar paso: ${text}`,
+    deleteStepConfirm: text => `¿Eliminar el paso "${text}"? El registro guarda una línea que dice que se eliminó.`,
+    save: "Guardar",
+    cancel: "Cancelar",
+    discardEdit: "¿Descartar los cambios que escribiste?",
+    rename: "Renombrar",
+    renameLabel: "Nuevo título",
+    logSearch: "Buscar en el registro",
+    logNewest: "Lo más reciente primero.",
+    logShowAll: n => `Mostrar las ${n}`,
+    logShowFewer: "Mostrar menos",
+    logNoMatch: "Nada del registro coincide.",
     doneBy: actor => `hecho por ${actor}`,
     blockers: "Bloqueos",
     noBlockers: "Nada bloquea este proyecto.",
@@ -1469,7 +1505,9 @@ const es: Strings = {
       kind === "opened" ? `abrió "${text}"` : kind === "note" ? `nota: ${text}` : kind === "add_step" ? `agregó el paso: ${text}`
         : kind === "step_done" ? `marcó el paso ${n} como hecho` : kind === "next_step" ? `siguiente paso: ${text}`
         : kind === "add_blocker" ? `bloqueo: ${text}` : kind === "clear_blocker" ? `quitó el bloqueo ${n}`
-        : kind === "decision" ? `decisión: ${text}` : `cambió: ${text ?? ""}`,
+        : kind === "decision" ? `decisión: ${text}` : kind === "reopen_step" ? `reabrió el paso ${n}`
+        : kind === "edit_step" ? `cambió el paso ${n} a: ${text}` : kind === "delete_step" ? `eliminó el paso ${n}`
+        : kind === "rename" ? `renombró el proyecto a "${text}"` : `cambió: ${text ?? ""}`,
   },
   todos: {
     title: "Pendientes",

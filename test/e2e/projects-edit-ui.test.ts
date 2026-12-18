@@ -1,0 +1,203 @@
+// Batch E, whiteboard screen: untick a done step to reopen it, Edit a step
+// (Esc asks before dropping a change), Delete with a confirm, Rename the
+// project, and the log newest first with Show all and a search, in English
+// and Spanish. Runs against a made-up backend (fake-app.ts): every board here
+// is invented.
+import { test, before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { act } from "react";
+import { fake, startApp, stopApp, until, byTest, click, go, button, sleep, json, fakeSession, fakeMe } from "./fake-app.js";
+
+const PID = "00000000-0000-4000-8000-000000000051";
+interface Entry { id: string; project_id: string; actor: string; kind: string; text: string | null; n: number | null; status: "applied"; created_at: string; applied_at: string }
+let project: any;
+let log: Entry[];
+let calls: { kind: string; text: unknown; n: unknown }[];
+let confirmAnswer = true;
+let confirmAsked: string[] = [];
+let paused = false;
+
+function entry(i: number, actor: string, kind: string, text: string | null, n: number | null = null): Entry {
+  const at = new Date(Date.UTC(2026, 11, 1, 12, i)).toISOString();
+  return { id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, project_id: PID, actor, kind, text, n, status: "applied", created_at: at, applied_at: at };
+}
+
+function projectApi(path: string, init: RequestInit & { method: string }): Response | undefined {
+  const p = path.split("?")[0];
+  if (p === "/me") return json(fakeMe({ settings: { paused, onboarded: true, review_writes: false }, project_active_count: 1 }));
+  if (p === `/projects/${PID}` && init.method === "GET") return json({ project, log, log_earlier: 0, pending: 0 });
+  if (p === `/projects/${PID}/update` && init.method === "POST") {
+    const b = JSON.parse(String(init.body));
+    calls.push({ kind: b.kind, text: b.text, n: b.n });
+    const s = project.steps.find((x: any) => x.n === b.n);
+    if (b.kind === "reopen_step") Object.assign(s, { done: false, done_by: null, done_at: null });
+    if (b.kind === "step_done") Object.assign(s, { done: true, done_by: "web", done_at: "2026-12-18T12:00:00Z" });
+    if (b.kind === "edit_step") s.text = String(b.text).trim();
+    if (b.kind === "delete_step") project.steps = project.steps.filter((x: any) => x !== s);
+    if (b.kind === "rename") project.title = String(b.text).trim();
+    const e = entry(log.length + 1, "web", b.kind, b.text ?? null, b.n ?? null);
+    log.push(e);
+    return json({ project, entry: e, staged: false });
+  }
+  return undefined;
+}
+
+before(async () => {
+  await startApp({ url: "https://brain.example.test/memories", session: fakeSession() });
+  await until("the app", () => document.querySelector(".shell"));
+  window.confirm = (q?: string) => { confirmAsked.push(String(q)); return confirmAnswer; };
+});
+after(async () => { await stopApp(); });
+beforeEach(() => {
+  project = {
+    id: PID, title: "Synthetic: garden shed", goal: "Synthetic: a dry shed for the tools", status: "active",
+    steps: [
+      { n: 1, text: "Synthetic: pour the base", done: true, done_by: "Claude", done_at: "2026-12-02T12:00:00Z" },
+      { n: 2, text: "Synthetic: build the frame", done: false, done_by: null, done_at: null },
+      { n: 3, text: "Synthetic: fit the roof", done: false, done_by: null, done_at: null },
+    ],
+    next_step: "Synthetic: build the frame", blockers: [], decisions: [], last_step_n: 3, last_blocker_n: 0, version: 5,
+    opened_by: "Claude", closed_by: null, outcome_memory_id: null, created_at: "2026-12-01T12:00:00Z", updated_at: "2026-12-02T12:00:00Z",
+    closed_at: null, closing_at: null, closing_outcome: null, closing_cues: null,
+  };
+  log = [entry(1, "Claude", "opened", "Synthetic: garden shed")];
+  for (let i = 2; i <= 11; i++) log.push(entry(i, i % 2 ? "ChatGPT" : "Claude", "note", `Synthetic: note number ${i}`));
+  calls = []; confirmAsked = []; confirmAnswer = true; paused = false;
+  fake.api = projectApi;
+});
+
+const settle = async () => { await act(async () => { await sleep(60); }); };
+async function open() { await go("/memories"); await settle(); await go(`/projects/${PID}`); await until("the board", () => byTest("project-board")); }
+const step = (text: string) => [...byTest("project-steps")!.querySelectorAll("li")].find(e => e.textContent?.includes(text)) as HTMLElement | undefined;
+const logLines = () => [...byTest("project-log")!.querySelectorAll("li")].map(l => l.textContent ?? "");
+async function type(el: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+}
+async function key(el: Element, k: string) {
+  await act(async () => { el.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, bubbles: true })); });
+}
+async function setLang(l: "EN" | "ES") { await click(button(l)); await settle(); }
+
+for (const lang of ["EN", "ES"] as const) {
+  const w = lang === "EN"
+    ? { edit: "Edit", del: "Delete", save: "Save", cancel: "Cancel", rename: "Rename", reopen: "Reopen step: ", markDone: "Mark step done: ",
+        discard: "Throw away", search: "Search the log", showAll: "Show all 11", fewer: "Show fewer", noMatch: "Nothing in the log matches.",
+        renamed: 'renamed the project to "Synthetic: tool shed"', deleted: "deleted step 3", newest: "Newest first." }
+    : { edit: "Editar", del: "Eliminar", save: "Guardar", cancel: "Cancelar", rename: "Renombrar", reopen: "Reabrir paso: ", markDone: "Marcar paso como hecho: ",
+        discard: "Descartar", search: "Buscar en el registro", showAll: "Mostrar las 11", fewer: "Mostrar menos", noMatch: "Nada del registro coincide.",
+        renamed: 'renombró el proyecto a "Synthetic: tool shed"', deleted: "eliminó el paso 3", newest: "Lo más reciente primero." };
+
+  test(`${lang}: unticking a done step reopens it, and ticking an open one marks it done`, async () => {
+    await setLang(lang);
+    await open();
+    const box = step("pour the base")!.querySelector("input[type=checkbox]") as HTMLInputElement;
+    assert.equal(box.checked, true);
+    assert.equal(box.disabled, false, "a done step can be unticked");
+    assert.equal(box.getAttribute("aria-label"), w.reopen + "Synthetic: pour the base");
+    await click(box);
+    await until("reopened", () => !(step("pour the base")!.querySelector("input") as HTMLInputElement).checked);
+    assert.equal(step("pour the base")!.querySelector("input")!.getAttribute("aria-label"), w.markDone + "Synthetic: pour the base");
+    await click(step("build the frame")!.querySelector("input"));
+    await until("done", () => (step("build the frame")!.querySelector("input") as HTMLInputElement).checked);
+    assert.deepEqual(calls.map(c => [c.kind, c.n]), [["reopen_step", 1], ["step_done", 2]]);
+    await setLang("EN");
+  });
+
+  test(`${lang}: Edit a step saves it; Esc with a change asks first; Delete asks and sends nothing on No`, async () => {
+    await setLang(lang);
+    await open();
+    await click(button(w.edit, step("build the frame")!));
+    const form = await until("the edit form", () => byTest("step-edit"));
+    const input = form.querySelector("input") as HTMLInputElement;
+    assert.equal(document.activeElement, input, "the text field has focus");
+    assert.equal(button(w.edit, step("fit the roof")!)?.disabled, true, "only one step is edited at a time");
+
+    await type(input, "Synthetic: build the timber frame");
+    confirmAnswer = false;
+    await key(input, "Escape");
+    assert.ok(confirmAsked.some(q => q.includes(w.discard)), "Esc asks before dropping the change");
+    assert.equal((byTest("step-edit")!.querySelector("input") as HTMLInputElement).value, "Synthetic: build the timber frame", "the change is kept");
+    await click(button(w.save, byTest("step-edit")!));
+    await until("saved", () => !byTest("step-edit"));
+    assert.deepEqual(calls, [{ kind: "edit_step", text: "Synthetic: build the timber frame", n: 2 }]);
+    await until("the new text", () => step("build the timber frame"));
+
+    // Unchanged, Esc closes without asking and sends nothing.
+    confirmAsked = [];
+    await click(button(w.edit, step("fit the roof")!));
+    await key(byTest("step-edit")!.querySelector("input")!, "Escape");
+    assert.equal(byTest("step-edit"), null);
+    assert.deepEqual(confirmAsked, []);
+
+    confirmAnswer = false;
+    await click(button(w.del, step("fit the roof")!));
+    assert.ok((confirmAsked as string[]).some(q => q.includes("Synthetic: fit the roof")), "the confirm names the step");
+    assert.ok(step("fit the roof"), "No keeps it");
+    confirmAnswer = true;
+    await click(button(w.del, step("fit the roof")!));
+    await until("gone", () => !step("fit the roof"));
+    assert.deepEqual(calls.map(c => c.kind), ["edit_step", "delete_step"]);
+    assert.ok(logLines()[0].includes(w.deleted), "the newest log line is first");
+    await setLang("EN");
+  });
+
+  test(`${lang}: Rename the project; Cancel with a change asks first`, async () => {
+    await setLang(lang);
+    await open();
+    await click(byTest("project-rename-open"));
+    assert.equal(byTest("project-rename-open"), null);
+    const input = byTest("project-rename")!.querySelector("input") as HTMLInputElement;
+    assert.equal(input.value, "Synthetic: garden shed");
+    await type(input, "Synthetic: tool shed");
+    confirmAnswer = false;
+    await click(button(w.cancel, byTest("project-rename")!));
+    assert.ok(byTest("project-rename"), "No keeps the form open");
+    await click(button(w.save, byTest("project-rename")!));
+    await until("renamed", () => document.querySelector("h1")?.textContent === "Synthetic: tool shed");
+    assert.deepEqual(calls.map(c => [c.kind, c.text]), [["rename", "Synthetic: tool shed"]]);
+    assert.ok(logLines()[0].includes(w.renamed));
+    await setLang("EN");
+  });
+
+  test(`${lang}: the log shows the newest 8 first, Show all expands it, and search finds older lines`, async () => {
+    await setLang(lang);
+    await open();
+    assert.ok(byTest("project-board")!.textContent!.includes(w.newest));
+    let lines = logLines();
+    assert.equal(lines.length, 8);
+    assert.ok(lines[0].includes("note number 11"), "newest first");
+    const toggle = byTest("project-log-toggle")!;
+    assert.equal(toggle.textContent, w.showAll);
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    await click(toggle);
+    lines = logLines();
+    assert.equal(lines.length, 11);
+    assert.ok(lines[10].includes("Synthetic: garden shed"), "the opening line is last");
+    assert.equal(byTest("project-log-toggle")!.textContent, w.fewer);
+    await click(byTest("project-log-toggle"));
+    assert.equal(logLines().length, 8);
+
+    const search = byTest("project-log-search") as HTMLInputElement;
+    assert.equal(search.getAttribute("aria-label"), w.search);
+    await type(search, "NUMBER 3");
+    assert.deepEqual(logLines().map(l => /note number \d+/.exec(l)?.[0]), ["note number 3"], "search is case-blind and reaches past the newest 8");
+    assert.equal(byTest("project-log-toggle"), null, "no toggle while searching");
+    await type(search, "chatgpt");
+    assert.equal(logLines().length, 5, "search matches who wrote it too");
+    await type(search, "nothing like this");
+    assert.equal(logLines().length, 0);
+    assert.equal(byTest("project-log-nomatch")!.textContent, w.noMatch);
+    await setLang("EN");
+  });
+}
+
+test("while paused, ticking, Edit, Delete and Rename are all turned off", async () => {
+  paused = true;
+  await open();
+  await settle();
+  for (const el of [step("pour the base")!.querySelector("input"), button("Edit", step("pour the base")!), button("Delete", step("pour the base")!), byTest("project-rename-open")])
+    assert.equal((el as HTMLButtonElement | null)?.disabled, true, el?.outerHTML ?? "missing");
+});

@@ -41,7 +41,10 @@ export const PROJECT_LIMITS = {
 } as const;
 
 export const UPDATE_KINDS = ["note", "add_step", "step_done", "next_step", "add_blocker", "clear_blocker", "decision"] as const;
-export type UpdateKind = (typeof UPDATE_KINDS)[number];
+/** Fixes only the owner can make, from the web app. Apps keep UPDATE_KINDS. */
+export const OWNER_KINDS = ["reopen_step", "edit_step", "delete_step", "rename"] as const;
+export type AppKind = (typeof UPDATE_KINDS)[number];
+export type UpdateKind = AppKind | (typeof OWNER_KINDS)[number];
 
 export interface Step { n: number; text: string; done: boolean; done_by: string | null; done_at: string | null }
 export interface Blocker { n: number; text: string; by: string; at: string }
@@ -161,6 +164,10 @@ export function parseChange(c: ProjectChange): { kind: UpdateKind; text: string 
     case "decision": return { kind: c.kind, text: cleanText(c.text, "a decision", L.decision), n: null };
     case "step_done": return { kind: c.kind, text: null, n: cleanNumber(c.n, "step") };
     case "clear_blocker": return { kind: c.kind, text: null, n: cleanNumber(c.n, "blocker") };
+    case "reopen_step": return { kind: c.kind, text: null, n: cleanNumber(c.n, "step") };
+    case "delete_step": return { kind: c.kind, text: null, n: cleanNumber(c.n, "step") };
+    case "edit_step": return { kind: c.kind, text: cleanLine(c.text, "a step", L.step), n: cleanNumber(c.n, "step") };
+    case "rename": return { kind: c.kind, text: cleanLine(c.text, "a title", L.title), n: null };
     default:
       throw new BrainError(`change must be one of ${UPDATE_KINDS.join(", ")}`);
   }
@@ -169,7 +176,7 @@ export function parseChange(c: ProjectChange): { kind: UpdateKind; text: string 
 /** Apply one change to a board. Returns the fields to save, or null when the
  *  change leaves the board as it is (a note, or a step already done). */
 export function applyChange(p: Project, ch: { kind: UpdateKind; text: string | null; n: number | null }, actor: string, at: string):
-  Partial<Pick<Project, "steps" | "next_step" | "blockers" | "decisions" | "last_step_n" | "last_blocker_n">> | null {
+  Partial<Pick<Project, "title" | "steps" | "next_step" | "blockers" | "decisions" | "last_step_n" | "last_blocker_n">> | null {
   const L = PROJECT_LIMITS;
   switch (ch.kind) {
     case "note": return null;
@@ -201,6 +208,25 @@ export function applyChange(p: Project, ch: { kind: UpdateKind; text: string | n
         throw new BrainError(`a board holds at most ${L.decisions} decisions; close this project and open a new one`, 403);
       return { decisions: [...p.decisions, { text: ch.text!, by: actor, at }] };
     }
+    case "reopen_step": {
+      const step = p.steps.find(s => s.n === ch.n);
+      if (!step) throw new BrainError(`there is no step ${ch.n} on this board`, 404);
+      if (!step.done) return null;
+      return { steps: p.steps.map(s => s.n === ch.n ? { ...s, done: false, done_by: null, done_at: null } : s) };
+    }
+    case "edit_step": {
+      const step = p.steps.find(s => s.n === ch.n);
+      if (!step) throw new BrainError(`there is no step ${ch.n} on this board`, 404);
+      if (step.text === ch.text) return null;
+      return { steps: p.steps.map(s => s.n === ch.n ? { ...s, text: ch.text! } : s) };
+    }
+    case "delete_step": {
+      // The number is not given out again, so the log still points at the
+      // step that was deleted and not at a new one.
+      if (!p.steps.some(s => s.n === ch.n)) throw new BrainError(`there is no step ${ch.n} on this board`, 404);
+      return { steps: p.steps.filter(s => s.n !== ch.n) };
+    }
+    case "rename": return p.title === ch.text ? null : { title: ch.text! };
   }
 }
 
@@ -368,6 +394,8 @@ export class Projects {
    *  on, the change waits for the owner and the board stays as it is. */
   async update(actor: string, id: string, change: ProjectChange, opts: { fromApp?: boolean } = {}): Promise<UpdateResult> {
     await this.assertNotPaused("the board was not changed");
+    if (opts.fromApp && (OWNER_KINDS as readonly string[]).includes(String(change.kind)))
+      throw new BrainError(`change must be one of ${UPDATE_KINDS.join(", ")}; only the owner can rename a project or reopen, edit or delete a step, in the web app`);
     const ch = parseChange(change);
     const settings = await this.brain.settings();
     const p = await this.active(id);
@@ -375,6 +403,10 @@ export class Projects {
       throw new BrainError(`this project's log is full (${PROJECT_LIMITS.logEntries} entries); close it and open a new one`, 403);
     // Marking a step done twice is harmless: nothing changes, nothing is logged.
     if (ch.kind === "step_done" && p.steps.some(st => st.n === ch.n && st.done))
+      return { project: p, entry: null, staged: false };
+    // The owner's fixes that change nothing (reopening an open step, saving
+    // the same words) aren't logged either.
+    if ((OWNER_KINDS as readonly string[]).includes(ch.kind) && applyChange(p, ch, actor, new Date().toISOString()) === null)
       return { project: p, entry: null, staged: false };
     if (opts.fromApp && settings.review_writes) {
       // Check it against the board now, so a change that can't apply is refused
@@ -689,6 +721,10 @@ export function describeEntry(e: Pick<LogEntry, "kind" | "text" | "n">): string 
     case "add_blocker": return `blocker: ${text}`;
     case "clear_blocker": return `cleared blocker b${e.n}`;
     case "decision": return `decision: ${text}`;
+    case "reopen_step": return `reopened step ${e.n}`;
+    case "edit_step": return `changed step ${e.n} to: ${text}`;
+    case "delete_step": return `deleted step ${e.n}`;
+    case "rename": return `renamed the project to "${text}"`;
   }
 }
 

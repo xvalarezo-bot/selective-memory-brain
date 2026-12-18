@@ -956,3 +956,55 @@ test("on a phone: a 24-character nickname and 20-character username keep Unblock
   assert.deepEqual(misses, []);
   assert.deepEqual(problems, []);
 });
+
+test("on a phone: a whiteboard's step Edit and Delete, Rename and the log search fit 320 to 390px and reach 44px, and unticking reopens a step, in English and Spanish", { skip, timeout: 120_000 }, async () => {
+  const u = await signUp();
+  const { error: oErr } = await admin().from("brain_settings").upsert({ owner_id: u.id, onboarded: true, review_writes: false });
+  if (oErr) throw new Error(`settings: ${oErr.message}`);
+  const id = (await web(h, u, "/projects", { body: { title: "Synthetic: a rather long project title for the garden shed", goal: "Synthetic: a dry shed" } })).body.id;
+  for (const text of ["Synthetic: pour the concrete base and let it set for a whole week", "Synthetic: build the frame", "Synthetic: fit the roof"])
+    await web(h, u, `/projects/${id}/update`, { body: { kind: "add_step", text } });
+  for (let i = 1; i <= 10; i++) await web(h, u, `/projects/${id}/update`, { body: { kind: "note", text: `Synthetic: note ${i}` } });
+  const misses: string[] = [];
+  for (const lang of ["EN", "ES"]) {
+    await web(h, u, `/projects/${id}/update`, { body: { kind: "step_done", n: 1 } });
+    const ctx = await browser.newContext({ viewport: { width: 320, height: 760 }, isMobile: true, hasTouch: true });
+    const p = await ctx.newPage();
+    watch(p);
+    try {
+      await p.goto(`${h.base}/`);
+      const tab = p.getByRole("tab", { name: "Sign in" });
+      if (await tab.count()) await tab.click();
+      await p.getByLabel("Email").first().fill(u.email);
+      await p.getByLabel("Password").first().fill(u.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      await p.goto(`${h.base}/profile`);
+      await p.getByRole("button", { name: lang, exact: true }).first().click();
+      await p.goto(`${h.base}/projects/${id}`);
+      await p.getByTestId("project-steps").waitFor({ timeout: 10_000 });
+      await p.evaluate(() => document.fonts.ready);
+      const edit = p.getByRole("button", { name: lang === "EN" ? /^Edit step: Synthetic: pour/ : /^Editar paso: Synthetic: pour/ });
+      const del = p.getByRole("button", { name: lang === "EN" ? /^Delete step: Synthetic: pour/ : /^Eliminar paso: Synthetic: pour/ });
+      for (const width of [320, 375, 390]) {
+        await p.setViewportSize({ width, height: 760 });
+        await p.waitForTimeout(80);
+        for (const [what, loc] of [["Edit", edit], ["Delete", del], ["Rename", p.getByTestId("project-rename-open")],
+          ["log search", p.getByTestId("project-log-search")], ["Show all", p.getByTestId("project-log-toggle")]] as const) {
+          const box = await loc.boundingBox();
+          if (!box || box.x < 0 || box.x + box.width > width + 0.5) misses.push(`${lang} ${width}px: ${what} is off screen`);
+          else if (box.height < 43.5) misses.push(`${lang} ${width}px: ${what} is ${box.height}px tall`);
+        }
+        const wide = await p.evaluate(() => document.documentElement.scrollWidth);
+        if (wide > width + 1) misses.push(`${lang} ${width}px: the board scrolls sideways (${wide}px)`);
+      }
+      await p.getByRole("checkbox", { name: lang === "EN" ? /^Reopen step: Synthetic: pour/ : /^Reabrir paso: Synthetic: pour/ }).tap();
+      await p.getByRole("checkbox", { name: lang === "EN" ? /^Mark step done: Synthetic: pour/ : /^Marcar paso como hecho: Synthetic: pour/ }).waitFor({ timeout: 10_000 });
+      const board = (await web(h, u, `/projects/${id}`)).body;
+      assert.equal(board.project.steps[0].done, false, `${lang}: the step was reopened`);
+    } finally { await ctx.close(); }
+  }
+  assert.deepEqual(misses, []);
+  assert.deepEqual(problems, []);
+});

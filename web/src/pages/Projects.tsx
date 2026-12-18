@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, type Me, type Project, type ProjectBoard, type ProjectChangeKind, type ProjectListing } from "../api";
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
+import { api, type Me, type Project, type ProjectBoard, type ProjectChangeKind, type ProjectListing, type Step } from "../api";
 import { CueEditor, Empty, ErrorNote, Link, Loading, navigate, usePath } from "../ui";
 import { useT } from "../i18n";
 
@@ -105,6 +105,102 @@ function ProjectList({ me, onChange }: { me: Me; onChange: () => void }) {
   );
 }
 
+/** An inline edit box for one line of text. Esc and Cancel close it, but
+ *  ask first when something was typed, so an edit is never lost silently. */
+function InlineEdit({ initial, label, max, disabled, testid, onSave, onDone }: {
+  initial: string; label: string; max: number; disabled: boolean; testid: string;
+  onSave: (text: string) => Promise<boolean>; onDone: () => void;
+}) {
+  const { t } = useT();
+  const [text, setText] = useState(initial);
+  const changed = text.trim() !== initial.trim();
+  function cancel() { if (!changed || confirm(t.projects.discardEdit)) onDone(); }
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!text.trim()) return;
+    if (!changed) { onDone(); return; }
+    if (await onSave(text)) onDone();
+  }
+  function key(e: KeyboardEvent) {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancel(); }
+  }
+  return (
+    <form className="todo-form inline-edit" onSubmit={submit} onKeyDown={key} data-testid={testid}>
+      <input value={text} maxLength={max} onChange={e => setText(e.target.value)} aria-label={label} autoFocus disabled={disabled} />
+      <button className="btn small primary" type="submit" disabled={disabled || !text.trim()}>{t.projects.save}</button>
+      <button className="btn small" type="button" onClick={cancel}>{t.projects.cancel}</button>
+    </form>
+  );
+}
+
+/** A step: tick to mark it done, untick to reopen it, or edit or delete it. */
+function StepRow({ s, off, editing, locked, onEdit, onChange }: {
+  s: Step; off: boolean; editing: boolean; locked: boolean; onEdit: (on: boolean) => void;
+  onChange: (kind: ProjectChangeKind, text: string | null, n: number) => Promise<boolean>;
+}) {
+  const { t } = useT();
+  if (editing) return (
+    <li className={s.done ? "done" : ""}>
+      <InlineEdit initial={s.text} label={t.projects.stepTextLabel} max={300} disabled={off} testid="step-edit"
+        onSave={text => onChange("edit_step", text, s.n)} onDone={() => onEdit(false)} />
+    </li>
+  );
+  return (
+    <li className={s.done ? "done" : ""}>
+      <div className="step-row">
+        <label>
+          <input type="checkbox" checked={s.done} disabled={off}
+            aria-label={s.done ? t.projects.markOpen(s.text) : t.projects.markDone(s.text)}
+            onChange={() => void onChange(s.done ? "reopen_step" : "step_done", null, s.n)} />
+          <span>{s.text}</span>
+        </label>
+        <span className="step-actions">
+          <button className="btn small" type="button" disabled={off || locked} aria-label={t.projects.editStep(s.text)}
+            onClick={() => onEdit(true)}>{t.projects.edit}</button>
+          <button className="btn small danger" type="button" disabled={off} aria-label={t.projects.deleteStep(s.text)}
+            onClick={() => { if (confirm(t.projects.deleteStepConfirm(s.text))) void onChange("delete_step", null, s.n); }}>{t.projects.delete}</button>
+        </span>
+      </div>
+      {s.done && s.done_by && <span className="muted small"> {t.projects.doneBy(s.done_by)}</span>}
+    </li>
+  );
+}
+
+const LOG_SHOWN = 8;
+
+/** The board's log, newest first: the latest few, all of it on request, or
+ *  only the entries that match a search. */
+function Activity({ board }: { board: ProjectBoard }) {
+  const { t } = useT();
+  const [query, setQuery] = useState("");
+  const [all, setAll] = useState(false);
+  const newest = useMemo(() => [...board.log].reverse().map(e => ({ e, line: t.projects.entry(e.kind, e.text, e.n) })), [board.log, t]);
+  const q = query.trim().toLowerCase();
+  const matches = q ? newest.filter(({ e, line }) => line.toLowerCase().includes(q) || e.actor.toLowerCase().includes(q)) : newest;
+  const shown = q || all ? matches : matches.slice(0, LOG_SHOWN);
+  return (
+    <>
+      <p className="muted small">{t.projects.logNewest}</p>
+      <input type="search" className="log-search" value={query} onChange={e => setQuery(e.target.value)}
+        aria-label={t.projects.logSearch} placeholder={t.projects.logSearch} data-testid="project-log-search" />
+      {q && matches.length === 0 && <p className="muted small" data-testid="project-log-nomatch">{t.projects.logNoMatch}</p>}
+      <ul className="project-log" data-testid="project-log">
+        {shown.map(({ e, line }) => (
+          <li key={e.id}>
+            <span className="muted small">{e.actor} · {t.ago(e.created_at)}</span>{" "}
+            <span>{line}</span>
+          </li>
+        ))}
+      </ul>
+      {!q && newest.length > LOG_SHOWN && (
+        <button className="btn small" type="button" aria-expanded={all} data-testid="project-log-toggle"
+          onClick={() => setAll(!all)}>{all ? t.projects.logShowFewer : t.projects.logShowAll(newest.length)}</button>
+      )}
+      {board.log_earlier > 0 && (all || q) && <p className="muted small">{t.projects.logEarlier(board.log_earlier)}</p>}
+    </>
+  );
+}
+
 /** One small inline form: a text box and a button that sends one board change. */
 function ChangeForm({ label, button, max, disabled, onSend }: {
   label: string; button: string; max: number; disabled: boolean; onSend: (text: string) => Promise<boolean>;
@@ -130,6 +226,8 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState("");
   const [cues, setCues] = useState<string[]>([]);
+  const [editingStep, setEditingStep] = useState<number | null>(null);
+  const [renaming, setRenaming] = useState(false);
   const paused = me.settings.paused;
 
   const load = useCallback(async () => {
@@ -139,10 +237,11 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
   useEffect(() => { void load(); }, [load]);
 
   async function change(kind: ProjectChangeKind, text: string | null, n: number | null = null): Promise<boolean> {
+    if (busy) return false;
     setBusy(true);
     try {
       await api(`/projects/${id}/update`, { body: { kind, text, n } });
-      setError(null); await load(); return true;
+      setError(null); await load(); if (kind === "rename") onChange(); return true;
     } catch (err: any) { setError(err.message); return false; }
     finally { setBusy(false); }
   }
@@ -167,7 +266,18 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
     <section data-testid="project-board">
       {back}
       <header className="page-head"><div>
-        <h1>{p.title}</h1>
+        {renaming && p.status === "active" ? (
+          <InlineEdit initial={p.title} label={t.projects.renameLabel} max={120} disabled={off} testid="project-rename"
+            onSave={text => change("rename", text)} onDone={() => setRenaming(false)} />
+        ) : (
+          <div className="title-row">
+            <h1>{p.title}</h1>
+            {p.status === "active" && (
+              <button className="btn small" type="button" disabled={off} data-testid="project-rename-open"
+                onClick={() => setRenaming(true)}>{t.projects.rename}</button>
+            )}
+          </div>
+        )}
         <p className="muted small">{t.projects.openedBy(p.opened_by, t.ago(p.created_at))}</p>
       </div></header>
 
@@ -201,14 +311,8 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
               {p.steps.length === 0 && <p className="muted">{t.projects.noSteps}</p>}
               <ol className="project-steps" data-testid="project-steps">
                 {p.steps.map(s => (
-                  <li key={s.n} className={s.done ? "done" : ""}>
-                    <label>
-                      <input type="checkbox" checked={s.done} disabled={off || s.done || p.status !== "active"}
-                        aria-label={t.projects.markDone(s.text)} onChange={() => void change("step_done", null, s.n)} />
-                      <span>{s.text}</span>
-                    </label>
-                    {s.done && s.done_by && <span className="muted small"> {t.projects.doneBy(s.done_by)}</span>}
-                  </li>
+                  <StepRow key={s.n} s={s} off={off || p.status !== "active"} editing={editingStep === s.n}
+                    locked={editingStep !== null} onEdit={on => setEditingStep(on ? s.n : null)} onChange={change} />
                 ))}
               </ol>
               <ChangeForm label={t.projects.stepLabel} button={t.projects.addStep} max={300} disabled={off || p.status !== "active"}
@@ -250,15 +354,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
             <h2>{t.projects.log}</h2>
             <ChangeForm label={t.projects.noteLabel} button={t.projects.addNote} max={1000} disabled={off || p.status !== "active"}
               onSend={text => change("note", text)} />
-            {board.log_earlier > 0 && <p className="muted small">{t.projects.logEarlier(board.log_earlier)}</p>}
-            <ul className="project-log" data-testid="project-log">
-              {board.log.map(e => (
-                <li key={e.id}>
-                  <span className="muted small">{e.actor} · {t.ago(e.created_at)}</span>{" "}
-                  <span>{t.projects.entry(e.kind, e.text, e.n)}</span>
-                </li>
-              ))}
-            </ul>
+            <Activity board={board} />
           </div>
 
           {(p.status === "active" || p.status === "closing") && (

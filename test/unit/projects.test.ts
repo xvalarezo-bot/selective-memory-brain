@@ -26,9 +26,33 @@ test("changes are checked before anything is stored", () => {
   assert.throws(() => parseChange({ kind: "next_step", text: "x".repeat(PROJECT_LIMITS.nextStep + 1) }), /at most 300/);
   assert.throws(() => parseChange({ kind: "step_done", n: 0 }), /whole number/);
   assert.throws(() => parseChange({ kind: "clear_blocker", n: 1.5 }), /whole number/);
-  assert.throws(() => parseChange({ kind: "rename" as any, text: "x" }), /change must be one of/);
+  assert.throws(() => parseChange({ kind: "erase_board" as any, text: "x" }), /change must be one of/);
+  // The owner's fixes: a step number, and words where they set them.
+  assert.deepEqual(parseChange({ kind: "edit_step", n: 2, text: " fit  the roof " }), { kind: "edit_step", text: "fit the roof", n: 2 });
+  assert.throws(() => parseChange({ kind: "edit_step", n: 2 }), /a step is required/);
+  assert.throws(() => parseChange({ kind: "reopen_step" }), /whole number/);
+  assert.throws(() => parseChange({ kind: "rename", text: "x".repeat(PROJECT_LIMITS.title + 1) }), /at most 120/);
   // A note keeps its line breaks; a step is one line.
   assert.equal(parseChange({ kind: "note", text: "line one\r\nline two" }).text, "line one\nline two");
+});
+
+test("the owner's fixes reopen, edit and delete steps and rename, and a fix that changes nothing returns null", () => {
+  let p = project();
+  for (const text of ["pour the base", "build the frame"]) p = { ...p, ...applyChange(p, { kind: "add_step", text, n: null }, "web", AT)! };
+  p = { ...p, ...applyChange(p, { kind: "step_done", text: null, n: 1 }, "web", AT)! };
+  const reopened = applyChange(p, { kind: "reopen_step", text: null, n: 1 }, "web", AT)!;
+  assert.deepEqual(reopened.steps![0], { n: 1, text: "pour the base", done: false, done_by: null, done_at: null });
+  assert.equal(applyChange(p, { kind: "reopen_step", text: null, n: 2 }, "web", AT), null, "an open step stays as it is");
+  assert.equal(applyChange(p, { kind: "edit_step", text: "build the timber frame", n: 2 }, "web", AT)!.steps![1].text, "build the timber frame");
+  assert.equal(applyChange(p, { kind: "edit_step", text: "build the frame", n: 2 }, "web", AT), null);
+  const gone = applyChange(p, { kind: "delete_step", text: null, n: 1 }, "web", AT)!;
+  assert.deepEqual(gone.steps!.map(s => s.n), [2]);
+  assert.equal(gone.last_step_n, undefined, "the count of numbers given out stays");
+  for (const kind of ["reopen_step", "delete_step"] as const)
+    assert.throws(() => applyChange(p, { kind, text: null, n: 9 }, "web", AT), /no step 9/);
+  assert.throws(() => applyChange(p, { kind: "edit_step", text: "x", n: 9 }, "web", AT), /no step 9/);
+  assert.deepEqual(applyChange(p, { kind: "rename", text: "tool shed", n: null }, "web", AT), { title: "tool shed" });
+  assert.equal(applyChange(p, { kind: "rename", text: p.title, n: null }, "web", AT), null);
 });
 
 test("steps keep their numbers and are marked done once", () => {
