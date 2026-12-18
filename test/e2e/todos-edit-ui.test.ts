@@ -10,6 +10,7 @@ import { fake, startApp, stopApp, until, byTest, click, go, button, sleep, json,
 interface Row { id: string; text: string; due_on: string | null; status: "open" | "done"; added_by: string; completed_by: string | null; created_at: string; completed_at: string | null }
 let rows: Row[];
 let calls: string[];
+let bodies: any[] = [];
 let confirmAnswer = true;
 let confirmAsked: string[] = [];
 let paused = false;
@@ -39,6 +40,11 @@ function todoApi(path: string, init: RequestInit & { method: string }): Response
   if (init.method === "DELETE") { rows = rows.filter(x => x !== r); return new Response(null, { status: 204 }); }
   if (init.method === "PATCH") {
     const b = body();
+    bodies.push(b);
+    // Like the server: a field whose `was` no longer matches refuses the save.
+    if ((b.text !== undefined && b.was?.text !== undefined && b.was.text !== r.text) ||
+        ("due" in b && b.was && "due" in b.was && (b.was.due ?? null) !== r.due_on))
+      return json({ error: "that to-do was changed somewhere else while you edited it; nothing was saved." }, 409);
     if (b.text !== undefined) r.text = String(b.text).trim();
     if ("due" in b) r.due_on = b.due;
     return json(r);
@@ -63,7 +69,7 @@ after(async () => { await stopApp(); });
 beforeEach(() => {
   rows = [todo(1, "Synthetic: buy fish oil", "2099-03-01"), todo(2, "Synthetic: call the plumber", null),
     todo(3, "Synthetic: return the library book", "2026-11-30", "done")];
-  calls = []; confirmAsked = []; confirmAnswer = true; paused = false;
+  calls = []; bodies = []; confirmAsked = []; confirmAnswer = true; paused = false;
   fake.api = todoApi;
 });
 
@@ -189,3 +195,79 @@ test("while paused, Edit, Delete, Reopen and Done are all turned off", async () 
     button("Reopen", doneItem("library book")!), button("Delete", doneItem("library book")!)])
     assert.equal(b?.disabled, true, b?.textContent ?? "missing button");
 });
+
+for (const lang of ["EN", "ES"] as const) {
+  const w = lang === "EN"
+    ? { edit: "Edit", save: "Save", saving: "Saving…", cancel: "Cancel", elsewhere: "changed in another tab or app" }
+    : { edit: "Editar", save: "Guardar", saving: "Guardando…", cancel: "Cancelar", elsewhere: "cambió en otra pestaña o app" };
+  const field = () => byTest("todo-edit")!.querySelector("input:not([type=date])") as HTMLInputElement;
+
+  test(`${lang}: review finding 1: typing during a slow save is not thrown away`, async () => {
+    await setLang(lang);
+    await open();
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    fake.api = async (path, init) => {
+      if (init.method === "PATCH") await gate;
+      return todoApi(path, init);
+    };
+    await click(button(w.edit, item("buy fish oil")!));
+    await until("the edit form", () => byTest("todo-edit"));
+    await type(field(), "Synthetic: draft one");
+    await click(button(w.save, byTest("todo-edit")!));
+    await until("saving", () => byTest("todo-edit")?.getAttribute("aria-busy") === "true");
+    // While it saves, the fields can't be typed in and Cancel is off.
+    assert.equal(field().readOnly, true, "the text is read-only while saving");
+    assert.equal((byTest("todo-edit")!.querySelector("input[type=date]") as HTMLInputElement).readOnly, true);
+    assert.equal(button(w.cancel, byTest("todo-edit")!)!.disabled, true);
+    assert.ok(byTest("todo-edit")!.textContent!.includes(w.saving));
+    // Esc does nothing while saving.
+    await key(field(), "Escape");
+    assert.ok(byTest("todo-edit"), "Esc during the save keeps the form");
+    // Even a change that gets past read-only (as in the review's repro) is kept.
+    await type(field(), "Synthetic: draft two");
+    release();
+    await until("saved", () => rows[0].text === "Synthetic: draft one");
+    await settle();
+    assert.ok(byTest("todo-edit"), "the form stays open with the newer typing");
+    assert.equal(field().value, "Synthetic: draft two");
+    assert.equal(field().readOnly, false);
+    // Saving again sends the second draft, measured against the first.
+    await click(button(w.save, byTest("todo-edit")!));
+    await until("closed", () => !byTest("todo-edit"));
+    assert.equal(rows[0].text, "Synthetic: draft two");
+    assert.deepEqual(bodies.map(b => b.was?.text), ["Synthetic: buy fish oil", "Synthetic: draft one"]);
+    await setLang("EN");
+  });
+
+  test(`${lang}: review finding 2: a save sends only changed fields, and a clash in the same field is refused, keeping the typing`, async () => {
+    await setLang(lang);
+    await open();
+    await click(button(w.edit, item("buy fish oil")!));
+    await until("the edit form", () => byTest("todo-edit"));
+    // Another tab moves the due day while this one edits only the text.
+    rows[0].due_on = "2099-09-09";
+    await type(field(), "Synthetic: buy fish oil, the big bottle");
+    await click(button(w.save, byTest("todo-edit")!));
+    await until("saved", () => !byTest("todo-edit"));
+    assert.equal("due" in bodies[0], false, "the due day wasn't sent");
+    assert.equal(rows[0].due_on, "2099-09-09", "the other tab's day stays");
+
+    // Same field this time: another tab changes the text first.
+    await click(button(w.edit, item("big bottle")!));
+    await until("the edit form", () => byTest("todo-edit"));
+    rows[0].text = "Synthetic: changed in the other tab";
+    await type(field(), "Synthetic: mine");
+    await click(button(w.save, byTest("todo-edit")!));
+    await until("the clash is explained", () => document.querySelector(".error, [role=alert]")?.textContent?.includes(w.elsewhere));
+    assert.ok(byTest("todo-edit"), "the form stays open");
+    assert.equal(field().value, "Synthetic: mine", "what was typed is kept");
+    assert.equal(rows[0].text, "Synthetic: changed in the other tab", "nothing was overwritten");
+    // A second Save knowingly replaces the other change.
+    await click(button(w.save, byTest("todo-edit")!));
+    await until("saved", () => !byTest("todo-edit"));
+    assert.equal(rows[0].text, "Synthetic: mine");
+    assert.equal(bodies.at(-1).was.text, "Synthetic: changed in the other tab");
+    await setLang("EN");
+  });
+}

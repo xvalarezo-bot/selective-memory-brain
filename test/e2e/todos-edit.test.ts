@@ -159,3 +159,64 @@ test("reopening past the open cap is refused and leaves the to-do completed", as
     assert.equal((await row(a)).status, "done");
   } finally { await capped.stop(); }
 });
+
+test("review finding 2: a save from one tab sends only what it changed, and never puts back another tab's change", async () => {
+  const u = await signUp();
+  const id = await add(u, "Synthetic: book the dentist", "2099-05-01");
+  // Tab B changes the due day.
+  const b = await web(h, u, `/todos/${id}`, { method: "PATCH", body: { due: "2099-06-15", was: { due: "2099-05-01" } } });
+  assert.equal(b.status, 200, JSON.stringify(b.body));
+  // Tab A, opened before that, changes only the text: the new day stays.
+  const a = await web(h, u, `/todos/${id}`, { method: "PATCH", body: { text: "Synthetic: book the dentist for Ana", was: { text: "Synthetic: book the dentist" } } });
+  assert.equal(a.status, 200, JSON.stringify(a.body));
+  assert.equal(a.body.due_on, "2099-06-15", "tab B's due day survives tab A's save");
+  assert.equal(a.body.text, "Synthetic: book the dentist for Ana");
+
+  // Both tabs change the same field: the second save is refused and changes nothing.
+  const clashDue = await web(h, u, `/todos/${id}`, { method: "PATCH", body: { due: "2099-07-01", was: { due: "2099-05-01" } } });
+  assert.equal(clashDue.status, 409, JSON.stringify(clashDue.body));
+  assert.match(clashDue.body.error, /changed somewhere else/);
+  const clashText = await web(h, u, `/todos/${id}`, { method: "PATCH", body: { text: "Synthetic: other", due: "2099-08-01", was: { text: "Synthetic: book the dentist", due: "2099-06-15" } } });
+  assert.equal(clashText.status, 409, "a stale field refuses the whole save");
+  const r = await row(id);
+  assert.equal(r.text, "Synthetic: book the dentist for Ana");
+  assert.equal(r.due_on, "2099-06-15", "a refused save changed nothing");
+  // A day that was empty is matched as empty.
+  const cleared = await web(h, u, `/todos/${id}`, { method: "PATCH", body: { due: null, was: { due: "2099-06-15" } } });
+  assert.equal(cleared.body.due_on, null);
+  const fromEmpty = await web(h, u, `/todos/${id}`, { method: "PATCH", body: { due: "2099-09-09", was: { due: null } } });
+  assert.equal(fromEmpty.status, 200, JSON.stringify(fromEmpty.body));
+  assert.equal(fromEmpty.body.due_on, "2099-09-09");
+});
+
+test("review finding 3: parallel reopens with one free slot reopen exactly one, under the same lock as adding", async () => {
+  const capped = await startServer({ maxOpenTodos: 2 });
+  try {
+    const u = await signUp();
+    const call = (path: string, init: any = {}) => web(capped, u, path, init);
+    const add2 = async (text: string) => (await call("/todos", { body: { text } })).body.id as string;
+    const [c1, c2] = [await add2("Synthetic: chore 1"), await add2("Synthetic: chore 2")];
+    await call(`/todos/${c1}/complete`, { method: "POST" });
+    await call(`/todos/${c2}/complete`, { method: "POST" });
+    await add2("Synthetic: chore 3");
+    const c4 = await add2("Synthetic: chore 4");
+    await call(`/todos/${c4}/complete`, { method: "POST" });
+    // One open, cap 2: one free slot, three completed.
+    const completed = [c1, c2, c4];
+    assert.equal((await call("/todos")).body.open.length, 1);
+    for (let round = 0; round < 5; round++) {
+      const results = await Promise.all(completed.map(id => call(`/todos/${id}/reopen`, { method: "POST" })));
+      const ok = results.filter(r => r.status === 200).length;
+      assert.equal(ok, 1, `round ${round}: one slot, one reopen (${results.map(r => r.status).join(",")})`);
+      assert.ok(results.every(r => r.status === 200 || r.status === 403));
+      assert.equal((await call("/todos")).body.open.length, 2, "never past the cap");
+      // Free the slot again for the next round.
+      const back = results.findIndex(r => r.status === 200);
+      await call(`/todos/${completed[back]}/complete`, { method: "POST" });
+    }
+    // A reopen beside an add, with one slot: only one gets it.
+    const [re, ad] = await Promise.all([call(`/todos/${completed[0]}/reopen`, { method: "POST" }), call("/todos", { body: { text: "Synthetic: racing add" } })]);
+    assert.equal([re.status, ad.status].filter(s => s === 200 || s === 201).length, 1, `${re.status} ${ad.status}`);
+    assert.equal((await call("/todos")).body.open.length, 2);
+  } finally { await capped.stop(); }
+});

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useCardDrag } from "./useCardDrag";
 import { api, type Me, type Todo, type TodoListing } from "../api";
 import { Empty, ErrorNote, Loading } from "../ui";
@@ -34,6 +34,8 @@ export function TodosPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [announcement, setAnnouncement] = useState("");
   // The one to-do being edited, with what was typed so far.
   const [editing, setEditing] = useState<{ id: string; text: string; due: string; was: { text: string; due: string } } | null>(null);
+  const draft = useRef(editing);
+  draft.current = editing;
   // What the last Done, Undo or Delete did, with Undo after a Done.
   const [note, setNote] = useState<{ text: string; undo?: Todo } | null>(null);
   const paused = me.settings.paused;
@@ -104,14 +106,39 @@ export function TodosPage({ me, onChange }: { me: Me; onChange: () => void }) {
   async function save(e: FormEvent) {
     e.preventDefault();
     if (!editing || busy || paused || !editing.text.trim()) return;
-    const { id } = editing;
+    const sent = editing, { id } = sent;
+    // Only what changed goes, with what the editor saw in that field, so a
+    // save never puts back a field another tab changed, and a clash in the
+    // same field is refused instead of overwritten.
+    const body: { text?: string; due?: string | null; was: { text?: string; due?: string | null } } = { was: {} };
+    if (sent.text.trim() !== sent.was.text) { body.text = sent.text; body.was.text = sent.was.text; }
+    if (sent.due !== sent.was.due) { body.due = sent.due || null; body.was.due = sent.was.due || null; }
+    if (body.text === undefined && body.due === undefined) { stopEdit(false); return; }
     setBusy(id);
     try {
-      await api(`/todos/${id}`, { method: "PATCH", body: { text: editing.text, due: editing.due || null } });
-      setError(null); setEditing(null); setNote({ text: t.todos.saved(editing.text.trim()) });
+      await api(`/todos/${id}`, { method: "PATCH", body });
+      setError(null); setNote({ text: t.todos.saved(sent.text.trim()) });
+      // The fields are read-only while saving; if anything still changed
+      // meanwhile, keep the editor open with it rather than drop it.
+      const latest = draft.current;
+      const saved = { text: sent.text.trim(), due: sent.due };
+      if (latest && latest.id === id && (latest.text !== sent.text || latest.due !== sent.due)) setEditing({ ...latest, was: saved });
+      else {
+        setEditing(null);
+        requestAnimationFrame(() => document.getElementById(`edit-${id}`)?.focus());
+      }
       await load(); onChange();
-      requestAnimationFrame(() => document.getElementById(`edit-${id}`)?.focus());
-    } catch (err: any) { setError(err.message); }
+    } catch (err: any) {
+      if (err?.status !== 409) { setError(err.message); return; }
+      // Changed somewhere else: show the newest list, keep what was typed, and
+      // let a second Save knowingly replace the other change.
+      const fresh = await api<TodoListing>("/todos").catch(() => null);
+      const now = fresh && [...fresh.open, ...fresh.done].find(x => x.id === id);
+      if (fresh) setList(fresh);
+      if (now) setEditing(e => e && e.id === id ? { ...e, was: { text: now.text, due: now.due_on ?? "" } } : e);
+      else if (fresh) setEditing(null);
+      setError(now || !fresh ? t.todos.changedElsewhere : t.todos.goneElsewhere);
+    }
     finally { setBusy(null); }
   }
 
@@ -156,19 +183,20 @@ export function TodosPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const drag = useCardDrag(order, canMove && !busy, move);
   function editor(todo: Todo) {
     const d = editing!;
-    return <form className="todo-edit" onSubmit={save} aria-label={t.todos.editOne(todo.text)} data-testid="todo-edit"
-      onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); stopEdit(true); } }}>
+    const saving = busy === todo.id;
+    return <form className="todo-edit" onSubmit={save} aria-label={t.todos.editOne(todo.text)} data-testid="todo-edit" aria-busy={saving}
+      onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (!saving) stopEdit(true); } }}>
       <label className="todo-field">{t.todos.editText}
-        <input id={`edit-text-${todo.id}`} value={d.text} maxLength={500} required
+        <input id={`edit-text-${todo.id}`} value={d.text} maxLength={500} required readOnly={saving}
           onChange={e => setEditing({ ...d, text: e.target.value })} /></label>
       <label className="todo-field">{t.todos.dueLabel}
         <span className="todo-due-row">
-          <input type="date" value={d.due} onChange={e => setEditing({ ...d, due: e.target.value })} />
-          {d.due && <button type="button" className="btn ghost small" onClick={() => setEditing({ ...d, due: "" })}>{t.todos.clearDue}</button>}
+          <input type="date" value={d.due} readOnly={saving} onChange={e => setEditing({ ...d, due: e.target.value })} />
+          {d.due && <button type="button" className="btn ghost small" disabled={saving} onClick={() => setEditing({ ...d, due: "" })}>{t.todos.clearDue}</button>}
         </span></label>
       <div className="actions">
-        <button className="btn primary small" type="submit" disabled={paused || !!busy || !d.text.trim()}>{t.todos.save}</button>
-        <button className="btn ghost small" type="button" onClick={() => stopEdit(true)}>{t.todos.cancel}</button>
+        <button className="btn primary small" type="submit" disabled={paused || !!busy || !d.text.trim()}>{saving ? t.todos.savingEdit : t.todos.save}</button>
+        <button className="btn ghost small" type="button" disabled={saving} onClick={() => stopEdit(true)}>{t.todos.cancel}</button>
       </div>
     </form>;
   }

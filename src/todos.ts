@@ -221,21 +221,35 @@ export class TodoList {
   // ------------------------------------------------- the owner's own edits (web app only)
 
   /** The owner changes an open or completed to-do's text, its due day, or
-   *  both. One waiting for review is changed in Review, not here. */
-  async edit(id: string, input: { text?: unknown; due?: string | null }): Promise<Todo> {
+   *  both. One waiting for review is changed in Review, not here. Only the
+   *  fields sent change, so a save from one tab never puts back what another
+   *  tab changed in a field this save left alone. `was` holds what the editor
+   *  saw in each field it changes: if another tab or app changed that same
+   *  field since, nothing is saved and the answer is 409. */
+  async edit(id: string, input: { text?: unknown; due?: string | null; was?: { text?: unknown; due?: unknown } }): Promise<Todo> {
     await this.assertNotPaused("nothing was changed");
     const fields: { text?: string; due_on?: string | null } = {};
     if (input.text !== undefined) fields.text = cleanTodoText(input.text);
     if (input.due !== undefined) fields.due_on = parseDueOn(input.due);
     if (!Object.keys(fields).length) throw new BrainError("send text, due, or both");
+    const was = input.was && typeof input.was === "object" ? input.was : {};
     const current = await this.get(id);
     if (!current) throw new BrainError("no to-do with that id", 404);
     if (current.status === "staged") throw new BrainError("that to-do waits for your review; approve or turn it down in Review first", 409);
-    const { data, error } = await this.db.from("todos").update(fields)
-      .eq("owner_id", this.ownerId).eq("id", id).in("status", ["open", "done"]).select(TODO_COLUMNS);
+    let q = this.db.from("todos").update(fields)
+      .eq("owner_id", this.ownerId).eq("id", id).in("status", ["open", "done"]);
+    if (fields.text !== undefined && was.text !== undefined) {
+      if (typeof was.text !== "string") throw new BrainError("was.text must be text");
+      q = q.eq("text", was.text);
+    }
+    if (fields.due_on !== undefined && was.due !== undefined) {
+      const before = was.due === null || was.due === "" ? null : parseDueOn(String(was.due));
+      q = before === null ? q.is("due_on", null) : q.eq("due_on", before);
+    }
+    const { data, error } = await q.select(TODO_COLUMNS);
     fail("edit to-do", error);
     const t = (data ?? [])[0] as Todo | undefined;
-    if (!t) throw new BrainError("that to-do changed while saving; refresh and try again", 409);
+    if (!t) throw new BrainError("that to-do was changed somewhere else while you edited it; nothing was saved. Refresh to see the newest version.", 409);
     return t;
   }
 
@@ -259,19 +273,15 @@ export class TodoList {
     if (!current) throw new BrainError("no to-do with that id", 404);
     if (current.status === "staged") throw new BrainError("that to-do waits for your review; it isn't open yet", 409);
     if (current.status === "open") return current;
-    if (this.opts.maxOpen) {
-      const { count, error } = await this.db.from("todos").select("id", { count: "exact", head: true })
-        .eq("owner_id", this.ownerId).in("status", ["open", "staged"]);
-      fail("count open to-dos", error);
-      if ((count ?? 0) >= this.opts.maxOpen)
-        throw new BrainError(`this brain holds at most ${this.opts.maxOpen} open to-dos; complete some first`, 403);
-    }
-    const { data, error } = await this.db.from("todos")
-      .update({ status: "open", completed_at: null, completed_by: null })
-      .eq("owner_id", this.ownerId).eq("id", id).eq("status", "done").select(TODO_COLUMNS);
+    // Counted and reopened under the same per-account lock as adding, so
+    // parallel reopens (or a reopen beside an add) can't overshoot the cap.
+    const { data: reopened, error } = await this.db.rpc("todo_reopen_capped", {
+      p_owner: this.ownerId, p_max: this.opts.maxOpen ?? 0, p_id: id,
+    });
     fail("reopen to-do", error);
-    const t = (data ?? [])[0] as Todo | undefined;
-    if (t) return t;
+    if (reopened === "full")
+      throw new BrainError(`this brain holds at most ${this.opts.maxOpen} open to-dos; complete some first`, 403);
+    // "reopened", or "unchanged" when another tab reopened or deleted it first.
     const again = await this.get(id);
     if (again?.status === "open") return again;
     throw new BrainError("that to-do changed while reopening it; refresh and try again", 409);

@@ -475,6 +475,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     const body = req.body ?? {};
     res.json(await todosFor(req.ownerId!).edit(String(req.params.id), {
       text: body.text, due: "due" in body ? body.due ?? null : undefined,
+      was: body.was && typeof body.was === "object" ? body.was : undefined,
     }));
   }));
   api.delete("/todos/:id", h(async (req, res) => {
