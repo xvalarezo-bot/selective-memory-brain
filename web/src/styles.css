@@ -594,7 +594,8 @@ html { scroll-padding-top: calc(4.5rem + env(safe-area-inset-top)); }
   .shell { grid-template-columns: minmax(0, 1fr); }
   .sidebar { display: none; }
   .topbar { padding: .45rem 1rem; gap: .5rem; }
-  .topbar-brand { display: flex; }
+  .topbar-brand { display: flex; align-items: center; min-height: var(--tap); }
+  .state-pill { min-height: var(--tap); }
   .crumbs, .topbar .seg.lang, .theme-btn { display: none; }
   .avatar-link { display: inline-flex; }
   .avatar-link .avatar { width: var(--tap); height: var(--tap); }
