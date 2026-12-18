@@ -109,6 +109,8 @@ export function DataCard({ onChange }: { onChange: () => void }) {
     <div className="card stack">
       <h2>{t.privacy.dataTitle}</h2>
       <p>{t.privacy.dataBody}</p>
+      <div data-testid="import-skips"><p className="muted small">{t.privacy.dataSkipsTitle}</p>
+        <ul className="muted small">{t.privacy.dataSkips.map(x => <li key={x}>{x}</li>)}</ul></div>
       <ErrorNote error={error} />
       {notice && <p className="ok">{notice}</p>}
       {again && <div><button className="btn" onClick={() => void importFile(again.file, again.as)}>{t.privacy.restoreAgain}</button></div>}

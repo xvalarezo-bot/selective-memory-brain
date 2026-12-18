@@ -464,7 +464,7 @@ test("staged review: an app's memories wait until the owner edits, approves or r
   await click("Exit selection");
   const filters = document.querySelectorAll<HTMLSelectElement>(".review-filters select");
   assert.equal(filters.length, 2);
-  await setValue(filters[0], "Claude", "change");
+  await setValue(filters[0], "app:claude", "change");
   await setValue(filters[1], "todo", "change");
   await see("No items match these filters.");
   await click("Clear filters");

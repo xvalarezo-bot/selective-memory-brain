@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, type Dream, type LogEntry, type Me, type Memory, type Project, type ReviewDuplicate, type StagedLink, type Todo } from "../api";
-import { AppName, CueEditor, AppKindFilters, Empty, ErrorNote, Loading } from "../ui";
+import { AppName, CueEditor, AppKindFilters, Empty, ErrorNote, Loading, sourceKey } from "../ui";
 import { Icon } from "../icons";
 import { useT } from "../i18n";
 import { DreamsSection } from "./Dreams";
@@ -34,13 +34,13 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [individual, setIndividual] = useState(new Set<string>());
   const [dreamReload, setDreamReload] = useState(0);
   const kinds = { ...t.typesShort, ...t.review.kinds };
-  const apps = [...new Set([
+  const apps = [
     ...allItems.map(m => m.actor), ...allTodos.map(d => d.added_by), ...allProjects.map(p => p.opened_by),
     ...allChanges.map(c => c.actor), ...allLinks.map(l => l.created_by), ...dreams.map(d => d.created_by),
-  ])].sort();
+  ];
   const memoryKind = (m: Memory) => m.staged_reason === "MERGED" ? "merge"
     : m.staged_reason || m.staged_supersedes.length || dups.has(m.id) ? "replace" : m.type;
-  const matches = (actor: string, category: keyof typeof kinds) => (!app || app === actor) && (!kind || kind === category);
+  const matches = (actor: string, category: keyof typeof kinds) => (!app || app === sourceKey(actor)) && (!kind || kind === category);
   const items = allItems.filter(m => matches(m.actor, memoryKind(m)));
   const todos = allTodos.filter(d => matches(d.added_by, "todo"));
   const projects = allProjects.filter(p => matches(p.opened_by, "project"));
