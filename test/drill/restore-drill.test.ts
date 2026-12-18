@@ -22,7 +22,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { freshSignIn, handle, idsIn, mcp, personalToken, signUp, startServer, web, withUsername, type Harness, type User } from "../e2e/harness.js";
+import { admin, freshSignIn, handle, idsIn, mcp, personalToken, signUp, startServer, web, withUsername, type Harness, type User } from "../e2e/harness.js";
 
 const run = promisify(execFile);
 const root = join(import.meta.dirname, "..", "..");
@@ -49,8 +49,13 @@ const sql = (q: string) => execFileSync("docker", ["exec", "-i", container, "psq
 /** Tables whose rows a backup leaves out on purpose (backup/tables.txt, skip). */
 const LEFT_OUT = readFileSync(join(root, "backup/tables.txt"), "utf8").split("\n")
   .map(l => l.trim().split(/\s+/)).filter(([t, k]) => t && !t.startsWith("#") && k === "skip").map(([t]) => t.replace("public.", ""));
-/** Restored, then revoked: compared without revoked_at. */
-const REVOKED = ["public.access_tokens", "public.friend_invites"];
+/** Restored, then revoked: compared without what the restore clears. */
+const CLEARED: Record<string, string[]> = {
+  "public.access_tokens": ["revoked_at"],
+  "public.friend_invites": ["revoked_at"],
+  "auth.users": ["recovery_token", "confirmation_token", "email_change_token_new", "email_change_token_current",
+    "reauthentication_token", "phone_change_token"],
+};
 
 /** Row count and a fingerprint of every row, per table: what "the same data" means here. */
 function snapshot(): Map<string, string> {
@@ -58,7 +63,7 @@ function snapshot(): Map<string, string> {
   tables.push("auth.users", "auth.identities");
   const out = new Map<string, string>();
   for (const t of tables) {
-    const row = REVOKED.includes(t) ? "(to_jsonb(r) - 'revoked_at')::text" : "r::text";
+    const row = CLEARED[t] ? `(to_jsonb(r) - ${CLEARED[t].map(c => `'${c}'`).join(" - ")})::text` : "r::text";
     out.set(t, sql(`select count(*) || ' ' || md5(coalesce(string_agg(${row}, E'\\n' order by ${row}), '')) from ${t} r`));
   }
   return out;
@@ -77,6 +82,13 @@ let inviteToken = "";
 let anaMemories: string[] = [];
 let before_: Map<string, string>;
 let backupFile = "";
+let resetLinkHash = "";
+
+/** Asks Supabase Auth to accept an emailed password-reset link by its token. */
+const useResetLink = (tokenHash: string) => fetch(`${api}/auth/v1/verify`, {
+  method: "POST", headers: { apikey: process.env.SUPABASE_ANON_KEY ?? "", "Content-Type": "application/json" },
+  body: JSON.stringify({ type: "recovery", token_hash: tokenHash }),
+});
 
 const resetToFreshProject = async () => {
   await run("npx", ["supabase", "db", "reset", "--local"], { cwd: root, env: { ...process.env, DO_NOT_TRACK: "1" } });
@@ -154,6 +166,14 @@ test("a brain full of synthetic accounts: memories, cues, links, friends, projec
   const b = await mcp(h, (await personalToken(h, ben, "write", "Claude")).token);
   assert.equal((await b.call("brain_write", { memories: [{ summary: "Synthetic: ben likes plain toast", cues: ["toast"] }] })).isError, false);
   await b.close();
+  // Ben pauses his brain: a restore must bring the pause back, never drop it.
+  assert.equal((await web(h, ben, "/settings", { method: "PATCH", body: { paused: true } })).status, 200);
+  assert.equal(sql(`select paused from public.brain_settings where owner_id = '${ben.id}'`), "t");
+  // Ana asks for a password reset and the link sits unused in her mail.
+  const link = await admin().auth.admin.generateLink({ type: "recovery", email: ana.email });
+  assert.equal(link.error, null);
+  resetLinkHash = link.data.properties!.hashed_token;
+  assert.ok(resetLinkHash);
 
   for (const t of ["memories", "memory_cues", "memory_links", "friendships", "profiles", "todos", "projects", "project_log",
                    "rooms", "room_turns", "access_tokens", "friend_invites", "brain_settings", "disclaimer_acceptances", "brain_sessions", "session_recalls"])
@@ -224,10 +244,24 @@ test("a fresh project rebuilt from the backup has every kept row, and nothing of
   await assert.rejects(restore(gz("bad-row.sql.gz", badRow)),
     refusedCleanly(/database error 23502 on memories \(COPY memories, line 1\)/));
 
-  // A backup without a core table, or with anything but data in it, is refused before loading.
+  // A backup without any one of its tables, with a table left out on purpose,
+  // of another format, or with anything but data in it, is refused before loading.
   const noIdentities = dump.replace(copyBlock("auth.identities"), "");
   assert.notEqual(noIdentities, dump);
   await assert.rejects(restore(gz("no-identities.sql.gz", noIdentities)), refusedCleanly(/no rows section for auth\.identities/));
+  // Without brain_settings, ben's pause would be lost and his brain would wake.
+  const noSettings = dump.replace(copyBlock("public.brain_settings"), "");
+  assert.notEqual(noSettings, dump);
+  await assert.rejects(restore(gz("no-settings.sql.gz", noSettings)), refusedCleanly(/no rows section for public\.brain_settings/));
+  const withSessions = dump.replace(/\n(COPY public\.todos )/, `\nCOPY public.brain_sessions (id, owner_id) FROM stdin;\n${randomUUID()}\t${ana.id}\n\\.\n\n$1`);
+  assert.notEqual(withSessions, dump);
+  await assert.rejects(restore(gz("with-sessions.sql.gz", withSessions)),
+    refusedCleanly(/rows for public\.brain_sessions, which a backup must not hold/));
+  assert.match(dump, /^-- smb-backup format \d+\n/, "the backup's first line names its format");
+  await assert.rejects(restore(gz("old-format.sql.gz", dump.replace(/^-- smb-backup format \d+\n/, "-- smb-backup format 1\n"))),
+    refusedCleanly(/made with backup format 1 and these scripts read format \d+/));
+  await assert.rejects(restore(gz("no-format.sql.gz", dump.replace(/^-- smb-backup format \d+\n/, ""))),
+    refusedCleanly(/does not say which backup format/));
   const tampered = dump.replace(/\n(COPY public\.todos )/, "\nDELETE FROM public.memories;\n$1");
   assert.notEqual(tampered, dump);
   await assert.rejects(restore(gz("tampered.sql.gz", tampered)), refusedCleanly(/line \d+ is not something pg_dump writes/));
@@ -245,6 +279,10 @@ test("a fresh project rebuilt from the backup has every kept row, and nothing of
   assert.ok(rows("public.access_tokens") > 0);
   assert.equal(rows("public.access_tokens where revoked_at is null"), 0, "every app token from the backup is revoked");
   assert.equal(rows("public.friend_invites where revoked_at is null and used_at is null"), 0, "and every open invite link");
+  assert.equal(sql(`select paused from public.brain_settings where owner_id = '${ben.id}'`), "t", "ben's brain is still paused");
+  assert.equal(rows(`auth.users where coalesce(recovery_token, '') <> '' or coalesce(confirmation_token, '') <> ''
+    or coalesce(email_change_token_new, '') <> '' or coalesce(email_change_token_current, '') <> ''
+    or coalesce(reauthentication_token, '') <> ''`), 0, "every emailed link's token is cleared");
 
   // A second restore into the now-full project is refused and changes nothing.
   await assert.rejects(restore(backupFile), (e: any) => /fresh project/.test(e.stderr));
@@ -266,6 +304,7 @@ test("on the rebuilt brain people sign in with their old passwords and reconnect
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
   assert.equal(old.status, 401, "a token from the backup is refused");
   assert.equal((await web(h, ben, "/invites/peek", { body: { token: inviteToken } })).status, 404, "an invite link from the backup is dead");
+  assert.equal((await useResetLink(resetLinkHash)).status, 403, "so is a password-reset link emailed before the backup");
 
   // Reconnecting the app (a new token) reaches the restored memories, cues and all.
   const c = await mcp(h, (await personalToken(h, ana, "write", "Claude")).token);
@@ -287,4 +326,9 @@ test("with --reset-passwords, no password from the backup signs in", async () =>
   h = await startServer();
   await assert.rejects(freshSignIn(ana), /fresh sign-in failed/);
   await assert.rejects(freshSignIn(ben), /fresh sign-in failed/);
+  assert.equal((await useResetLink(resetLinkHash)).status, 403, "and no reset link emailed before the backup sets one");
+  // A reset asked for after the rebuild works, so people can set a new password.
+  const fresh = await admin().auth.admin.generateLink({ type: "recovery", email: ana.email });
+  assert.equal(fresh.error, null);
+  assert.equal((await useResetLink(fresh.data.properties!.hashed_token)).status, 200, "a new reset link works");
 });

@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync, chmodSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,10 +20,11 @@ const script = join(root, "backup/export.sh");
 const work = mkdtempSync(join(tmpdir(), "smb-export-"));
 const SECRET = "synthetic-row-text-that-must-not-be-printed";
 
-/** backup/tables.txt: each table and whether it is backed up (core, keep) or left out (skip). */
-const listed = readFileSync(join(root, "backup/tables.txt"), "utf8").split("\n")
-  .map(l => l.trim().split(/\s+/)).filter(([t, k]) => t && !t.startsWith("#") && k);
-const BACKED_UP = listed.filter(([, k]) => k === "core" || k === "keep").map(([t]) => t);
+/** backup/tables.txt: its format, and each table and whether it is backed up or left out (skip). */
+const tablesTxt = readFileSync(join(root, "backup/tables.txt"), "utf8").split("\n").map(l => l.trim().split(/\s+/));
+const FORMAT = tablesTxt.find(([k]) => k === "format")?.[1] ?? "";
+const listed = tablesTxt.filter(([t, k]) => t && !t.startsWith("#") && t !== "format" && k);
+const BACKED_UP = listed.filter(([, k]) => k === "backup").map(([t]) => t);
 const LEFT_OUT = listed.filter(([, k]) => k === "skip").map(([t]) => t);
 
 /** A data-only dump shaped like pg_dump's, with a rows section for each table given. */
@@ -90,7 +91,7 @@ test("uploads one gzipped dump under a dated name, never over an existing file, 
   assert.equal(url.searchParams.get("uploadType"), "media");
   assert.equal(url.searchParams.get("ifGenerationMatch"), "0", "the upload fails rather than replace a file");
   assert.match(url.searchParams.get("name")!, /^db-export\/\d{4}\/\d{2}\/\d{2}\/smb-\d{8}T\d{6}Z\.sql\.gz$/);
-  assert.equal(gunzipSync(up.body).toString(), DUMP);
+  assert.equal(gunzipSync(up.body).toString(), `-- smb-backup format ${FORMAT}\n${DUMP}`, "the dump, under a line naming its format");
   assert.match(r.stdout, /Uploaded gs:\/\/synthetic-backups\/db-export\/.*\.sql\.gz \(\d+ bytes\)/);
   assert.ok(!r.stdout.includes(SECRET) && !r.stderr.includes(SECRET));
   assert.ok(!r.stdout.includes("pw@"), "nor the database password");
@@ -113,11 +114,37 @@ test("backup/tables.txt names every table the migrations create, once, and nothi
   const created = [...migrations.matchAll(/create table (?:if not exists )?(public\.[a-z_]+)/gi)].map(m => m[1].toLowerCase());
   const all = listed.map(([t]) => t);
   assert.equal(new Set(all).size, all.length, "a table is listed twice");
-  for (const t of created) assert.ok(all.includes(t), `${t} is not in backup/tables.txt: back it up (keep) or leave it out (skip)`);
+  for (const t of created) assert.ok(all.includes(t), `${t} is not in backup/tables.txt: back it up (backup) or leave it out (skip)`);
   for (const t of all.filter(t => t.startsWith("public."))) assert.ok(created.includes(t), `${t} is listed but no migration creates it`);
   assert.deepEqual(all.filter(t => !t.startsWith("public.")).sort(), ["auth.identities", "auth.users"]);
-  for (const [t, k] of listed) assert.ok(["core", "keep", "skip"].includes(k), `${t}: ${k}`);
+  for (const [t, k] of listed) assert.ok(["backup", "skip"].includes(k), `${t}: ${k}`);
   for (const t of ["public.brain_sessions", "public.oauth_codes", "public.room_presence", "public.import_runs"]) assert.ok(LEFT_OUT.includes(t), t);
+});
+
+// The tables each backup format holds. Changing the backed-up list without
+// raising "format" in backup/tables.txt would make restore.sh read an older
+// backup as if it had today's tables; raise the format and add its list here.
+const FORMATS: Record<string, string[]> = {
+  "2": ["auth.identities", "auth.users", "public.access_tokens", "public.blocks", "public.brain_maintenance", "public.brain_settings",
+    "public.disclaimer_acceptances", "public.dream_proposals", "public.friend_holds", "public.friend_invites", "public.friend_requests",
+    "public.friend_sent", "public.friendships", "public.memories", "public.memory_cues", "public.memory_links", "public.memory_provenance",
+    "public.memory_shares", "public.migration_links", "public.migration_map", "public.migration_runs", "public.migration_todos",
+    "public.oauth_clients", "public.profiles", "public.project_log", "public.projects", "public.room_turns", "public.rooms",
+    "public.sleep_cycles", "public.todos", "public.username_holds"],
+};
+
+test("the backed-up table list is the one its format names", () => {
+  assert.match(FORMAT, /^\d+$/, "backup/tables.txt has a format line");
+  assert.ok(FORMATS[FORMAT], `format ${FORMAT} has no pinned table list in this test`);
+  assert.deepEqual([...BACKED_UP].sort(), FORMATS[FORMAT],
+    "the backed-up tables changed: raise format in backup/tables.txt and pin the new list here");
+});
+
+test("a dump that holds rows of a table left out on purpose is never uploaded", async () => {
+  answer = "ok";
+  const r = exportWith(fakePgDump("extra", dumpOf([...BACKED_UP, "public.brain_sessions"])));
+  await assert.rejects(r, (e: any) => /rows for public\.brain_sessions, which a backup must not hold/.test(e.stderr) && !e.stderr.includes(SECRET));
+  assert.equal(seen.length, 0);
 });
 
 test("a dump that lacks a listed table is never uploaded", async () => {
@@ -166,6 +193,9 @@ test("an upload the bucket stored at another size fails the job", async () => {
 test("refuses a folder that could reach outside the backup prefix, and a run with nowhere to put the file", async () => {
   await assert.rejects(exportWith(fakePgDump("p1", DUMP), { BACKUP_PREFIX: "../migration" }), (e: any) => e.code === 2);
   await assert.rejects(exportWith(fakePgDump("p2", DUMP), { BACKUP_PREFIX: "/abs" }), (e: any) => e.code === 2);
+  // The alert test in docs/BACKUP.md: refused before the database is read.
+  await assert.rejects(exportWith(fakePgDump("alert", DUMP), { BACKUP_PREFIX: "/alert-test" }), (e: any) => e.code === 2);
+  assert.ok(!existsSync(join(work, "alert.args")), "pg_dump never ran");
   await assert.rejects(exportWith(fakePgDump("p3", DUMP), { BACKUP_BUCKET: "" }), (e: any) => e.code === 2);
   // A local run (tests, drills) never uploads, even with a bucket still set.
   await assert.rejects(exportWith(fakePgDump("p4", DUMP), { BACKUP_OUT: work }), (e: any) => e.code === 2 && /not both/.test(e.stderr));

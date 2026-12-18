@@ -4,13 +4,15 @@
 #
 #   RESTORE_DATABASE_URL=postgres://... backup/restore.sh [--reset-passwords] smb-YYYYMMDDTHHMMSSZ.sql.gz
 #
-# Before loading, it checks the file is a complete data-only dump with every
-# core table (backup/tables.txt) and nothing else in it, and refuses a database
+# Before loading, it checks the file is a complete data-only dump of this
+# format (backup/tables.txt), with every listed table and nothing else in it:
+# no table missing, none left out on purpose, no other SQL. It refuses a database
 # that already has accounts or memories. It then loads everything in one
 # transaction and commits only after both of these ran to the end:
 #   check.sql   every foreign key holds: no row points at a row that isn't there
-#   revoke.sql  every app token and open invite link from the backup is revoked
-#               (with --reset-passwords, every password from the backup too)
+#   revoke.sql  every app token and open invite link from the backup is revoked,
+#               and links already emailed (password reset, confirmation, email
+#               change) stop working (with --reset-passwords, every password too)
 # Anything else, an error, a missing step or a file that stops early, rolls the
 # whole restore back.
 #
@@ -39,8 +41,10 @@ gzip -t "$file" 2>/dev/null || stop "$file is not a readable gzip file."
 if ! gzip -dc "$file" | tail -n 5 | grep -q -- "-- PostgreSQL database dump complete"; then
   stop "$file is not a complete backup."
 fi
-core="$(awk '$1 !~ /^#/ && $2 == "core" { printf "%s ", $1 }' "$here/tables.txt")"
-gzip -dc "$file" | awk -v required="$core" -f "$here/validate-dump.awk" || stop "$file was refused before loading."
+tables="$(awk '$1 !~ /^#/ && $2 == "backup" { printf "%s ", $1 }' "$here/tables.txt")"
+format="$(awk '$1 == "format" { print $2 }' "$here/tables.txt")"
+[[ "$format" =~ ^[0-9]+$ ]] || stop "tables.txt in $here has no format line."
+gzip -dc "$file" | awk -v tables="$tables" -v format="$format" -f "$here/validate-dump.awk" || stop "$file was refused before loading."
 
 existing="$(psql_ -tA -c "select (select count(*) from auth.users) + (select count(*) from public.memories)")"
 if [[ "$existing" != "0" ]]; then
@@ -100,7 +104,7 @@ if [[ $status -ne 0 ]] || ! grep -qx "restore-committed $nonce" "$work/out"; the
   fi
 fi
 
-echo "Restored $file. App tokens and open invite links from the backup are revoked; people reconnect their apps."
+echo "Restored $file. App tokens, open invite links and emailed sign-in links from the backup are revoked; people reconnect their apps."
 if [[ "$reset_passwords" == on ]]; then echo "Passwords from the backup are cleared; people set new ones with Forgot password."; fi
 echo "Row counts:"
 psql_ -tA -F ' ' -c "select 'auth.users', count(*) from auth.users

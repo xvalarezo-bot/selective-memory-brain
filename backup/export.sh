@@ -39,8 +39,10 @@ esac
 
 # The tables to back up, by name (backup/tables.txt). --strict-names makes
 # pg_dump fail if any of them is missing, instead of quietly leaving it out.
-mapfile -t TABLES < <(awk '$1 !~ /^#/ && ($2 == "core" || $2 == "keep") { print $1 }' "$here/tables.txt")
+mapfile -t TABLES < <(awk '$1 !~ /^#/ && $2 == "backup" { print $1 }' "$here/tables.txt")
 if [[ ${#TABLES[@]} -lt 2 ]]; then echo "No tables listed in $here/tables.txt." >&2; exit 2; fi
+FORMAT="$(awk '$1 == "format" { print $2 }' "$here/tables.txt")"
+if [[ ! "$FORMAT" =~ ^[0-9]+$ ]]; then echo "No format line in $here/tables.txt." >&2; exit 2; fi
 
 args=(--data-only --no-owner --no-privileges --strict-names --dbname="$BACKUP_DATABASE_URL")
 for t in "${TABLES[@]}"; do args+=(--table="$t"); done
@@ -62,11 +64,12 @@ fi
 if ! tail -n 5 "$work/dump.sql" | grep -q -- "-- PostgreSQL database dump complete"; then
   echo "The dump did not finish; nothing was uploaded." >&2; exit 1
 fi
-# Every listed table must be in it, and nothing but data.
-if ! awk -v required="${TABLES[*]}" -f "$here/validate-dump.awk" "$work/dump.sql"; then
+# Exactly the listed tables must be in it, and nothing but data.
+if ! awk -v tables="${TABLES[*]}" -f "$here/validate-dump.awk" "$work/dump.sql"; then
   echo "Nothing was uploaded." >&2; exit 1
 fi
-gzip -9 -n -c "$work/dump.sql" > "$work/$name"
+# The first line records which table list (format) the backup was made with.
+{ printf -- '-- smb-backup format %s\n' "$FORMAT"; cat "$work/dump.sql"; } | gzip -9 -n -c > "$work/$name"
 rm -f "$work/dump.sql"
 gzip -t "$work/$name"
 size="$(wc -c < "$work/$name" | tr -d ' ')"

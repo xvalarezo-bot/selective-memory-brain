@@ -1,44 +1,50 @@
-# Every table a backup covers, and every table it leaves out on purpose.
+# Every table a backup holds, and every table it leaves out on purpose.
 # A test fails when a migration adds a table that isn't listed here, so each new
 # table is a choice. Columns: table, then what a backup does with it:
-#   core  backed up, and a restore refuses a backup without it
-#   keep  backed up
-#   skip  left out: running state a rebuilt brain starts without
-# export.sh dumps core and keep tables by name, and refuses to save a dump that
-# lacks any of them. reader-role.sql lets the backup login read exactly these.
+#   backup  in every backup; export.sh and restore.sh refuse a backup without it
+#   skip    left out: running state a rebuilt brain starts without; a backup
+#           that holds rows for it is refused too
+# The format line names this list. Each backup's first line records the format
+# it was made with, and restore.sh reads only its own format. Raise the number
+# whenever a table joins or leaves the backed-up list (a unit test pins the list
+# for each format); a backup of an older format is restored with the backup/
+# folder from a commit that has its format (docs/BACKUP.md, "Pick the backup").
+# reader-role.sql lets the backup login read these tables.
 
-auth.users                   core
-auth.identities              core
-public.profiles              core
-public.memories              core
-public.memory_cues           core
-public.friendships           core
-public.projects              core
-public.todos                 core
-public.rooms                 core
-public.room_turns            core
+format 2
 
-public.access_tokens         keep
-public.blocks                keep
-public.brain_maintenance     keep
-public.brain_settings        keep
-public.disclaimer_acceptances keep
-public.dream_proposals       keep
-public.friend_holds          keep
-public.friend_invites        keep
-public.friend_requests       keep
-public.friend_sent           keep
-public.memory_links          keep
-public.memory_provenance     keep
-public.memory_shares         keep
-public.migration_links       keep
-public.migration_map         keep
-public.migration_runs        keep
-public.migration_todos       keep
-public.oauth_clients         keep
-public.project_log           keep
-public.sleep_cycles          keep
-public.username_holds        keep
+auth.users                   backup
+auth.identities              backup
+public.profiles              backup
+public.memories              backup
+public.memory_cues           backup
+public.friendships           backup
+public.projects              backup
+public.todos                 backup
+public.rooms                 backup
+public.room_turns            backup
+
+public.access_tokens         backup
+public.blocks                backup
+public.brain_maintenance     backup
+public.brain_settings        backup
+public.disclaimer_acceptances backup
+public.dream_proposals       backup
+public.friend_holds          backup
+public.friend_invites        backup
+public.friend_requests       backup
+public.friend_sent           backup
+public.memory_links          backup
+public.memory_provenance     backup
+public.memory_shares         backup
+public.migration_links       backup
+public.migration_map         backup
+public.migration_runs        backup
+public.migration_todos       backup
+public.oauth_clients         backup
+public.project_log           backup
+public.sleep_cycles          backup
+public.username_holds        backup
 
 # wake sessions and what they already recalled
 public.brain_sessions        skip

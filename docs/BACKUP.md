@@ -33,14 +33,19 @@ name in [`backup/tables.txt`](../backup/tables.txt):
 | sign-in records: `auth.users` (email, hashed password) and `auth.identities` | open web sessions (`auth.sessions`, refresh tokens) |
 
 So after a rebuild people sign in to the web app again with their usual password and reconnect their
-AI apps: the restore revokes every app token and open invite link in the backup, so one revoked
-after the backup can't come back to life ([After a rebuild](#after-a-rebuild-what-comes-back-from-the-past)).
+AI apps: the restore revokes every app token, open invite link and emailed sign-in link in the
+backup, so one revoked or used after the backup can't come back to life ([After a rebuild](#after-a-rebuild-what-comes-back-from-the-past)).
 
 A table that a later migration adds is not backed up until it's listed in `backup/tables.txt`, and a
-test fails until it is, so every new table is a choice. The job refuses to keep a backup that lacks
-any listed table, and the restore refuses one that lacks a core table (accounts, sign-in identities,
-profiles, memories, cues, friendships, projects, to-dos, rooms and their turns) or holds anything
-but table rows.
+test fails until it is, so every new table is a choice. Both the job and the restore refuse a backup
+whose tables aren't exactly that list: one that lacks a table (a restore without `brain_settings`
+would quietly unpause every paused brain), one that holds rows of a table left out on purpose, or
+one that holds anything but table rows.
+
+Each backup's first line records its **format**, the version of that table list (`format` in
+`tables.txt`), and the restore reads only its own format. The format goes up whenever a table joins
+or leaves the list, so an older backup is restored with the `backup/` folder from a commit that has
+its format (rebuild step 2).
 
 The file holds every email address, hashed password and memory in the brain. Treat it like the
 database itself: keep it in the bucket and in Cloud Shell only, never on a laptop or in a chat, and
@@ -242,11 +247,11 @@ gcloud alpha monitoring policies create --policy-from-file=backup-not-started.js
 rm backup-failed.json backup-not-started.json
 ```
 
-To test the first one, run the job once against a bucket that doesn't exist (only this run; the job
-keeps its settings):
+To test the first one, run the job once with a folder it refuses (only this run; the job keeps its
+settings). It stops before it reads the database, so nothing is dumped or uploaded:
 
 ```bash
-gcloud run jobs execute smb-backup --region=$REGION --update-env-vars=BACKUP_BUCKET=$BUCKET-no-such-bucket
+gcloud run jobs execute smb-backup --region=$REGION --update-env-vars=BACKUP_PREFIX=/alert-test
 ```
 
 An alert email should arrive within a few minutes. Neither alert fires if the schedule is paused or
@@ -276,10 +281,22 @@ Anything saved after the backup was made is not in it.
    gcloud storage cp gs://$BUCKET/db-export/<yyyy/mm/dd>/smb-<stamp>.sql.gz ~/restore/
    ```
 
+   Its first line says its format; the restore needs `backup/` with the same `format` line in
+   `tables.txt`:
+
+   ```bash
+   gzip -dc ~/restore/smb-<stamp>.sql.gz | head -1     # -- smb-backup format 2
+   grep '^format' ~/smb-main/backup/tables.txt          # format 2
+   ```
+
+   If they differ, restore with the `backup/` folder from a commit that has the backup's format,
+   for example `git -C ~/smb-main log --oneline -S 'format 2' -- backup/tables.txt` finds them;
+   `git -C ~/smb-main worktree add ~/smb-format <commit>` and use `~/smb-format/backup` in step 3.
+
 3. **Restore.** Read [After a rebuild](#after-a-rebuild-what-comes-back-from-the-past) first: it
    decides whether to add `--reset-passwords`. Run the restore with psql 17, as `postgres` through
    the session pooler. It checks the file first, loads everything in one transaction, revokes every
-   app token and open invite link from the backup, and saves nothing if any row points at a row that
+   app token, open invite link and emailed sign-in link from the backup, and saves nothing if any row points at a row that
    isn't there or any step doesn't finish. Its errors name an error code, table and constraint,
    never a row:
 
@@ -320,6 +337,7 @@ comes back undone unless the restore or you undo it again:
 |---|---|---|
 | AI app tokens and connections, refresh tokens | revoked by the restore | people reconnect their apps |
 | invite links and QR codes not yet used | revoked by the restore | people make new ones |
+| emailed links: password reset, sign-up confirmation, email change | cleared by the restore | people ask for a new email |
 | web sign-in sessions | not in the backup | people sign in again |
 | passwords | each account's password from the backup works again, including one changed since because it leaked | if any password was changed for safety after the backup, or you can't tell, restore with `--reset-passwords` |
 | deleted accounts | an account deleted after the backup comes back, with its memories | see below |
