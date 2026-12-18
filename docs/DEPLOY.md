@@ -121,6 +121,8 @@ gcloud run deploy <service> --source . --region <region>
 npm run check:deploy -- https://your-server
 ```
 
+Backups and rebuilding a lost project: [BACKUP.md](BACKUP.md).
+
 Shared memories stay off until you set `MEMORY_SHARING=on` and redeploy; turn it on only after
 friends, the wake notices and accepting have been tried on the deployed server.
 
