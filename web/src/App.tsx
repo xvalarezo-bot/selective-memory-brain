@@ -1,5 +1,5 @@
 import { SkyCameras, newCameras } from "./skyCamera";
-import { useMemo, useCallback, useEffect, useRef, useState } from "react";
+import { useMemo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, configured, forgetSignInEnded, linkProblem, readSession, recoveryLink, signInEnded, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
 import { ErrorBoundary, CrashNote, CrashPage } from "./ErrorBoundary";
 import { LinkProblemNote, NewPasswordPage } from "./pages/Password";
@@ -13,7 +13,7 @@ import { MorePage } from "./pages/More";
 import { ProfilePage } from "./pages/Profile";
 import { LangProvider, useT } from "./i18n";
 import { AuthPage } from "./pages/Auth";
-import { accountDeleted, accountDeletedId, forgetAccountDeleted } from "./goodbye";
+import { accountDeleted, accountDeletedId, checkDeletionAgain, deletionUnchecked, forgetAccountDeleted, subscribeDeletion } from "./goodbye";
 import { MemoriesPage, type CountTicket } from "./pages/Memories";
 import { RecallPage } from "./pages/Recall";
 import { RoomsPage } from "./pages/Rooms";
@@ -60,11 +60,41 @@ const TABS: { to: string; key: "memories" | "recall" | "review" | "todos" | "mor
 const EXTRA = ["/profile", "/more"];
 
 export function App() {
-  return <LangProvider><ErrorBoundary fallback={reset => <CrashPage onRetry={reset} />}><Shell /></ErrorBoundary></LangProvider>;
+  return <LangProvider><ErrorBoundary fallback={reset => <CrashPage onRetry={reset} />}><DeletionCheck /><Shell /></ErrorBoundary></LangProvider>;
+}
+
+/** The account was deleted, but this browser's sign-in couldn't be read to make
+ *  sure it was still that account, so nothing was signed out. Shown over every
+ *  screen until the check goes through. Checking again never deletes anything
+ *  again, and it signs out only the deleted account. */
+function DeletionCheck() {
+  const { t } = useT();
+  const owed = useSyncExternalStore(subscribeDeletion, deletionUnchecked);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!owed) { setFailed(false); return; }
+    // Any change to the sign-in is a good moment to check again by itself.
+    const { data } = supabase.auth.onAuthStateChange(() => { void checkDeletionAgain(); });
+    return () => data.subscription.unsubscribe();
+  }, [owed]);
+  if (!owed) return null;
+  async function check() {
+    setBusy(true);
+    try { setFailed(await checkDeletionAgain() === "unreadable"); }
+    finally { setBusy(false); }
+  }
+  return <div className="notice warn deletion-check" role="alert" data-testid="deletion-unchecked">
+    <p>{t.privacy.deletedUnchecked}</p>
+    {failed && <p>{t.privacy.deletedStillUnchecked}</p>}
+    <div className="actions"><button className="btn small" disabled={busy} onClick={() => void check()} data-testid="deletion-check-again">{t.privacy.checkAgain}</button></div>
+  </div>;
 }
 
 function Shell() {
   const { t, lang } = useT();
+  // Read as a store, so the sign-in screen redraws when a deletion finishes after it is already showing.
+  const showDeleted = useSyncExternalStore(subscribeDeletion, accountDeleted);
   const path = usePath();
   const [session, setSessionState] = useState<Session | null | undefined>(undefined);
   // The sign-in couldn't be read (offline, no answer): say so, with a way to try again.
@@ -203,7 +233,7 @@ function Shell() {
 
   if (!session) {
     const invite = !!pendingInvite();
-    return <AuthPage note={invite ? t.add.signInFirst : accountDeleted() ? t.privacy.accountDeleted : signInEnded() ? t.errors.sessionEnded : undefined}
+    return <AuthPage note={invite ? t.add.signInFirst : showDeleted ? t.privacy.accountDeleted : signInEnded() ? t.errors.sessionEnded : undefined}
       onDismissNote={invite ? () => { clearInvite(); setInviteTick(n => n + 1); } : undefined} />;
   }
   if (!me) {

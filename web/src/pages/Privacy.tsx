@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { api, currentSignIn, protectedSignIn, sameSignInId, signOut, type Dispatch, type Me, type SignInId } from "../api";
+import { api, protectedSignIn, sameSignInId, type Dispatch, type Me, type SignInId } from "../api";
 import { useReauth } from "../reauth";
-import { markAccountDeleted } from "../goodbye";
+import { finishDeletion } from "../goodbye";
 import { ErrorNote } from "../ui";
 import { useT } from "../i18n";
 import { RestoreCancelled, restoreFile, type RestoreTransport } from "../restore";
@@ -131,17 +131,12 @@ export function DeleteCard() {
   const reauth = useReauth();
   async function deleteAccount() {
     try {
-      const deleted = await reauth.run(async step => { await api("/account", { ...step, method: "DELETE", body: { confirm: "delete my brain" } }); return step.as; });
-      if (!deleted) return;
-      // Another account may have signed in while the deletion was on its way: that
-      // account was not deleted, so it stays signed in and hears nothing of it.
-      let now: SignInId | null;
-      try { now = await currentSignIn(); } catch { return; }
-      if (now && now.userId !== deleted.userId) return;
-      // The sign-in screen that follows says the account was deleted, not just signed out.
-      markAccountDeleted(deleted.userId);
-      // Only this device: the deleted account's sign-ins are already gone on the server.
-      if (now) await signOut("local");
+      // The cleanup is part of the step, so it still runs if this page is left
+      // after the deletion was sent: the deleted account never stays signed in.
+      await reauth.run(async step => {
+        await api("/account", { ...step, method: "DELETE", body: { confirm: "delete my brain" } });
+        await finishDeletion(step.as.userId);
+      });
     } catch (e: any) { setError(e.message); }
   }
   return (

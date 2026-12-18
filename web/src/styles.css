@@ -218,6 +218,8 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 .action-done > .notice { margin-bottom: 1rem; }
 /* A long nickname or username wraps instead of pushing Unblock off a phone screen. */
 .action-done p { overflow-wrap: anywhere; }
+/* A deleted account whose sign-in couldn't be checked yet: shown over every screen. */
+.deletion-check { position: fixed; z-index: 60; inset-inline: 1rem; top: calc(1rem + env(safe-area-inset-top)); max-width: 36rem; margin-inline: auto; box-shadow: 0 8px 24px rgb(0 0 0 / .18); overflow-wrap: anywhere; }
 .action-done .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .blocked-section .row-title { overflow-wrap: anywhere; }
 .blocked-section { margin: 1.25rem 0; }
