@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { api, type Me, type Project, type ProjectBoard, type ProjectChangeKind, type ProjectListing, type Step } from "../api";
 import { CueEditor, Empty, ErrorNote, Link, Loading, navigate, usePath } from "../ui";
 import { useT } from "../i18n";
@@ -251,12 +251,22 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
   const [stale, setStale] = useState(false);
   const paused = me.settings.paused;
 
-  /** Refreshes the board; answers it, or null when the refresh failed. */
-  const load = useCallback(async (): Promise<ProjectBoard | null> => {
+  // Each board read is numbered, and only the newest one may change what's
+  // shown: a slow Try again can't put back an older board or error over a
+  // newer refresh.
+  const reads = useRef(0);
+  /** Refreshes the board; answers it, null when the refresh failed, or
+   *  undefined when a newer read started meanwhile and owns the screen. */
+  const load = useCallback(async (): Promise<ProjectBoard | null | undefined> => {
+    const mine = ++reads.current;
     try {
       const b = await api<ProjectBoard>(`/projects/${id}`);
+      if (mine !== reads.current) return undefined;
       setBoard(b); setError(null); setStale(false); return b;
-    } catch (e: any) { setError(e.message); return null; }
+    } catch (e: any) {
+      if (mine !== reads.current) return undefined;
+      setError(e.message); return null;
+    }
   }, [id]);
   useEffect(() => { void load(); }, [load]);
 
@@ -272,6 +282,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
       // A refused step edit or delete: refresh the board first, then say what changed.
       if (expect !== undefined && (err?.status === 409 || err?.status === 404)) {
         const fresh = await load();
+        if (fresh === undefined) return false; // a newer read shows the board
         if (!fresh) { setError(t.projects.refreshFailed); setStale(true); return false; }
         const fp = fresh.project;
         const there = fp.status === "active" && fp.steps.some(st => st.n === n);

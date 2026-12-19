@@ -423,3 +423,41 @@ for (const lang of ["EN", "ES"] as const) {
     await setLang("EN");
   });
 }
+
+for (const late of ["success", "error"] as const) test(`round5: late Try again ${late} cannot replace a newer board refresh`, async () => {
+  await open();
+  const remove = button("Delete", step("build the frame")!);
+  project.steps[1].text = "Synthetic: changed elsewhere";
+  project.version++;
+  let reads = 0;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  fake.api = async (path, init) => {
+    if (path.split("?")[0] === `/projects/${PID}` && init.method === "GET") {
+      if (++reads === 1) return json({ error: "Synthetic: offline" }, 503);
+      if (reads === 2) {
+        const snapshot = projectApi(path, init);
+        await gate;
+        return late === "success" ? snapshot : json({ error: "Synthetic: stale retry failed" }, 503);
+      }
+    }
+    const result = projectApi(path, init);
+    if (init.method === "POST" && result?.ok) project.version++;
+    return result;
+  };
+  const roof = () => step("fit the roof")!.querySelector("input[type=checkbox]") as HTMLInputElement;
+  try {
+    await click(remove);
+    await click(await until("retry", () => byTest("error-retry")));
+    await until("retry started", () => reads === 2);
+    if (roof().disabled) return; // Serializing retry and edits is also safe.
+    await click(roof());
+    await until("newer board", () => reads >= 3 && roof().checked && !roof().disabled);
+    assert.equal(project.steps[2].done, true);
+  } finally {
+    release();
+    await settle();
+  }
+  assert.equal(roof().checked, project.steps[2].done, "a late read reverted the displayed checkbox");
+  assert.equal(document.querySelector('[role="alert"]')?.textContent ?? "", "", "an older retry replaced a successful refresh with an error");
+});
