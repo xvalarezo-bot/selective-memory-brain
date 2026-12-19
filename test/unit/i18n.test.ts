@@ -14,7 +14,7 @@ test("a saved language wins, otherwise the browser's, with English as the fallba
 const SAMPLE: unknown[] = [3, 7, 2];
 const call = (f: (...a: any[]) => unknown, path: string) => {
   if (path === "ago") return f(new Date(Date.now() - 2 * 3600_000).toISOString());
-  if (/waitingOn|inRoom/.test(path)) return f(["Claude", "Grok"]);
+  if (/waitingOn|inRoom|rooms\.invited$/.test(path)) return f(["Claude", "Grok"]);
   if (/count$/.test(path) && path.startsWith("memories")) return f(3, "active");
   if (/tokenMeta/.test(path)) return f("a", "b", null);
   if (/closedNote/.test(path)) return f("x", null);
