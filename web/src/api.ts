@@ -493,7 +493,8 @@ export interface Project {
   opened_by: string; closed_by: string | null; outcome_memory_id: string | null;
   created_at: string; updated_at: string; closed_at: string | null;
 }
-export type ProjectChangeKind = "note" | "add_step" | "step_done" | "next_step" | "add_blocker" | "clear_blocker" | "decision";
+export type ProjectChangeKind = "note" | "add_step" | "step_done" | "next_step" | "add_blocker" | "clear_blocker" | "decision"
+  | "reopen_step" | "edit_step" | "delete_step" | "rename";
 export interface LogEntry {
   id: string; project_id: string; actor: string; kind: "opened" | ProjectChangeKind; text: string | null; n: number | null;
   status: "applied" | "staged"; created_at: string; applied_at: string | null;
