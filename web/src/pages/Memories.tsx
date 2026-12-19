@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type TimelineRow } from "../api";
-import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Loading, sourceKey } from "../ui";
+import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Link, Loading, sourceKey } from "../ui";
 import { Icon } from "../icons";
 import { useT } from "../i18n";
 import { RecallWorkspace } from "./Recall";
@@ -463,6 +463,7 @@ function Reader({ open, sharing, titleRef, onClose, onEdit, onOpen, onArchive, o
         {m.status === "archived" && <p className="pill warn">{t.reader.archivedNote}</p>}
         {m.type === "procedural" && m.status === "active" && !m.owner_approved && <p className="pill warn">{t.memories.ruleUnapproved}</p>}
         <SharedBy id={m.id} />
+        <FromMeeting id={m.id} />
       </div>
 
       <section aria-labelledby="reader-cues">
@@ -669,6 +670,20 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange }: {
       </form>
     </div>
   );
+}
+
+/** The meeting a summary came from, with a link back to it on Meeting room. */
+function FromMeeting({ id }: { id: string }) {
+  const { t } = useT();
+  const [m, setM] = useState<{ id: string; topic: string } | null>(null);
+  useEffect(() => {
+    setM(null);
+    api<{ meeting: { id: string; topic: string } | null }>(`/memories/${id}/meeting`).then(r => setM(r.meeting)).catch(() => setM(null));
+  }, [id]);
+  if (!m) return null;
+  return <p className="muted small" data-testid="from-meeting">
+    {t.rooms.fromMeeting(m.topic)} <Link to={`/rooms?room=${m.id}`}>{t.rooms.seeMeeting}</Link>
+  </p>;
 }
 
 /** Where a memory came from, when a friend shared it. */

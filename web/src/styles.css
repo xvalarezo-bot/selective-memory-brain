@@ -942,6 +942,17 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
 .participant { background: var(--panel); padding: .4rem .6rem; border-radius: var(--r-control); border: 1px solid var(--line); }
 .participant .ready { color: var(--ok); background: var(--ok-soft); }
 .readiness p { margin: .6rem 0 0; }
+/* Who the chair invites: each app is a tick box at least one finger tall. */
+.invite { border: 1px solid var(--line); border-radius: var(--r-control); padding: .75rem; margin: 0; min-width: 0; }
+.invite legend { font-weight: 650; padding-inline: .3rem; }
+.invite p { margin: 0 0 .6rem; }
+.invite-apps { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .6rem; }
+.invite-app { display: inline-flex; align-items: center; gap: .45rem; min-height: var(--tap); padding: .3rem .75rem;
+  border: 1px solid var(--line); border-radius: var(--r-control); cursor: pointer; max-width: 100%; overflow-wrap: anywhere; }
+.invite-app.on { border-color: var(--accent); background: var(--accent-soft); }
+.invite-app input { width: 1.15rem; height: 1.15rem; margin: 0; flex: none; }
+.invite .row-form input { min-width: 0; }
+.past-row.wanted { background: var(--accent-soft); border-radius: var(--r-control); padding-inline: .6rem; }
 
 /* Filters apply to the visible page or inbox. */
 .review-filters { display: flex; gap: .75rem; flex-wrap: wrap; align-items: end; }

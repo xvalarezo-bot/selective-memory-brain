@@ -471,7 +471,7 @@ export interface LogEntry {
 }
 export interface ProjectListing { active: Project[]; active_total: number; active_more: boolean; closed: Project[]; closed_more: boolean; staged: number }
 export interface ProjectBoard { project: Project; log: LogEntry[]; log_earlier: number; pending: number }
-export interface Room { id: string; topic: string; state: "open" | "closing" | "closed"; opened_by: string; opened_at: string; closed_at: string | null; closed_by: string | null; summary_memory_id: string | null }
+export interface Room { id: string; topic: string; state: "open" | "closing" | "closed"; opened_by: string; opened_at: string; closed_at: string | null; closed_by: string | null; summary_memory_id: string | null; invited?: string[] | null }
 export interface Turn { seq: number; actor: string; post_type: "TURN" | "NOTE" | "CHAIR"; content: string; prompt: string | null; ready: boolean | null; handoff: string | null; created_at: string }
 export type LinkType = "related" | "supports" | "contradicts" | "caused" | "part_of" | "replaced_by";
 export const LINK_TYPES: LinkType[] = ["related", "supports", "contradicts", "caused", "part_of", "replaced_by"];
