@@ -21,6 +21,10 @@ let email: string;
 /** Reset requests the app sent, and how to answer the next one. */
 const resets: { email?: string; redirect_to?: string | null }[] = [];
 let resetStatus = 200;
+/** Requests the app has sent that haven't answered yet. The page's own reads
+ *  (the memory list, for one) can still be on their way when the test ends,
+ *  and one that answers after the page is gone would set state with no window. */
+const inFlight = new Set<Promise<unknown>>();
 
 before(async () => {
   h = await startServer();
@@ -52,7 +56,10 @@ before(async () => {
         ? new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } })
         : new Response(JSON.stringify({ code: 429, error_code: "over_email_send_rate_limit", msg: "For security purposes, you can only request this after 30 seconds." }), { status: 429, headers: { "Content-Type": "application/json" } });
     }
-    return nodeFetch(typeof input === "string" && input.startsWith("/") ? `${h.base}${input}` : input, init);
+    const sent = nodeFetch(typeof input === "string" && input.startsWith("/") ? `${h.base}${input}` : input, init);
+    inFlight.add(sent);
+    sent.then(() => inFlight.delete(sent), () => inFlight.delete(sent));
+    return sent;
   }) as typeof fetch;
   (window as any).fetch = globalThis.fetch;
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -66,6 +73,13 @@ before(async () => {
 });
 after(async () => {
   await act(async () => root.unmount());
+  // Let every read the page started answer, and its code after the answer run,
+  // while the window is still there.
+  for (let quiet = 0; quiet < 2;) {
+    if (inFlight.size) { quiet = 0; await Promise.allSettled([...inFlight]); }
+    else quiet++;
+    await act(async () => { await new Promise(r => setTimeout(r, 50)); });
+  }
   await appSupabase.auth.stopAutoRefresh();
   appSupabase.auth.broadcastChannel?.close();
   globalThis.fetch = nodeFetch;
