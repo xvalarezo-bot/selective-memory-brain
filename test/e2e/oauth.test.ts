@@ -33,7 +33,7 @@ async function authorize(clientId: string, access: "write" | "read" = "write", r
   const info = await web(h, u, `/oauth/client?${consent.searchParams}`);
   if (redirect === REDIRECT)
     assert.deepEqual(info.body, { client_name: "Claude", redirect_host: "claude.ai", reserved_name: "Claude",
-      provider_domains: ["claude.ai", "claude.com", "anthropic.com"], name_verified: true });
+      provider_domains: ["claude.ai", "claude.com", "anthropic.com"], name_verified: true, callback_pinned: false });
 
   // Approving needs the beta notice's accept, which the consent screen sends.
   const bare = await web(h, u, "/oauth/decision", { body: { ...params, approve: true, access } });
@@ -206,7 +206,7 @@ test("an app that calls itself Claude from someone else's address is flagged eve
   const clientId = await register("Claude", evil);
   const a = await authorize(clientId, "write", evil);
   assert.deepEqual(a.info, { client_name: "Claude", redirect_host: "claude-connector.example.com", reserved_name: "Claude",
-    provider_domains: ["claude.ai", "claude.com", "anthropic.com"], name_verified: false });
+    provider_domains: ["claude.ai", "claude.com", "anthropic.com"], name_verified: false, callback_pinned: false });
   const t = (await token({ grant_type: "authorization_code", code: a.code, code_verifier: a.verifier, client_id: clientId })).body;
 
   const c = await mcp(h, t.access_token);
@@ -236,7 +236,7 @@ test("an app with its own name from its own address is unchanged", async () => {
   const redirect = "https://notes.example.com/oauth/callback";
   const clientId = await register("Field Notes", redirect);
   const a = await authorize(clientId, "write", redirect);
-  assert.deepEqual(a.info, { client_name: "Field Notes", redirect_host: "notes.example.com", reserved_name: null, provider_domains: [], name_verified: false });
+  assert.deepEqual(a.info, { client_name: "Field Notes", redirect_host: "notes.example.com", reserved_name: null, provider_domains: [], name_verified: false, callback_pinned: false });
   const t = (await token({ grant_type: "authorization_code", code: a.code, code_verifier: a.verifier, client_id: clientId })).body;
   const c = await mcp(h, t.access_token);
   await c.call("brain_write", { memories: [{ summary: "Keeps a field notebook for birds", cues: ["bird notebook"] }] });

@@ -931,6 +931,7 @@ When I share something worth keeping (a preference, a decision, a fact about my 
     nameWarning: (name: string, host: string, known: boolean) => known
       ? `Careful: this app uses the name ${name}, but ${host} is not ${name}'s address. Only approve it if you set it up yourself and know where it comes from.`
       : `Careful: this app uses the name ${name}, and there's no address to check that name against. Only approve it if you set it up yourself.`,
+    nameWarningCallback: (name: string) => `Careful: this app uses the name ${name}, but the address it registered doesn't match ${name}'s approved callback. Only approve it if you set it up yourself and know where it comes from.`,
     wants: "It wants to use your brain. After you approve, you'll go back to",
     rw: "Read and write:",
     rwHow: "it can recall memories, save new ones, forget ones it is told to, and join meetings.",
@@ -1983,6 +1984,7 @@ Cuando comparta algo que valga la pena guardar (una preferencia, una decisión, 
     nameWarning: (name, host, known) => known
       ? `Cuidado: esta app usa el nombre ${name}, pero ${host} no es una dirección de ${name}. Apruébala solo si la configuraste tú y sabes de dónde viene.`
       : `Cuidado: esta app usa el nombre ${name}, y no hay ninguna dirección con la que comprobar ese nombre. Apruébala solo si la configuraste tú.`,
+    nameWarningCallback: name => `Cuidado: esta app usa el nombre ${name}, pero la dirección que registró no coincide con la dirección de retorno aprobada de ${name}. Apruébala solo si la configuraste tú y sabes de dónde viene.`,
     wants: "Quiere usar tu cerebro. Cuando lo apruebes, volverás a",
     rw: "Lectura y escritura:",
     rwHow: "puede recordar, guardar recuerdos nuevos, olvidar los que se le indiquen y unirse a reuniones.",

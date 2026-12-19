@@ -711,6 +711,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     res.json({
       client_name: client!.client_name, redirect_host: new URL(checked.params.redirect_uri).host,
       reserved_name: name.reserved, provider_domains: name.domains, name_verified: name.verified,
+      callback_pinned: name.callbackPinned,
     });
   }));
   api.post("/oauth/decision", h(async (req, res) => {
