@@ -237,6 +237,9 @@ decimos en la app antes de que se aplique.
   nombres se comparan después de convertir letras parecidas de otros alfabetos, y los nombres en
   camelCase como "ClaudeAI" se separan en palabras antes. Gemini solo se verifica en
   gemini.google.com, no en el resto de google.com, donde cualquiera puede publicar páginas.
+  Muse solo se verifica cuando te devuelve a su propia dirección de retorno,
+  https://agent.meta.ai/api/hatch/oauth/callback: no muse.ai, no el resto de meta.ai y no otra
+  página de agent.meta.ai.
 
 Para reportar un problema de seguridad, escribe a [xavierv@pantheonai.app](mailto:xavierv@pantheonai.app)
 (también aparece en `/.well-known/security.txt`) en lugar de abrir un issue público.
