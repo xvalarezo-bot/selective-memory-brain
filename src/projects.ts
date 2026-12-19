@@ -86,7 +86,10 @@ export interface LogEntry {
   applied_at: string | null;
 }
 
-export interface ProjectChange { kind: UpdateKind; text?: unknown; n?: unknown }
+/** `expect` (owner's edit or delete of a step) is the step's text as the
+ *  owner saw it: if another tab or app changed the step since, nothing
+ *  changes and the answer is 409. */
+export interface ProjectChange { kind: UpdateKind; text?: unknown; n?: unknown; expect?: unknown }
 
 export interface ProjectListing {
   active: Project[];
@@ -154,8 +157,13 @@ function cleanNumber(v: unknown, what: string): number {
 }
 
 /** Check one change and put it in the shape the log stores. */
-export function parseChange(c: ProjectChange): { kind: UpdateKind; text: string | null; n: number | null } {
+export function parseChange(c: ProjectChange): { kind: UpdateKind; text: string | null; n: number | null; expect?: string } {
   const L = PROJECT_LIMITS;
+  if (c.expect !== undefined && c.expect !== null && (c.kind === "delete_step" || c.kind === "edit_step")) {
+    if (typeof c.expect !== "string") throw new BrainError("expect must be the step's text as you saw it");
+    const base = parseChange({ kind: c.kind, text: c.text, n: c.n });
+    return { ...base, expect: c.expect };
+  }
   switch (c.kind) {
     case "note": return { kind: c.kind, text: cleanText(c.text, "a note", L.note), n: null };
     case "add_step": return { kind: c.kind, text: cleanLine(c.text, "a step", L.step), n: null };
@@ -175,7 +183,7 @@ export function parseChange(c: ProjectChange): { kind: UpdateKind; text: string 
 
 /** Apply one change to a board. Returns the fields to save, or null when the
  *  change leaves the board as it is (a note, or a step already done). */
-export function applyChange(p: Project, ch: { kind: UpdateKind; text: string | null; n: number | null }, actor: string, at: string):
+export function applyChange(p: Project, ch: { kind: UpdateKind; text: string | null; n: number | null; expect?: string }, actor: string, at: string):
   Partial<Pick<Project, "title" | "steps" | "next_step" | "blockers" | "decisions" | "last_step_n" | "last_blocker_n">> | null {
   const L = PROJECT_LIMITS;
   switch (ch.kind) {
@@ -218,16 +226,23 @@ export function applyChange(p: Project, ch: { kind: UpdateKind; text: string | n
       const step = p.steps.find(s => s.n === ch.n);
       if (!step) throw new BrainError(`there is no step ${ch.n} on this board`, 404);
       if (step.text === ch.text) return null;
+      if (ch.expect !== undefined && step.text !== ch.expect) throw staleStep(ch.n!);
       return { steps: p.steps.map(s => s.n === ch.n ? { ...s, text: ch.text! } : s) };
     }
     case "delete_step": {
       // The number is not given out again, so the log still points at the
       // step that was deleted and not at a new one.
-      if (!p.steps.some(s => s.n === ch.n)) throw new BrainError(`there is no step ${ch.n} on this board`, 404);
+      const step = p.steps.find(s => s.n === ch.n);
+      if (!step) throw new BrainError(`there is no step ${ch.n} on this board`, 404);
+      if (ch.expect !== undefined && step.text !== ch.expect) throw staleStep(ch.n!);
       return { steps: p.steps.filter(s => s.n !== ch.n) };
     }
     case "rename": return p.title === ch.text ? null : { title: ch.text! };
   }
+}
+
+function staleStep(n: number) {
+  return new BrainError(`step ${n} was changed somewhere else since you saw it; nothing was changed. Look at it again first.`, 409);
 }
 
 /** The step an app is on: the first one not done. */

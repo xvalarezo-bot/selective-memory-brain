@@ -499,7 +499,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   }));
   api.post("/projects/:id/update", h(async (req, res) => {
     const b = req.body ?? {};
-    res.json(await projectsFor(req.ownerId!).update("web", String(req.params.id), { kind: b.kind, text: b.text, n: b.n }));
+    res.json(await projectsFor(req.ownerId!).update("web", String(req.params.id), { kind: b.kind, text: b.text, n: b.n, expect: b.expect }));
   }));
   api.post("/projects/:id/close", h(async (req, res) => {
     res.json(await projectsFor(req.ownerId!).close("web", String(req.params.id), { outcome: req.body?.outcome, cues: req.body?.cues }));

@@ -158,3 +158,28 @@ test("a change an app sent for review on a step the owner then deleted can't be 
   assert.equal((await web(h, u, `/projects/changes/${staged[0].id}/reject`, { body: {} })).status, 204, "the owner can still turn it down");
   void idsIn;
 });
+
+test("review finding 4: a delete or edit confirmed against an older step text is refused, and the newer step stays", async () => {
+  const u = await signUp();
+  const id = await openWeb(u);
+  for (const text of ["Synthetic: pour the base", "Synthetic: build the frame"])
+    assert.equal((await change(u, id, { kind: "add_step", text })).status, 200);
+  // Tab B changes step 2 while tab A still shows the old text.
+  assert.equal((await change(u, id, { kind: "edit_step", n: 2, text: "Synthetic: update the blueprint", expect: "Synthetic: build the frame" })).status, 200);
+  const before = (await logRows(id)).length;
+  // Tab A confirms Delete for the text it saw.
+  const del = await change(u, id, { kind: "delete_step", n: 2, expect: "Synthetic: build the frame" });
+  assert.equal(del.status, 409, JSON.stringify(del.body));
+  assert.match(del.body.error, /changed somewhere else/);
+  const edit = await change(u, id, { kind: "edit_step", n: 2, text: "Synthetic: mine", expect: "Synthetic: build the frame" });
+  assert.equal(edit.status, 409, JSON.stringify(edit.body));
+  const board = (await web(h, u, `/projects/${id}`)).body.project;
+  assert.equal(board.steps.find((s: any) => s.n === 2)?.text, "Synthetic: update the blueprint", "the newer step is still there");
+  assert.equal((await logRows(id)).length, before, "a refused change logs nothing");
+  // With the text it sees now, the delete goes through.
+  const ok = await change(u, id, { kind: "delete_step", n: 2, expect: "Synthetic: update the blueprint" });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.project.steps.some((s: any) => s.n === 2), false);
+  // expect must be text.
+  assert.equal((await change(u, id, { kind: "delete_step", n: 1, expect: 5 })).status, 400);
+});

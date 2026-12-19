@@ -136,13 +136,13 @@ function InlineEdit({ initial, label, max, disabled, testid, onSave, onDone }: {
 /** A step: tick to mark it done, untick to reopen it, or edit or delete it. */
 function StepRow({ s, off, editing, locked, onEdit, onChange }: {
   s: Step; off: boolean; editing: boolean; locked: boolean; onEdit: (on: boolean) => void;
-  onChange: (kind: ProjectChangeKind, text: string | null, n: number) => Promise<boolean>;
+  onChange: (kind: ProjectChangeKind, text: string | null, n: number, expect?: string) => Promise<boolean>;
 }) {
   const { t } = useT();
   if (editing) return (
     <li className={s.done ? "done" : ""}>
       <InlineEdit initial={s.text} label={t.projects.stepTextLabel} max={300} disabled={off} testid="step-edit"
-        onSave={text => onChange("edit_step", text, s.n)} onDone={() => onEdit(false)} />
+        onSave={text => onChange("edit_step", text, s.n, s.text)} onDone={() => onEdit(false)} />
     </li>
   );
   return (
@@ -158,7 +158,7 @@ function StepRow({ s, off, editing, locked, onEdit, onChange }: {
           <button className="btn small" type="button" disabled={off || locked} aria-label={t.projects.editStep(s.text)}
             onClick={() => onEdit(true)}>{t.projects.edit}</button>
           <button className="btn small danger" type="button" disabled={off} aria-label={t.projects.deleteStep(s.text)}
-            onClick={() => { if (confirm(t.projects.deleteStepConfirm(s.text))) void onChange("delete_step", null, s.n); }}>{t.projects.delete}</button>
+            onClick={() => { if (confirm(t.projects.deleteStepConfirm(s.text))) void onChange("delete_step", null, s.n, s.text); }}>{t.projects.delete}</button>
         </span>
       </div>
       {s.done && s.done_by && <span className="muted small"> {t.projects.doneBy(s.done_by)}</span>}
@@ -236,13 +236,19 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
   }, [id]);
   useEffect(() => { void load(); }, [load]);
 
-  async function change(kind: ProjectChangeKind, text: string | null, n: number | null = null): Promise<boolean> {
+  // A step's edit or delete carries the text the owner saw, so the server can
+  // refuse it when another tab changed that step since.
+  async function change(kind: ProjectChangeKind, text: string | null, n: number | null = null, expect?: string): Promise<boolean> {
     if (busy) return false;
     setBusy(true);
     try {
-      await api(`/projects/${id}/update`, { body: { kind, text, n } });
+      await api(`/projects/${id}/update`, { body: expect === undefined ? { kind, text, n } : { kind, text, n, expect } });
       setError(null); await load(); if (kind === "rename") onChange(); return true;
-    } catch (err: any) { setError(err.message); return false; }
+    } catch (err: any) {
+      if (err?.status === 409 && expect !== undefined) { await load(); setError(t.projects.stepChanged); }
+      else setError(err.message);
+      return false;
+    }
     finally { setBusy(false); }
   }
   async function close(e: FormEvent) {

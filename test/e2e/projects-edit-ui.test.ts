@@ -30,6 +30,9 @@ function projectApi(path: string, init: RequestInit & { method: string }): Respo
     const b = JSON.parse(String(init.body));
     calls.push({ kind: b.kind, text: b.text, n: b.n });
     const s = project.steps.find((x: any) => x.n === b.n);
+    // Like the server: an edit or delete made against an older step text is refused.
+    if (b.expect !== undefined && s && s.text !== b.expect)
+      return json({ error: "step was changed somewhere else since you saw it; nothing was changed." }, 409);
     if (b.kind === "reopen_step") Object.assign(s, { done: false, done_by: null, done_at: null });
     if (b.kind === "step_done") Object.assign(s, { done: true, done_by: "web", done_at: "2026-12-18T12:00:00Z" });
     if (b.kind === "edit_step") s.text = String(b.text).trim();
@@ -200,4 +203,14 @@ test("while paused, ticking, Edit, Delete and Rename are all turned off", async 
   await settle();
   for (const el of [step("pour the base")!.querySelector("input"), button("Edit", step("pour the base")!), button("Delete", step("pour the base")!), byTest("project-rename-open")])
     assert.equal((el as HTMLButtonElement | null)?.disabled, true, el?.outerHTML ?? "missing");
+});
+
+test("review69: changing a step in another tab invalidates a stale delete confirmation", async () => {
+  await open();
+  const old = step("build the frame")!;
+  project.steps[1].text = "Synthetic: update the blueprint";
+  project.version++;
+  await click(button("Delete", old));
+  await settle();
+  assert.ok(project.steps.some((s: any) => s.n === 2), "removed the new text after confirming the old text " + JSON.stringify({confirmAsked,calls}));
 });
