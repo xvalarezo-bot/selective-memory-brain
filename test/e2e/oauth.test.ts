@@ -2,7 +2,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mcp, signUp, startServer, web, type Harness, type User } from "./harness.js";
-import { pkceChallenge } from "../../src/oauth.js";
+import { MAX_STATE_LENGTH, pkceChallenge } from "../../src/oauth.js";
 import { READ_ONLY_TOOL_NAMES } from "../../src/mcp.js";
 import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
 
@@ -20,14 +20,15 @@ async function register(name = "Claude", redirect = REDIRECT) {
 }
 
 /** Walks the browser part: authorize -> /connect -> approval in the web app. */
-async function authorize(clientId: string, access: "write" | "read" = "write", redirect = REDIRECT) {
+async function authorize(clientId: string, access: "write" | "read" = "write", redirect = REDIRECT, state = "xyz") {
   const verifier = randomBytes(32).toString("base64url");
   const q = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirect, code_challenge: pkceChallenge(verifier),
-    code_challenge_method: "S256", state: "xyz", resource: `${h.base}/mcp` });
+    code_challenge_method: "S256", state, resource: `${h.base}/mcp` });
   const r = await fetch(`${h.base}/oauth/authorize?${q}`, { redirect: "manual" });
   assert.equal(r.status, 302);
   const consent = new URL(r.headers.get("location")!);
   assert.equal(consent.pathname, "/connect");
+  assert.equal(consent.searchParams.get("state"), state, "the consent page gets the state exactly");
   const params = Object.fromEntries(consent.searchParams);
 
   const info = await web(h, u, `/oauth/client?${consent.searchParams}`);
@@ -46,7 +47,7 @@ async function authorize(clientId: string, access: "write" | "read" = "write", r
     "the consent screen's accept is recorded with the app, version, language and time");
   const back = new URL(d.body.redirect_to);
   assert.equal(back.origin + back.pathname, redirect);
-  assert.equal(back.searchParams.get("state"), "xyz");
+  assert.equal(back.searchParams.get("state"), state);
   return { code: back.searchParams.get("code")!, verifier, info: info.body };
 }
 
@@ -243,4 +244,110 @@ test("an app with its own name from its own address is unchanged", async () => {
   await c.close();
   const mem = (await web(h, u, "/memories")).body.memories.find((m: any) => m.summary === "Keeps a field notebook for birds");
   assert.equal(mem.actor, "Field Notes");
+});
+
+// ------------------------------------------------- long OAuth state (Gemini)
+// Gemini sends a state of more than 1,000 characters. The state is the app's
+// own opaque value: it must come back byte for byte, on approve and on deny.
+// The callback address below is a made-up one on gemini.google.com.
+const GEMINI = "https://gemini.google.com/oauth/test-callback";
+const longState = (n: number) => randomBytes(n).toString("base64url").slice(0, n);
+// Characters that change when encoded: + / = & # % space, a quote, and
+// characters outside ASCII, so any decode or re-encode slip shows.
+const trickyState = (n: number) => {
+  const piece = "a+b/c=d&e#f%g h'i~j.k_l-mé漢🙂";
+  let s = ""; while (s.length < n) s += piece;
+  return s.slice(0, n - 1) + "Z";
+};
+
+function authorizeQuery(clientId: string, state: string, redirect = GEMINI) {
+  return new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirect,
+    code_challenge: pkceChallenge(randomBytes(32).toString("base64url")), code_challenge_method: "S256", state, resource: `${h.base}/mcp` });
+}
+
+test("a Gemini-length state is accepted, and comes back exactly when the person approves", async () => {
+  const clientId = await register("Gemini", GEMINI);
+  for (const state of [longState(1001), longState(1600), trickyState(2500), longState(MAX_STATE_LENGTH), trickyState(MAX_STATE_LENGTH)]) {
+    const { code, verifier, info } = await authorize(clientId, "write", GEMINI, state);
+    assert.equal(info.redirect_host, "gemini.google.com");
+    assert.equal(info.name_verified, true, "Gemini from gemini.google.com is a verified name");
+    const t = await token({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: clientId, redirect_uri: GEMINI });
+    assert.equal(t.status, 200, JSON.stringify(t.body));
+    // The whole connection works: the app can use the brain.
+    const c = await mcp(h, t.body.access_token);
+    const saved = await c.call("brain_write", { memories: [{ summary: `Gemini test ${state.length}`, cues: ["gemini state"] }] });
+    assert.equal(saved.isError, false, saved.text);
+    await c.close();
+  }
+  const mem = await web(h, u, "/memories");
+  assert.ok(mem.body.memories.some((m: any) => m.actor === "Gemini"), "Gemini's memories carry its name");
+});
+
+test("a Gemini-length state comes back exactly when the person says no", async () => {
+  const clientId = await register("Gemini", GEMINI);
+  for (const state of [longState(1500), trickyState(3000), longState(MAX_STATE_LENGTH)]) {
+    const consent = new URL((await fetch(`${h.base}/oauth/authorize?${authorizeQuery(clientId, state)}`, { redirect: "manual" })).headers.get("location")!);
+    assert.equal(consent.searchParams.get("state"), state);
+    const params = Object.fromEntries(consent.searchParams);
+    const d = await web(h, u, "/oauth/decision", { body: { ...params, approve: false } });
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    const back = new URL(d.body.redirect_to);
+    assert.equal(back.origin + back.pathname, GEMINI);
+    assert.equal(back.searchParams.get("error"), "access_denied");
+    assert.equal(back.searchParams.get("state"), state);
+    assert.equal(back.searchParams.get("code"), null);
+  }
+});
+
+test("a state over the limit is still refused everywhere it is checked", async () => {
+  const clientId = await register("Gemini", GEMINI);
+  // A far longer one never reaches the app: the web server refuses an
+  // address that long outright (431), before any check of ours.
+  const huge = await fetch(`${h.base}/oauth/authorize?${authorizeQuery(clientId, longState(20_000))}`, { redirect: "manual" });
+  assert.equal(huge.status, 431);
+  for (const state of [longState(MAX_STATE_LENGTH + 1), trickyState(MAX_STATE_LENGTH + 1), longState(MAX_STATE_LENGTH + 500)]) {
+    const q = authorizeQuery(clientId, state);
+    const r = await fetch(`${h.base}/oauth/authorize?${q}`, { redirect: "manual" });
+    assert.equal(r.status, 302);
+    const back = new URL(r.headers.get("location")!);
+    assert.equal(back.origin + back.pathname, GEMINI, "refused back to the app, never on to the consent page");
+    assert.equal(back.searchParams.get("error"), "invalid_request");
+    assert.equal(back.searchParams.get("error_description"), "bad state");
+    const info = await web(h, u, `/oauth/client?${q}`);
+    assert.equal(info.status, 400);
+    const params = Object.fromEntries(q);
+    for (const approve of [true, false]) {
+      const d = await web(h, u, "/oauth/decision", { body: { ...params, approve, access: "write", accept: DISCLAIMER_VERSION, lang: "en" } });
+      assert.equal(d.status, 400, `decision approve=${approve} refuses an over-long state`);
+      assert.equal(d.body.redirect_to, undefined);
+    }
+  }
+  // A state that isn't a string is refused too.
+  const bad = await web(h, u, "/oauth/decision", { body: { ...Object.fromEntries(authorizeQuery(clientId, "s")), state: ["a", "b"], approve: false } });
+  assert.equal(bad.status, 400);
+  // Nothing over the limit made a code.
+  const admin = (await import("@supabase/supabase-js")).createClient(h.cfg.supabaseUrl, h.cfg.supabaseServiceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const codes = (await admin.from("oauth_codes").select("code_hash").eq("client_id", clientId)).data ?? [];
+  assert.deepEqual(codes, []);
+});
+
+test("Claude, ChatGPT, Grok and Muse still connect as before", async () => {
+  // Muse's callback is the one its registrations use; Grok's path is made up.
+  const apps: [string, string][] = [
+    ["Claude", REDIRECT],
+    ["ChatGPT", "https://chatgpt.com/connector_platform_oauth_redirect"],
+    ["Grok", "https://grok.com/oauth/callback"],
+    ["Muse", "https://agent.meta.ai/api/hatch/oauth/callback"],
+  ];
+  for (const [name, redirect] of apps) {
+    const clientId = await register(name, redirect);
+    // Short states like these apps send, one with a character that encodes.
+    for (const state of [randomBytes(32).toString("base64url"), "a+b/c=="]) {
+      const { code, verifier, info } = await authorize(clientId, "read", redirect, state);
+      assert.equal(info.client_name, name);
+      const t = await token({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: clientId, redirect_uri: redirect });
+      assert.equal(t.status, 200, `${name}: ${JSON.stringify(t.body)}`);
+      assert.notEqual(await mcpStatus(t.body.access_token), 401, `${name}'s token reaches the brain`);
+    }
+  }
 });

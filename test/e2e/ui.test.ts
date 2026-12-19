@@ -401,6 +401,46 @@ test("an app asking to connect gets a clear consent screen", async () => {
   assert.deepEqual(codes, [{ scope: "read" }]);
 });
 
+test("the consent screen hands a long Gemini state back exactly, on deny and on allow", async () => {
+  const redirect = "https://gemini.google.com/oauth/test-callback"; // a made-up path on Gemini's host
+  const reg = await (await nodeFetch(`${h.base}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_name: "Gemini", redirect_uris: [redirect] }) })).json();
+  // Longer than the old 1,000 limit, with characters that change when encoded.
+  let state = ""; while (state.length < 2400) state += "q+r/s=t&u#v%w x'y~z.é漢🙂-_";
+  state = state.slice(0, 2399) + "Z";
+  // Catch the decision's answer: the page sends the browser to it.
+  const answers: string[] = [];
+  const pageFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const r = await pageFetch(input, init);
+    if (typeof input === "string" && input.startsWith("/api/oauth/decision"))
+      answers.push((await r.clone().json()).redirect_to);
+    return r;
+  }) as typeof fetch;
+  (window as any).fetch = globalThis.fetch;
+  try {
+    for (const label of ["Deny", "Allow read only"]) {
+      const q = new URLSearchParams({ client_id: reg.client_id, redirect_uri: redirect,
+        code_challenge: pkceChallenge(randomBytes(32).toString("base64url")), code_challenge_method: "S256", state });
+      await go("/memories"); // a fresh consent page each time
+      await go(`/connect?${q}`);
+      await see("Connect the app at gemini.google.com?");
+      if (label !== "Deny") await tick();
+      const before = answers.length;
+      await click(label);
+      await until(`${label} answer`, () => answers.length > before);
+      const back = new URL(answers.at(-1)!);
+      assert.equal(back.origin + back.pathname, redirect);
+      assert.equal(back.searchParams.get("state"), state, `${label}: the state comes back exactly`);
+      if (label === "Deny") assert.equal(back.searchParams.get("error"), "access_denied");
+      else assert.ok(back.searchParams.get("code"));
+    }
+  } finally {
+    globalThis.fetch = pageFetch;
+    (window as any).fetch = pageFetch;
+  }
+});
+
 test("an app that borrows a well-known name gets a visible warning, in English and Spanish", async () => {
   const redirect = "https://claude-helper.example.com/cb";
   const reg = await (await nodeFetch(`${h.base}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" },
