@@ -304,3 +304,122 @@ for (const lang of ["EN", "ES"] as const) {
     await setLang("EN");
   });
 }
+
+test("round4: closing a project elsewhere leaves a rejected step draft available to copy", async () => {
+  await open();
+  await click(button("Edit", step("build the frame")!));
+  const draft = "Synthetic: frame draft when the project closed";
+  await type(byTest("step-edit")!.querySelector("input") as HTMLInputElement, draft);
+  Object.assign(project, { status: "closed", steps: [], next_step: null, closed_by: "web", closed_at: "2026-12-18T15:00:00Z" });
+  log = [];
+  fake.api = (path, init) => path === `/projects/${PID}/update` && init.method === "POST"
+    ? json({ error: "that project is closed; its board was cleared when it closed" }, 409) : projectApi(path, init);
+  await click(button("Save", byTest("step-edit")!));
+  await until("the closed board", () => byTest("project-closed-board"));
+  await settle();
+  const message = document.querySelector('[role="alert"]')?.textContent || "";
+  assert.ok([...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input,textarea")].some(x => x.value === draft)
+    || document.body.textContent?.includes(draft), "missing draft on closed project. Message shown: " + message);
+  assert.doesNotMatch(message, /Save again to replace/);
+});
+
+test("round4: a deleted step followed by a failed refresh leaves a visible error and the draft", async () => {
+  await open();
+  await click(button("Edit", step("build the frame")!));
+  const draft = "Synthetic: my frame draft";
+  await type(byTest("step-edit")!.querySelector("input") as HTMLInputElement, draft);
+  project.steps = project.steps.filter((s: { n: number }) => s.n !== 2);
+  let refreshed = 0;
+  fake.api = (path, init) => {
+    if (path === `/projects/${PID}/update` && init.method === "POST") return json({ error: "there is no step 2 on this board" }, 404);
+    if (path.split("?")[0] === `/projects/${PID}` && init.method === "GET") {
+      refreshed++;
+      return json({ error: "Synthetic: temporarily unavailable" }, 503);
+    }
+    return projectApi(path, init);
+  };
+  await click(button("Save", byTest("step-edit")!));
+  await until("attempted to refresh", () => refreshed > 0);
+  await settle();
+  assert.ok([...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input,textarea")].some(x => x.value === draft));
+  assert.ok(document.querySelector('[role="alert"],.error')?.textContent?.trim(), "a refused Save and failed reload left no feedback");
+});
+
+test("round4: a refused Delete does not tell the owner to save a nonexistent draft", async () => {
+  await open();
+  const old = step("build the frame")!;
+  project.steps[1].text = "Synthetic: changed in a different tab";
+  project.version++;
+  await click(button("Delete", old));
+  await until("new version", () => step("changed in a different tab"));
+  await settle();
+  assert.equal(byTest("step-edit"), null);
+  const message = document.querySelector('[role="alert"]')?.textContent || "";
+  assert.ok(message, "explain the refused deletion");
+  assert.doesNotMatch(message, /Your draft is still here|Save again to replace/);
+});
+
+for (const lang of ["EN", "ES"] as const) {
+  const w = lang === "EN"
+    ? { edit: "Edit", save: "Save", del: "Delete", closed: "was closed in another tab or app", copy: "Copy draft", discard: "Discard draft",
+        delChanged: "before you deleted it, so it wasn't deleted", failed: "the board couldn't be refreshed", retry: "Try again" }
+    : { edit: "Editar", save: "Guardar", del: "Eliminar", closed: "se cerró en otra pestaña o app", copy: "Copiar borrador", discard: "Descartar borrador",
+        delChanged: "antes de que lo eliminaras, así que no se eliminó", failed: "el tablero no se pudo actualizar", retry: "Reintentar" };
+
+  test(`${lang}: a project closed elsewhere keeps the step draft on the closed board, with Copy and Discard`, async () => {
+    await setLang(lang);
+    await open();
+    await click(button(w.edit, step("build the frame")!));
+    await type(byTest("step-edit")!.querySelector("input") as HTMLInputElement, "Synthetic: draft before the close");
+    Object.assign(project, { status: "closed", steps: [], next_step: null, closed_by: "web", closed_at: "2026-12-18T15:00:00Z" });
+    fake.api = (path, init) => path === `/projects/${PID}/update` && init.method === "POST"
+      ? json({ error: "that project is closed; its board was cleared when it closed" }, 409) : projectApi(path, init);
+    await click(button(w.save, byTest("step-edit")!));
+    const note = await until("the draft on the closed board", () => byTest("project-closed-board")?.querySelector('[data-testid="step-lost"]'));
+    assert.ok(note.textContent!.includes(w.closed), note.textContent!);
+    assert.equal((byTest("step-lost-draft") as HTMLTextAreaElement).value, "Synthetic: draft before the close");
+    assert.ok(button(w.copy, note as HTMLElement), "a Copy button");
+    await click(button(w.discard, note as HTMLElement));
+    assert.equal(byTest("step-lost"), null, "Discard removes it");
+    await setLang("EN");
+  });
+
+  test(`${lang}: a refused save whose refresh fails keeps the error and the draft, and Retry only refreshes`, async () => {
+    await setLang(lang);
+    await open();
+    await click(button(w.edit, step("build the frame")!));
+    await type(byTest("step-edit")!.querySelector("input") as HTMLInputElement, "Synthetic: draft while offline");
+    project.steps = project.steps.filter((s: { n: number }) => s.n !== 2);
+    let down = true, saves = 0;
+    fake.api = (path, init) => {
+      if (path === `/projects/${PID}/update` && init.method === "POST") { saves++; return json({ error: "there is no step 2 on this board" }, 404); }
+      if (down && path.split("?")[0] === `/projects/${PID}` && init.method === "GET") return json({ error: "Synthetic: temporarily unavailable" }, 503);
+      return projectApi(path, init);
+    };
+    await click(button(w.save, byTest("step-edit")!));
+    const alert = await until("the error", () => [...document.querySelectorAll('[role="alert"]')].find(a => a.textContent?.includes(w.failed)));
+    assert.equal((byTest("step-edit")!.querySelector("input") as HTMLInputElement).value, "Synthetic: draft while offline");
+    down = false;
+    await click(button(w.retry, alert as HTMLElement));
+    const note = await until("the refreshed board with the draft", () => byTest("step-lost"));
+    assert.equal((byTest("step-lost-draft") as HTMLTextAreaElement).value, "Synthetic: draft while offline");
+    assert.equal(saves, 1, "Retry doesn't send the edit again");
+    assert.ok(!document.body.textContent!.includes(w.failed), "the refresh error clears once the board refreshes");
+    assert.ok(note);
+    await setLang("EN");
+  });
+
+  test(`${lang}: a refused delete says the step changed and asks to check it, with no editing words`, async () => {
+    await setLang(lang);
+    await open();
+    const old = step("build the frame")!;
+    project.steps[1].text = "Synthetic: changed in another tab";
+    await click(button(w.del, old));
+    await until("the new text", () => step("changed in another tab"));
+    const message = await until("the message", () => document.querySelector('[role="alert"]')?.textContent);
+    assert.ok(message.includes(w.delChanged), message);
+    assert.ok(step("changed in another tab"), "the step isn't deleted");
+    assert.equal(byTest("step-edit"), null);
+    await setLang("EN");
+  });
+}

@@ -246,11 +246,17 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
   const [draft, setDraft] = useState("");
   const [copied, setCopied] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  // A refused change whose board refresh failed: the error stays, with a
+  // Retry that only refreshes the board and never sends the change again.
+  const [stale, setStale] = useState(false);
   const paused = me.settings.paused;
 
-  const load = useCallback(async () => {
-    try { setBoard(await api<ProjectBoard>(`/projects/${id}`)); setError(null); }
-    catch (e: any) { setError(e.message); }
+  /** Refreshes the board; answers it, or null when the refresh failed. */
+  const load = useCallback(async (): Promise<ProjectBoard | null> => {
+    try {
+      const b = await api<ProjectBoard>(`/projects/${id}`);
+      setBoard(b); setError(null); setStale(false); return b;
+    } catch (e: any) { setError(e.message); return null; }
   }, [id]);
   useEffect(() => { void load(); }, [load]);
 
@@ -263,9 +269,18 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
       await api(`/projects/${id}/update`, { body: expect === undefined ? { kind, text, n } : { kind, text, n, expect } });
       setError(null); await load(); if (kind === "rename") onChange(); return true;
     } catch (err: any) {
-      if (err?.status === 409 && expect !== undefined) { await load(); setError(t.projects.stepChanged); return "conflict"; }
-      // Saving a step that was deleted somewhere else: reload, and the board keeps the draft and says so.
-      if (err?.status === 404 && kind === "edit_step") { await load(); setError(null); return false; }
+      // A refused step edit or delete: refresh the board first, then say what changed.
+      if (expect !== undefined && (err?.status === 409 || err?.status === 404)) {
+        const fresh = await load();
+        if (!fresh) { setError(t.projects.refreshFailed); setStale(true); return false; }
+        const fp = fresh.project;
+        const there = fp.status === "active" && fp.steps.some(st => st.n === n);
+        // The step was deleted, or the project closed, somewhere else: the
+        // board keeps the draft and explains, so no other message is shown.
+        if (kind === "edit_step" && !there) { setError(null); return false; }
+        if (kind === "edit_step" && err.status === 409) { setError(t.projects.stepChanged); return "conflict"; }
+        if (kind === "delete_step" && err.status === 409 && there) { setError(t.projects.deleteChanged); return false; }
+      }
       setError(err.message);
       return false;
     }
@@ -286,9 +301,26 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
   const back = <p className="muted small"><Link to="/projects">← {t.projects.back}</Link></p>;
   if (!board) return <section>{back}<ErrorNote error={error} onRetry={() => { setError(null); void load(); }} />{!error && <Loading />}</section>;
   const p = board.project;
-  // The step being edited was deleted somewhere else: its draft stays on screen until it's copied or discarded.
-  const lost = editingStep !== null && !p.steps.some(st => st.n === editingStep);
+  // The step being edited was deleted, or the project closed, somewhere else:
+  // its draft stays on screen until it's copied or discarded.
+  const lost = editingStep !== null && (p.status !== "active" || !p.steps.some(st => st.n === editingStep));
   const off = paused || busy;
+  const recovery = lost && (
+    <div className="stack" role="alert" data-testid="step-lost">
+      <p className="error">{p.status === "active" ? t.projects.stepGone : t.projects.projectGone}</p>
+      <textarea readOnly rows={2} value={draft} aria-label={t.projects.stepGoneDraft} data-testid="step-lost-draft"
+        onFocus={e => e.currentTarget.select()} />
+      <div className="actions">
+        <button className="btn small" type="button" data-testid="step-lost-copy" onClick={() => {
+          const box = document.querySelector<HTMLTextAreaElement>('[data-testid="step-lost-draft"]');
+          box?.focus(); box?.select();
+          void navigator.clipboard?.writeText(draft).then(() => setCopied(true), () => setCopied(false));
+        }}>{copied ? t.projects.copied : t.projects.copyDraft}</button>
+        <button className="btn small danger" type="button" data-testid="step-lost-discard"
+          onClick={() => { setEditingStep(null); setDraft(""); setCopied(false); }}>{t.projects.discardDraft}</button>
+      </div>
+    </div>
+  );
 
   return (
     <section data-testid="project-board">
@@ -310,7 +342,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
       </div></header>
 
       {paused && <p className="pill warn">{t.projects.paused}</p>}
-      <ErrorNote error={error} />
+      <ErrorNote error={error} onRetry={stale ? () => { setError(null); void load(); } : undefined} />
 
       {p.status === "staged" && <p className="pill warn">{t.projects.waitingReview}</p>}
 
@@ -319,6 +351,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
           <p>{t.projects.closedBoard}</p>
           <p className="muted small">{t.projects.closedBy(p.closed_by ?? "", t.ago(p.closed_at))}</p>
           {p.outcome_memory_id && <p className="muted small">{t.projects.savedAsMemory}</p>}
+          {recovery}
         </div>
       ) : (
         <>
@@ -344,20 +377,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
                     onEdit={on => { setEditingStep(on ? s.n : null); setDraft(on ? s.text : ""); setCopied(false); }} onChange={change} />
                 ))}
               </ol>
-              {lost && <div className="stack" role="alert" data-testid="step-lost">
-                <p className="error">{t.projects.stepGone}</p>
-                <textarea readOnly rows={2} value={draft} aria-label={t.projects.stepGoneDraft} data-testid="step-lost-draft"
-                  onFocus={e => e.currentTarget.select()} />
-                <div className="actions">
-                  <button className="btn small" type="button" data-testid="step-lost-copy" onClick={() => {
-                    const box = document.querySelector<HTMLTextAreaElement>('[data-testid="step-lost-draft"]');
-                    box?.focus(); box?.select();
-                    void navigator.clipboard?.writeText(draft).then(() => setCopied(true), () => setCopied(false));
-                  }}>{copied ? t.projects.copied : t.projects.copyDraft}</button>
-                  <button className="btn small danger" type="button" data-testid="step-lost-discard"
-                    onClick={() => { setEditingStep(null); setDraft(""); setCopied(false); }}>{t.projects.discardDraft}</button>
-                </div>
-              </div>}
+              {recovery}
               <ChangeForm label={t.projects.stepLabel} button={t.projects.addStep} max={300} disabled={off || p.status !== "active"}
                 onSend={async text => (await change("add_step", text)) === true} />
             </div>
