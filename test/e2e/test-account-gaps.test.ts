@@ -209,12 +209,12 @@ test("deleting the account ends on the sign-in screen saying the account is dele
   const note = await until("deleted note", () => byTest("auth-waiting"));
   assert.equal(deleted, true);
   assert.equal(note.getAttribute("role"), "status");
-  assert.match(note.textContent ?? "", /Your account is deleted\. Every memory, meeting and connection in it is gone, and this browser is signed out\./);
+  assert.match(note.textContent ?? "", /Your account is deleted\. Its memories, to-dos, projects, meetings, friends and connections are gone, and this browser is signed out\./);
   assert.ok(!/Your sign-in ended/.test(text()), "not the ordinary signed-out note");
   assert.equal(document.querySelector(".shell"), null, "the app itself is gone");
 
   // The same note in Spanish.
   await click(await until("ES", () => button("ES")));
-  await until("es note", () => /Tu cuenta se eliminó\. Todos sus recuerdos, reuniones y conexiones ya no están/.test(byTest("auth-waiting")?.textContent ?? ""));
+  await until("es note", () => /Tu cuenta se eliminó\. Sus recuerdos, tareas, proyectos, reuniones, amigos y conexiones ya no están/.test(byTest("auth-waiting")?.textContent ?? ""));
   await click(button("EN"));
 });

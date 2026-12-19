@@ -789,6 +789,70 @@ test("a full export behind the password prompt goes through with the fresh sign-
 // real server: a block redraws the screen with its note in view, Unblock is in
 // reach, QR/link-only is explained in English and Spanish, and deleting the
 // account ends on a page that says so. Made-up accounts only.
+test("on a phone: Privacy's import list and delete text, and a past meeting's Delete, fit 320 to 390px in English and Spanish", { skip, timeout: 120_000 }, async () => {
+  const u = await signUp();
+  const { error: oErr } = await admin().from("brain_settings").upsert({ owner_id: u.id, onboarded: true, review_writes: false });
+  if (oErr) throw new Error(`settings: ${oErr.message}`);
+  const now = new Date().toISOString();
+  const { error: rErr } = await admin().from("rooms").insert({ owner_id: u.id, topic: `Synthetic: ${"pick-a-paint-colour-for-the-hallway".repeat(2)}`,
+    opened_by: "chair", state: "closed", closed_at: now, closed_by: "Claude" });
+  if (rErr) throw new Error(`room: ${rErr.message}`);
+  const misses: string[] = [];
+  for (const lang of ["EN", "ES"]) {
+    const ctx = await browser.newContext({ viewport: { width: 320, height: 760 }, isMobile: true, hasTouch: true });
+    const p = await ctx.newPage();
+    watch(p);
+    const dialogs: string[] = [];
+    p.on("dialog", d => { dialogs.push(d.message()); void d.dismiss(); });
+    try {
+      await p.goto(`${h.base}/`);
+      const tab = p.getByRole("tab", { name: "Sign in" });
+      if (await tab.count()) await tab.click();
+      await p.getByLabel("Email").first().fill(u.email);
+      await p.getByLabel("Password").first().fill(u.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      await p.goto(`${h.base}/profile`);
+      await p.getByRole("button", { name: lang, exact: true }).first().click();
+      await p.waitForFunction(l => document.documentElement.lang === l, lang.toLowerCase());
+      const check = async (what: string, selector: string) => {
+        for (const width of [320, 375, 390]) {
+          await p.setViewportSize({ width, height: 760 });
+          await p.waitForTimeout(80);
+          const r = await p.evaluate(sel => {
+            const client = document.documentElement.clientWidth;
+            const small = [...document.querySelectorAll(sel)].map(b => ({ b, r: b.getBoundingClientRect() })).filter(x => x.r.width > 0)
+              .filter(x => x.r.height < 43.5 || x.r.left < 0 || x.r.right > client + 0.5)
+              .map(x => `${(x.b.textContent ?? "").trim()} ${Math.round(x.r.width)}x${Math.round(x.r.height)} at ${Math.round(x.r.left)}`);
+            return { scroll: document.documentElement.scrollWidth, client, small };
+          }, selector);
+          if (r.scroll > r.client + 1) misses.push(`${lang} ${what} ${width}px: page is ${r.scroll}px wide`);
+          for (const s of r.small) misses.push(`${lang} ${what} ${width}px: ${s}`);
+        }
+      };
+      await p.goto(`${h.base}/privacy`);
+      await p.getByTestId("import-skips").waitFor({ timeout: 10_000 });
+      if ((await p.getByTestId("import-skips").locator("li").count()) < 5) misses.push(`${lang}: the import list is short`);
+      await check("privacy", "main .card button");
+      await p.goto(`${h.base}/rooms`);
+      await p.locator(".past summary").tap();
+      const del = p.locator(".past-row").first().getByRole("button", { name: lang === "EN" ? "Delete meeting" : "Eliminar reunión", exact: true });
+      await del.waitFor({ timeout: 10_000 });
+      await check("rooms", ".past-row button, .past-row a");
+      await del.tap();
+      await p.waitForTimeout(200);
+      if (dialogs.length !== 1 || !dialogs[0].includes(lang === "EN" ? "no saved summary" : "No tiene resumen guardado"))
+        misses.push(`${lang}: delete asked ${JSON.stringify(dialogs)}`);
+      dialogs.length = 0;
+    } finally { await ctx.close(); }
+  }
+  const { count } = await admin().from("rooms").select("id", { count: "exact", head: true }).eq("owner_id", u.id);
+  assert.equal(count, 1, "No kept the meeting");
+  assert.deepEqual(misses, []);
+  assert.deepEqual(problems, []);
+});
+
 test("on a phone: block redraws Friends with Unblock in view, QR/link-only is explained, delete says the account is gone", { skip, timeout: 90_000 }, async () => {
   const ana = await signUp();
   await withUsername(h, ana);
