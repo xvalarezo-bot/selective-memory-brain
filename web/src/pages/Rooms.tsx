@@ -44,7 +44,7 @@ export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
   }
 
   async function removeCard(room: Room) {
-    if (room.state !== "closed" || !confirm(t.rooms.removeConfirm(room.topic))) return;
+    if (room.state !== "closed" || !confirm(room.summary_memory_id ? t.rooms.removeConfirm(room.topic) : t.rooms.removeConfirmNoSummary(room.topic))) return;
     setDeleting(true);
     try {
       await api(`/rooms/${room.id}`, { method: "DELETE" });
