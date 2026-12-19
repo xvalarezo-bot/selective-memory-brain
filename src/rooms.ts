@@ -16,6 +16,8 @@ export const ROOM_MAX_TURN_CHARS = 50_000;
 export const ROOM_MAX_TOTAL_CHARS = 1_500_000;
 /** A chair's close claim left by a server that stopped mid-close lapses after this. */
 const CLOSE_CLAIM_LAPSE_MS = 5 * 60_000;
+/** The longest invited name: the same as the longest name a post is recorded under. */
+export const INVITED_NAME_MAX = 64;
 
 export interface Room {
   id: string;
@@ -136,14 +138,15 @@ export class Rooms {
       ...ROOM_TOPIC_FENCE.wrap([`| ${safeLine(room.topic)}`])].join("\n");
   }
 
-  /** Check the chair's list of apps: up to 8 names, each 1 to 60 characters, each once. */
+  /** Check the chair's list of apps: up to 8 names, each once, each 1 to 64
+   *  characters: the longest name an app can post under, so any connection can be invited. */
   static cleanInvited(list: unknown): string[] | null {
     if (list === undefined || list === null) return null;
     if (!Array.isArray(list) || list.some(n => typeof n !== "string")) throw new BrainError("invited must be a list of app names");
     const out: string[] = [];
     for (const raw of list as string[]) {
       const n = oneLine(raw);
-      if (!n || n.length > 60) throw new BrainError("each invited app name must be 1 to 60 characters");
+      if (!n || n.length > INVITED_NAME_MAX) throw new BrainError(`each invited app name must be 1 to ${INVITED_NAME_MAX} characters`);
       if (!out.some(o => sameName(o, n))) out.push(n);
     }
     if (out.length > MAX_INVITED) throw new BrainError(`invite at most ${MAX_INVITED} apps`);

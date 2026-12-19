@@ -14,7 +14,7 @@ const turn = (ready: boolean) => `My turn\nInput\nSynthetic thoughts\nReady: ${r
 test("the chair's list is checked: names trimmed and kept once, at most 8, no other fields", async () => {
   for (const [invited, status] of [
     [Array.from({ length: 9 }, (_, i) => `App ${i}`), 400],
-    [["x".repeat(61)], 400],
+    [["x".repeat(65)], 400],
     [["Claude", 7], 400],
     ["Claude", 400],
   ] as const) {
@@ -101,4 +101,12 @@ test("review finding 3: the connections list gives the name each one posts under
     assert.equal(view.consensus.all_ready, true, view.consensus.detail);
     assert.equal((await web(h, owner, `/rooms/${room.id}`, { method: "DELETE" })).status, 204);
   } finally { await muse.close(); }
+});
+
+test("round 2: an invited name may be as long as a posting name, 64 characters, and is kept whole", async () => {
+  const long = "M".repeat(64);
+  const opened = await web(h, u, "/rooms", { body: { topic: "Synthetic: long name", invited: [long] } });
+  assert.equal(opened.status, 201, JSON.stringify(opened.body));
+  assert.deepEqual(opened.body.room.invited, [long]);
+  assert.equal((await web(h, u, `/rooms/${opened.body.room.id}`, { method: "DELETE" })).status, 204);
 });

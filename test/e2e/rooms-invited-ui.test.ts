@@ -177,3 +177,19 @@ test("a read-only connection is not offered, since it can't post a turn", async 
   await until("connected app", () => box("Muse"));
   assert.equal(box("Peeker"), undefined);
 });
+
+test("round2: a connected app with a 64-character posting name can be invited", async () => {
+  const { Rooms } = await import("../../src/rooms.js");
+  const { actorFromLabel } = await import("../../src/auth.js");
+  const { boundActor } = await import("../../src/mcp.js");
+  const name = "A".repeat(64);
+  const actor = boundActor(undefined, actorFromLabel(name));
+  fake.api = (path, init) => path === "/tokens" ? json({ personal: [{ name, actor, scope: "write" }], apps: [] }) : api(path, init);
+  await go("/memories"); await settle(); await go("/rooms");
+  await until("connected app", () => box(name));
+  await act(async () => { box(name)!.click(); });
+  await type(document.getElementById("meeting-topic") as HTMLInputElement, "Synthetic: review");
+  await click(button("Open meeting"));
+  await until("post", () => posted.length);
+  assert.deepEqual(Rooms.cleanInvited(posted[0].invited), [actor]);
+});

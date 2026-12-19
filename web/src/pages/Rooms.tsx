@@ -9,6 +9,8 @@ interface RoomView {
   consensus: { all_ready: boolean; detail: string; participants: Record<string, boolean>; missing?: string[] };
 }
 
+/** The longest app name: the longest name a post is recorded under; the server holds the same limit. */
+const NAME_MAX = 64;
 /** The most apps one meeting can invite; the server holds the same limit. */
 const MAX_INVITED = 8;
 /** Apps offered in the picker before any is connected. */
@@ -63,8 +65,8 @@ export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
   function addOther() {
     const name = other.replace(/\s+/g, " ").trim();
     if (!name || invited.length >= MAX_INVITED) return;
-    if (!offered.some(o => same(o, name))) setOffered(list => [...list, name.slice(0, 60)]);
-    if (!invited.some(n => same(n, name))) setInvited(list => [...list, name.slice(0, 60)]);
+    if (!offered.some(o => same(o, name))) setOffered(list => [...list, name.slice(0, NAME_MAX)]);
+    if (!invited.some(n => same(n, name))) setInvited(list => [...list, name.slice(0, NAME_MAX)]);
     setOther("");
   }
 
@@ -145,7 +147,7 @@ export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
               })}
             </div>
             <div className="row-form">
-              <input aria-label={t.rooms.otherApp} placeholder={t.rooms.otherApp} maxLength={60} value={other}
+              <input aria-label={t.rooms.otherApp} placeholder={t.rooms.otherApp} maxLength={NAME_MAX} value={other}
                 onChange={e => setOther(e.target.value)}
                 onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); addOther(); } }} />
               <button className="btn" type="button" onClick={addOther} disabled={!other.trim() || invited.length >= MAX_INVITED}>{t.rooms.addApp}</button>
