@@ -581,6 +581,7 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange }: {
 }) {
   const { t } = useT();
   const [d, setD] = useState(draft);
+  const [pendingCue, setPendingCue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   async function submit(e: FormEvent) {
@@ -592,7 +593,7 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange }: {
   // Esc, Cancel or a tap beside the drawer ask before throwing away what was typed;
   // with nothing changed they just close.
   const changed = d.summary !== draft.summary || d.body !== draft.body || d.type !== draft.type || d.salience !== draft.salience
-    || d.cues.join("\n") !== draft.cues.join("\n");
+    || d.cues.join("\n") !== draft.cues.join("\n") || !!pendingCue.trim();
   const leave = useRef<() => void>(() => {});
   leave.current = () => { if (!changed || confirm(t.editor.discard)) onClose(); };
   const drawer = useRef<HTMLFormElement>(null);
@@ -630,7 +631,7 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange }: {
           placeholder={t.editor.summaryPlaceholder} /></label>
         <label>{t.editor.cues}
           <span className="hint">{t.editor.cuesHint}</span>
-          <CueEditor cues={d.cues} onChange={cues => setD({ ...d, cues })} />
+          <CueEditor cues={d.cues} onChange={cues => setD({ ...d, cues })} onPending={setPendingCue} />
         </label>
         <label>{t.editor.details}<textarea rows={5} value={d.body} onChange={e => setD({ ...d, body: e.target.value })} placeholder={t.editor.optional} /></label>
         <div className="grid2">

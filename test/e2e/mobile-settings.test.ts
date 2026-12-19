@@ -168,3 +168,12 @@ test("phone layout: the page reaches the safe area, and full-height parts use th
   assert.match(css, /body \{ padding-inline: env\(safe-area-inset-left\) env\(safe-area-inset-right\); \}/);
   assert.match(css, /\.tabbar \{[^}]*env\(safe-area-inset-left\)/);
 });
+
+test("review71: Escape with a cue still in the input asks before discarding it", async () => {
+  const editor = await openEditor("New memory");
+  const cue = editor.querySelector(".cues-editor input") as HTMLInputElement;
+  cue.focus(); await setValue(cue, "Synthetic pending cue");
+  answer = false;
+  await press("Escape");
+  assert.ok(drawer() && asked.length === 1, "the pending cue disappeared without a question");
+});

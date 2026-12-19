@@ -147,9 +147,12 @@ export function Brand({ big }: { big?: boolean }) {
   return <div className={big ? "brand big" : "brand"}><Logo /> Selective Memory</div>;
 }
 
-export function CueEditor({ cues, onChange }: { cues: string[]; onChange: (c: string[]) => void }) {
+/** `onPending` hears the cue still being typed (not yet added with Enter),
+ *  so an editor can count it as an unsaved change. */
+export function CueEditor({ cues, onChange, onPending }: { cues: string[]; onChange: (c: string[]) => void; onPending?: (text: string) => void }) {
   const { t } = useT();
-  const [draft, setDraft] = useState("");
+  const [draft, setDraftState] = useState("");
+  const setDraft = (v: string) => { setDraftState(v); onPending?.(v); };
   const add = () => {
     const v = draft.trim();
     if (v && !cues.some(c => c.toLowerCase() === v.toLowerCase()) && cues.length < 12) onChange([...cues, v]);
