@@ -15,6 +15,7 @@ import { chromium, type Browser, type Page } from "playwright-core";
 import { createClient } from "@supabase/supabase-js";
 import { acceptDisclaimer, admin, handle, signUp, startServer, web, withUsername, type Harness } from "./harness.js";
 import { pkceChallenge } from "../../src/oauth.js";
+import { normalizeText } from "../../src/text.js";
 
 const CANDIDATES = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
   "/opt/google/chrome/chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
@@ -1016,6 +1017,83 @@ test("on a phone: a 24-character nickname and 20-character username keep Unblock
         }
       }
     } finally { await ctx.close(); }
+  }
+  assert.deepEqual(misses, []);
+  assert.deepEqual(problems, []);
+});
+
+test("Memory Sky moves a few depth pictures per frame, not every star, on phones 320 to 390px in English and Spanish", { skip, timeout: 120_000 }, async () => {
+  // 300 synthetic memories: well under the old 2000-star cutoff, where every
+  // sleeping star used to be redrawn on every frame of the drift.
+  const owner = await signUp();
+  const { error: oErr } = await admin().from("brain_settings").upsert({ owner_id: owner.id, onboarded: true, review_writes: false });
+  if (oErr) throw new Error(`settings: ${oErr.message}`);
+  const now = Date.now();
+  const types = ["semantic", "episodic", "procedural"];
+  const rows = Array.from({ length: 300 }, (_, i) => {
+    const summary = `Synthetic sky star ${String(i).padStart(3, "0")}`;
+    return { id: randomUUID(), owner_id: owner.id, actor: "web", type: types[i % 3], summary, summary_norm: normalizeText(summary),
+      created_at: new Date(now - (i + 1) * 60_000).toISOString() };
+  });
+  const { error: mErr } = await admin().from("memories").insert(rows);
+  if (mErr) throw new Error(`memories: ${mErr.message}`);
+
+  const misses: string[] = [];
+  for (const lang of ["en", "es"]) for (const width of [320, 375, 390]) {
+    const ctx = await browser.newContext({ viewport: { width, height: 760 }, isMobile: true, hasTouch: true });
+    const p = await ctx.newPage();
+    watch(p);
+    // Count drawImage calls on the Sky's own canvas, frame by frame. Plain
+    // script text, so the test runner's compiler adds no helpers to it.
+    await p.addInitScript(`
+      try { localStorage.setItem("lang", ${JSON.stringify(lang)}); } catch (e) {}
+      window.__skyDraws = 0;
+      var draw = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function () {
+        if (this.canvas.isConnected && this.canvas.closest(".mgraph-stage")) window.__skyDraws++;
+        return draw.apply(this, arguments);
+      };`);
+    try {
+      await p.goto(`${h.base}/`);
+      const tab = p.getByRole("tab", { name: lang === "es" ? "Iniciar sesión" : "Sign in" });
+      if (await tab.count()) await tab.click();
+      await p.locator('input[type="email"]').first().fill(owner.email);
+      await p.locator('input[type="password"]').first().fill(owner.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      await p.getByRole("button", { name: lang === "es" ? "Cielo" : "Sky", exact: true }).first().click();
+      const stage = p.locator(".mgraph-stage");
+      await stage.locator("canvas").waitFor();
+      await p.waitForFunction(() => document.querySelectorAll(".mgraph-dot").length >= 200, null, { timeout: 15_000 });
+      await p.waitForTimeout(800);
+      // Point across the sky so it drifts, and record how many images each frame drew.
+      const area = (await stage.boundingBox())!;
+      await p.evaluate(`(() => {
+        window.__perFrame = [];
+        var last = window.__skyDraws;
+        function tick() {
+          window.__perFrame.push(window.__skyDraws - last); last = window.__skyDraws;
+          if (window.__perFrame.length < 90) requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+      })()`);
+      for (const f of [.15, .85, .3, .7]) { await p.mouse.move(area.x + area.width * f, area.y + area.height * .5); await p.waitForTimeout(250); }
+      await p.waitForFunction(() => (window as unknown as { __perFrame: number[] }).__perFrame.length >= 90, null, { timeout: 10_000 });
+      const frames = await p.evaluate(() => (window as unknown as { __perFrame: number[] }).__perFrame.filter(n => n > 0));
+      const painted = await p.evaluate(() => {
+        const c = document.querySelector(".mgraph-stage canvas") as HTMLCanvasElement;
+        const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+        let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
+        return n;
+      });
+      if (!frames.length) misses.push(`${lang} ${width}px: the sky never moved, so nothing was measured`);
+      else if (Math.max(...frames) > 20) misses.push(`${lang} ${width}px: a frame drew ${Math.max(...frames)} images for 300 stars`);
+      if (painted < 200) misses.push(`${lang} ${width}px: the sky shows only ${painted} pixels`);
+      if (await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) misses.push(`${lang} ${width}px: the page scrolls sideways`);
+    } finally {
+      await ctx.close();
+    }
   }
   assert.deepEqual(misses, []);
   assert.deepEqual(problems, []);
