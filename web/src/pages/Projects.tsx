@@ -107,8 +107,10 @@ function ProjectList({ me, onChange }: { me: Me; onChange: () => void }) {
 
 /** An inline edit box for one line of text. Esc and Cancel close it, but
  *  ask first when something was typed, so an edit is never lost silently. */
-function InlineEdit({ initial, label, max, disabled, testid, onSave, onDone }: {
+function InlineEdit({ initial, label, max, disabled, testid, onSave, onDone, onDraft }: {
   initial: string; label: string; max: number; disabled: boolean; testid: string;
+  /** Hears each change to the draft, so the board can keep it if the step goes away. */
+  onDraft?: (text: string) => void;
   /** `original` is the text when Edit opened (or the newest one, once a save
    *  was refused): the server checks the draft against it. */
   onSave: (text: string, original: string) => Promise<boolean | "conflict">; onDone: () => void;
@@ -137,7 +139,7 @@ function InlineEdit({ initial, label, max, disabled, testid, onSave, onDone }: {
   }
   return (
     <form className="todo-form inline-edit" onSubmit={submit} onKeyDown={key} data-testid={testid}>
-      <input value={text} maxLength={max} onChange={e => setText(e.target.value)} aria-label={label} autoFocus disabled={disabled} />
+      <input value={text} maxLength={max} onChange={e => { setText(e.target.value); onDraft?.(e.target.value); }} aria-label={label} autoFocus disabled={disabled} />
       {initial.trim() !== opened.trim() && <p className="muted small" role="status" data-testid={`${testid}-newer`}>{t.projects.newerText(initial)}</p>}
       <button className="btn small primary" type="submit" disabled={disabled || !text.trim()}>{t.projects.save}</button>
       <button className="btn small" type="button" onClick={cancel}>{t.projects.cancel}</button>
@@ -146,15 +148,15 @@ function InlineEdit({ initial, label, max, disabled, testid, onSave, onDone }: {
 }
 
 /** A step: tick to mark it done, untick to reopen it, or edit or delete it. */
-function StepRow({ s, off, editing, locked, onEdit, onChange }: {
-  s: Step; off: boolean; editing: boolean; locked: boolean; onEdit: (on: boolean) => void;
+function StepRow({ s, off, editing, locked, onEdit, onChange, onDraft }: {
+  s: Step; off: boolean; editing: boolean; locked: boolean; onEdit: (on: boolean) => void; onDraft: (text: string) => void;
   onChange: (kind: ProjectChangeKind, text: string | null, n: number, expect?: string) => Promise<boolean | "conflict">;
 }) {
   const { t } = useT();
   if (editing) return (
     <li className={s.done ? "done" : ""}>
       <InlineEdit initial={s.text} label={t.projects.stepTextLabel} max={300} disabled={off} testid="step-edit"
-        onSave={(text, original) => onChange("edit_step", text, s.n, original)} onDone={() => onEdit(false)} />
+        onSave={(text, original) => onChange("edit_step", text, s.n, original)} onDone={() => onEdit(false)} onDraft={onDraft} />
     </li>
   );
   return (
@@ -239,6 +241,10 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
   const [outcome, setOutcome] = useState("");
   const [cues, setCues] = useState<string[]>([]);
   const [editingStep, setEditingStep] = useState<number | null>(null);
+  // What the open step editor holds, kept here so it survives the step being
+  // deleted somewhere else while it is open.
+  const [draft, setDraft] = useState("");
+  const [copied, setCopied] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const paused = me.settings.paused;
 
@@ -258,6 +264,8 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
       setError(null); await load(); if (kind === "rename") onChange(); return true;
     } catch (err: any) {
       if (err?.status === 409 && expect !== undefined) { await load(); setError(t.projects.stepChanged); return "conflict"; }
+      // Saving a step that was deleted somewhere else: reload, and the board keeps the draft and says so.
+      if (err?.status === 404 && kind === "edit_step") { await load(); setError(null); return false; }
       setError(err.message);
       return false;
     }
@@ -278,6 +286,8 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
   const back = <p className="muted small"><Link to="/projects">← {t.projects.back}</Link></p>;
   if (!board) return <section>{back}<ErrorNote error={error} onRetry={() => { setError(null); void load(); }} />{!error && <Loading />}</section>;
   const p = board.project;
+  // The step being edited was deleted somewhere else: its draft stays on screen until it's copied or discarded.
+  const lost = editingStep !== null && !p.steps.some(st => st.n === editingStep);
   const off = paused || busy;
 
   return (
@@ -330,9 +340,24 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
               <ol className="project-steps" data-testid="project-steps">
                 {p.steps.map(s => (
                   <StepRow key={s.n} s={s} off={off || p.status !== "active"} editing={editingStep === s.n}
-                    locked={editingStep !== null} onEdit={on => setEditingStep(on ? s.n : null)} onChange={change} />
+                    locked={editingStep !== null} onDraft={setDraft}
+                    onEdit={on => { setEditingStep(on ? s.n : null); setDraft(on ? s.text : ""); setCopied(false); }} onChange={change} />
                 ))}
               </ol>
+              {lost && <div className="stack" role="alert" data-testid="step-lost">
+                <p className="error">{t.projects.stepGone}</p>
+                <textarea readOnly rows={2} value={draft} aria-label={t.projects.stepGoneDraft} data-testid="step-lost-draft"
+                  onFocus={e => e.currentTarget.select()} />
+                <div className="actions">
+                  <button className="btn small" type="button" data-testid="step-lost-copy" onClick={() => {
+                    const box = document.querySelector<HTMLTextAreaElement>('[data-testid="step-lost-draft"]');
+                    box?.focus(); box?.select();
+                    void navigator.clipboard?.writeText(draft).then(() => setCopied(true), () => setCopied(false));
+                  }}>{copied ? t.projects.copied : t.projects.copyDraft}</button>
+                  <button className="btn small danger" type="button" data-testid="step-lost-discard"
+                    onClick={() => { setEditingStep(null); setDraft(""); setCopied(false); }}>{t.projects.discardDraft}</button>
+                </div>
+              </div>}
               <ChangeForm label={t.projects.stepLabel} button={t.projects.addStep} max={300} disabled={off || p.status !== "active"}
                 onSend={async text => (await change("add_step", text)) === true} />
             </div>

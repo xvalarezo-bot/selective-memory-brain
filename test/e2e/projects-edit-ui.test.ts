@@ -253,3 +253,54 @@ for (const lang of ["EN", "ES"] as const) {
     await setLang("EN");
   });
 }
+
+test("round3: a remote deletion during a board refresh cannot silently lose a draft and lock all Edit buttons", async () => {
+  await open();
+  await click(button("Edit", step("build the frame")!));
+  const draft = "Synthetic: my unsaved work";
+  await type(byTest("step-edit")!.querySelector("input") as HTMLInputElement, draft);
+  project.steps = project.steps.filter((s: { n: number }) => s.n !== 2);
+  project.version++;
+  await click(step("fit the roof")!.querySelector("input[type=checkbox]") as HTMLInputElement);
+  await until("refreshed without the deleted step", () => byTest("project-steps")!.querySelectorAll("li").length === 2);
+  await settle();
+  const other = button("Edit", step("fit the roof")!)!;
+  const kept = [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input,textarea")].some(x => x.value === draft)
+    || document.body.textContent?.includes(draft);
+  assert.ok(kept, "draft vanished after refresh, remaining Edit disabled = " + other.disabled);
+});
+
+for (const lang of ["EN", "ES"] as const) {
+  const w = lang === "EN"
+    ? { edit: "Edit", save: "Save", gone: "was deleted in another tab or app", copy: "Copy draft", discard: "Discard draft" }
+    : { edit: "Editar", save: "Guardar", gone: "se eliminó en otra pestaña o app", copy: "Copiar borrador", discard: "Descartar borrador" };
+  test(`${lang}: when another tab deletes the step being edited, the draft stays with a note, can be copied, and Discard unlocks Edit`, async () => {
+    // The fake server answers like the real one: a step that isn't there is not found.
+    fake.api = (path, init) => {
+      if (path.split("?")[0] === `/projects/${PID}/update` && init.method === "POST") {
+        const b = JSON.parse(String(init.body));
+        if (b.kind === "edit_step" && !project.steps.some((s: any) => s.n === b.n)) return json({ error: `there is no step ${b.n} on this board` }, 404);
+      }
+      return projectApi(path, init);
+    };
+    await setLang(lang);
+    await open();
+    await click(button(w.edit, step("build the frame")!));
+    await type(byTest("step-edit")!.querySelector("input") as HTMLInputElement, "Synthetic: my unsaved work");
+    project.steps = project.steps.filter((s: any) => s.n !== 2);
+    // Saving the draft for the deleted step: refused, and the board says why.
+    await click(button(w.save, byTest("step-edit")!));
+    const note = await until("the note", () => byTest("step-lost"));
+    assert.ok(note.textContent!.includes(w.gone), note.textContent!);
+    assert.equal((byTest("step-lost-draft") as HTMLTextAreaElement).value, "Synthetic: my unsaved work");
+    assert.equal(project.steps.length, 2, "the deleted step isn't put back");
+    assert.ok(button(w.copy, note), "a Copy button");
+    assert.equal(button(w.edit, step("fit the roof")!)!.disabled, true, "Edit waits until the draft is copied or discarded, so it can't be lost by starting another edit");
+    await click(button(w.discard, note));
+    assert.equal(byTest("step-lost"), null);
+    assert.equal(button(w.edit, step("fit the roof")!)!.disabled, false, "Discard unlocks Edit");
+    await click(button(w.edit, step("fit the roof")!));
+    assert.ok(byTest("step-edit"), "editing another step works");
+    await setLang("EN");
+  });
+}
