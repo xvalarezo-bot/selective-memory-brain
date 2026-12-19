@@ -312,3 +312,54 @@ test("writes: a double tap is still combined when the first tap's sign-in read i
     supabase.auth.getSession = original;
   }
 });
+
+test("round3: double submit while one identity read outlasts the entire other save", async () => {
+  const { supabase } = fake.apiModule;
+  const original = supabase.auth.getSession;
+  const session = fakeSession();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let reads = 0, posts = 0;
+  fake.api = (path, init) => {
+    if (path === "/todos" && init.method === "POST") return json({ todo: { id: id(++posts) } }, 201);
+    return undefined;
+  };
+  await go("/todos");
+  const form = await until("to-do form", () => document.querySelector("main form") as HTMLFormElement | null);
+  const input = form.querySelector('input:not([type="date"])') as HTMLInputElement;
+  await setValue(input, "Synthetic: buy bread");
+  try {
+    supabase.auth.getSession = async () => {
+      if (++reads === 2) await gate;
+      return { data: { session }, error: null };
+    };
+    await act(async () => { form.requestSubmit(); form.requestSubmit(); });
+    await until("first save completed", () => posts === 1 && input.value === "");
+    release();
+    await act(async () => { await sleep(100); });
+    assert.equal(posts, 1, "a single double submit must produce one to-do");
+  } finally {
+    release();
+    supabase.auth.getSession = original;
+  }
+});
+
+test("writes: after one save finishes, a new submit from the same form is sent", async () => {
+  let posts = 0;
+  const bodies: any[] = [];
+  fake.api = (path, init) => {
+    if (path === "/todos" && init.method === "POST") { posts++; bodies.push(JSON.parse(String(init.body))); return json({ todo: { id: id(posts) } }, 201); }
+    return undefined;
+  };
+  await go("/todos");
+  const form = await until("to-do form", () => document.querySelector("main form") as HTMLFormElement | null);
+  const input = form.querySelector('input:not([type="date"])') as HTMLInputElement;
+  await setValue(input, "Synthetic: buy bread");
+  await act(async () => { form.requestSubmit(); });
+  await until("first saved", () => posts === 1 && input.value === "");
+  await act(async () => { await sleep(50); });
+  await setValue(input, "Synthetic: buy eggs");
+  await act(async () => { form.requestSubmit(); });
+  await until("second saved", () => posts === 2);
+  assert.deepEqual(bodies.map(b => b.text), ["Synthetic: buy bread", "Synthetic: buy eggs"]);
+});
