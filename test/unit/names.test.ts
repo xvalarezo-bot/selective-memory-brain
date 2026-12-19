@@ -32,7 +32,7 @@ test("a well-known name is verified only when every address is that provider's",
   assert.equal(checkClientName("Claude", ["https://claude.ai/cb", "https://example.com/cb"]).verified, false, "one foreign address is enough");
   assert.equal(checkClientName("Claude", ["http://localhost:3000/cb"]).verified, false);
   assert.equal(checkClientName("Muse", ["https://example.com/cb"]).verified, false);
-  assert.deepEqual(checkClientName("Cursor", ["https://cursor.example.com/cb"]), { reserved: null, domains: [], verified: false });
+  assert.deepEqual(checkClientName("Cursor", ["https://cursor.example.com/cb"]), { reserved: null, domains: [], verified: false, callbackPinned: false });
 });
 
 test("compound names written in camelCase still claim the well-known name", () => {
@@ -98,6 +98,17 @@ test("Muse is verified only on its exact callback at agent.meta.ai", () => {
   assert.equal(checkClientName("Claude", [cb]).verified, false, "Muse's callback doesn't verify another name");
 });
 
+test("only Muse is checked against a pinned callback, so only its warning speaks of the callback", () => {
+  const wrongPath = checkClientName("Muse", ["https://agent.meta.ai/api/other/callback"]);
+  assert.equal(wrongPath.verified, false);
+  assert.equal(wrongPath.callbackPinned, true, "a wrong path on agent.meta.ai fails the callback, not the domain");
+  assert.equal(checkClientName("Muse", ["https://example.com/cb"]).callbackPinned, true);
+  assert.equal(checkClientName("Muse", ["https://agent.meta.ai/api/hatch/oauth/callback"]).callbackPinned, true);
+  for (const name of ["Claude", "ChatGPT", "Gemini", "Grok"])
+    assert.equal(checkClientName(name, ["https://example.com/cb"]).callbackPinned, false, name);
+  assert.equal(checkClientName("Manus", ["https://example.com/cb"]).callbackPinned, false);
+});
+
 test("Claude, ChatGPT and Grok are unchanged, and Manus is not a reserved name", () => {
   assert.equal(checkClientName("Claude", ["https://claude.ai/api/mcp/auth_callback"]).verified, true);
   assert.equal(checkClientName("Claude", ["https://anthropic.com/cb"]).verified, true);
@@ -110,6 +121,6 @@ test("Claude, ChatGPT and Grok are unchanged, and Manus is not a reserved name",
   assert.equal(checkClientName("Grok", ["https://x.ai/cb"]).verified, true);
   assert.equal(checkClientName("Grok", ["https://grok.com.example.com/cb"]).verified, false);
   assert.equal(reservedNameIn("Manus"), null);
-  assert.deepEqual(checkClientName("Manus", ["https://manus.im/cb"]), { reserved: null, domains: [], verified: false });
-  assert.deepEqual(checkClientName("Manus", ["https://agent.meta.ai/api/hatch/oauth/callback"]), { reserved: null, domains: [], verified: false });
+  assert.deepEqual(checkClientName("Manus", ["https://manus.im/cb"]), { reserved: null, domains: [], verified: false, callbackPinned: false });
+  assert.deepEqual(checkClientName("Manus", ["https://agent.meta.ai/api/hatch/oauth/callback"]), { reserved: null, domains: [], verified: false, callbackPinned: false });
 });

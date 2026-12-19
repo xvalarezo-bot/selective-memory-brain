@@ -8,6 +8,8 @@ import { AuthPage } from "./Auth";
 interface ClientInfo {
   client_name: string; redirect_host: string;
   reserved_name: string | null; provider_domains: string[]; name_verified: boolean;
+  /** The name is checked against an exact callback, not a domain (Muse). */
+  callback_pinned?: boolean;
 }
 
 const PARAMS = ["client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope", "response_type"];
@@ -58,7 +60,9 @@ export function ConsentPage({ session }: { session: Session | null }) {
           <p data-testid="consent-name">{client.name_verified ? t.consent.callsItselfVerified(client.client_name) : t.consent.callsItself(client.client_name)}</p>
           {client.reserved_name && !client.name_verified && (
             <p className="notice warn" role="alert" data-testid="consent-name-warning">
-              {t.consent.nameWarning(client.reserved_name, client.redirect_host, client.provider_domains.length > 0)}</p>
+              {client.callback_pinned
+                ? t.consent.nameWarningCallback(client.reserved_name)
+                : t.consent.nameWarning(client.reserved_name, client.redirect_host, client.provider_domains.length > 0)}</p>
           )}
           <p>{t.consent.wants} <code>{client.redirect_host}</code>.</p>
           <ul className="steps">

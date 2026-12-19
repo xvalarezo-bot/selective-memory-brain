@@ -81,12 +81,16 @@ export interface NameCheck {
   /** True when the app uses a well-known name and every registered address is
    *  https on that provider's domain. */
   verified: boolean;
+  /** True when the name is checked against exact callback addresses rather
+   *  than a domain, so a warning should say the address doesn't match the
+   *  approved callback instead of that the domain isn't the provider's. */
+  callbackPinned: boolean;
 }
 
 /** Does a self-chosen client name hold up against the addresses it registered? */
 export function checkClientName(clientName: string, redirectUris: string[]): NameCheck {
   const r = reservedNameIn(clientName);
-  if (!r) return { reserved: null, domains: [], verified: false };
+  if (!r) return { reserved: null, domains: [], verified: false, callbackPinned: false };
   const verified = r.domains.length > 0 && redirectUris.length > 0 && redirectUris.every(u => {
     try {
       const x = new URL(u);
@@ -98,5 +102,5 @@ export function checkClientName(clientName: string, redirectUris: string[]): Nam
     }
     catch { return false; }
   });
-  return { reserved: r.name, domains: r.domains, verified };
+  return { reserved: r.name, domains: r.domains, verified, callbackPinned: !!r.callbacks };
 }

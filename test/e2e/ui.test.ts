@@ -419,6 +419,25 @@ test("an app that borrows a well-known name gets a visible warning, in English a
   await click("EN");
 });
 
+test("a Muse on agent.meta.ai with the wrong callback path is told its address doesn't match Muse's callback, in English and Spanish", async () => {
+  const redirect = "https://agent.meta.ai/api/other/callback";
+  const reg = await (await nodeFetch(`${h.base}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_name: "Muse", redirect_uris: [redirect] }) })).json();
+  const q = new URLSearchParams({ client_id: reg.client_id, redirect_uri: redirect,
+    code_challenge: pkceChallenge(randomBytes(32).toString("base64url")), code_challenge_method: "S256", state: "abc" });
+  await go("/memories"); // leave the earlier consent page, so this one starts fresh
+  await go(`/connect?${q}`);
+  await see("Connect the app at agent.meta.ai?");
+  await see(`It calls itself "Muse". Apps pick their own names, so the name isn't checked.`);
+  await see("Careful: this app uses the name Muse, but the address it registered doesn't match Muse's approved callback.");
+  const warning = document.querySelector('[data-testid="consent-name-warning"]')?.textContent ?? "";
+  assert.ok(!warning.includes("is not Muse's address"), "the host is Muse's; only the callback is wrong");
+  await click("ES");
+  await see("Cuidado: esta app usa el nombre Muse, pero la dirección que registró no coincide con la dirección de retorno aprobada de Muse.");
+  assert.ok(!(document.querySelector('[data-testid="consent-name-warning"]')?.textContent ?? "").includes("no es una dirección de Muse"));
+  await click("EN");
+});
+
 // ------------------------------------------------- upkeep screens (synthetic data)
 function within(testid: string, has: string): HTMLElement | null {
   return ([...document.querySelectorAll(`[data-testid="${testid}"]`)] as HTMLElement[]).find(e => e.textContent?.includes(has)) ?? null;
