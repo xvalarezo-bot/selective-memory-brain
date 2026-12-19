@@ -308,30 +308,22 @@ function checkDispatch(init: ApiInit, now: SignIn | null) {
 /** Writes still on their way to the server, by account, sign-in session,
  *  method, address, headers and body. */
 const inFlight = new Map<string, Promise<unknown>>();
-/** Session reads shared by identical writes made at the same moment, so a
- *  double tap reads one sign-in and is told apart by nothing else. */
-const sessionReads = new Map<string, Promise<SignIn | null>>();
-
 /** Calls the server. A write sent again, the same in every part, by the same
  *  account and sign-in session, while the first is still on its way (a double
  *  tap on Save, Enter pressed twice) is not sent twice: both callers get the
- *  first one's answer, so nothing is made twice. The same write after an
- *  account switch, or with no sign-in to tell, is always sent. */
+ *  first one's answer, so nothing is made twice. Each call reads its own
+ *  sign-in first, so the same write after an account switch, even one made
+ *  while an earlier read is still pending, is always sent. With no sign-in to
+ *  tell, nothing is combined. */
 export async function api<T = any>(path: string, init: ApiInit = {}): Promise<T> {
   const method = init.method ?? (init.body === undefined ? "GET" : "POST");
   // Reads repeat safely, and a step bound to one sign-in is checked on its own.
   if (method === "GET" || init.as !== undefined || init.live) return request<T>(path, init);
   const content = JSON.stringify([method, path, init.headers ?? null, init.body ?? null]);
-  let read = sessionReads.get(content);
-  if (!read) {
-    read = readSession().then(signInOf);
-    sessionReads.set(content, read);
-    const clear = () => { if (sessionReads.get(content) === read) sessionReads.delete(content); };
-    read.then(clear, clear);
-  }
-  const original = await read;
+  const original = signInOf(await readSession());
   if (!original || original.sessionId === null) return request<T>(path, init, original);
-  // No await between this check and the set: the first caller claims the key.
+  // No await between this check and the set: whichever identical write from
+  // this sign-in finishes its read first claims the key, and the other joins it.
   const key = JSON.stringify([original.userId, original.sessionId, content]);
   const pending = inFlight.get(key);
   if (pending) return pending as Promise<T>;

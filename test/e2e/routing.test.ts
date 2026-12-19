@@ -246,3 +246,69 @@ test("review70: identical writes made on either side of an account switch both s
     supabase.auth.getSession = original;
   }
 });
+
+test("round2: identical saves still count separately when the first identity read takes time", async () => {
+  const { api, supabase } = fake.apiModule;
+  const original = supabase.auth.getSession;
+  let active = fakeSession();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let reads = 0, posts = 0;
+  fake.api = (path, init) => {
+    if (path !== "/todos" || init.method !== "POST") return undefined;
+    return json({ id: id(++posts) }, 201);
+  };
+  try {
+    supabase.auth.getSession = async () => {
+      const snapshot = active;
+      if (++reads === 1) await gate;
+      return { data: { session: snapshot }, error: null };
+    };
+    const todo = { body: { text: "Synthetic: buy milk", due: null } };
+    const first = api("/todos", todo);
+    await until("read started", () => reads > 0);
+    active = fakeSession({ other: true });
+    const second = api("/todos", todo);
+    release();
+    const results = await Promise.all([first, second]);
+    assert.equal(posts, 2, "each owner requested a save");
+    assert.notEqual(results[0].id, results[1].id);
+  } finally {
+    release();
+    supabase.auth.getSession = original;
+  }
+});
+
+test("writes: a double tap is still combined when the first tap's sign-in read is the slower one", async () => {
+  const { api, supabase } = fake.apiModule;
+  const original = supabase.auth.getSession;
+  const session = fakeSession();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let reads = 0, posts = 0;
+  const slow = later();
+  fake.api = (path, init) => {
+    if (path !== "/todos" || init.method !== "POST") return undefined;
+    posts++;
+    return slow.answer;
+  };
+  try {
+    supabase.auth.getSession = async () => {
+      if (++reads === 1) await gate;
+      return { data: { session }, error: null };
+    };
+    const todo = { body: { text: "Synthetic: buy bread", due: null } };
+    const first = api("/todos", todo);
+    const second = api("/todos", todo);
+    await until("the second tap's save is on its way", () => posts === 1);
+    release();
+    await act(async () => { await sleep(50); });
+    slow.send(json({ id: id(7) }, 201));
+    const results = await Promise.all([first, second]);
+    assert.equal(posts, 1, "one save for one account's double tap");
+    assert.deepEqual(results, [{ id: id(7) }, { id: id(7) }]);
+  } finally {
+    release();
+    supabase.auth.getSession = original;
+  }
+});
