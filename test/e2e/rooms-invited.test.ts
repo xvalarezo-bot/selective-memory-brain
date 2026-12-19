@@ -84,3 +84,21 @@ test("a meeting's summary memory links back to the meeting, for its owner only, 
   assert.equal((await web(h, u, `/memories/${mem}/meeting`)).body.meeting, null, "a deleted meeting leaves no link");
   assert.equal((await web(h, u, `/memories/${mem}`)).status, 200, "the summary itself stays");
 });
+
+test("review finding 3: the connections list gives the name each one posts under, and inviting that name counts its Ready turn", async () => {
+  const owner = await signUp();
+  const muse = await mcp(h, (await personalToken(h, owner, "write", "Muse (connector)")).token);
+  await personalToken(h, owner, "read", "Reader (read only)");
+  try {
+    const list = (await web(h, owner, "/tokens")).body;
+    const byName = new Map(list.personal.map((t: any) => [t.name, t]));
+    assert.equal((byName.get("Muse (connector)") as any).actor, "Muse", "posts are recorded as Muse");
+    assert.equal((byName.get("Reader (read only)") as any).scope, "read", "a read-only connection says so, and the picker leaves it out");
+    const room = (await web(h, owner, "/rooms", { body: { topic: "Synthetic: review", invited: [(byName.get("Muse (connector)") as any).actor] } })).body.room;
+    await muse.call("brain_room_post", { room_id: room.id, content: turn(true) });
+    const view = (await web(h, owner, `/rooms/${room.id}`)).body;
+    assert.deepEqual(view.consensus.missing, []);
+    assert.equal(view.consensus.all_ready, true, view.consensus.detail);
+    assert.equal((await web(h, owner, `/rooms/${room.id}`, { method: "DELETE" })).status, 204);
+  } finally { await muse.close(); }
+});

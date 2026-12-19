@@ -13,6 +13,14 @@ interface RoomView {
 const MAX_INVITED = 8;
 /** Apps offered in the picker before any is connected. */
 const COMMON_APPS = ["Claude", "ChatGPT", "Gemini", "Grok"];
+/** The name a connection posts under when the server didn't say: its name
+ *  without any (bracketed) part, as the server records it. Kept in step with
+ *  actorFromLabel and boundActor on the server by a test. */
+export function postingName(name: string): string {
+  const v = name.replace(/\(.*?\)/g, "").replace(/\s+/g, " ").trim().slice(0, 64).trim() || "assistant";
+  const skeleton = v.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^a-z]+/g, "");
+  return ["chair", "owner", "user", "you", "system", "admin", "human"].includes(skeleton) ? `${v} app`.slice(0, 64) : v;
+}
 const same = (a: string, b: string) => a.replace(/\s+/g, " ").trim().toLowerCase() === b.replace(/\s+/g, " ").trim().toLowerCase();
 /** The past meeting named in the address (?room=<id>), from a summary's link. */
 const roomInUrl = () => {
@@ -37,10 +45,16 @@ export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
   useEffect(() => {
     // An app posts under its connection's name, so the connected names come first;
     // the common ones are offered only when nothing is connected yet.
-    api<{ personal?: { name: string }[]; apps?: { name: string }[] }>("/tokens").then(r => {
+    // Each is offered under the name its posts are recorded under, so the
+    // meeting counts its TURN; read-only connections can't post and aren't offered.
+    type Conn = { name: string; actor?: string; scope?: string };
+    api<{ personal?: Conn[]; apps?: Conn[] }>("/tokens").then(r => {
       const names: string[] = [];
-      for (const c of [...(r.apps ?? []), ...(r.personal ?? [])])
-        if (c.name?.trim() && !names.some(o => same(o, c.name))) names.push(c.name.replace(/\s+/g, " ").trim());
+      for (const c of [...(r.apps ?? []), ...(r.personal ?? [])]) {
+        if (!c.name?.trim() || c.scope === "read") continue;
+        const as = (c.actor?.trim() || postingName(c.name)).replace(/\s+/g, " ").trim();
+        if (!names.some(o => same(o, as))) names.push(as);
+      }
       if (names.length) setOffered(prev => [...names, ...prev.filter(p => !COMMON_APPS.includes(p) && !names.some(n => same(n, p)))]);
     }).catch(() => { /* the common names are enough */ });
   }, []);
@@ -122,7 +136,7 @@ export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
             <legend>{t.rooms.invite}</legend>
             <p className="muted small" id="invite-hint">{t.rooms.inviteHint}</p>
             <div className="invite-apps">
-              {offered.map(name => {
+              {[...offered, ...invited.filter(n => !offered.some(o => same(o, n)))].map(name => {
                 const on = invited.some(n => same(n, name));
                 return <label key={name} className={on ? "invite-app on" : "invite-app"}>
                   <input type="checkbox" checked={on} disabled={!on && invited.length >= MAX_INVITED} onChange={() => toggle(name)} />

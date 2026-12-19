@@ -20,7 +20,7 @@ import { Links } from "./links.js";
 import { Dreams } from "./dreams.js";
 import { Social } from "./social.js";
 import { Shares, SHARING_OFF, UNDO_DAYS } from "./shares.js";
-import { createMcpServer, SERVER_VERSION } from "./mcp.js";
+import { boundActor, createMcpServer, SERVER_VERSION } from "./mcp.js";
 import { REAUTH_HEADER, REAUTH_WINDOW_MS, URL_TOKEN_MAX_DAYS, actorFromLabel, bearerFrom, hashToken, newToken, recentSignIn, requestedScope, resolveBrainToken, resolveSupabaseUser } from "./auth.js";
 import { checkClientName } from "./names.js";
 import { decide, getClient, checkAuthorize, oauthRouter } from "./oauth.js";
@@ -645,7 +645,13 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
       }).map(c => c.client_id));
       for (const g of grants.values()) g.name_unverified = unverified.has(g.client_id);
     }
-    res.json({ personal, apps: [...grants.values()] });
+    // `actor` is the name each connection's posts are recorded under (a
+    // meeting's TURN included), so the meeting picker invites that same name.
+    const actorOf = (name: string, unverified = false) => boundActor(undefined, actorFromLabel(name ?? ""), unverified);
+    res.json({
+      personal: personal.map(t => ({ ...t, actor: actorOf(t.name) })),
+      apps: [...grants.values()].map(g => ({ ...g, actor: actorOf(g.name, g.name_unverified === true) })),
+    });
   }));
   api.post("/tokens", reauth, h(async (req, res) => {
     const name = String(req.body?.name ?? "").trim().slice(0, 100);

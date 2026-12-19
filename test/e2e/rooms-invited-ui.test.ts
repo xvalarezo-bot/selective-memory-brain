@@ -126,3 +126,54 @@ test("a meeting opened with nothing ticked sends only the topic", async () => {
   await until("room", () => byTest("room-detail"));
   assert.deepEqual(posted, [{ topic: "Synthetic: no list" }]);
 });
+
+test("review68: late connected list preserves a checked app visibly", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  fake.api = async (path, init) => {
+    if (path === "/tokens") await gate;
+    return api(path, init);
+  };
+  await go("/memories"); await settle(); await go("/rooms");
+  await until("picker", () => box("Gemini"));
+  await act(async () => { box("Gemini")!.click(); });
+  assert.equal(box("Gemini")?.checked, true);
+  release(); await until("connections", () => box("Muse"));
+  const visible = !!box("Gemini")?.checked;
+  await type(document.getElementById("meeting-topic") as HTMLInputElement, "Synthetic: review");
+  await click(button("Open meeting"));
+  await until("post", () => posted.length);
+  assert.ok(visible || !posted[0].invited?.includes("Gemini"), "sent an invisible participant " + JSON.stringify(posted[0]));
+});
+
+test("review68: invite a connection by its displayed label and count its default ready turn", async () => {
+  const { actorFromLabel } = await import("../../src/auth.js");
+  const { consensus } = await import("../../src/rooms.js");
+  const { boundActor } = await import("../../src/mcp.js");
+  const name = "Muse (connector)";
+  fake.api = (path, init) => path === "/tokens" ? json({ personal: [{ name, scope:"write" }], apps: [] }) : api(path, init);
+  await go("/memories"); await settle(); await go("/rooms");
+  await until("connected app", () => box(name) || box("Muse"));
+  await act(async () => { (box(name) || box("Muse"))!.click(); });
+  await type(document.getElementById("meeting-topic") as HTMLInputElement, "Synthetic: review");
+  await click(button("Open meeting"));
+  await until("post", () => posted.length);
+  const actor = boundActor(undefined, actorFromLabel(name));
+  const c = consensus([{seq: 1, actor, ready: true,post_type:"TURN"} as any], posted[0].invited);
+  assert.equal(c.all_ready,true,JSON.stringify({actor, invited:posted[0].invited, detail:c.detail}));
+});
+
+test("the picker's fallback name for a connection matches the name the server records its posts under", async () => {
+  const { postingName } = await import("../../web/src/pages/Rooms.tsx" as string);
+  const { actorFromLabel } = await import("../../src/auth.js");
+  const { boundActor } = await import("../../src/mcp.js");
+  for (const name of ["Muse (connector)", "Claude", "  Chat  GPT  ", "(only brackets)", "Owner", "user (laptop)", "Gemini (work) (2)", "Café bot", "x".repeat(80)])
+    assert.equal(postingName(name), boundActor(undefined, actorFromLabel(name)), JSON.stringify(name));
+});
+
+test("a read-only connection is not offered, since it can't post a turn", async () => {
+  fake.api = (path, init) => path === "/tokens" ? json({ personal: [{ name: "Muse", scope: "write" }, { name: "Peeker", scope: "read" }], apps: [] }) : api(path, init);
+  await go("/memories"); await settle(); await go("/rooms");
+  await until("connected app", () => box("Muse"));
+  assert.equal(box("Peeker"), undefined);
+});
