@@ -402,9 +402,13 @@ export class Rooms {
  *  TURN, and every app the chair invited has posted one. `missing` lists the
  *  invited apps with no TURN yet. */
 export function consensus(turns: Turn[], invited: string[] | null = null): { all_ready: boolean; detail: string; participants: Record<string, boolean>; missing: string[] } {
+  // A post from an invited app counts under its invited spelling, so "Muse"
+  // and "muse" are one participant with one latest TURN, matched the same way
+  // the invite list itself is. Anyone else keeps the name they posted under.
+  const as = (actor: string) => (invited ?? []).find(n => sameName(n, actor)) ?? actor;
   const latest = new Map<string, boolean>();
-  for (const t of turns) if (t.post_type === "TURN") latest.set(t.actor, !!t.ready);
-  const missing = (invited ?? []).filter(n => ![...latest.keys()].some(a => sameName(a, n)));
+  for (const t of turns) if (t.post_type === "TURN") latest.set(as(t.actor), !!t.ready);
+  const missing = (invited ?? []).filter(n => !latest.has(n));
   if (!latest.size) return { all_ready: false, detail: "no TURN has been posted yet", participants: {}, missing };
   const waiting = [...[...latest].filter(([, r]) => !r).map(([a]) => a), ...missing.map(n => `${n} (no TURN yet)`)];
   return {
