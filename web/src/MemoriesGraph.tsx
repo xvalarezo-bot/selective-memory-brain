@@ -134,6 +134,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
   }
   const expandButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const root = useRef<HTMLDivElement>(null);
 
   /** Zooms by `factor` keeping the point (cx, cy) of the picture still. */
   function zoomAt(factor: number, cx?: number, cy?: number) {
@@ -556,6 +557,17 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
     document.body.style.overflow = "hidden";
     closeButton.current?.focus();
     const esc = (e: globalThis.KeyboardEvent) => {
+      // Tab and Shift+Tab stay inside the full-screen Sky: the page behind is hidden from sight, so focus never goes there.
+      if (e.key === "Tab" && root.current) {
+        const all = [...root.current.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+          .filter(el => !(el as HTMLButtonElement).disabled && el.tabIndex >= 0 && !el.closest("[hidden], [inert]"));
+        if (!all.length) return;
+        const first = all[0], last = all[all.length - 1], at = document.activeElement;
+        const inside = at instanceof Node && root.current.contains(at);
+        if (e.shiftKey && (at === first || !inside)) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && (at === last || !inside)) { e.preventDefault(); first.focus(); }
+        return;
+      }
       if (e.key !== "Escape" || e.defaultPrevented) return;
       e.preventDefault();
       if (preview.current) hide(); else setExpanded(false);
@@ -693,7 +705,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
   }, [targets, tabStop, focus]);
 
   return (
-    <div className={`mgraph${expanded ? " expanded" : ""}`} data-testid="memory-graph"
+    <div ref={root} className={`mgraph${expanded ? " expanded" : ""}`} data-testid="memory-graph"
       {...(expanded ? { role: "dialog", "aria-modal": true, "aria-label": t.graph.expanded } : {})}>
       {extra?.source === missing && extra.nodes.length < missing.length &&
         <p className="error" role="alert">{t.graph.missing}</p>}

@@ -1180,3 +1180,54 @@ test("Memory Sky moves a few depth pictures per frame, not every star, on phones
   assert.deepEqual(misses, []);
   assert.deepEqual(problems, []);
 });
+
+test("on a phone: every button, field and link a finger presses is at least 44px tall, at 320, 375 and 390px in English and Spanish", { skip, timeout: 180_000 }, async () => {
+  const u = await signUp();
+  const { error } = await admin().from("brain_settings").upsert({ owner_id: u.id, onboarded: true, review_writes: false });
+  if (error) throw new Error(`settings: ${error.message}`);
+  // A few made-up things so the screens have rows and buttons to measure.
+  await web(h, u, "/memories", { body: { summary: "Made-up memory about kite string for a tap test", cues: ["kite string"], type: "semantic" } });
+  await web(h, u, "/todos", { body: { text: "Made-up errand for a tap test", due: null } });
+  await web(h, u, "/projects", { body: { title: "Made-up project for a tap test", goal: "Check tap sizes" } });
+  const small: string[] = [];
+  for (const lang of ["EN", "ES"]) {
+    const ctx = await browser.newContext({ viewport: { width: 375, height: 760 }, isMobile: true, hasTouch: true });
+    const p = await ctx.newPage();
+    watch(p);
+    try {
+      await p.goto(`${h.base}/`);
+      const tab = p.getByRole("tab", { name: "Sign in" });
+      if (await tab.count()) await tab.click();
+      await p.getByLabel("Email").first().fill(u.email);
+      await p.getByLabel("Password").first().fill(u.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      await p.goto(`${h.base}/profile`);
+      await p.getByTestId("profile-settings").getByRole("button", { name: lang, exact: true }).click();
+      for (const width of [320, 375, 390]) {
+        await p.setViewportSize({ width, height: 760 });
+        for (const path of ["/memories", "/todos", "/projects", "/rooms", "/friends", "/review", "/recall", "/privacy", "/profile", "/more", "/connect-apps"]) {
+          await p.goto(`${h.base}${path}`);
+          await p.waitForLoadState("networkidle");
+          const found = await p.evaluate(() => {
+            const out: string[] = [];
+            const all = document.querySelectorAll<HTMLElement>('main button, main a, main input, main select, main textarea, main summary, main label.check, .tabbar a, .topbar a, .topbar button');
+            for (const el of all) {
+              const r = el.getBoundingClientRect();
+              if (!r.width || !r.height || getComputedStyle(el).visibility === "hidden") continue;
+              // A checkbox's target is its label; a link inside a sentence is part of the text.
+              if (el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio" || el.type === "hidden") && el.closest("label")) continue;
+              if (el.tagName === "A" && el.closest("p, .beta-banner, .hint, small, li > span")) continue;
+              if (el.closest(".mgraph-stage, canvas")) continue;
+              if (r.height < 43.5) out.push(`${el.tagName.toLowerCase()}${el.className ? "." + String(el.className).trim().split(/\s+/).join(".") : ""} "${(el.textContent || el.getAttribute("aria-label") || "").trim().slice(0, 30)}" ${Math.round(r.height)}px`);
+            }
+            return [...new Set(out)];
+          });
+          for (const f of found) small.push(`${lang} ${width}px ${path}: ${f}`);
+        }
+      }
+    } finally { await ctx.close(); }
+  }
+  assert.deepEqual(small, []);
+});
