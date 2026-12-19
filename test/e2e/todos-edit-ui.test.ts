@@ -271,3 +271,17 @@ for (const lang of ["EN", "ES"] as const) {
     await setLang("EN");
   });
 }
+
+test("review66: retrying a text conflict preserves the other tab's date", async () => {
+  await open();
+  await click(button("Edit", item("buy fish oil")!));
+  const f = byTest("todo-edit")!.querySelector("input") as HTMLInputElement;
+  await type(f, "Synthetic: local text");
+  rows[0].text = "Synthetic: remote text";
+  rows[0].due_on = "2099-09-09";
+  await click(button("Save", byTest("todo-edit")!));
+  await until("collision", () => document.querySelector(".error, [role=alert]"));
+  await click(button("Save", byTest("todo-edit")!));
+  await until("saved", () => !byTest("todo-edit"));
+  assert.equal(rows[0].due_on, "2099-09-09", JSON.stringify(bodies));
+});

@@ -135,7 +135,14 @@ export function TodosPage({ me, onChange }: { me: Me; onChange: () => void }) {
       const fresh = await api<TodoListing>("/todos").catch(() => null);
       const now = fresh && [...fresh.open, ...fresh.done].find(x => x.id === id);
       if (fresh) setList(fresh);
-      if (now) setEditing(e => e && e.id === id ? { ...e, was: { text: now.text, due: now.due_on ?? "" } } : e);
+      // Fields this edit didn't touch take the newer value too, so a second
+      // Save sends only what was typed and never puts back an old value.
+      const newest = now && { text: now.text, due: now.due_on ?? "" };
+      if (newest) setEditing(e => e && e.id === id ? {
+        ...e, was: newest,
+        text: sent.text.trim() !== sent.was.text ? e.text : newest.text,
+        due: sent.due !== sent.was.due ? e.due : newest.due,
+      } : e);
       else if (fresh) setEditing(null);
       setError(now || !fresh ? t.todos.changedElsewhere : t.todos.goneElsewhere);
     }
