@@ -1336,7 +1336,11 @@ test("on a phone: Back skips an address the app sent you away from, and a server
     } finally { await ctx.close(); }
   }
   assert.deepEqual(misses, []);
-  assert.deepEqual(problems.filter(x => !/status of 403/.test(x)), []);
+  // This test is made to get refusals, so its 403s are expected: take them
+  // out of the shared list, so they aren't counted against the next test.
+  const unexpected = problems.filter(x => !/status of 403/.test(x));
+  problems.length = 0;
+  assert.deepEqual(unexpected, []);
 });
 
 test("on a phone: a whiteboard's step Edit and Delete, Rename and the log search fit 320 to 390px and reach 44px, and unticking reopens a step, in English and Spanish", { skip, timeout: 120_000 }, async () => {
