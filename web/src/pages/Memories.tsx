@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type TimelineRow } from "../api";
-import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Link, Loading } from "../ui";
+import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Link, Loading, sourceKey } from "../ui";
 import { Icon } from "../icons";
 import { useT } from "../i18n";
 import { RecallWorkspace } from "./Recall";
@@ -283,7 +283,7 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
   // rows come in: a page that failed to load keeps both its rows and its filters.
   const [[app, kind], setFilters] = useState(["", ""]);
   useEffect(() => { setFilters(["", ""]); }, [status, shownPage, view]);
-  const filtered = memories.filter(m => (!app || m.actor === app) && (!kind || m.type === kind));
+  const filtered = memories.filter(m => (!app || sourceKey(m.actor) === app) && (!kind || m.type === kind));
   // Usable only for the view and tab they were loaded for. While another Sky
   // size loads, the Sky keeps what it draws and says so; a list page never
   // stands in for the Sky, nor the Sky for a list page.
@@ -398,7 +398,7 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
               <details className="page-filters">
                 <summary>{t.memories.pageFilters}{(app || kind) && ` · ${filtered.length}/${shown.length}`}</summary>
                 <div className="review-filters">
-                  <AppKindFilters apps={[...new Set(shown.map(m => m.actor))].sort()} kinds={t.typesShort}
+                  <AppKindFilters apps={shown.map(m => m.actor)} kinds={t.typesShort}
                     app={app} kind={kind} onChange={(a, k) => setFilters([a, k])} disabled={loading} />
                 </div>
               </details>
@@ -582,6 +582,7 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange }: {
 }) {
   const { t } = useT();
   const [d, setD] = useState(draft);
+  const [pendingCue, setPendingCue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   async function submit(e: FormEvent) {
@@ -590,11 +591,31 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange }: {
     setBusy(true);
     try { await onSave(d); } catch (err: any) { setError(err.message); } finally { setBusy(false); }
   }
+  // Esc, Cancel or a tap beside the drawer ask before throwing away what was typed;
+  // with nothing changed they just close.
+  const changed = d.summary !== draft.summary || d.body !== draft.body || d.type !== draft.type || d.salience !== draft.salience
+    || d.cues.join("\n") !== draft.cues.join("\n") || !!pendingCue.trim();
+  const leave = useRef<() => void>(() => {});
+  leave.current = () => { if (!changed || confirm(t.editor.discard)) onClose(); };
+  const drawer = useRef<HTMLFormElement>(null);
   useEffect(() => {
-    const esc = (e: globalThis.KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    document.addEventListener("keydown", esc);
-    return () => document.removeEventListener("keydown", esc);
-  }, [onClose]);
+    // Focus moves into the drawer, stays there while it is open, and goes back where it was.
+    const opener = document.activeElement as HTMLElement | null;
+    if (!drawer.current?.contains(document.activeElement)) drawer.current?.querySelector<HTMLElement>("input, textarea, select, button")?.focus();
+    const key = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); leave.current(); return; }
+      if (e.key !== "Tab" || !drawer.current) return;
+      const all = [...drawer.current.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+        .filter(el => !(el as HTMLButtonElement).disabled && el.tabIndex >= 0 && !el.closest("[hidden], [inert]"));
+      if (!all.length) return;
+      const first = all[0], last = all[all.length - 1], at = document.activeElement;
+      const inside = at instanceof Node && drawer.current.contains(at);
+      if (e.shiftKey && (at === first || !inside)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (at === last || !inside)) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener("keydown", key);
+    return () => { document.removeEventListener("keydown", key); if (opener?.isConnected) opener.focus(); };
+  }, []);
   async function toggleRule(approved: boolean) {
     setBusy(true);
     try {
@@ -603,14 +624,15 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange }: {
     } catch (err: any) { setError(err.message); } finally { setBusy(false); }
   }
   return (
-    <div className="overlay" onClick={onClose}>
-      <form className="drawer stack" onClick={e => e.stopPropagation()} onSubmit={submit} aria-label={t.editor.label}>
+    <div className="overlay" onClick={() => leave.current()}>
+      <form ref={drawer} className="drawer stack" onClick={e => e.stopPropagation()} onSubmit={submit} aria-label={t.editor.label}
+        role="dialog" aria-modal="true">
         <h2>{d.id ? t.editor.edit : t.editor.create}</h2>
         <label>{t.editor.summary}<input required maxLength={500} value={d.summary} onChange={e => setD({ ...d, summary: e.target.value })}
           placeholder={t.editor.summaryPlaceholder} /></label>
         <label>{t.editor.cues}
           <span className="hint">{t.editor.cuesHint}</span>
-          <CueEditor cues={d.cues} onChange={cues => setD({ ...d, cues })} />
+          <CueEditor cues={d.cues} onChange={cues => setD({ ...d, cues })} onPending={setPendingCue} />
         </label>
         <label>{t.editor.details}<textarea rows={5} value={d.body} onChange={e => setD({ ...d, body: e.target.value })} placeholder={t.editor.optional} /></label>
         <div className="grid2">
@@ -643,7 +665,7 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange }: {
         <ErrorNote error={error} />
         <div className="actions">
           <button className="btn primary" disabled={busy} type="submit">{t.editor.save}</button>
-          <button className="btn ghost" type="button" onClick={onClose}>{t.editor.cancel}</button>
+          <button className="btn ghost" type="button" onClick={() => leave.current()}>{t.editor.cancel}</button>
         </div>
       </form>
     </div>

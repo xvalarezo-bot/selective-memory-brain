@@ -19,6 +19,23 @@ export function linesCapped(show: boolean, isolated: boolean, count: number): bo
   return show && !isolated && count > REST_LINKS;
 }
 
+/** Sleeping stars are drawn once into one picture per depth, and each frame
+ * moves those pictures instead of redrawing every star. This holds for a sky of
+ * any size at fit or smaller. Zoomed in, the pictures would grow with the zoom,
+ * so stars draw one by one and stars off the screen are skipped. */
+export function cacheSleepers(isolated: boolean, zoom: number): boolean {
+  return !isolated && zoom <= 1;
+}
+
+/** All the depth pictures together stay under this many pixels (about 24 MiB). */
+export const SKY_BUFFER_PIXELS = 6_000_000;
+
+/** Pixel density for the depth pictures: the screen's own where the budget
+ * allows, shared only among the depths that hold a star. */
+export function bufferScale(screen: number, w: number, h: number, layers: number): number {
+  return Math.min(screen, Math.sqrt(SKY_BUFFER_PIXELS / (Math.max(1, layers) * Math.max(1, w * h))));
+}
+
 export function skyLayer(id: string): number {
   let hash = 2166136261;
   for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);

@@ -474,6 +474,19 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   api.post("/todos/:id/complete", h(async (req, res) => {
     res.json(await todosFor(req.ownerId!).complete("web", String(req.params.id)));
   }));
+  api.patch("/todos/:id", h(async (req, res) => {
+    const body = req.body ?? {};
+    res.json(await todosFor(req.ownerId!).edit(String(req.params.id), {
+      text: body.text, due: "due" in body ? body.due ?? null : undefined,
+      was: body.was && typeof body.was === "object" ? body.was : undefined,
+    }));
+  }));
+  api.delete("/todos/:id", h(async (req, res) => {
+    res.status((await todosFor(req.ownerId!).remove(String(req.params.id))) ? 204 : 404).end();
+  }));
+  api.post("/todos/:id/reopen", h(async (req, res) => {
+    res.json(await todosFor(req.ownerId!).reopen(String(req.params.id)));
+  }));
   api.post("/todos/:id/approve", h(async (req, res) => {
     res.json(await todosFor(req.ownerId!).approve(String(req.params.id)));
   }));

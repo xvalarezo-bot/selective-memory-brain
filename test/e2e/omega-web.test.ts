@@ -188,7 +188,7 @@ test("sending a memory shows the warning first; the friend gets it only as metad
   const section = await until("share section", () => $("share-section") as HTMLDetailsElement | null);
   await act(async () => { section.open = true; section.dispatchEvent(new window.Event("toggle")); });
   const select = await until("friend picker", () => $("share-to") as HTMLSelectElement | null);
-  assert.match($("share-warning")!.textContent!, /Once your friend accepts it, you can't take it back/);
+  assert.match($("share-warning")!.textContent!, /Once they accept it, you can.t take it back/);
   await setValue(select, anaName, "change");
   await press($("share-send"));
   await see(`Sent to Sis (@${anaName}).`);

@@ -117,7 +117,7 @@ test("paging: filters set on the retained page are cleared when Next succeeds on
   await until("error", () => alertText().includes("page unavailable"));
   await click(document.querySelector(".page-filters summary"));
   const source = document.querySelector(".page-filters select") as HTMLSelectElement;
-  await setValue(source, "Alpha");
+  await setValue(source, "app:alpha");
   assert.equal(document.querySelectorAll(".mem-card").length, 99);
   fail = false;
   await next();
