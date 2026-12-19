@@ -46,16 +46,21 @@ export function TodosPage({ me, onChange }: { me: Me; onChange: () => void }) {
   }, []);
   useEffect(() => { void load(); }, [load]);
 
+  // Set before anything waits, so a second submit in the same moment (a
+  // double tap, Enter pressed twice) is turned away even before React has
+  // shown the form as busy. Cleared once the save and its reload are done.
+  const submitting = useRef(false);
   async function add(e: FormEvent) {
     e.preventDefault();
-    if (busy || paused || !text.trim()) return;
+    if (submitting.current || busy || paused || !text.trim()) return;
+    submitting.current = true;
     setBusy("add");
     try {
       await api("/todos", { body: { text, due: due || null } });
       setText(""); setDue(""); setError(null);
       await load(); onChange();
     } catch (err: any) { setError(err.message); }
-    finally { setBusy(null); }
+    finally { setBusy(null); submitting.current = false; }
   }
   async function complete(todo: Todo) {
     if (busy || paused) return;
@@ -105,7 +110,7 @@ export function TodosPage({ me, onChange }: { me: Me; onChange: () => void }) {
   }
   async function save(e: FormEvent) {
     e.preventDefault();
-    if (!editing || busy || paused || !editing.text.trim()) return;
+    if (!editing || submitting.current || busy || paused || !editing.text.trim()) return;
     const sent = editing, { id } = sent;
     // Only what changed goes, with what the editor saw in that field, so a
     // save never puts back a field another tab changed, and a clash in the
@@ -114,6 +119,7 @@ export function TodosPage({ me, onChange }: { me: Me; onChange: () => void }) {
     if (sent.text.trim() !== sent.was.text) { body.text = sent.text; body.was.text = sent.was.text; }
     if (sent.due !== sent.was.due) { body.due = sent.due || null; body.was.due = sent.was.due || null; }
     if (body.text === undefined && body.due === undefined) { stopEdit(false); return; }
+    submitting.current = true;
     setBusy(id);
     try {
       await api(`/todos/${id}`, { method: "PATCH", body });
@@ -146,7 +152,7 @@ export function TodosPage({ me, onChange }: { me: Me; onChange: () => void }) {
       else if (fresh) setEditing(null);
       setError(now || !fresh ? t.todos.changedElsewhere : t.todos.goneElsewhere);
     }
-    finally { setBusy(null); }
+    finally { setBusy(null); submitting.current = false; }
   }
 
   const now = today();

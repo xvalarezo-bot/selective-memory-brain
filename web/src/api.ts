@@ -2,6 +2,7 @@ import { createClient, isAuthApiError, isAuthRetryableFetchError, type Session }
 import { startAuth, type LinkProblem } from "./auth-url";
 import { STRINGS, currentLang } from "./i18n";
 import { clearInvite } from "./invite";
+import { serverError } from "./server-errors";
 
 declare global {
   interface Window { __BRAIN_CONFIG__?: { supabaseUrl: string; supabaseAnonKey: string; publicUrl: string; disclaimerVersion?: string } }
@@ -304,8 +305,36 @@ function checkDispatch(init: ApiInit, now: SignIn | null) {
   if (init.as !== undefined && !sameSignInId(now && { userId: now.userId, sessionId: now.sessionId }, init.as)) throw changedError();
 }
 
+/** Writes still on their way to the server, by account, sign-in session,
+ *  method, address, headers and body. */
+const inFlight = new Map<string, Promise<unknown>>();
+/** Calls the server. A write sent again, the same in every part, by the same
+ *  account and sign-in session, while the first is still on its way (a double
+ *  tap on Save, Enter pressed twice) is not sent twice: both callers get the
+ *  first one's answer, so nothing is made twice. Each call reads its own
+ *  sign-in first, so the same write after an account switch, even one made
+ *  while an earlier read is still pending, is always sent. With no sign-in to
+ *  tell, nothing is combined. */
 export async function api<T = any>(path: string, init: ApiInit = {}): Promise<T> {
+  const method = init.method ?? (init.body === undefined ? "GET" : "POST");
+  // Reads repeat safely, and a step bound to one sign-in is checked on its own.
+  if (method === "GET" || init.as !== undefined || init.live) return request<T>(path, init);
+  const content = JSON.stringify([method, path, init.headers ?? null, init.body ?? null]);
   const original = signInOf(await readSession());
+  if (!original || original.sessionId === null) return request<T>(path, init, original);
+  // No await between this check and the set: whichever identical write from
+  // this sign-in finishes its read first claims the key, and the other joins it.
+  const key = JSON.stringify([original.userId, original.sessionId, content]);
+  const pending = inFlight.get(key);
+  if (pending) return pending as Promise<T>;
+  const p = request<T>(path, init, original).finally(() => { inFlight.delete(key); });
+  inFlight.set(key, p);
+  return p;
+}
+
+/** One call to the server. `known` is the sign-in already read for it. */
+async function request<T>(path: string, init: ApiInit, known?: SignIn | null): Promise<T> {
+  const original = known !== undefined ? known : signInOf(await readSession());
   checkDispatch(init, original);
   const first = await send(path, init, original);
   if (first.status !== 401 || !original) return finish<T>(first);
@@ -367,7 +396,8 @@ function finish<T>(a: Answer): T {
   if (a.status < 200 || a.status >= 300) {
     if (a.status === 401) throw new ApiError(words().signedOut, 401, "signedOut");
     const code = !a.unreadable && typeof a.json?.code === "string" ? a.json.code : null;
-    throw new ApiError((!a.unreadable && a.json?.error) || `request failed (${a.status})`, a.status, "http", code);
+    const said = (!a.unreadable && typeof a.json?.error === "string" && a.json.error) || `request failed (${a.status})`;
+    throw new ApiError(serverError(said, a.status, currentLang()), a.status, "http", code);
   }
   // Every successful answer with a body is JSON: one that can't be read (cut off, broken) is a failure, never an empty success.
   if (a.unreadable) throw new ApiError(words().badAnswer, a.status, "http");
