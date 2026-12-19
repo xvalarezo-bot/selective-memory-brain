@@ -191,3 +191,58 @@ test("errors: in Spanish the server's English reasons are shown in Spanish, and 
     assert.match(await failWith("/e"), /^El servidor no aceptó la solicitud \(500\)/);
   });
 });
+test("review70: clearing the search rejects a late result", async () => {
+  const m = memory(1, "Made-up memory about tide pools");
+  const slow = later();
+  fake.api = path => {
+    if (path === `/memories/${m.id}`) return json(m);
+    if (path === `/memories/${m.id}/links`) return json({ memory: { id: m.id, summary: m.summary, status: "active" }, links: [], more: false, staged: 0 });
+    if (path === `/memories/${m.id}/provenance`) return json({ provenance: null });
+    if (path.startsWith(`/memories/${m.id}/`)) return json({ error: "not in this test" }, 404);
+    if (path.startsWith("/memories?status=")) return json({ memories: [m], total: 1 });
+    if (path.startsWith("/search?q=")) {
+      const q = decodeURIComponent(path.slice("/search?q=".length));
+      if (q === "slow words") return slow.answer;
+      return json({ hits: [hit(2, `Newer answer for ${q}`)] });
+    }
+    return undefined;
+  };
+  await go(`/memories?m=${m.id}`);
+  const section = await until("links section", () => byTest("memory-links"));
+  await click(button("Add a link", section) ?? button(/link/i, section));
+  const box = await until("link search", () => section.querySelector('input[type="search"]') as HTMLInputElement | null);
+  await setValue(box, "slow words");
+  await click(button("Find", section));
+  await setValue(box, "");
+  slow.send(json({ hits: [hit(3, "Older answer for slow words")] }));
+  await act(async () => { await sleep(100); });
+  assert.equal(box.value, "");
+  assert.doesNotMatch(section.textContent ?? "", /Older answer/);
+});
+
+test("review70: identical writes made on either side of an account switch both save", async () => {
+  const { api, supabase } = fake.apiModule;
+  const original = supabase.auth.getSession;
+  let active = fakeSession();
+  const slow = later();
+  let posts = 0;
+  fake.api = (path, init) => {
+    if (path !== "/todos" || init.method !== "POST") return undefined;
+    posts++;
+    return posts === 1 ? slow.answer : json({ id: id(2) }, 201);
+  };
+  try {
+    supabase.auth.getSession = async () => ({data: {session: active}, error: null});
+    const todo = { body: { text: "Synthetic: buy milk", due: null } };
+    const first = api("/todos", todo);
+    await until("first save", () => posts === 1);
+    active = fakeSession({ other: true });
+    const second = api("/todos", todo);
+    slow.send(json({id:id(1)}, 201));
+    const results = await Promise.allSettled([first, second]);
+    assert.equal(posts, 2, "both owners requested a save");
+    assert.deepEqual(results[1], {status:"fulfilled", value:{id:id(2)}});
+  } finally {
+    supabase.auth.getSession = original;
+  }
+});

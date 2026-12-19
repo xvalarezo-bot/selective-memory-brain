@@ -342,7 +342,7 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
           <span className="search-field">
             <Icon name="search" className="" />
             <input ref={searchBox} type="search" placeholder={`${t.memories.searchPlaceholder}  /`} value={query} aria-label={t.memories.searchLabel}
-              aria-keyshortcuts="/" onChange={e => { setQuery(e.target.value); setSearched(null); if (!e.target.value) setHits(null); }}
+              aria-keyshortcuts="/" onChange={e => { searchTurn.current++; setQuery(e.target.value); setSearched(null); if (!e.target.value) setHits(null); }}
               aria-describedby={searched ? "search-note" : undefined} />
           </span>
           <button className="btn" type="submit">{t.memories.search}</button>
@@ -821,7 +821,7 @@ function LinksSection({ id, staged, onOpen, title, onLoaded }: {
               <div className="link-pick">
                 <label>{t.links.find}
                   <div className="row-form">
-                    <input type="search" value={query} placeholder={t.links.findPlaceholder} onChange={e => setQuery(e.target.value)}
+                    <input type="search" value={query} placeholder={t.links.findPlaceholder} onChange={e => { findTurn.current++; setQuery(e.target.value); setFound(null); }}
                       onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); void find(); } }} />
                     <button type="button" className="btn" onClick={() => void find()}>{t.links.findButton}</button>
                   </div>

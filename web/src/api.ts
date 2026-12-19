@@ -305,26 +305,44 @@ function checkDispatch(init: ApiInit, now: SignIn | null) {
   if (init.as !== undefined && !sameSignInId(now && { userId: now.userId, sessionId: now.sessionId }, init.as)) throw changedError();
 }
 
-/** Writes still on their way to the server, by method, address, headers and body. */
+/** Writes still on their way to the server, by account, sign-in session,
+ *  method, address, headers and body. */
 const inFlight = new Map<string, Promise<unknown>>();
+/** Session reads shared by identical writes made at the same moment, so a
+ *  double tap reads one sign-in and is told apart by nothing else. */
+const sessionReads = new Map<string, Promise<SignIn | null>>();
 
-/** Calls the server. A write sent again, the same in every part, while the
- *  first is still on its way (a double tap on Save, Enter pressed twice) is not
- *  sent twice: both callers get the first one's answer, so nothing is made twice. */
-export function api<T = any>(path: string, init: ApiInit = {}): Promise<T> {
+/** Calls the server. A write sent again, the same in every part, by the same
+ *  account and sign-in session, while the first is still on its way (a double
+ *  tap on Save, Enter pressed twice) is not sent twice: both callers get the
+ *  first one's answer, so nothing is made twice. The same write after an
+ *  account switch, or with no sign-in to tell, is always sent. */
+export async function api<T = any>(path: string, init: ApiInit = {}): Promise<T> {
   const method = init.method ?? (init.body === undefined ? "GET" : "POST");
   // Reads repeat safely, and a step bound to one sign-in is checked on its own.
   if (method === "GET" || init.as !== undefined || init.live) return request<T>(path, init);
-  const key = JSON.stringify([method, path, init.headers ?? null, init.body ?? null]);
+  const content = JSON.stringify([method, path, init.headers ?? null, init.body ?? null]);
+  let read = sessionReads.get(content);
+  if (!read) {
+    read = readSession().then(signInOf);
+    sessionReads.set(content, read);
+    const clear = () => { if (sessionReads.get(content) === read) sessionReads.delete(content); };
+    read.then(clear, clear);
+  }
+  const original = await read;
+  if (!original || original.sessionId === null) return request<T>(path, init, original);
+  // No await between this check and the set: the first caller claims the key.
+  const key = JSON.stringify([original.userId, original.sessionId, content]);
   const pending = inFlight.get(key);
   if (pending) return pending as Promise<T>;
-  const p = request<T>(path, init).finally(() => { inFlight.delete(key); });
+  const p = request<T>(path, init, original).finally(() => { inFlight.delete(key); });
   inFlight.set(key, p);
   return p;
 }
 
-async function request<T>(path: string, init: ApiInit): Promise<T> {
-  const original = signInOf(await readSession());
+/** One call to the server. `known` is the sign-in already read for it. */
+async function request<T>(path: string, init: ApiInit, known?: SignIn | null): Promise<T> {
+  const original = known !== undefined ? known : signInOf(await readSession());
   checkDispatch(init, original);
   const first = await send(path, init, original);
   if (first.status !== 401 || !original) return finish<T>(first);
