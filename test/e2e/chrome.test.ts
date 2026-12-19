@@ -15,6 +15,7 @@ import { chromium, type Browser, type Page } from "playwright-core";
 import { createClient } from "@supabase/supabase-js";
 import { acceptDisclaimer, admin, handle, signUp, startServer, web, withUsername, type Harness } from "./harness.js";
 import { pkceChallenge } from "../../src/oauth.js";
+import { normalizeText } from "../../src/text.js";
 
 const CANDIDATES = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
   "/opt/google/chrome/chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
@@ -788,6 +789,70 @@ test("a full export behind the password prompt goes through with the fresh sign-
 // real server: a block redraws the screen with its note in view, Unblock is in
 // reach, QR/link-only is explained in English and Spanish, and deleting the
 // account ends on a page that says so. Made-up accounts only.
+test("on a phone: Privacy's import list and delete text, and a past meeting's Delete, fit 320 to 390px in English and Spanish", { skip, timeout: 120_000 }, async () => {
+  const u = await signUp();
+  const { error: oErr } = await admin().from("brain_settings").upsert({ owner_id: u.id, onboarded: true, review_writes: false });
+  if (oErr) throw new Error(`settings: ${oErr.message}`);
+  const now = new Date().toISOString();
+  const { error: rErr } = await admin().from("rooms").insert({ owner_id: u.id, topic: `Synthetic: ${"pick-a-paint-colour-for-the-hallway".repeat(2)}`,
+    opened_by: "chair", state: "closed", closed_at: now, closed_by: "Claude" });
+  if (rErr) throw new Error(`room: ${rErr.message}`);
+  const misses: string[] = [];
+  for (const lang of ["EN", "ES"]) {
+    const ctx = await browser.newContext({ viewport: { width: 320, height: 760 }, isMobile: true, hasTouch: true });
+    const p = await ctx.newPage();
+    watch(p);
+    const dialogs: string[] = [];
+    p.on("dialog", d => { dialogs.push(d.message()); void d.dismiss(); });
+    try {
+      await p.goto(`${h.base}/`);
+      const tab = p.getByRole("tab", { name: "Sign in" });
+      if (await tab.count()) await tab.click();
+      await p.getByLabel("Email").first().fill(u.email);
+      await p.getByLabel("Password").first().fill(u.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      await p.goto(`${h.base}/profile`);
+      await p.getByRole("button", { name: lang, exact: true }).first().click();
+      await p.waitForFunction(l => document.documentElement.lang === l, lang.toLowerCase());
+      const check = async (what: string, selector: string) => {
+        for (const width of [320, 375, 390]) {
+          await p.setViewportSize({ width, height: 760 });
+          await p.waitForTimeout(80);
+          const r = await p.evaluate(sel => {
+            const client = document.documentElement.clientWidth;
+            const small = [...document.querySelectorAll(sel)].map(b => ({ b, r: b.getBoundingClientRect() })).filter(x => x.r.width > 0)
+              .filter(x => x.r.height < 43.5 || x.r.left < 0 || x.r.right > client + 0.5)
+              .map(x => `${(x.b.textContent ?? "").trim()} ${Math.round(x.r.width)}x${Math.round(x.r.height)} at ${Math.round(x.r.left)}`);
+            return { scroll: document.documentElement.scrollWidth, client, small };
+          }, selector);
+          if (r.scroll > r.client + 1) misses.push(`${lang} ${what} ${width}px: page is ${r.scroll}px wide`);
+          for (const s of r.small) misses.push(`${lang} ${what} ${width}px: ${s}`);
+        }
+      };
+      await p.goto(`${h.base}/privacy`);
+      await p.getByTestId("import-skips").waitFor({ timeout: 10_000 });
+      if ((await p.getByTestId("import-skips").locator("li").count()) < 5) misses.push(`${lang}: the import list is short`);
+      await check("privacy", "main .card button");
+      await p.goto(`${h.base}/rooms`);
+      await p.locator(".past summary").tap();
+      const del = p.locator(".past-row").first().getByRole("button", { name: lang === "EN" ? "Delete meeting" : "Eliminar reunión", exact: true });
+      await del.waitFor({ timeout: 10_000 });
+      await check("rooms", ".past-row button, .past-row a");
+      await del.tap();
+      await p.waitForTimeout(200);
+      if (dialogs.length !== 1 || !dialogs[0].includes(lang === "EN" ? "no saved summary" : "No tiene resumen guardado"))
+        misses.push(`${lang}: delete asked ${JSON.stringify(dialogs)}`);
+      dialogs.length = 0;
+    } finally { await ctx.close(); }
+  }
+  const { count } = await admin().from("rooms").select("id", { count: "exact", head: true }).eq("owner_id", u.id);
+  assert.equal(count, 1, "No kept the meeting");
+  assert.deepEqual(misses, []);
+  assert.deepEqual(problems, []);
+});
+
 test("on a phone: block redraws Friends with Unblock in view, QR/link-only is explained, delete says the account is gone", { skip, timeout: 90_000 }, async () => {
   const ana = await signUp();
   await withUsername(h, ana);
@@ -955,6 +1020,216 @@ test("on a phone: a 24-character nickname and 20-character username keep Unblock
   }
   assert.deepEqual(misses, []);
   assert.deepEqual(problems, []);
+});
+
+test("on a phone: To-dos with Edit, Delete, Reopen and Undo fit 320 to 390px in English and Spanish, with 44px buttons, and Esc asks before dropping an edit", { skip, timeout: 120_000 }, async () => {
+  const u = await signUp();
+  const { error: oErr } = await admin().from("brain_settings").upsert({ owner_id: u.id, onboarded: true, review_writes: false });
+  if (oErr) throw new Error(`settings: ${oErr.message}`);
+  const long = `Synthetic: ${"renew-the-parking-permit-at-city-hall".repeat(2)} before the end of the month`;
+  const first = (await web(h, u, "/todos", { body: { text: long, due: "2099-03-01" } })).body.id;
+  await web(h, u, "/todos", { body: { text: "Synthetic: call the plumber" } });
+  const done = (await web(h, u, "/todos", { body: { text: "Synthetic: return the library book", due: "2026-11-30" } })).body.id;
+  await web(h, u, `/todos/${done}/complete`, { method: "POST" });
+  const misses: string[] = [];
+  for (const lang of ["EN", "ES"]) {
+    const ctx = await browser.newContext({ viewport: { width: 320, height: 760 }, isMobile: true, hasTouch: true });
+    const p = await ctx.newPage();
+    watch(p);
+    const dialogs: string[] = [];
+    // Esc's question is answered "keep editing"; the rest are not asked here.
+    p.on("dialog", d => { dialogs.push(d.message()); void d.dismiss(); });
+    try {
+      await p.goto(`${h.base}/`);
+      const tab = p.getByRole("tab", { name: "Sign in" });
+      if (await tab.count()) await tab.click();
+      await p.getByLabel("Email").first().fill(u.email);
+      await p.getByLabel("Password").first().fill(u.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      await p.goto(`${h.base}/profile`);
+      await p.getByRole("button", { name: lang, exact: true }).first().click();
+      await p.waitForFunction(l => document.documentElement.lang === l, lang.toLowerCase());
+      await p.goto(`${h.base}/todos`);
+      await p.getByTestId("todo-done-item").first().waitFor({ timeout: 10_000 });
+      // The add form's labels are on screen, not only read out.
+      for (const id of ["todo-new-text", "todo-new-due"]) {
+        const label = await p.getByTestId(id).evaluate(el => el.closest("label")?.getBoundingClientRect().height ?? 0);
+        if (label < 30) misses.push(`${lang}: ${id} has no visible label`);
+      }
+      const check = async (width: number, what: string) => {
+        await p.setViewportSize({ width, height: 760 });
+        await p.waitForTimeout(80);
+        const r = await p.evaluate(() => {
+          const client = document.documentElement.clientWidth;
+          const small = [...document.querySelectorAll('[data-testid="todo-item"] button, [data-testid="todo-done-item"] button, [data-testid="todo-edit"] button, .todo-form button, [data-testid="todo-note"] button')]
+            .map(b => ({ b, r: b.getBoundingClientRect() })).filter(x => x.r.width > 0)
+            .filter(x => x.r.height < 43.5 || x.r.left < 0 || x.r.right > client + 0.5)
+            .map(x => `${(x.b.textContent ?? "").trim() || x.b.getAttribute("aria-label")} ${Math.round(x.r.width)}x${Math.round(x.r.height)} at ${Math.round(x.r.left)}`);
+          return { scroll: document.documentElement.scrollWidth, client, small };
+        });
+        if (r.scroll > r.client + 1) misses.push(`${lang} ${what} ${width}px: page is ${r.scroll}px wide`);
+        for (const s of r.small) misses.push(`${lang} ${what} ${width}px: ${s}`);
+      };
+      for (const width of [320, 375, 390]) await check(width, "list");
+      // Edit the long one, change it, then Esc: asked, and the change is kept.
+      await p.getByTestId("todo-item").first().getByRole("button", { name: lang === "EN" ? /^Edit: / : /^Editar: / }).tap();
+      const form = p.getByTestId("todo-edit");
+      await form.waitFor();
+      for (const width of [320, 375, 390]) await check(width, "edit");
+      const text = form.locator("input:not([type=date])");
+      await text.fill(`${long} (changed)`);
+      await text.press("Escape");
+      await p.waitForTimeout(200);
+      if (dialogs.length !== 1) misses.push(`${lang}: Esc asked ${dialogs.length} times`);
+      if (!(await form.count()) || (await text.inputValue()) !== `${long} (changed)`) misses.push(`${lang}: Esc dropped the edit`);
+      // Put the text back, so Cancel has nothing to ask about.
+      await text.fill(long);
+      await form.getByRole("button", { name: lang === "EN" ? "Cancel" : "Cancelar", exact: true }).tap();
+      await form.waitFor({ state: "detached", timeout: 5_000 });
+      await p.waitForTimeout(200);
+      dialogs.length = 0;
+      // Done shows Undo on screen, and Undo puts it back.
+      await p.getByTestId("todo-item").filter({ hasText: "call the plumber" }).getByRole("button", { name: lang === "EN" ? /^Mark done: / : /^Marcar como hecho: / }).tap();
+      await p.getByTestId("todo-undo").waitFor({ timeout: 10_000 });
+      for (const width of [320, 375, 390]) await check(width, "undo");
+      await p.getByTestId("todo-undo").tap();
+      await p.getByTestId("todo-item").filter({ hasText: "call the plumber" }).waitFor({ timeout: 10_000 });
+    } finally { await ctx.close(); }
+  }
+  const row = (await admin().from("todos").select("text").eq("id", first).single()).data as any;
+  assert.equal(row.text, long, "nothing was saved by Esc or Cancel");
+  assert.deepEqual(misses, []);
+  assert.deepEqual(problems, []);
+});
+
+test("Memory Sky moves a few depth pictures per frame, not every star, on phones 320 to 390px in English and Spanish", { skip, timeout: 120_000 }, async () => {
+  // 300 synthetic memories: well under the old 2000-star cutoff, where every
+  // sleeping star used to be redrawn on every frame of the drift.
+  const owner = await signUp();
+  const { error: oErr } = await admin().from("brain_settings").upsert({ owner_id: owner.id, onboarded: true, review_writes: false });
+  if (oErr) throw new Error(`settings: ${oErr.message}`);
+  const now = Date.now();
+  const types = ["semantic", "episodic", "procedural"];
+  const rows = Array.from({ length: 300 }, (_, i) => {
+    const summary = `Synthetic sky star ${String(i).padStart(3, "0")}`;
+    return { id: randomUUID(), owner_id: owner.id, actor: "web", type: types[i % 3], summary, summary_norm: normalizeText(summary),
+      created_at: new Date(now - (i + 1) * 60_000).toISOString() };
+  });
+  const { error: mErr } = await admin().from("memories").insert(rows);
+  if (mErr) throw new Error(`memories: ${mErr.message}`);
+
+  const misses: string[] = [];
+  for (const lang of ["en", "es"]) for (const width of [320, 375, 390]) {
+    const ctx = await browser.newContext({ viewport: { width, height: 760 }, isMobile: true, hasTouch: true });
+    const p = await ctx.newPage();
+    watch(p);
+    // Count drawImage calls on the Sky's own canvas, frame by frame. Plain
+    // script text, so the test runner's compiler adds no helpers to it.
+    await p.addInitScript(`
+      try { localStorage.setItem("lang", ${JSON.stringify(lang)}); } catch (e) {}
+      window.__skyDraws = 0;
+      var draw = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function () {
+        if (this.canvas.isConnected && this.canvas.closest(".mgraph-stage")) window.__skyDraws++;
+        return draw.apply(this, arguments);
+      };`);
+    try {
+      await p.goto(`${h.base}/`);
+      const tab = p.getByRole("tab", { name: lang === "es" ? "Iniciar sesión" : "Sign in" });
+      if (await tab.count()) await tab.click();
+      await p.locator('input[type="email"]').first().fill(owner.email);
+      await p.locator('input[type="password"]').first().fill(owner.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      await p.getByRole("button", { name: lang === "es" ? "Cielo" : "Sky", exact: true }).first().click();
+      const stage = p.locator(".mgraph-stage");
+      await stage.locator("canvas").waitFor();
+      await p.waitForFunction(() => document.querySelectorAll(".mgraph-dot").length >= 200, null, { timeout: 15_000 });
+      await p.waitForTimeout(800);
+      // Point across the sky so it drifts, and record how many images each frame drew.
+      const area = (await stage.boundingBox())!;
+      await p.evaluate(`(() => {
+        window.__perFrame = [];
+        var last = window.__skyDraws;
+        function tick() {
+          window.__perFrame.push(window.__skyDraws - last); last = window.__skyDraws;
+          if (window.__perFrame.length < 90) requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+      })()`);
+      for (const f of [.15, .85, .3, .7]) { await p.mouse.move(area.x + area.width * f, area.y + area.height * .5); await p.waitForTimeout(250); }
+      await p.waitForFunction(() => (window as unknown as { __perFrame: number[] }).__perFrame.length >= 90, null, { timeout: 10_000 });
+      const frames = await p.evaluate(() => (window as unknown as { __perFrame: number[] }).__perFrame.filter(n => n > 0));
+      const painted = await p.evaluate(() => {
+        const c = document.querySelector(".mgraph-stage canvas") as HTMLCanvasElement;
+        const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+        let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
+        return n;
+      });
+      if (!frames.length) misses.push(`${lang} ${width}px: the sky never moved, so nothing was measured`);
+      else if (Math.max(...frames) > 20) misses.push(`${lang} ${width}px: a frame drew ${Math.max(...frames)} images for 300 stars`);
+      if (painted < 200) misses.push(`${lang} ${width}px: the sky shows only ${painted} pixels`);
+      if (await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) misses.push(`${lang} ${width}px: the page scrolls sideways`);
+    } finally {
+      await ctx.close();
+    }
+  }
+  assert.deepEqual(misses, []);
+  assert.deepEqual(problems, []);
+});
+
+test("on a phone: every button, field and link a finger presses is at least 44px tall, at 320, 375 and 390px in English and Spanish", { skip, timeout: 180_000 }, async () => {
+  const u = await signUp();
+  const { error } = await admin().from("brain_settings").upsert({ owner_id: u.id, onboarded: true, review_writes: false });
+  if (error) throw new Error(`settings: ${error.message}`);
+  // A few made-up things so the screens have rows and buttons to measure.
+  await web(h, u, "/memories", { body: { summary: "Made-up memory about kite string for a tap test", cues: ["kite string"], type: "semantic" } });
+  await web(h, u, "/todos", { body: { text: "Made-up errand for a tap test", due: null } });
+  await web(h, u, "/projects", { body: { title: "Made-up project for a tap test", goal: "Check tap sizes" } });
+  const small: string[] = [];
+  for (const lang of ["EN", "ES"]) {
+    const ctx = await browser.newContext({ viewport: { width: 375, height: 760 }, isMobile: true, hasTouch: true });
+    const p = await ctx.newPage();
+    watch(p);
+    try {
+      await p.goto(`${h.base}/`);
+      const tab = p.getByRole("tab", { name: "Sign in" });
+      if (await tab.count()) await tab.click();
+      await p.getByLabel("Email").first().fill(u.email);
+      await p.getByLabel("Password").first().fill(u.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      await p.goto(`${h.base}/profile`);
+      await p.getByTestId("profile-settings").getByRole("button", { name: lang, exact: true }).click();
+      for (const width of [320, 375, 390]) {
+        await p.setViewportSize({ width, height: 760 });
+        for (const path of ["/memories", "/todos", "/projects", "/rooms", "/friends", "/review", "/recall", "/privacy", "/profile", "/more", "/connect-apps"]) {
+          await p.goto(`${h.base}${path}`);
+          await p.waitForLoadState("networkidle");
+          const found = await p.evaluate(() => {
+            const out: string[] = [];
+            const all = document.querySelectorAll<HTMLElement>('main button, main a, main input, main select, main textarea, main summary, main label.check, .tabbar a, .topbar a, .topbar button');
+            for (const el of all) {
+              const r = el.getBoundingClientRect();
+              if (!r.width || !r.height || getComputedStyle(el).visibility === "hidden") continue;
+              // A checkbox's target is its label; a link inside a sentence is part of the text.
+              if (el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio" || el.type === "hidden") && el.closest("label")) continue;
+              if (el.tagName === "A" && el.closest("p, .beta-banner, .hint, small, li > span")) continue;
+              if (el.closest(".mgraph-stage, canvas")) continue;
+              if (r.height < 43.5) out.push(`${el.tagName.toLowerCase()}${el.className ? "." + String(el.className).trim().split(/\s+/).join(".") : ""} "${(el.textContent || el.getAttribute("aria-label") || "").trim().slice(0, 30)}" ${Math.round(r.height)}px`);
+            }
+            return [...new Set(out)];
+          });
+          for (const f of found) small.push(`${lang} ${width}px ${path}: ${f}`);
+        }
+      }
+    } finally { await ctx.close(); }
+  }
+  assert.deepEqual(small, []);
 });
 
 test("on a phone: a whiteboard's step Edit and Delete, Rename and the log search fit 320 to 390px and reach 44px, and unticking reopens a step, in English and Spanish", { skip, timeout: 120_000 }, async () => {

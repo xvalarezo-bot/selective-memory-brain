@@ -4,7 +4,7 @@ import { useT } from "../i18n";
 import { UsernameForm } from "../Username";
 import { ErrorNote, LangToggle, Link, Loading, ThemeChoice, initials, navigate } from "../ui";
 import { BlockedList, FriendList, InPersonCode, Settings, SocialDoneNote, useNewestRead, useSocialActs } from "./Friends";
-import { DataCard, DeleteCard, PauseCard } from "./Privacy";
+import { DeleteCard } from "./Privacy";
 import { PasswordCard } from "./Password";
 
 /** Who you are here: username, the in-person code, friends' names, how the app
@@ -60,6 +60,11 @@ export function ProfilePage({ me, onChange }: { me: Me; onChange: () => void }) 
         </div>
 
         <div className="profile-grid">
+          <div className="card stack" data-testid="profile-settings">
+            <h2>{t.profile.settingsTitle}</h2>
+            <div className="setting-row"><span>{t.profile.language}</span><LangToggle /></div>
+            <div className="setting-row"><span>{t.shell.theme}</span><ThemeChoice /></div>
+          </div>
           {profile.username
             ? <Settings profile={profile} onSaved={saved} />
             : <div className="card stack" data-testid="profile-username">
@@ -79,19 +84,15 @@ export function ProfilePage({ me, onChange }: { me: Me; onChange: () => void }) 
             <BlockedList blocked={blocked} busy={listBusy} unblock={unblock} />
           </div>}
 
-          {me.email && <PasswordCard email={me.email} />}
-
-          <div className="card stack" data-testid="profile-settings">
-            <h2>{t.profile.settingsTitle}</h2>
-            <div className="setting-row"><span>{t.profile.language}</span><LangToggle /></div>
-            <div className="setting-row"><span>{t.shell.theme}</span><ThemeChoice /></div>
-          </div>
         </div>
 
         <h2 style={{ margin: "1.5rem 0 .75rem" }}>{t.profile.dataTitle}</h2>
         <div className="profile-grid">
-          <PauseCard me={me} onChange={onChange} />
-          <DataCard onChange={onChange} />
+          {me.email && <PasswordCard email={me.email} />}
+          <div className="card stack" data-testid="profile-data-elsewhere">
+            <p>{t.profile.dataElsewhere}</p>
+            <div><Link to="/privacy" className="btn">{t.profile.openPrivacy}</Link></div>
+          </div>
           <DeleteCard />
         </div>
       </>}

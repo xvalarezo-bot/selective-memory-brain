@@ -147,9 +147,12 @@ export function Brand({ big }: { big?: boolean }) {
   return <div className={big ? "brand big" : "brand"}><Logo /> Selective Memory</div>;
 }
 
-export function CueEditor({ cues, onChange }: { cues: string[]; onChange: (c: string[]) => void }) {
+/** `onPending` hears the cue still being typed (not yet added with Enter),
+ *  so an editor can count it as an unsaved change. */
+export function CueEditor({ cues, onChange, onPending }: { cues: string[]; onChange: (c: string[]) => void; onPending?: (text: string) => void }) {
   const { t } = useT();
-  const [draft, setDraft] = useState("");
+  const [draft, setDraftState] = useState("");
+  const setDraft = (v: string) => { setDraftState(v); onPending?.(v); };
   const add = () => {
     const v = draft.trim();
     if (v && !cues.some(c => c.toLowerCase() === v.toLowerCase()) && cues.length < 12) onChange([...cues, v]);
@@ -201,7 +204,8 @@ export function SignedInAs({ email, onSignOut }: { email: string | null | undefi
 
 /** Which app a memory came from, for its coloured dot. The name is always written beside it. */
 export function appOf(actor: string | null | undefined): "claude" | "chatgpt" | "gemini" | "grok" | "you" | "other" {
-  const a = (actor ?? "").toLowerCase();
+  // Spaces don't make a new app: " WEB " and "web  app" are this web app too.
+  const a = (actor ?? "").replace(/\s+/g, " ").trim().toLowerCase();
   if (a === "web" || a === "web app") return "you";
   if (a.includes("claude")) return "claude";
   if (a.includes("chatgpt") || a.includes("openai") || a.includes("gpt")) return "chatgpt";
@@ -250,17 +254,36 @@ export function ThemeChoice() {
 }
 
 /** Filter only the rows the caller has loaded. */
+/** One key per source, so the Source app filter lists each once: everything
+ *  this web app saved ("web", "web app") is You, and names that differ only
+ *  in case or spaces ("Claude", " claude ") are one app. */
+export function sourceKey(actor: string | null | undefined): string {
+  return appOf(actor) === "you" ? "you" : `app:${(actor ?? "").replace(/\s+/g, " ").trim().toLowerCase()}`;
+}
+
+/** Each source once, as [key, label], You first, then by label. */
+export function sources(actors: (string | null | undefined)[], you: string): [string, string][] {
+  const out = new Map<string, string>();
+  for (const a of actors) {
+    const key = sourceKey(a);
+    if (!out.has(key)) out.set(key, key === "you" ? you : (a ?? "").replace(/\s+/g, " ").trim() || "?");
+  }
+  return [...out].sort(([ka, a], [kb, b]) => (ka === "you" ? -1 : kb === "you" ? 1 : a.localeCompare(b)));
+}
+
 export function AppKindFilters({ apps, kinds, app, kind, disabled, onChange }: {
+  /** The actors of the items shown; the filter's value is a sourceKey. */
   apps: string[]; kinds: Record<string, string>; app: string; kind: string; disabled?: boolean;
   onChange: (app: string, kind: string) => void;
 }) {
   const { t } = useT();
+  const options = sources(apps, t.memories.you);
   return <>
     <label>{t.review.app}
       <select value={app} onChange={e => onChange(e.target.value, kind)} disabled={disabled}>
         <option value="">{t.review.allApps}</option>
-        {app && !apps.includes(app) && <option>{app}</option>}
-        {apps.map(a => <option key={a}>{a}</option>)}
+        {app && !options.some(([k]) => k === app) && <option value={app}>{app === "you" ? t.memories.you : app.replace(/^app:/, "")}</option>}
+        {options.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
       </select>
     </label>
     <label>{t.review.kind}

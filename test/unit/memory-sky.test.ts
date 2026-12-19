@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { approach, DEPTH, skyLayer, advance, newCamera, IDLE_MS, LOOP_MS, project, frameSky, skyRanks, restLines, linesCapped, REST_LINKS } from "../../web/src/memorySky.js";
+import { approach, DEPTH, skyLayer, advance, newCamera, IDLE_MS, LOOP_MS, project, frameSky, skyRanks, restLines, linesCapped, REST_LINKS, cacheSleepers, bufferScale, SKY_BUFFER_PIXELS } from "../../web/src/memorySky.js";
 
 test("memory depth survives reordering and uses every parallax plane", () => {
   const ids = Array.from({ length: 1000 }, (_, i) => `memory-${i}`);
@@ -71,4 +71,25 @@ test("Lines on over the cap says why the web is hidden, and only then", () => {
   assert.equal(linesCapped(true, false, REST_LINKS), false, "at the cap the web draws");
   assert.equal(linesCapped(false, false, 9214), false, "Lines off: nothing to explain");
   assert.equal(linesCapped(true, true, 9214), false, "woken-only view keeps just their lines");
+});
+
+test("sleeping stars draw once into depth pictures at fit or smaller, for a sky of any size", () => {
+  assert.equal(cacheSleepers(false, 1), true, "the fitted sky");
+  assert.equal(cacheSleepers(false, .5), true, "zoomed out");
+  assert.equal(cacheSleepers(false, 1.01), false, "zoomed in: stars draw one by one, offscreen ones skipped");
+  assert.equal(cacheSleepers(true, 1), false, "only what woke: a handful of stars");
+});
+
+test("the depth pictures share a fixed pixel budget among the depths that hold a star", () => {
+  for (const [w, h, screen] of [[320, 700, 3], [375, 812, 3], [390, 844, 3], [1440, 900, 2], [2560, 1440, 2]] as const) {
+    for (const layers of [1, 2, 3, 4]) {
+      const d = bufferScale(screen, w, h, layers);
+      assert.ok(d > 0 && d <= screen, `${w}x${h}: never sharper than the screen`);
+      assert.ok(layers * Math.ceil(w * d) * Math.ceil(h * d) <= SKY_BUFFER_PIXELS * 1.01, `${w}x${h} with ${layers}: inside the budget`);
+    }
+  }
+  // A phone keeps its own sharpness even with all four depths in use.
+  assert.equal(bufferScale(2, 390, 844, 4), 2);
+  // Fewer depths in use: each picture may be sharper.
+  assert.ok(bufferScale(2, 1440, 900, 1) > bufferScale(2, 1440, 900, 4));
 });
