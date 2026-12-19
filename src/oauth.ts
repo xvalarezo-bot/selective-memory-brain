@@ -89,6 +89,12 @@ export async function getClient(db: SupabaseClient, clientId: unknown): Promise<
   return (data as ClientRow) ?? null;
 }
 
+/** The longest OAuth state accepted, in characters. The state is the app's own
+ *  opaque value and is handed back to it unchanged; some apps (Gemini) send
+ *  more than 1,000 characters. It still has a limit, because it travels in the
+ *  /connect page's address and in the redirect back to the app. */
+export const MAX_STATE_LENGTH = 4096;
+
 export interface AuthorizeParams {
   client_id: string; redirect_uri: string; code_challenge: string; state?: string; resource?: string;
 }
@@ -105,7 +111,7 @@ export async function checkAuthorize(db: SupabaseClient, cfg: AppConfig, p: Reco
   if (!validChallenge(p.code_challenge) || (p.code_challenge_method ?? "S256") !== "S256")
     return { error: "invalid_request: PKCE with code_challenge_method=S256 is required", redirectable: true };
   if (!resourceOk(cfg, p.resource)) return { error: "invalid_target", redirectable: true };
-  if (p.state !== undefined && (typeof p.state !== "string" || p.state.length > 1000))
+  if (p.state !== undefined && (typeof p.state !== "string" || p.state.length > MAX_STATE_LENGTH))
     return { error: "invalid_request: bad state", redirectable: true };
   return {
     client,
