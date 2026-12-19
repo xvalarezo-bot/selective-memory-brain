@@ -16,6 +16,8 @@ export const ROOM_MAX_TURN_CHARS = 50_000;
 export const ROOM_MAX_TOTAL_CHARS = 1_500_000;
 /** A chair's close claim left by a server that stopped mid-close lapses after this. */
 const CLOSE_CLAIM_LAPSE_MS = 5 * 60_000;
+/** The longest invited name: the same as the longest name a post is recorded under. */
+export const INVITED_NAME_MAX = 64;
 
 export interface Room {
   id: string;
@@ -27,6 +29,8 @@ export interface Room {
   closed_at: string | null;
   closed_by: string | null;
   summary_memory_id: string | null;
+  /** The apps the chair asked to take part, by the names they post under; null when anyone may. */
+  invited: string[] | null;
 }
 
 export interface Turn {
@@ -40,7 +44,12 @@ export interface Turn {
   created_at: string;
 }
 
-const ROOM_COLUMNS = "id, topic, state, opened_by, opened_at, chair_approved_at, closed_at, closed_by, summary_memory_id";
+const ROOM_COLUMNS = "id, topic, state, opened_by, opened_at, chair_approved_at, closed_at, closed_by, summary_memory_id, invited";
+/** The most apps a chair can name for one meeting. */
+export const MAX_INVITED = 8;
+
+/** How a name compares: case and spacing don't make two apps. */
+export const sameName = (a: string, b: string) => oneLine(a).toLowerCase() === oneLine(b).toLowerCase();
 const TURN_COLUMNS = "seq, actor, post_type, content, prompt, ready, handoff, created_at";
 
 function fail(context: string, error: { message: string } | null): asserts error is null {
@@ -70,6 +79,15 @@ export class Rooms {
       .eq("owner_id", this.ownerId).order("opened_at", { ascending: false }).limit(limit);
     fail("list rooms", error);
     return (data ?? []) as Room[];
+  }
+
+  /** The meeting whose summary this memory is, if it is one and the meeting is still listed. */
+  async bySummary(memoryId: string): Promise<Pick<Room, "id" | "topic" | "closed_at"> | null> {
+    if (!isUuid(memoryId)) return null;
+    const { data, error } = await this.db.from("rooms").select("id, topic, closed_at")
+      .eq("owner_id", this.ownerId).eq("summary_memory_id", memoryId).order("closed_at", { ascending: false }).limit(1);
+    fail("read room by summary", error);
+    return (data?.[0] as Pick<Room, "id" | "topic" | "closed_at">) ?? null;
   }
 
   async turns(roomId: string, afterSeq = 0): Promise<Turn[]> {
@@ -110,13 +128,32 @@ export class Rooms {
     const next = room.state === "closing"
       ? "The chair approved closing. Read all turns and check everyone is ready before brain_room_close."
       : "Join with brain_room_read, then brain_room_post.";
+    // The names are the owner's own, typed as chair; still quoted, as data.
+    const invited = room.invited?.length
+      ? ` The chair invited ${room.invited.map(quoted).join(", ")}.${room.invited.some(n => sameName(n, actor)) ? "" : " You are not on that list, so join only if the user asks you to."}`
+      : "";
     // The topic is whatever the opening app typed, so it comes after the
     // server's own words, fenced as data, never inside the status line.
-    return [`meeting room open (room_id ${room.id}), ${fresh} new turn${fresh === 1 ? "" : "s"} for you. ${next} Its topic, as an app wrote it:`,
+    return [`meeting room open (room_id ${room.id}), ${fresh} new turn${fresh === 1 ? "" : "s"} for you. ${next}${invited} Its topic, as an app wrote it:`,
       ...ROOM_TOPIC_FENCE.wrap([`| ${safeLine(room.topic)}`])].join("\n");
   }
 
-  async open(actor: string, topic: string): Promise<{ room: Room; joined: boolean }> {
+  /** Check the chair's list of apps: up to 8 names, each once, each 1 to 64
+   *  characters: the longest name an app can post under, so any connection can be invited. */
+  static cleanInvited(list: unknown): string[] | null {
+    if (list === undefined || list === null) return null;
+    if (!Array.isArray(list) || list.some(n => typeof n !== "string")) throw new BrainError("invited must be a list of app names");
+    const out: string[] = [];
+    for (const raw of list as string[]) {
+      const n = oneLine(raw);
+      if (!n || n.length > INVITED_NAME_MAX) throw new BrainError(`each invited app name must be 1 to ${INVITED_NAME_MAX} characters`);
+      if (!out.some(o => sameName(o, n))) out.push(n);
+    }
+    if (out.length > MAX_INVITED) throw new BrainError(`invite at most ${MAX_INVITED} apps`);
+    return out.length ? out : null;
+  }
+
+  async open(actor: string, topic: string, invited: string[] | null = null): Promise<{ room: Room; joined: boolean }> {
     const t = oneLine(topic);
     if (!t || t.length > 200) throw new BrainError("topic must be 1 to 200 characters");
     const existing = await this.live();
@@ -125,8 +162,8 @@ export class Rooms {
       return { room: existing, joined: true };
     }
     const { data, error } = await this.db.from("rooms")
-      .insert({ owner_id: this.ownerId, topic: t, opened_by: actor }).select(ROOM_COLUMNS).single();
-    if (error?.code === "23505") return this.open(actor, topic); // someone opened one a moment ago
+      .insert({ owner_id: this.ownerId, topic: t, opened_by: actor, invited }).select(ROOM_COLUMNS).single();
+    if (error?.code === "23505") return this.open(actor, topic, invited); // someone opened one a moment ago
     fail("open room", error);
     await this.markSeen(data!.id, actor, 0);
     return { room: data as Room, joined: false };
@@ -169,7 +206,7 @@ export class Rooms {
     const turns = await this.turns(roomId);
     // A read-only connection can follow the room but leaves no trace in it.
     if (room.state !== "closed" && !opts.readOnly) await this.markSeen(roomId, actor, turns.at(-1)?.seq ?? 0);
-    return { room, turns, presence: await this.presence(roomId), consensus: consensus(turns) };
+    return { room, turns, presence: await this.presence(roomId), consensus: consensus(turns, room.invited) };
   }
 
   /** Close with a summary that becomes a memory. Turns are deleted afterwards.
@@ -199,7 +236,7 @@ export class Rooms {
       if ((await this.lastSeen(roomId, actor)) < lastSeq)
         throw new BrainError("read every turn first (brain_room_read), then close");
       // Even an older approval made before everyone was ready cannot bypass consensus.
-      requireReady(turns);
+      requireReady(turns, room.invited);
       if (room.state !== "closing" || !room.chair_approved_at)
         throw new BrainError("waiting for chair approval. Ask the owner to choose Let them close in the web app.", 409);
     } else {
@@ -289,9 +326,10 @@ export class Rooms {
 
   /** Chair actions from the web app. */
   async chairApproveClose(roomId: string) {
-    if (!await this.get(roomId)) throw new BrainError("room not found", 404);
+    const room = await this.get(roomId);
+    if (!room) throw new BrainError("room not found", 404);
     // Closing pauses new TURNs, so don't lock participants out before they can agree.
-    requireReady(await this.turns(roomId));
+    requireReady(await this.turns(roomId), room.invited);
     return this.setState(roomId, "open", "closing");
   }
   async chairReopen(roomId: string) { return this.setState(roomId, "closing", "open"); }
@@ -355,25 +393,34 @@ export class Rooms {
   }
 
   static formatRoom(room: Room): string {
-    return `room ${room.id}: ${quoted(room.topic)} | state: ${room.state} | opened by ${quoted(room.opened_by)} at ${room.opened_at}`;
+    const invited = room.invited?.length ? ` | the chair invited: ${room.invited.map(quoted).join(", ")}` : "";
+    return `room ${room.id}: ${quoted(room.topic)} | state: ${room.state} | opened by ${quoted(room.opened_by)} at ${room.opened_at}${invited}`;
   }
 }
 
-/** Ready when every actor that posted a TURN said "Ready: yes" in its latest TURN. */
-export function consensus(turns: Turn[]): { all_ready: boolean; detail: string; participants: Record<string, boolean> } {
+/** Ready when every actor that posted a TURN said "Ready: yes" in its latest
+ *  TURN, and every app the chair invited has posted one. `missing` lists the
+ *  invited apps with no TURN yet. */
+export function consensus(turns: Turn[], invited: string[] | null = null): { all_ready: boolean; detail: string; participants: Record<string, boolean>; missing: string[] } {
+  // A post from an invited app counts under its invited spelling, so "Muse"
+  // and "muse" are one participant with one latest TURN, matched the same way
+  // the invite list itself is. Anyone else keeps the name they posted under.
+  const as = (actor: string) => (invited ?? []).find(n => sameName(n, actor)) ?? actor;
   const latest = new Map<string, boolean>();
-  for (const t of turns) if (t.post_type === "TURN") latest.set(t.actor, !!t.ready);
-  if (!latest.size) return { all_ready: false, detail: "no TURN has been posted yet", participants: {} };
-  const waiting = [...latest].filter(([, r]) => !r).map(([a]) => a);
+  for (const t of turns) if (t.post_type === "TURN") latest.set(as(t.actor), !!t.ready);
+  const missing = (invited ?? []).filter(n => !latest.has(n));
+  if (!latest.size) return { all_ready: false, detail: "no TURN has been posted yet", participants: {}, missing };
+  const waiting = [...[...latest].filter(([, r]) => !r).map(([a]) => a), ...missing.map(n => `${n} (no TURN yet)`)];
   return {
     all_ready: waiting.length === 0,
     detail: waiting.length ? `waiting on ${waiting.join(", ")}` : "everyone is ready",
     participants: Object.fromEntries(latest),
+    missing,
   };
 }
 
-function requireReady(turns: Turn[]) {
-  const c = consensus(turns);
+function requireReady(turns: Turn[], invited: string[] | null = null) {
+  const c = consensus(turns, invited);
   if (!c.all_ready)
     throw new BrainError(`not ready to close: ${c.detail}. Every participant's latest TURN must say "Ready: yes" before the chair can let apps close.`, 409);
 }

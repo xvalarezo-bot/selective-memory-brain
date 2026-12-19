@@ -1670,7 +1670,7 @@ export class Brain {
       .range(from, to), "export disclaimer acceptances");
     // Meeting rooms and every turn in them. Import does not restore them.
     const rooms = await pageAll<Record<string, unknown>>((from, to) => this.db.from("rooms")
-      .select("id, topic, state, opened_by, opened_at, chair_approved_at, closed_at, closed_by, summary_memory_id")
+      .select("id, topic, state, opened_by, opened_at, chair_approved_at, closed_at, closed_by, summary_memory_id, invited")
       .eq("owner_id", this.ownerId).order("opened_at", { ascending: true }).order("id", { ascending: true })
       .range(from, to), "export rooms");
     const room_turns = await pageAll<Record<string, unknown>>((from, to) => this.db.from("room_turns")
