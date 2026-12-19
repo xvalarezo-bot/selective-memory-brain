@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type TimelineRow } from "../api";
-import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Loading } from "../ui";
+import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Loading, sourceKey } from "../ui";
 import { Icon } from "../icons";
 import { useT } from "../i18n";
 import { RecallWorkspace } from "./Recall";
@@ -283,7 +283,7 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
   // rows come in: a page that failed to load keeps both its rows and its filters.
   const [[app, kind], setFilters] = useState(["", ""]);
   useEffect(() => { setFilters(["", ""]); }, [status, shownPage, view]);
-  const filtered = memories.filter(m => (!app || m.actor === app) && (!kind || m.type === kind));
+  const filtered = memories.filter(m => (!app || sourceKey(m.actor) === app) && (!kind || m.type === kind));
   // Usable only for the view and tab they were loaded for. While another Sky
   // size loads, the Sky keeps what it draws and says so; a list page never
   // stands in for the Sky, nor the Sky for a list page.
@@ -398,7 +398,7 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
               <details className="page-filters">
                 <summary>{t.memories.pageFilters}{(app || kind) && ` · ${filtered.length}/${shown.length}`}</summary>
                 <div className="review-filters">
-                  <AppKindFilters apps={[...new Set(shown.map(m => m.actor))].sort()} kinds={t.typesShort}
+                  <AppKindFilters apps={shown.map(m => m.actor)} kinds={t.typesShort}
                     app={app} kind={kind} onChange={(a, k) => setFilters([a, k])} disabled={loading} />
                 </div>
               </details>

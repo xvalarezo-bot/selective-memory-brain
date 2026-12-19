@@ -3,7 +3,7 @@ import { api, type Hit, type Memory, type MemoryLink } from "./api";
 import { cueLinks, degrees, fit, layoutEdges, realLinks, constellation, frameMatches, pinBox, strengthAlpha, woken } from "./graphLayout";
 import { GRAPH_SIZES, linkBatches, type GraphSize } from "./memoryPages";
 import { driveSky, SkyCameras, useSkyLines, useSkyMotion } from "./skyCamera";
-import { approach, DEPTH, linesCapped, restLines, skyLayer, starSprite, project, frameSky, smooth, newCamera, skyRanks } from "./memorySky";
+import { approach, bufferScale, cacheSleepers, DEPTH, linesCapped, restLines, skyLayer, starSprite, project, frameSky, smooth, newCamera, skyRanks } from "./memorySky";
 import type { Strings } from "./i18n";
 
 // Canvas and accessible targets share the same camera and four depth offsets.
@@ -219,10 +219,10 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
     const px = new Float64Array(n), py = new Float64Array(n);
     const homeX = new Float64Array(n), homeY = new Float64Array(n);
     view.current.pos = { px, py };
-    // Large fit views draw thousands of tiny lights per frame. Rasterize
-    // the sleeping layers once at fit or smaller. Zoomed-in views cull
-    // offscreen stars instead, so the buffers never grow with the zoom.
-    let skies: HTMLCanvasElement[] = [];
+    // Sleeping stars are rasterized once per depth at fit or smaller, so a
+    // frame moves a few pictures instead of redrawing every star. Zoomed-in
+    // views cull offscreen stars instead, so the buffers never grow with the zoom.
+    let skies: (HTMLCanvasElement | null)[] = [];
     let scale = 1;
     const transforms = DEPTH.map(() => ({ x: 0, y: 0, scale: 1 }));
     const sleepingRadius = (i: number) => Math.max(.66, sky[i].radius * scale);
@@ -260,24 +260,26 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
         }
         scale = Math.min(1, Math.sqrt(w * h / (Math.max(n, 1) * 2300)) * z.s);
         skies = [];
-        if (stars && !isolated && n >= 2000 && z.s <= 1) {
-          // Bound the four buffers to about 24 MiB combined on large screens.
-          const d = Math.min(el.width / w, Math.sqrt(1_500_000 / (w * h)));
-          const buffers = DEPTH.map(() => {
+        if (stars && cacheSleepers(isolated, z.s)) {
+          const used = DEPTH.map(() => false);
+          for (let i = 0; i < n; i++) if (!view.current.lit.nodes.has(i)) used[layers[i]] = true;
+          const d = bufferScale(el.width / w, w, h, used.filter(Boolean).length);
+          const buffers = DEPTH.map((_, k) => {
+            if (!used[k]) return null;
             const c = document.createElement("canvas");
             c.width = Math.ceil(w * d); c.height = Math.ceil(h * d);
             const g = c.getContext("2d");
             g?.scale(c.width / w, c.height / h);
             return g;
           });
-          if (buffers.every(g => g !== null)) {
+          if (buffers.every((g, k) => g !== null || !used[k])) {
             for (let i = 0; i < n; i++) {
               if (view.current.lit.nodes.has(i)) continue;
-              const g = buffers[layers[i]], R = sleepingRadius(i) * 5;
+              const g = buffers[layers[i]]!, R = sleepingRadius(i) * 5;
               g.globalAlpha = sky[i].alpha;
               g.drawImage(stars[memories[i].type], homeX[i] - R, homeY[i] - R, R * 2, R * 2);
             }
-            skies = buffers.map(g => g.canvas);
+            skies = buffers.map(g => g?.canvas ?? null);
           }
         }
         dirty = false;
@@ -452,6 +454,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
       if (skies.length) {
         ctx.globalAlpha = quiet ? .54 : 1;
         skies.forEach((sky, i) => {
+          if (!sky) return;
           const m = transforms[i];
           ctx.drawImage(sky, m.x, m.y, w * m.scale, h * m.scale);
         });
