@@ -109,17 +109,28 @@ function ProjectList({ me, onChange }: { me: Me; onChange: () => void }) {
  *  ask first when something was typed, so an edit is never lost silently. */
 function InlineEdit({ initial, label, max, disabled, testid, onSave, onDone }: {
   initial: string; label: string; max: number; disabled: boolean; testid: string;
-  onSave: (text: string) => Promise<boolean>; onDone: () => void;
+  /** `original` is the text when Edit opened (or the newest one, once a save
+   *  was refused): the server checks the draft against it. */
+  onSave: (text: string, original: string) => Promise<boolean | "conflict">; onDone: () => void;
 }) {
   const { t } = useT();
   const [text, setText] = useState(initial);
-  const changed = text.trim() !== initial.trim();
+  // The text the draft is measured against stays as it was when Edit opened,
+  // even when the board reloads for another change. A refused save adopts the
+  // newest text, so a second Save knowingly replaces it.
+  const [original, setOriginal] = useState(initial);
+  const [opened] = useState(initial);
+  const [adopt, setAdopt] = useState(false);
+  useEffect(() => { if (adopt) { setOriginal(initial); setAdopt(false); } }, [adopt, initial]);
+  const changed = text.trim() !== original.trim();
   function cancel() { if (!changed || confirm(t.projects.discardEdit)) onDone(); }
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!text.trim()) return;
     if (!changed) { onDone(); return; }
-    if (await onSave(text)) onDone();
+    const done = await onSave(text, original);
+    if (done === "conflict") setAdopt(true);
+    else if (done) onDone();
   }
   function key(e: KeyboardEvent) {
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancel(); }
@@ -127,6 +138,7 @@ function InlineEdit({ initial, label, max, disabled, testid, onSave, onDone }: {
   return (
     <form className="todo-form inline-edit" onSubmit={submit} onKeyDown={key} data-testid={testid}>
       <input value={text} maxLength={max} onChange={e => setText(e.target.value)} aria-label={label} autoFocus disabled={disabled} />
+      {initial.trim() !== opened.trim() && <p className="muted small" role="status" data-testid={`${testid}-newer`}>{t.projects.newerText(initial)}</p>}
       <button className="btn small primary" type="submit" disabled={disabled || !text.trim()}>{t.projects.save}</button>
       <button className="btn small" type="button" onClick={cancel}>{t.projects.cancel}</button>
     </form>
@@ -136,13 +148,13 @@ function InlineEdit({ initial, label, max, disabled, testid, onSave, onDone }: {
 /** A step: tick to mark it done, untick to reopen it, or edit or delete it. */
 function StepRow({ s, off, editing, locked, onEdit, onChange }: {
   s: Step; off: boolean; editing: boolean; locked: boolean; onEdit: (on: boolean) => void;
-  onChange: (kind: ProjectChangeKind, text: string | null, n: number, expect?: string) => Promise<boolean>;
+  onChange: (kind: ProjectChangeKind, text: string | null, n: number, expect?: string) => Promise<boolean | "conflict">;
 }) {
   const { t } = useT();
   if (editing) return (
     <li className={s.done ? "done" : ""}>
       <InlineEdit initial={s.text} label={t.projects.stepTextLabel} max={300} disabled={off} testid="step-edit"
-        onSave={text => onChange("edit_step", text, s.n, s.text)} onDone={() => onEdit(false)} />
+        onSave={(text, original) => onChange("edit_step", text, s.n, original)} onDone={() => onEdit(false)} />
     </li>
   );
   return (
@@ -238,15 +250,15 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
 
   // A step's edit or delete carries the text the owner saw, so the server can
   // refuse it when another tab changed that step since.
-  async function change(kind: ProjectChangeKind, text: string | null, n: number | null = null, expect?: string): Promise<boolean> {
+  async function change(kind: ProjectChangeKind, text: string | null, n: number | null = null, expect?: string): Promise<boolean | "conflict"> {
     if (busy) return false;
     setBusy(true);
     try {
       await api(`/projects/${id}/update`, { body: expect === undefined ? { kind, text, n } : { kind, text, n, expect } });
       setError(null); await load(); if (kind === "rename") onChange(); return true;
     } catch (err: any) {
-      if (err?.status === 409 && expect !== undefined) { await load(); setError(t.projects.stepChanged); }
-      else setError(err.message);
+      if (err?.status === 409 && expect !== undefined) { await load(); setError(t.projects.stepChanged); return "conflict"; }
+      setError(err.message);
       return false;
     }
     finally { setBusy(false); }
@@ -309,7 +321,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
               <h2>{t.projects.nextStep}</h2>
               <p className="project-next" data-testid="project-next">{p.next_step ?? t.projects.noNext}</p>
               <ChangeForm label={t.projects.nextLabel} button={t.projects.setNext} max={300} disabled={off || p.status !== "active"}
-                onSend={text => change("next_step", text)} />
+                onSend={async text => (await change("next_step", text)) === true} />
             </div>
 
             <div className="card stack">
@@ -322,7 +334,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
                 ))}
               </ol>
               <ChangeForm label={t.projects.stepLabel} button={t.projects.addStep} max={300} disabled={off || p.status !== "active"}
-                onSend={text => change("add_step", text)} />
+                onSend={async text => (await change("add_step", text)) === true} />
             </div>
 
             <div className="card stack">
@@ -340,7 +352,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
                 </ul>
               )}
               <ChangeForm label={t.projects.blockerLabel} button={t.projects.addBlocker} max={300} disabled={off || p.status !== "active"}
-                onSend={text => change("add_blocker", text)} />
+                onSend={async text => (await change("add_blocker", text)) === true} />
             </div>
 
             <div className="card stack">
@@ -352,14 +364,14 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
                 </ul>
               )}
               <ChangeForm label={t.projects.decisionLabel} button={t.projects.addDecision} max={500} disabled={off || p.status !== "active"}
-                onSend={text => change("decision", text)} />
+                onSend={async text => (await change("decision", text)) === true} />
             </div>
           </div>
 
           <div className="card stack">
             <h2>{t.projects.log}</h2>
             <ChangeForm label={t.projects.noteLabel} button={t.projects.addNote} max={1000} disabled={off || p.status !== "active"}
-              onSend={text => change("note", text)} />
+              onSend={async text => (await change("note", text)) === true} />
             <Activity board={board} />
           </div>
 

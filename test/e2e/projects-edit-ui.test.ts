@@ -214,3 +214,42 @@ test("review69: changing a step in another tab invalidates a stale delete confir
   await settle();
   assert.ok(project.steps.some((s: any) => s.n === 2), "removed the new text after confirming the old text " + JSON.stringify({confirmAsked,calls}));
 });
+
+test("round2: updating another step cannot silently rebase an open draft", async () => {
+  await open();
+  await click(button("Edit", step("build the frame")!));
+  const input = byTest("step-edit")!.querySelector("input") as HTMLInputElement;
+  await type(input, "Synthetic: local draft");
+  project.steps[1].text = "Synthetic: remote draft";
+  project.version++;
+  await click(step("fit the roof")!.querySelector("input[type=checkbox]") as HTMLInputElement);
+  await settle();
+  assert.equal(project.steps[2].done, true);
+  assert.equal(input.value, "Synthetic: local draft");
+  await click(button("Save", byTest("step-edit")!));
+  await settle();
+  assert.equal(project.steps[1].text, "Synthetic: remote draft", "a draft must still be checked against the text present when Edit was opened");
+});
+
+for (const lang of ["EN", "ES"] as const) {
+  const w = lang === "EN"
+    ? { edit: "Edit", save: "Save", newer: "Now on the board: Synthetic: remote draft", told: "Your draft is still here" }
+    : { edit: "Editar", save: "Guardar", newer: "Ahora en el tablero: Synthetic: remote draft", told: "Tu borrador sigue aquí" };
+  test(`${lang}: a refused step save keeps the draft, shows the newer text, and a second Save knowingly replaces it`, async () => {
+    await setLang(lang);
+    await open();
+    await click(button(w.edit, step("build the frame")!));
+    const input = byTest("step-edit")!.querySelector("input") as HTMLInputElement;
+    await type(input, "Synthetic: local draft");
+    project.steps[1].text = "Synthetic: remote draft";
+    await click(button(w.save, byTest("step-edit")!));
+    await until("refused", () => document.querySelector(".error, [role=alert]")?.textContent?.includes(w.told));
+    assert.equal(project.steps[1].text, "Synthetic: remote draft", "nothing overwritten");
+    assert.equal((byTest("step-edit")!.querySelector("input") as HTMLInputElement).value, "Synthetic: local draft", "the draft stays");
+    await until("the newer text shows", () => byTest("step-edit-newer")?.textContent === w.newer);
+    await click(button(w.save, byTest("step-edit")!));
+    await until("saved", () => !byTest("step-edit"));
+    assert.equal(project.steps[1].text, "Synthetic: local draft");
+    await setLang("EN");
+  });
+}
