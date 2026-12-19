@@ -1284,3 +1284,57 @@ test("on a phone: every button, field and link a finger presses is at least 44px
   }
   assert.deepEqual(small, []);
 });
+
+test("on a phone: Back skips an address the app sent you away from, and a server reason shows in Spanish, at 320, 375 and 390px", { skip, timeout: 120_000 }, async () => {
+  const u = await signUp();
+  const { error } = await admin().from("brain_settings").upsert({ owner_id: u.id, onboarded: true, review_writes: false });
+  if (error) throw new Error(`settings: ${error.message}`);
+  const misses: string[] = [];
+  for (const lang of ["EN", "ES"]) {
+    const ctx = await browser.newContext({ viewport: { width: 320, height: 760 }, isMobile: true, hasTouch: true });
+    const p = await ctx.newPage();
+    watch(p);
+    try {
+      await p.goto(`${h.base}/`);
+      const tab = p.getByRole("tab", { name: "Sign in" });
+      if (await tab.count()) await tab.click();
+      await p.getByLabel("Email").first().fill(u.email);
+      await p.getByLabel("Password").first().fill(u.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      await p.goto(`${h.base}/profile`);
+      await p.getByRole("button", { name: lang, exact: true }).first().click();
+      // A made-up refusal in the server's own words, so the test controls what the server says.
+      await p.route("**/api/todos", r => r.request().method() === "POST"
+        ? r.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ error: "this brain holds at most 200 open to-dos; complete some first" }) })
+        : r.fallback());
+      for (const width of [320, 375, 390]) {
+        await p.setViewportSize({ width, height: 760 });
+        await p.goto(`${h.base}/todos`);
+        await p.locator(".todo-form").waitFor();
+        // In-app navigation to an address no screen has: the app replaces it with Memories.
+        await p.evaluate(() => { history.pushState({}, "", "/todosfoo"); dispatchEvent(new PopStateEvent("popstate")); });
+        await p.waitForURL(/\/memories$/, { timeout: 10_000 });
+        await p.goBack();
+        await p.waitForTimeout(300);
+        if (new URL(p.url()).pathname !== "/todos") misses.push(`${lang} ${width}px: Back went to ${new URL(p.url()).pathname}, not /todos`);
+
+        await p.locator(".todo-form").waitFor();
+        await p.locator(".todo-form input").first().fill("Made-up errand for a test");
+        await p.locator('.todo-form button[type="submit"]').first().tap();
+        const note = p.locator('[role="alert"]').first();
+        await note.waitFor({ timeout: 10_000 });
+        const said = (await note.textContent()) ?? "";
+        const want = lang === "ES" ? /como máximo 200 pendientes abiertos/ : /at most 200 open to-dos/;
+        if (!want.test(said)) misses.push(`${lang} ${width}px: the error read "${said}"`);
+        const box = await note.boundingBox();
+        if (!box || box.x < 0 || box.x + box.width > width + 0.5) misses.push(`${lang} ${width}px: the error is off screen`);
+        const wide = await p.evaluate(() => document.documentElement.scrollWidth);
+        if (wide > width + 1) misses.push(`${lang} ${width}px: page scrolls sideways (${wide}px)`);
+      }
+    } finally { await ctx.close(); }
+  }
+  assert.deepEqual(misses, []);
+  assert.deepEqual(problems.filter(x => !/status of 403/.test(x)), []);
+});

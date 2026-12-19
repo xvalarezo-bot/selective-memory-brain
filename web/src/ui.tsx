@@ -3,9 +3,26 @@ import { LANGS, useT } from "./i18n";
 import { Icon } from "./icons";
 import { THEMES, useTheme } from "./theme";
 
-export function navigate(to: string) {
+/** Go to another screen. `replace` is for a redirect the person didn't ask for
+ *  (an unknown address, the welcome screen, a code waiting to be added): it takes
+ *  the place of the address they came from, so Back skips it instead of landing
+ *  on an address that sends them forward again. */
+/** A day in this browser's time zone, as YYYY-MM-DD. `toISOString` gives the day
+ *  in UTC, which in the evening in the Americas is already tomorrow. */
+export function localDay(d = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** True when `path` is the screen `to` or an address under it: /memories and
+ *  /memories/abc, never /memoriesfoo. */
+export function under(path: string, to: string) {
+  return path === to || path.startsWith(to.endsWith("/") ? to : `${to}/`);
+}
+
+export function navigate(to: string, opts: { replace?: boolean } = {}) {
   const from = window.location.pathname;
-  window.history.pushState({}, "", to);
+  if (opts.replace) window.history.replaceState({}, "", to);
+  else window.history.pushState({}, "", to);
   window.dispatchEvent(new PopStateEvent("popstate"));
   // A new screen starts at its top, as a new page would. Without this a long
   // screen left scrolled down opened the next one with its heading under the

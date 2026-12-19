@@ -7,7 +7,7 @@ import { ConfirmPage } from "./pages/Confirm";
 import { isConfirmPath } from "./confirm-link";
 import { clearRecovering, markRecovering, onRecoveryDoneElsewhere, recoveringAccount, recoveryDone } from "./recovery";
 import type { LinkProblem } from "./auth-url";
-import { Brand, LangToggle, Link, ThemeButton, initials, navigate, usePath } from "./ui";
+import { Brand, LangToggle, Link, ThemeButton, initials, navigate, under, usePath } from "./ui";
 import { Icon, type IconName } from "./icons";
 import { MorePage } from "./pages/More";
 import { ProfilePage } from "./pages/Profile";
@@ -242,20 +242,20 @@ function Shell() {
   // Nothing in the app opens until the current beta notice is accepted.
   if (me.disclaimer && !me.disclaimer.accepted) return <AcceptGate version={me.disclaimer.version} onAccepted={() => refreshMe({ rethrow: true })} />;
 
-  if (!me.settings.onboarded && path !== "/welcome") { navigate("/welcome"); return null; }
+  if (!me.settings.onboarded && path !== "/welcome") { navigate("/welcome", { replace: true }); return null; }
   if (path === "/welcome") return <OnboardingPage me={me} onDone={async () => {
     // Saved on the server: the app opens now, even if reading /me again fails.
     setMeOf(m => m && { ...m, me: { ...m.me, settings: { ...m.me.settings, onboarded: true } } });
-    await refreshMe(); navigate(pendingInvite() ? "/add" : "/memories");
+    await refreshMe(); navigate(pendingInvite() ? "/add" : "/memories", { replace: true });
   }} />;
   // A friend's code scanned before signing in waits on this device until now.
-  if (path !== "/add" && pendingInvite()) { navigate("/add"); return null; }
-  if (path !== "/add" && (path === "/" || !(NAV.some(n => path.startsWith(n.to)) || EXTRA.includes(path)))) { navigate("/memories"); return null; }
+  if (path !== "/add" && pendingInvite()) { navigate("/add", { replace: true }); return null; }
+  if (path !== "/add" && (path === "/" || !(NAV.some(n => under(path, n.to)) || EXTRA.includes(path)))) { navigate("/memories", { replace: true }); return null; }
 
   const liveCount = activeCount && activeCount.uid === session.user.id ? activeCount : null;
   const waiting = me.staged_count + me.todo_staged_count + me.project_staged_count + (me.link_staged_count ?? 0) + (me.dream_pending_count ?? 0);
   const screens = NAV.filter(n => n.key !== "shared" || me.sharing);
-  const here = screens.find(n => path.startsWith(n.to));
+  const here = screens.find(n => under(path, n.to));
   const who = profile?.username ? `@${profile.username}` : me.email ?? "";
   const avatar = <span className="avatar" aria-hidden="true">{initials(profile?.username, me.email)}</span>;
   // A count waiting on a screen, said in words for a screen reader. `tab` marks the phone's copy.
@@ -275,7 +275,7 @@ function Shell() {
     : here ? [here.group === "brain" ? t.shell.home : t.shell.groups[here.group], t.shell.nav[here.key]]
     : [t.shell.home];
   // A phone tab is current on its own screen; every other screen sits under More.
-  const tabOn = (to: string) => to === "/more" ? !TABS.some(x => x.to !== "/more" && path.startsWith(x.to)) && path !== "/add" : path.startsWith(to);
+  const tabOn = (to: string) => to === "/more" ? !TABS.some(x => x.to !== "/more" && under(path, x.to)) && path !== "/add" : under(path, to);
   return (
     <div className="shell">
       <aside className="sidebar">
@@ -286,7 +286,7 @@ function Shell() {
               <h2 className="nav-head" id={`nav-${g}`}>{t.shell.groups[g]}</h2>
               <ul aria-labelledby={`nav-${g}`}>
                 {screens.filter(n => n.group === g).map(n => {
-                  const on = path.startsWith(n.to);
+                  const on = under(path, n.to);
                   return <li key={n.to}><Link to={n.to} className={on ? "active" : ""} aria-current={on ? "page" : undefined}>
                     <Icon name={n.icon} />{t.shell.nav[n.key]}{badge(n.key)}
                   </Link></li>;
@@ -323,18 +323,18 @@ function Shell() {
           <p className="beta-banner" data-testid="beta-main"><DisclaimerText text={t.beta.main} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
           {problem && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
           {path === "/add" && <AddFriendPage />}
-          {path.startsWith("/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing}
+          {under(path, "/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing}
             count={liveCount} onCountRead={countRead} onCountReadDone={countReadDone} />}
-          {path.startsWith("/friends") && <FriendsPage me={me} onChange={refreshMe} />}
-          {path.startsWith("/shared") && <SharedPage me={me} onChange={refreshMe} />}
-          {path.startsWith("/todos") && <TodosPage key={session.user.id} me={me} onChange={refreshMe} />}
-          {path.startsWith("/projects") && <ProjectsPage me={me} onChange={refreshMe} />}
-          {path.startsWith("/review") && <ReviewPage me={me} onChange={refreshMe} />}
-          {path.startsWith("/status") && <StatusPage me={me} onChange={refreshMe} />}
-          {path.startsWith("/recall") && <RecallPage />}
-          {path.startsWith("/rooms") && <RoomsPage appBlocked={me.settings.paused || me.settings.review_writes} />}
-          {path.startsWith("/connect-apps") && <ConnectPage me={me} />}
-          {path.startsWith("/privacy") && <PrivacyPage me={me} onChange={refreshMe} />}
+          {under(path, "/friends") && <FriendsPage me={me} onChange={refreshMe} />}
+          {under(path, "/shared") && <SharedPage me={me} onChange={refreshMe} />}
+          {under(path, "/todos") && <TodosPage key={session.user.id} me={me} onChange={refreshMe} />}
+          {under(path, "/projects") && <ProjectsPage me={me} onChange={refreshMe} />}
+          {under(path, "/review") && <ReviewPage me={me} onChange={refreshMe} />}
+          {under(path, "/status") && <StatusPage me={me} onChange={refreshMe} />}
+          {under(path, "/recall") && <RecallPage />}
+          {under(path, "/rooms") && <RoomsPage appBlocked={me.settings.paused || me.settings.review_writes} />}
+          {under(path, "/connect-apps") && <ConnectPage me={me} />}
+          {under(path, "/privacy") && <PrivacyPage me={me} onChange={refreshMe} />}
           {path === "/profile" && <ProfilePage me={me} onChange={refreshMe} />}
           {path === "/more" && <MorePage screens={screens.filter(n => !TABS.some(x => x.to === n.to)).map(n => ({ to: n.to, icon: n.icon, name: t.shell.nav[n.key], badge: badge(n.key, true) }))} />}
           </ErrorBoundary>
