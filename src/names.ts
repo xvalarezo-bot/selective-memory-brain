@@ -27,8 +27,10 @@ export function nameSkeleton(name: string): string {
 
 /** Well-known AI names an app may not use unless every address it registered
  *  is on that provider's own domain. An empty list means no domain can
- *  confirm the name, so it always gets the warning. */
-export const RESERVED_APP_NAMES: { name: string; key: string; domains: string[] }[] = [
+ *  confirm the name, so it always gets the warning. When `callbacks` is set,
+ *  `domains` is only what the person is shown, and every registered address
+ *  must be one of those exact https addresses instead. */
+export const RESERVED_APP_NAMES: { name: string; key: string; domains: string[]; callbacks?: string[] }[] = [
   { name: "Claude", key: "claude", domains: ["claude.ai", "claude.com", "anthropic.com"] },
   { name: "ChatGPT", key: "chatgpt", domains: ["chatgpt.com", "openai.com"] },
   // Only gemini.google.com: the whole of google.com would also let
@@ -36,7 +38,11 @@ export const RESERVED_APP_NAMES: { name: string; key: string; domains: string[] 
   // register as a verified Gemini.
   { name: "Gemini", key: "gemini", domains: ["gemini.google.com"] },
   { name: "Grok", key: "grok", domains: ["grok.com", "x.ai"] },
-  { name: "Muse", key: "muse", domains: [] },
+  // Muse registers from Meta's agent site, and every stored registration
+  // sends people back to this one callback. Pinned to that exact host and
+  // path: not muse.ai, not the rest of meta.ai, not other paths on
+  // agent.meta.ai.
+  { name: "Muse", key: "muse", domains: ["agent.meta.ai"], callbacks: ["https://agent.meta.ai/api/hatch/oauth/callback"] },
 ];
 
 /** Splits camelCase and acronym joins into words: "ClaudeAI" becomes
@@ -75,15 +81,26 @@ export interface NameCheck {
   /** True when the app uses a well-known name and every registered address is
    *  https on that provider's domain. */
   verified: boolean;
+  /** True when the name is checked against exact callback addresses rather
+   *  than a domain, so a warning should say the address doesn't match the
+   *  approved callback instead of that the domain isn't the provider's. */
+  callbackPinned: boolean;
 }
 
 /** Does a self-chosen client name hold up against the addresses it registered? */
 export function checkClientName(clientName: string, redirectUris: string[]): NameCheck {
   const r = reservedNameIn(clientName);
-  if (!r) return { reserved: null, domains: [], verified: false };
+  if (!r) return { reserved: null, domains: [], verified: false, callbackPinned: false };
   const verified = r.domains.length > 0 && redirectUris.length > 0 && redirectUris.every(u => {
-    try { const x = new URL(u); return x.protocol === "https:" && onDomain(x.hostname, r.domains); }
+    try {
+      const x = new URL(u);
+      if (x.protocol !== "https:") return false;
+      // Compared after URL parsing, so case in the host and a written :443
+      // don't matter, but another host, port, path, query or fragment does.
+      if (r.callbacks) return r.callbacks.some(c => new URL(c).href === x.href);
+      return onDomain(x.hostname, r.domains);
+    }
     catch { return false; }
   });
-  return { reserved: r.name, domains: r.domains, verified };
+  return { reserved: r.name, domains: r.domains, verified, callbackPinned: !!r.callbacks };
 }
