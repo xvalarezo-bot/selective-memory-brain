@@ -37,7 +37,7 @@ function Totals({ data: d }: { data: AdminOverview }) {
   const gib = d.db_bytes >= 1024 ** 3;
   const metrics = [
     [a.accounts, fmt(d.accounts)],
-    [a.models, d.accounts ? fmt(d.models / d.accounts) : "—"],
+    [a.apps, d.accounts ? fmt(d.connected_apps / d.accounts) : "—"],
     [a.db, fmt(d.db_bytes / 1024 ** (gib ? 3 : 2)) + (gib ? " GiB" : " MiB")],
   ];
   return <div className="stack">
@@ -63,12 +63,13 @@ function Totals({ data: d }: { data: AdminOverview }) {
     <section className="card stack">
       <div><h2>{a.performance}</h2><p className="muted small">{a.period}</p></div>
       <table className="admin-usage">
-        <thead><tr>{[a.operation, a.calls, a.latency, a.errors].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+        <thead><tr>{[a.operation, a.calls, a.latency, a.refused, a.failures].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
         <tbody>{(["sweep","recall","write","other","web"] as const).map(key => {
           const row = d.operations.find(r => r.operation === key);
           return <tr key={key}><th scope="row">{a[key]}</th><td data-label={a.calls}>{fmt(row?.calls ?? 0)}</td>
             <td data-label={a.latency}>{row?.calls ? fmt(row.elapsed_ms / row.calls) + " ms" : "—"}</td>
-            <td data-label={a.errors} className={row?.errors ? "admin-errors" : ""}>{fmt(row?.errors ?? 0)}</td></tr>;
+            <td data-label={a.refused}>{fmt(row?.refused ?? 0)}</td>
+            <td data-label={a.failures} className={row?.failures ? "admin-errors" : ""}>{fmt(row?.failures ?? 0)}</td></tr>;
         })}</tbody>
       </table>
       {!d.operations.length && <p>{a.noCalls}</p>}

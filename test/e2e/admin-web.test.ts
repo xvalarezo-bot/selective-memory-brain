@@ -10,8 +10,8 @@ test("admin hides private fields, offers retry and shows daily totals only for t
     if (path !== "/admin") return;
     if (++loads === 1) return json({ error: "private raw detail" }, 503);
     return json({
-      accounts: 10, active_1d: 2, active_7d: 3, active_30d: 4, models: 17, db_bytes: 1048576,
-      distribution: [2, 3, 2, 3], operations: [{ operation: "recall", calls: 10, errors: 1, elapsed_ms: 900 }],
+      accounts: 10, active_1d: 2, active_7d: 3, active_30d: 4, connected_apps: 17, db_bytes: 1048576,
+      distribution: [2, 3, 2, 3], operations: [{ operation: "recall", calls: 10, refused: 2, failures: 1, elapsed_ms: 900 }],
       days: Array.from({ length: 30 }, (_, i) => ({ day: "2026-11-" + String(i + 1).padStart(2, "0"), signups: 0, memories: i })),
     });
   };
@@ -24,6 +24,12 @@ test("admin hides private fields, offers retry and shows daily totals only for t
     await until("aggregate table", () => document.querySelector(".admin details"));
     assert.equal(document.querySelectorAll(".admin details tbody tr").length, 30);
     assert.match(byTest("admin-page")!.textContent!, /90 ms/);
+    const page = byTest("admin-page")!;
+    assert.match(page.textContent!, /connected apps/);
+    assert.doesNotMatch(page.textContent!, /models/i);
+    assert.equal(page.querySelector('[data-label="Refusals"]')?.textContent, "0");
+    assert.equal(page.querySelector('tr:nth-child(2) [data-label="Refusals"]')?.textContent, "2");
+    assert.equal(page.querySelector('[data-label="Server failures"].admin-errors')?.textContent, "1");
     assert.ok(!document.body.innerHTML.includes(EMAIL));
     assert.ok(document.querySelector('a[href="/admin"]'));
   } finally { await stopApp(); }

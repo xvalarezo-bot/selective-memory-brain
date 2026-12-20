@@ -1006,12 +1006,12 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
   .admin table, .admin thead { font-size: .875rem; }
   .admin th:nth-child(3) { width: 29%; }
 }
-@media (max-width: 470px) {
+@media (max-width: 600px) {
   .admin-usage thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
   .admin-usage tbody, .admin-usage tr { display: grid; }
-  .admin-usage tr { grid-template-columns: 1fr 1.2fr 1fr; border-top: 1px solid var(--line); }
+  .admin-usage tr { grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line); }
   .admin-usage th { grid-column: 1 / -1; padding-bottom: 0; }
   .admin-usage th, .admin-usage td { border: 0; text-align: left; }
   .admin-usage td::before { content: attr(data-label); display: block; color: var(--muted); font-weight: 400; font-size: .8rem; }
-  .admin-usage td:last-child { text-align: right; }
+  .admin-usage td:nth-child(odd) { text-align: right; }
 }

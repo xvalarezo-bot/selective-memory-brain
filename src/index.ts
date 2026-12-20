@@ -14,6 +14,10 @@ const server = app.listen(cfg.port, () => {
   console.log(`  MCP URL:  ${cfg.publicUrl}/mcp`);
   console.log(`  embeddings: ${cfg.embedProvider}`);
 });
-const stop = () => server.close(() => process.exit(0));
+// Drain the last partial batch after in-flight responses have been counted.
+const stop = () => server.close(async () => {
+  await app.flushCounters();
+  process.exit(0);
+});
 process.on("SIGTERM", stop);
 process.on("SIGINT", stop);

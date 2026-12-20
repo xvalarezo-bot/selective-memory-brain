@@ -1,6 +1,6 @@
 // The MCP surface: the tools an AI app sees when it connects.
 
-import type { Operation } from "./admin.js";
+import { outcomeFor, type Operation, type Outcome } from "./admin.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { Brain, BrainError, type SavedMemory } from "./brain.js";
@@ -71,7 +71,7 @@ interface Ctx {
   defaultActor: string; canWrite?: boolean;
   /** The connection took a well-known AI name its addresses don't back up. */
   unverifiedName?: boolean;
-  recordCall?: (operation: Operation, failed: boolean, ms: number) => Promise<void>;
+  recordCall?: (operation: Operation, outcome: Outcome, ms: number) => void;
 }
 
 const actorField = z.string().max(64).optional()
@@ -128,16 +128,16 @@ export function createMcpServer(ctx: Ctx): McpServer {
   function guard<A>(fn: (args: A) => Promise<string>, operation: Operation = "other") {
     return async (args: A) => {
       const start = performance.now();
-      let failed = false;
+      let outcome: Outcome = "ok";
       try {
         return text(await fn(args));
       } catch (err) {
-        failed = true;
+        outcome = err instanceof BrainError ? outcomeFor(err.status) : "failure";
         if (err instanceof BrainError) return text(err.message, true);
         console.error("tool error", err);
         return text("the brain hit an internal error; try again", true);
       } finally {
-        if (ctx.recordCall) await ctx.recordCall(operation, failed, performance.now() - start);
+        ctx.recordCall?.(operation, outcome, performance.now() - start);
       }
     };
   }

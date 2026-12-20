@@ -3,15 +3,16 @@ import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { createApp } from "../../src/app.js";
 import { adminOwnerId } from "../../src/config.js";
-import { countCall } from "../../src/admin.js";
+import { AdminCounters } from "../../src/admin-counters.js";
+import { outcomeFor } from "../../src/admin.js";
 import { testConfig } from "./helpers.js";
 
 const owner = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const secret = "never-return@example.test";
 const overview = {
-  accounts: 2, models: 3, distribution: [1, 0, 0, 1], db_bytes: 1000,
+  accounts: 2, connected_apps: 3, distribution: [1, 0, 0, 1], db_bytes: 1000,
   active_1d: 1, active_7d: 2, active_30d: 2,
-  operations: [{ operation: "write", calls: 1, elapsed_ms: 500, errors: 0, argument: secret }],
+  operations: [{ operation: "write", calls: 1, elapsed_ms: 500, refused: 0, failures: 0, argument: secret }],
   days: Array.from({ length: 30 }, (_, i) => ({
     day: "2026-11-" + String(i + 1).padStart(2, "0"), memories: 0, signups: 0, summary: secret,
   })),
@@ -71,9 +72,111 @@ test("only the server's configured user gets the allowlisted admin report", asyn
   }
 });
 
-test("counting uses only fixed aggregate fields and tolerates an unavailable database", async () => {
-  let seen;
-  const db = { rpc(name: string, row: unknown) { seen = [name, row]; throw new Error("unavailable"); } };
-  await countCall(db as any, "recall", true, 42.2);
-  assert.deepEqual(seen, ["admin_count", { p_operation: "recall", p_failed: true, p_ms: 42 }]);
+test("refusals stay separate from service failures", () => {
+  assert.deepEqual([200, 204, 304, 400, 403, 423, 429, 500, 502].map(outcomeFor),
+    ["ok", "ok", "ok", "refused", "refused", "refused", "refused", "failure", "failure"]);
+});
+
+type Batch = { p_writer: string; p_rows: Array<Record<string, number | string>> };
+function sink(save: (b: Batch) => Promise<{ error: unknown }>) {
+  return { rpc(name: string, batch: Batch) {
+    assert.equal(name, "admin_count");
+    return { abortSignal: () => save(batch) };
+  } } as any;
+}
+
+test("a burst needs one batch with only fixed fields, including calls across midnight UTC", async () => {
+  const sent: Batch[] = [];
+  let now = Date.parse("2026-12-20T23:59:59.900Z");
+  const c = new AdminCounters(sink(async b => { sent.push(b); return { error: null }; }), () => now);
+  for (let i = 0; i < 1000; i++) c.record("sweep", "ok", 10);
+  c.record("web", "refused", 42.2);
+  now += 1000;
+  c.record("web", "failure", 30);
+  assert.equal(sent.length, 0);
+  assert.ok(await c.flush());
+  assert.ok(await c.flush());
+  assert.equal(sent.length, 1);
+  assert.deepEqual(Object.keys(sent[0]).sort(), ["p_rows", "p_writer"]);
+  assert.deepEqual(sent[0].p_rows, [
+    { day: "2026-12-20", operation: "sweep", calls: 1000, refused: 0, failures: 0, elapsed_ms: 10000 },
+    { day: "2026-12-20", operation: "web", calls: 1, refused: 1, failures: 0, elapsed_ms: 42 },
+    { day: "2026-12-21", operation: "web", calls: 1, refused: 0, failures: 1, elapsed_ms: 30 },
+  ]);
+});
+
+test("an ambiguous timeout retries the same snapshot, then includes calls made during the retry", async () => {
+  const sent: Batch[] = [];
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const c = new AdminCounters(sink(async b => {
+    sent.push(b);
+    if (sent.length === 1) throw new Error("lost acknowledgement");
+    if (sent.length === 2) await wait;
+    return { error: null };
+  }));
+  c.record("recall", "refused", 25);
+  assert.equal(await c.flush(), false);
+  const retry = c.flush();
+  assert.deepEqual(sent[1], sent[0]);
+  c.record("recall", "ok", 50);
+  const drain = c.flush();
+  assert.equal(sent.length, 2);
+  release();
+  assert.ok(await retry);
+  assert.ok(await drain);
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2].p_writer, sent[0].p_writer);
+  assert.equal(sent[2].p_rows[0].calls, 2);
+  assert.equal(sent[2].p_rows[0].elapsed_ms, 75);
+  assert.equal(sent[2].p_rows[0].refused, 1);
+});
+
+test("a service error leaves work queued without retaining more than the reporting window", async () => {
+  let now = Date.parse("2026-12-20T12:00:00Z");
+  const sent: Batch[] = [];
+  const c = new AdminCounters(sink(async b => {
+    sent.push(b);
+    return { error: sent.length === 1 ? new Error("unavailable") : null };
+  }), () => now);
+  c.record("web", "ok", 1);
+  assert.equal(await c.flush(), false);
+  c.record("web", "ok", 2);
+  assert.ok(await c.flush());
+  assert.equal(sent[1].p_rows[0].calls, 2);
+  for (let i = 0; i < 10; i++) {
+    now += 86400000;
+    c.record("other", "ok", 5);
+  }
+  assert.ok(await c.flush());
+  assert.equal(sent[2].p_rows.length, 7);
+});
+
+test("web counters flush on their own and a slow metric write cannot delay a web response", { timeout: 15000 }, async t => {
+  let seen!: (batch: Batch) => void;
+  const started = new Promise<Batch>(resolve => { seen = resolve; });
+  let release!: () => void;
+  const stalled = new Promise<void>(resolve => { release = resolve; });
+  const db = {
+    auth: { getUser: async () => ({ data: { user: { id: owner } } }) },
+    from: () => ({
+      select() { return this; }, eq() { return this; }, in() { return this; },
+      limit() { return { data: [{}] }; },
+    }),
+    ...sink(async b => { seen(b); await stalled; return { error: null }; }),
+  };
+  const app = createApp({ cfg: testConfig({ adminOwnerId: owner }), db });
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => { release(); server.close(); });
+  await new Promise(r => server.once("listening", r));
+  const missing = () => fetch("http://127.0.0.1:" + (server.address() as AddressInfo).port + "/api/missing", {
+    headers: { authorization: "Bearer user" }, signal: AbortSignal.timeout(5000),
+  });
+  assert.equal((await missing()).status, 404);
+  const batch = await started;
+  assert.equal(batch.p_rows[0].operation, "web");
+  assert.equal(batch.p_rows[0].refused, 1);
+  assert.equal((await missing()).status, 404);
+  release();
+  assert.ok(await app.flushCounters());
 });

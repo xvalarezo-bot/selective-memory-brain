@@ -21,8 +21,10 @@ no coincidieran, escríbenos y lo corregimos.
 - No hay anuncios, analítica de terceros ni cookies de seguimiento.
 - Quien administra el servicio puede ver totales de cuentas, apps conectadas, actividad,
   registros, creación de recuerdos y tamaño de la base de datos. Los contadores diarios
-  solo guardan el número de llamadas, errores y tiempo total por operación. No incluyen
-  identificadores, correos, nombres de apps, mensajes ni texto de los recuerdos.
+  guardan totales de llamadas, rechazos, fallos y tiempo por operación. Una clave
+  aleatoria por proceso del servidor permite reintentos sin duplicar los totales.
+  Los contadores no incluyen identificadores de cuenta, correos, nombres de apps,
+  mensajes ni texto de los recuerdos.
 - Si borras un recuerdo o toda tu cuenta en la app, desaparece en ese mismo momento. Durante la
   beta la base de datos no tiene copias de seguridad automáticas, así que no queda ninguna copia
   anterior en una copia de seguridad.

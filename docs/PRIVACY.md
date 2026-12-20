@@ -17,9 +17,10 @@ cued, and easy to take with you or delete.
   anyone else do that with them.
 - There are no ads, third-party analytics or tracking cookies.
 - The service owner can see totals for accounts, connected apps, activity, signups,
-  memory creation and database size. Daily service counters keep only the number
-  of calls, errors and total time by operation. They contain no identifiers, email
-  addresses, app names, messages or memory text.
+  memory creation and database size. Daily service counters keep totals for calls,
+  refusals, failures and processing time per operation. A random server process key
+  lets us retry updates without counting them twice. Counters contain no account
+  identifiers, email addresses, app names, messages or memory text.
 - Delete a memory or your whole account in the app and it is gone at once. During the beta the
   database has no automatic backups, so no older copy of it is kept in a backup.
 - You must be at least 13 years old to use Selective Memory.

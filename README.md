@@ -115,24 +115,31 @@ Apply migration `20270108000000_admin_metrics` before enabling this feature.
 Set the server variable `ADMIN_OWNER_ID` to the single owner's Supabase Auth
 user UUID. Leave it empty to disable both the dashboard and counters. The
 owner can open **Settings → Admin** (on a phone, **More → Admin**) at `/admin`.
-Connected apps and personal tokens cannot access the report.
+Connected apps and personal tokens cannot access the report. On Cloud Run,
+enable instance-based CPU allocation for background flushes as described in
+[the deploy guide](docs/DEPLOY.md). This changes Cloud Run billing.
 
 - Accounts exclude deleted users. Signups and new memories use creation dates
   of remaining rows over 30 UTC days, including today. Archived memories count,
   pending review and repeat writes to the same row do not.
-- Models are estimates from distinct live OAuth and personal token names per
+- Connected apps count distinct live OAuth and personal token names per
   account, ignoring case, surrounding spaces and repeated refresh grants.
-  Activity means a sign-in or connected app token use in the last 24 hours,
-  7 days or 30 days. An already signed-in web visit alone may not count.
-- Seven UTC days of call totals, errors and mean latency cover MCP tool handlers
-  (including tool errors returned with HTTP 200) and authenticated web API requests
-  separately. Deep recall counts as recall and checkpoint as write. One batch is
-  one call. MCP protocol and validation failures before a handler are excluded.
-  Web errors include HTTP 4xx and 5xx. Timing excludes authentication, and the
-  dashboard endpoint is excluded. Recording is best effort and starts when enabled.
-- The server keeps only daily service totals, without identifiers or content,
-  across instances. These counters start over after a backup restore. Database
-  size covers the entire current PostgreSQL database.
+  Two different names for one app count twice. Activity means a sign-in or
+  connected app token use in the last 24 hours, 7 days or 30 days. An already
+  signed-in web visit alone may not count.
+- The last seven UTC days include calls, refusals, server failures and mean
+  latency for MCP handlers and authenticated web requests. Deep recall counts
+  as recall and checkpoint as write. A tool call saving several memories counts
+  once. A refused call is a web 4xx or an MCP handler rejecting a request with
+  a 4xx BrainError. Server failures include 5xx and unexpected tool exceptions,
+  even if the MCP transport returns HTTP 200. The dashboard, authentication
+  and MCP protocol or schema errors before the handler are excluded.
+- Each process records calls in memory and sends cumulative daily totals
+  in batches every two seconds while busy. A random process key prevents
+  conflicts between servers and makes retries safe. There are no account
+  identifiers or user content in the counters. Reports sum all writers and
+  never expose process keys. A crash can lose unsent counts. A backup restore
+  starts the counters over. Database size covers the whole PostgreSQL database.
 
 ## Connect an AI app
 

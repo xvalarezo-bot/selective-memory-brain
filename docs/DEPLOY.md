@@ -94,6 +94,31 @@ server checks every request itself.
 Cloud Run keeps every path that ends in `z` for itself, so its own front end answers `/healthz`
 with a 404. Use `/health` for any health check there.
 
+#### Optional owner dashboard on Cloud Run
+
+Before enabling `ADMIN_OWNER_ID`, apply migration `20270108000000_admin_metrics`.
+For the admin-enabled revision, add the following flags to the Cloud Run
+update command, alongside the existing settings. Use the single owner's
+Supabase Auth user UUID.
+
+```bash
+gcloud run services update <service> --region <region> \
+  --no-cpu-throttling --update-env-vars ADMIN_OWNER_ID=<owner-uuid>
+```
+
+This selects **instance-based billing**. Cloud Run can charge for idle CPU
+while an instance exists. The default request-based CPU setting can suspend
+the two-second counter timer between requests. Leave the variable unset if
+you do not want the dashboard or its background work. Changing the variable
+alone does not change billing.
+
+Tools and web requests count locally before replying. Each process writes its
+own totals, retries failed batches after ten seconds, and flushes on an owner
+report or graceful shutdown. A process crash or extended database outage
+can still lose unsent totals. To check the setup, make a test call, wait a
+few seconds, then open **Settings → Admin** and refresh. Check that a refused
+request raises Refusals while Server failures stays unchanged.
+
 ### Railway or any Docker host
 Deploy from the Dockerfile, set the variables, expose the port in `PORT`.
 
