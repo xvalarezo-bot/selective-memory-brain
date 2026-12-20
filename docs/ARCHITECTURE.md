@@ -91,9 +91,12 @@ recall to them at once, with nothing to re-embed.
   trigger), so the two never disagree.
 - **If OpenAI fails** for a message, that message is matched on the 384-number vectors with the
   old rule, not on exact cues only.
-- **Token counter:** every OpenAI call adds its reported tokens to `public.embedding_usage`, by
-  day (UTC), model and purpose (`query`, `backfill`, `reembed`), with call, error and input counts.
-  Counts only. Saved every ten seconds and when the server stops.
+- **Usage counts:** every OpenAI call is counted with the admin counters
+  (`AdminCounters.recordEmbeddingUsage`, only when `ADMIN_OWNER_ID` is set): calls, input tokens as
+  the API reported them, and failures, by UTC day, lane (`sweep`, `recall`, `write`, `backfill`),
+  provider and model, in `public.admin_embedding_daily`, sent in the same `admin_count` batch as the
+  other counters. Numbers and fixed labels only. Writes call no paid API (their larger vectors come
+  through backfill), so the `write` lane stays empty; `npm run reembed:large` counts as `backfill`.
 
 ## Meeting rooms
 

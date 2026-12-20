@@ -600,19 +600,19 @@ export class Brain {
    *  on; if OpenAI fails, the 384-number vectors (which every cue still has),
    *  so recall falls back to the rule it had before rather than to exact cues
    *  only. Cues still missing a larger vector get one first, in the same go. */
-  private async queryVector(text: string): Promise<QueryVector> {
+  private async queryVector(text: string, lane: "sweep" | "recall"): Promise<QueryVector> {
     const recall = this.opts.recall;
     if (recall) {
       try {
         const [[vec]] = await Promise.all([
-          recall.embedder.embedMany([text], "query"),
+          recall.embedder.embedMany([text], lane),
           this.fillLargeVectors(BACKFILL_PER_SWEEP).catch(err => {
             console.error(`recall backfill skipped: ${err instanceof Error ? err.message : String(err)}`);
             return 0;
           }),
         ]);
         if (Array.isArray(vec) && vec.length === recall.embedder.dims) return { vec, large: true, error: null };
-      } catch { /* counted by the token counter; fall back below */ }
+      } catch { /* counted as a failure by the usage counter; fall back below */ }
     }
     return this.baseVector(text);
   }
@@ -663,7 +663,7 @@ export class Brain {
     if (!opts.dryRun && (await this.settings()).paused)
       return { now: now.toISOString(), hits: [] as RecallHit[], linked: [] as LinkedNeighbor[], reminders: [] as Reminder[], embedding_error: null as string | null, paused: true };
     const text = (message ?? "").slice(0, 8000);
-    let q = await this.queryVector(text);
+    let q = await this.queryVector(text, "sweep");
     let embeddingError = q.error;
     // Inside one session, do not surface the same memory twice.
     let validSession: string | null = null;
@@ -832,7 +832,7 @@ export class Brain {
     const q = query.trim().slice(0, 500);
     if (!q) return [];
     const byId = new Map<string, RecallHit>();
-    let qv = await this.queryVector(q);
+    let qv = await this.queryVector(q, "recall");
     const searchCues = (words: boolean) => this.db.rpc("brain_match_cues", {
       p_owner: this.ownerId, p_embedding: qv.vec ? toPgVector(qv.vec) : null,
       p_message_norm: normalizeText(q), p_threshold: Math.max(0.2, this.opts.semanticThreshold - 0.15), p_limit: limit,

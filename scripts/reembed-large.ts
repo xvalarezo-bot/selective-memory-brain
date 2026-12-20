@@ -1,6 +1,6 @@
 // Fills memory_cues.embedding_large (OpenAI text-embedding-3-large, 3,072
 // numbers) for every semantic cue that has none. Run by hand, after the
-// 20270108000000_recall_large migration, from a machine that may read the key:
+// 20270109000000_recall_large migration, from a machine that may read the key:
 //
 //   npm run reembed:large                      # plan: counts and estimated cost, no API call
 //   npm run reembed:large -- --run             # embed what is missing, cap $1.00
@@ -10,15 +10,16 @@
 // Reads SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, and for --run
 // OPENAI_API_KEY, which should come straight from Secret Manager into the
 // environment of this one command (docs/DEPLOY.md shows how). The key is
-// never printed. Prints counts, tokens and cost only. Tokens are added to
-// public.embedding_usage under purpose "reembed". Safe to run again: only cues
+// never printed. Prints counts, tokens and cost only. Its calls are counted
+// with the admin counters (admin_embedding_daily, lane "backfill"), like the
+// server's. Safe to run again: only cues
 // still missing a vector are embedded, and live recall keeps working
 // throughout (a cue without a larger vector is matched once it has one).
 
 import { parseArgs } from "node:util";
 import { createClient } from "@supabase/supabase-js";
 import { OpenAILargeEmbedder } from "../src/embeddings.js";
-import { EmbeddingUsage } from "../src/embedding-usage.js";
+import { AdminCounters } from "../src/admin-counters.js";
 import { planReembed, runReembed } from "../src/reembed.js";
 
 const { values } = parseArgs({ options: { run: { type: "boolean" }, "max-usd": { type: "string" }, owner: { type: "string" } } });
@@ -41,18 +42,21 @@ async function main() {
   if (!values.run) { console.log("plan only; add --run to embed"); return; }
   if (!plan.missing) { console.log("nothing to embed"); return; }
   if (plan.usdHigh > maxUsd) { console.error("the high estimate is over the cap; nothing was sent. Raise --max-usd if that is expected."); process.exit(1); }
-  const usage = new EmbeddingUsage(db, 2_000);
-  const embedder = new OpenAILargeEmbedder(env("OPENAI_API_KEY"), usage.record);
-  const tokensSoFar = () => usage.sinceStart.get("reembed")?.tokens ?? 0;
+  const counters = new AdminCounters(db);
+  let tokens = 0, failures = 0;
+  const embedder = new OpenAILargeEmbedder(env("OPENAI_API_KEY"), (lane, u) => {
+    tokens += u.inputTokens; failures += u.failures;
+    counters.recordEmbeddingUsage(lane, u);
+  });
+  const tokensSoFar = () => tokens;
   try {
     const r = await runReembed(db, embedder, { maxUsd, tokensSoFar, owner });
     console.log(`embedded ${r.embedded}, saved ${r.saved} in ${r.calls} calls; ${r.tokens} tokens, $${r.usd.toFixed(4)}${r.stoppedAtCap ? "; STOPPED at the cap, run again with a higher --max-usd" : ""}`);
     const after = await planReembed(db, owner);
     console.log(`still without a larger vector: ${after.missing}`);
   } finally {
-    await usage.close();
-    const t = usage.sinceStart.get("reembed");
-    if (t?.errors) console.log(`API calls that failed: ${t.errors}`);
+    if (failures) console.log(`API calls that failed: ${failures}`);
+    if (!(await counters.flush())) console.log("the usage counts could not be saved; the numbers above are what was used");
   }
 }
 

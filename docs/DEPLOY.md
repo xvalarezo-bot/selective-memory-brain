@@ -138,8 +138,9 @@ Recall can match in OpenAI's text-embedding-3-large space (3,072 numbers per cue
 to OpenAI to be embedded. The key lives only in Secret Manager and reaches the server and the
 re-embed as an environment variable; it is never in git, plain config or logs.
 
-1. **Migration first:** `npx --yes supabase db push` applies `20270108000000_recall_large`. It
-   only adds; the running server keeps working exactly as before.
+1. **Migration first:** `npx --yes supabase db push` applies `20270109000000_recall_large` (after
+   `20270108000000_admin_metrics`). It only adds, and gives `admin_count` an optional third
+   argument; the running server keeps working exactly as before.
 2. **Key as a secret** (once), for example
    `printf '%s' "$KEY" | gcloud secrets create <openai-secret> --data-file=-`, and let the
    server's service account read it (`roles/secretmanager.secretAccessor` on that secret).
@@ -156,13 +157,15 @@ re-embed as an environment variable; it is never in git, plain config or logs.
 5. **Catch up:** run step 3 once more for the cues saved between step 3 and step 4 (sweeps fill
    them too, 50 at a time).
 
-What it uses: `select * from public.embedding_usage order by day desc, purpose;` (tokens as
-OpenAI reported them; at $0.13 per 1M tokens on 2026-12-20).
+What it uses, counted with the admin counters (needs `ADMIN_OWNER_ID` on the server):
+`select day, lane, sum(calls), sum(input_tokens), sum(failures) from public.admin_embedding_daily
+group by 1, 2 order by 1 desc, 2;` (input tokens as OpenAI reported them; $0.13 per 1M tokens on
+2026-12-20). Needs the admin metrics migration (20270108000000) applied first.
 
 **To go back to MiniLM recall:** `gcloud run services update <service> --update-env-vars
 RECALL_EMBEDDER=off` (or `--remove-env-vars RECALL_EMBEDDER`). Recall is on the 384-number vectors
 again at once; nothing needs re-embedding. To also remove the larger vectors and the counter, run
-`supabase/rollback/20270108000000_recall_large_down.sql` afterwards (it says how).
+`supabase/rollback/20270109000000_recall_large_down.sql` afterwards (it says how).
 
 ## 4. Check it
 

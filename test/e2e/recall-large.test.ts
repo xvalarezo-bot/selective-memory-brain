@@ -1,6 +1,6 @@
-// Recall in the larger space (20270108000000_recall_large): the 3,072-number
+// Recall in the larger space (20270109000000_recall_large): the 3,072-number
 // vectors, the top 2 + floor wake rule, the backfill a sweep does, the
-// fallback to the 384-number vectors, the re-embed and the token counter.
+// fallback to the 384-number vectors, the re-embed and the usage counts.
 // Synthetic memories only, with hand-made vectors, so each case controls how
 // close in meaning every cue is. No OpenAI call is made.
 import { test, before, after } from "node:test";
@@ -10,7 +10,7 @@ import { createClient } from "@supabase/supabase-js";
 import { startServer, signUp, admin, type Harness, type User } from "./harness.js";
 import { Brain, type BrainOptions } from "../../src/brain.js";
 import { EMBEDDING_DIM, RECALL_DIM, toPgVector, type Embedder, type RecallEmbedder } from "../../src/embeddings.js";
-import { EmbeddingUsage } from "../../src/embedding-usage.js";
+import { AdminCounters } from "../../src/admin-counters.js";
 import { planReembed, runReembed } from "../../src/reembed.js";
 import { normalizeText } from "../../src/text.js";
 
@@ -188,30 +188,33 @@ test("larger vectors are saved only for the owner's own cues, at the right size"
   assert.equal((await admin().rpc("brain_cue_large_set", { p_owner: f.u.id, p_rows: [row] })).data, 1);
 });
 
-test("the token counter adds up in embedding_usage, which signed-in users can neither read nor write", async () => {
+test("embedding usage adds up in admin_embedding_daily through admin_count, which signed-in users can't reach", async () => {
   const model = `test-model-${randomUUID()}`;
-  const usage = new EmbeddingUsage(admin(), 60_000);
-  usage.record("query", { model, inputs: 1, tokens: 11, ok: true });
-  usage.record("query", { model, inputs: 1, tokens: 0, ok: false });
-  usage.record("backfill", { model, inputs: 30, tokens: 300, ok: true });
-  await usage.close();
-  usage.record("query", { model, inputs: 1, tokens: 9, ok: true });
-  await usage.close();
-  const { data, error } = await admin().from("embedding_usage").select("purpose, calls, errors, inputs, tokens").eq("model", model).order("purpose");
+  const counters = new AdminCounters(admin());
+  counters.recordEmbeddingUsage("sweep", { provider: "openai", model, calls: 1, inputTokens: 11, failures: 0 });
+  counters.recordEmbeddingUsage("sweep", { provider: "openai", model, calls: 1, inputTokens: 0, failures: 1 });
+  counters.recordEmbeddingUsage("backfill", { provider: "openai", model, calls: 1, inputTokens: 300, failures: 0 });
+  assert.ok(await counters.flush());
+  counters.recordEmbeddingUsage("sweep", { provider: "openai", model, calls: 1, inputTokens: 9, failures: 0 });
+  assert.ok(await counters.flush());
+  const { data, error } = await admin().from("admin_embedding_daily").select("lane, calls, input_tokens, failures").eq("model", model).order("lane");
   assert.equal(error, null, error?.message);
   assert.deepEqual(data, [
-    { purpose: "backfill", calls: 1, errors: 0, inputs: 30, tokens: 300 },
-    { purpose: "query", calls: 3, errors: 1, inputs: 3, tokens: 20 },
+    { lane: "backfill", calls: 1, input_tokens: 300, failures: 0 },
+    { lane: "sweep", calls: 3, input_tokens: 20, failures: 1 },
   ]);
+  // The two-argument call PR 77's server makes still works.
+  const old = await admin().rpc("admin_count", { p_writer: randomUUID(), p_rows: [] });
+  assert.equal(old.error, null, old.error?.message);
 
   const u = await signUp();
   const asUser = createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, {
     auth: { persistSession: false }, global: { headers: { Authorization: `Bearer ${u.jwt}` } },
   });
-  const read = await asUser.from("embedding_usage").select("tokens").eq("model", model);
-  assert.ok(read.error || (read.data ?? []).length === 0, "a user can't read the counter");
-  const add = await asUser.rpc("embedding_usage_add", { p_day: "2026-12-21", p_model: model, p_purpose: "query", p_calls: 1, p_errors: 0, p_inputs: 1, p_tokens: 1 });
-  assert.ok(add.error, "a user can't add to the counter");
+  const read = await asUser.from("admin_embedding_daily").select("calls").eq("model", model);
+  assert.ok(read.error || (read.data ?? []).length === 0, "a user can't read the counts");
+  const add = await asUser.rpc("admin_count", { p_writer: randomUUID(), p_rows: [], p_embeddings: [] });
+  assert.ok(add.error, "a user can't add to the counts");
   const set = await asUser.rpc("brain_cue_large_set", { p_owner: u.id, p_rows: [] });
   assert.ok(set.error, "a user can't save larger vectors");
   const match = await asUser.rpc("brain_match_cues_large", { p_owner: u.id, p_embedding: null, p_message_norm: "x", p_threshold: 0.4, p_limit: 5 });

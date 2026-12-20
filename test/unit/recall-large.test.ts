@@ -1,12 +1,11 @@
 // The larger recall space: its settings, the OpenAI text-embedding-3-large
-// client (with a stand-in for the API, so no key and no network) and the
-// token counter.
+// client (with a stand-in for the API, so no key and no network) and how its
+// usage reaches the admin counters (recordEmbeddingUsage).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { recallConfig, LARGE_RECALL_DEFAULTS } from "../../src/config.js";
-import { HashLargeEmbedder, OpenAILargeEmbedder, OPENAI_BATCH, RECALL_DIM, RECALL_MODEL, cosine, hashEmbed,
-  type EmbeddingCall, type UsagePurpose } from "../../src/embeddings.js";
-import { EmbeddingUsage } from "../../src/embedding-usage.js";
+import { HashLargeEmbedder, OpenAILargeEmbedder, OPENAI_BATCH, RECALL_DIM, RECALL_MODEL, cosine, hashEmbed } from "../../src/embeddings.js";
+import { AdminCounters, type EmbeddingLane, type EmbeddingUsage } from "../../src/admin-counters.js";
 
 const KEY = "sk-test-not-a-real-key-123";
 
@@ -61,14 +60,14 @@ const vectors = (body: any, dim = RECALL_DIM) => new Response(JSON.stringify({
 }), { status: 200, headers: { "Content-Type": "application/json" } });
 
 function recorder() {
-  const seen: { purpose: UsagePurpose; call: EmbeddingCall }[] = [];
-  return { seen, sink: (purpose: UsagePurpose, call: EmbeddingCall) => { seen.push({ purpose, call }); } };
+  const seen: { lane: EmbeddingLane; u: EmbeddingUsage }[] = [];
+  return { seen, sink: (lane: EmbeddingLane, u: EmbeddingUsage) => { seen.push({ lane, u }); } };
 }
 
 test("3-large is called the way the benchmark measured it: the model at full size, no dimensions setting", async () => {
   const { calls, fetchImpl } = fakeApi([b => vectors(b)]);
   const r = recorder();
-  const out = await new OpenAILargeEmbedder(KEY, r.sink, fetchImpl, 0).embedMany(["first", "second"], "query");
+  const out = await new OpenAILargeEmbedder(KEY, r.sink, fetchImpl, 0).embedMany(["first", "second"], "sweep");
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "https://api.openai.com/v1/embeddings");
   assert.deepEqual(Object.keys(calls[0].body).sort(), ["input", "model"]);
@@ -79,7 +78,7 @@ test("3-large is called the way the benchmark measured it: the model at full siz
   assert.equal(out.length, 2);
   assert.equal(out[0][0], 1);
   assert.equal(out[1][1], 1);
-  assert.deepEqual(r.seen, [{ purpose: "query", call: { model: RECALL_MODEL, inputs: 2, tokens: 14, ok: true } }]);
+  assert.deepEqual(r.seen, [{ lane: "sweep", u: { provider: "openai", model: RECALL_MODEL, calls: 1, inputTokens: 14, failures: 0 } }]);
 });
 
 test("many texts go in batches, and each batch's tokens are counted", async () => {
@@ -89,81 +88,84 @@ test("many texts go in batches, and each batch's tokens are counted", async () =
   const out = await new OpenAILargeEmbedder(KEY, r.sink, fetchImpl, 0).embedMany(texts, "backfill");
   assert.equal(out.length, texts.length);
   assert.deepEqual(calls.map(c => c.body.input.length), [OPENAI_BATCH, OPENAI_BATCH, 30]);
-  assert.deepEqual(r.seen.map(s => [s.purpose, s.call.inputs, s.call.tokens]), [["backfill", 100, 700], ["backfill", 100, 700], ["backfill", 30, 210]]);
+  assert.deepEqual(r.seen.map(s => [s.lane, s.u.calls, s.u.inputTokens]), [["backfill", 1, 700], ["backfill", 1, 700], ["backfill", 1, 210]]);
 });
 
 test("a busy API gets one more try; a refused key does not, and its error names only the status", async () => {
   const busy = fakeApi([() => new Response("slow down", { status: 429 }), b => vectors(b)]);
   const r1 = recorder();
-  assert.equal((await new OpenAILargeEmbedder(KEY, r1.sink, busy.fetchImpl, 0).embedMany(["x"], "query")).length, 1);
+  assert.equal((await new OpenAILargeEmbedder(KEY, r1.sink, busy.fetchImpl, 0).embedMany(["x"], "sweep")).length, 1);
   assert.equal(busy.calls.length, 2);
 
   const refused = fakeApi([() => new Response(`{"error":"Incorrect API key provided: ${KEY} for text: secret cue words"}`, { status: 401 })]);
   const r2 = recorder();
-  await assert.rejects(new OpenAILargeEmbedder(KEY, r2.sink, refused.fetchImpl, 0).embedMany(["secret cue words"], "query"), (err: Error) => {
+  await assert.rejects(new OpenAILargeEmbedder(KEY, r2.sink, refused.fetchImpl, 0).embedMany(["secret cue words"], "sweep"), (err: Error) => {
     assert.equal(err.message, "embedding API error 401");
     assert.ok(!err.message.includes(KEY) && !err.message.includes("secret cue words"));
     return true;
   });
   assert.equal(refused.calls.length, 1);
-  assert.deepEqual(r2.seen.map(s => s.call.ok), [false]);
+  assert.deepEqual(r2.seen.map(s => s.u.failures), [1]);
 });
 
 test("an answer of the wrong size or shape is refused, and a network failure is retried once", async () => {
   const short = fakeApi([b => vectors(b, 1536)]);
-  await assert.rejects(new OpenAILargeEmbedder(KEY, () => {}, short.fetchImpl, 0).embedMany(["x"], "query"), /unexpected embedding API response/);
+  await assert.rejects(new OpenAILargeEmbedder(KEY, () => {}, short.fetchImpl, 0).embedMany(["x"], "sweep"), /unexpected embedding API response/);
   let n = 0;
   const down = (async () => { n++; throw new TypeError("fetch failed"); }) as unknown as typeof fetch;
   const r = recorder();
-  await assert.rejects(new OpenAILargeEmbedder(KEY, r.sink, down, 0).embedMany(["x"], "query"), /unreachable \(network error\)/);
+  await assert.rejects(new OpenAILargeEmbedder(KEY, r.sink, down, 0).embedMany(["x"], "sweep"), /unreachable \(network error\)/);
   assert.equal(n, 2);
   assert.equal(r.seen.length, 1);
   assert.throws(() => new OpenAILargeEmbedder(""), /needs OPENAI_API_KEY/);
 });
 
-/** A stand-in database that records embedding_usage_add calls. */
-function fakeDb(fail = 0) {
-  const adds: Record<string, unknown>[] = [];
-  let failures = fail;
-  const db = { rpc: async (name: string, args: Record<string, unknown>) => {
-    assert.equal(name, "embedding_usage_add");
-    if (failures > 0) { failures--; return { data: null, error: { message: "database away" } }; }
-    adds.push(args);
-    return { data: null, error: null };
-  } };
-  return { adds, db: db as any };
+type Batch = { p_writer: string; p_rows: unknown[]; p_embeddings?: Record<string, unknown>[] };
+function sink(save: (b: Batch) => Promise<{ error: unknown }>) {
+  return { rpc(name: string, batch: Batch) {
+    assert.equal(name, "admin_count");
+    return { abortSignal: () => save(batch) };
+  } } as any;
 }
+const use = (o: Partial<EmbeddingUsage> = {}): EmbeddingUsage =>
+  ({ provider: "openai", model: RECALL_MODEL, calls: 1, inputTokens: 10, failures: 0, ...o });
 
-test("the token counter adds calls up by day, model and purpose, and saves only counts", async () => {
-  const { adds, db } = fakeDb();
-  const u = new EmbeddingUsage(db, 60_000, () => new Date("2026-12-21T03:00:00Z"));
-  u.record("query", { model: RECALL_MODEL, inputs: 1, tokens: 12, ok: true });
-  u.record("query", { model: RECALL_MODEL, inputs: 1, tokens: 0, ok: false });
-  u.record("backfill", { model: RECALL_MODEL, inputs: 40, tokens: 400, ok: true });
-  await u.close();
-  assert.deepEqual(adds.sort((a, b) => String(a.p_purpose).localeCompare(String(b.p_purpose))), [
-    { p_day: "2026-12-21", p_model: RECALL_MODEL, p_purpose: "backfill", p_calls: 1, p_errors: 0, p_inputs: 40, p_tokens: 400 },
-    { p_day: "2026-12-21", p_model: RECALL_MODEL, p_purpose: "query", p_calls: 2, p_errors: 1, p_inputs: 2, p_tokens: 12 },
+test("embedding usage goes in the admin counters' own batch, added up by day, lane, provider and model", async () => {
+  const sent: Batch[] = [];
+  const c = new AdminCounters(sink(async b => { sent.push(b); return { error: null }; }), () => Date.parse("2026-12-21T03:00:00Z"));
+  c.recordEmbeddingUsage("sweep", use({ inputTokens: 12 }));
+  c.recordEmbeddingUsage("sweep", use({ inputTokens: 0, failures: 1 }));
+  c.recordEmbeddingUsage("backfill", use({ inputTokens: 400 }));
+  c.record("sweep", "ok", 20);
+  assert.ok(await c.flush());
+  assert.equal(sent.length, 1);
+  assert.deepEqual(Object.keys(sent[0]).sort(), ["p_embeddings", "p_rows", "p_writer"]);
+  assert.deepEqual(sent[0].p_embeddings, [
+    { day: "2026-12-21", lane: "sweep", provider: "openai", model: RECALL_MODEL, calls: 2, input_tokens: 12, failures: 1 },
+    { day: "2026-12-21", lane: "backfill", provider: "openai", model: RECALL_MODEL, calls: 1, input_tokens: 400, failures: 0 },
   ]);
-  assert.deepEqual(u.sinceStart.get("query"), { calls: 2, errors: 1, inputs: 2, tokens: 12 });
-  // Nothing left to save: a second close adds nothing.
-  await u.close();
-  assert.equal(adds.length, 2);
+  assert.equal(sent[0].p_rows.length, 1);
+  // Nothing new: nothing sent. With only operations dirty, the batch is as before.
+  assert.ok(await c.flush());
+  assert.equal(sent.length, 1);
+  c.record("web", "ok", 1);
+  assert.ok(await c.flush());
+  assert.deepEqual(Object.keys(sent[1]).sort(), ["p_rows", "p_writer"]);
 });
 
-test("counts that could not be saved are kept and saved on the next try", async () => {
-  const { adds, db } = fakeDb(1);
-  const errors: unknown[] = [];
-  const origError = console.error;
-  console.error = (...a: unknown[]) => { errors.push(a); };
-  try {
-    const u = new EmbeddingUsage(db, 60_000, () => new Date("2026-12-21T03:00:00Z"));
-    u.record("reembed", { model: RECALL_MODEL, inputs: 50, tokens: 500, ok: true });
-    await u.flush();
-    assert.equal(adds.length, 0);
-    u.record("reembed", { model: RECALL_MODEL, inputs: 50, tokens: 450, ok: true });
-    await u.close();
-    assert.deepEqual(adds, [{ p_day: "2026-12-21", p_model: RECALL_MODEL, p_purpose: "reembed", p_calls: 2, p_errors: 0, p_inputs: 100, p_tokens: 950 }]);
-  } finally { console.error = origError; }
-  assert.equal(errors.length, 1);
+test("embedding counts that could not be saved stay queued, and only numbers and fixed labels are kept", async () => {
+  const sent: Batch[] = [];
+  const c = new AdminCounters(sink(async b => { sent.push(b); return { error: sent.length === 1 ? new Error("away") : null }; }),
+    () => Date.parse("2026-12-21T03:00:00Z"));
+  c.recordEmbeddingUsage("recall", use({ inputTokens: 5 }));
+  assert.equal(await c.flush(), false);
+  c.recordEmbeddingUsage("recall", use({ inputTokens: 7 }));
+  assert.ok(await c.flush());
+  assert.deepEqual(sent[1].p_embeddings, [{ day: "2026-12-21", lane: "recall", provider: "openai", model: RECALL_MODEL, calls: 2, input_tokens: 12, failures: 0 }]);
+  // A label that isn't a plain server-made name, or a call count of zero, is not counted.
+  c.recordEmbeddingUsage("write", use({ model: "Some Text the user wrote" }));
+  c.recordEmbeddingUsage("write", use({ calls: 0 }));
+  c.recordEmbeddingUsage("write", use({ calls: 1, failures: 5, inputTokens: -3 }));
+  assert.ok(await c.flush());
+  assert.deepEqual(sent[2].p_embeddings, [{ day: "2026-12-21", lane: "write", provider: "openai", model: RECALL_MODEL, calls: 1, input_tokens: 0, failures: 1 }]);
 });

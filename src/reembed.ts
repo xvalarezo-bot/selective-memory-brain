@@ -6,7 +6,10 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { toPgVector, type RecallEmbedder } from "./embeddings.js";
-import { LARGE_PRICE_PER_M } from "./embedding-usage.js";
+
+/** USD per 1M tokens for text-embedding-3-large, as OpenAI's model page gave
+ *  it on 2026-12-20. Only used for estimates and the cap. */
+export const LARGE_PRICE_PER_M = 0.13;
 
 /** Cues per API call and per save. */
 export const REEMBED_BATCH = 50;
@@ -75,7 +78,7 @@ export async function runReembed(db: SupabaseClient, embedder: RecallEmbedder,
     const highNext = usd(Math.ceil(rows.reduce((a, r) => a + r.cue_text.length, 0) / 2));
     const spent = usd(opts.tokensSoFar?.() ?? 0);
     if (spent + highNext > opts.maxUsd) { report.stoppedAtCap = true; break; }
-    const vectors = await embedder.embedMany(rows.map(r => r.cue_text), "reembed");
+    const vectors = await embedder.embedMany(rows.map(r => r.cue_text), "backfill");
     report.calls++;
     if (vectors.length !== rows.length) throw new Error("embedding returned the wrong number of vectors");
     report.embedded += vectors.length;

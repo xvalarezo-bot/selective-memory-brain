@@ -19,12 +19,15 @@
 -- * brain_cue_large_set: saves larger vectors for cues that have none.
 -- * A trigger that empties a cue's larger vector if its text or its 384-number
 --   vector changes, so the two never disagree.
--- * embedding_usage: the token counter (counts only, by day, model, purpose).
+-- * admin_embedding_daily: paid embedding usage (calls, input tokens,
+--   failures by lane, provider and model), sent through admin_count with the
+--   other admin counters. Numbers only.
 --
 -- brain_match_cues itself is not touched. The running server keeps calling it;
 -- only a server started with RECALL_EMBEDDER=openai-large calls the new one.
--- Migration first, then the server. To undo:
--- supabase/rollback/20270108000000_recall_large_down.sql.
+-- Needs 20270108000000_admin_metrics (PR 77) first. Migration first, then
+-- the server. To undo:
+-- supabase/rollback/20270109000000_recall_large_down.sql.
 
 alter table public.memory_cues add column embedding_large extensions.vector(3072);
 -- 12 KB a vector: kept out of line uncompressed (floats don't compress), so no
@@ -80,37 +83,57 @@ $$;
 revoke execute on function public.brain_cue_large_set(uuid, jsonb) from public, anon, authenticated;
 grant execute on function public.brain_cue_large_set(uuid, jsonb) to service_role;
 
--- The token counter: what paid embedding calls used, added up by day (UTC),
--- model and purpose. Counts only; no text, no account.
-create table public.embedding_usage (
-  day        date not null,
-  model      text not null check (char_length(model) between 1 and 100),
-  purpose    text not null check (purpose in ('query', 'backfill', 'reembed')),
-  calls      bigint not null default 0 check (calls >= 0),
-  errors     bigint not null default 0 check (errors >= 0),
-  inputs     bigint not null default 0 check (inputs >= 0),
-  tokens     bigint not null default 0 check (tokens >= 0),
-  updated_at timestamptz not null default now(),
-  primary key (day, model, purpose)
+-- Usage of paid embedding calls, counted with the admin counters of
+-- 20270108000000_admin_metrics (no counter of its own): one row per UTC day,
+-- server process, lane, provider and model, holding cumulative totals. Fixed
+-- labels from the server and numbers only: no text, account, key or error.
+create table public.admin_embedding_daily (
+  day          date not null,
+  writer       uuid not null, -- random at process startup, unrelated to accounts
+  lane         text not null check (lane in ('sweep', 'recall', 'write', 'backfill')),
+  provider     text not null check (provider ~ '^[a-z0-9][a-z0-9.:@-]{0,99}$'),
+  model        text not null check (model ~ '^[a-z0-9][a-z0-9.:@-]{0,99}$'),
+  calls        bigint not null check (calls > 0),
+  input_tokens bigint not null check (input_tokens >= 0),
+  failures     bigint not null check (failures >= 0),
+  check (failures <= calls),
+  primary key (day, writer, lane, provider, model)
 );
-alter table public.embedding_usage enable row level security;
-revoke all on table public.embedding_usage from public, anon, authenticated;
+alter table public.admin_embedding_daily enable row level security;
+revoke all on public.admin_embedding_daily from public, anon, authenticated;
+grant select, insert, update, delete on public.admin_embedding_daily to service_role;
 
-create or replace function public.embedding_usage_add(
-  p_day date, p_model text, p_purpose text,
-  p_calls bigint, p_errors bigint, p_inputs bigint, p_tokens bigint
-) returns void
-language sql
-set search_path = public, pg_temp
-as $$
-  insert into public.embedding_usage as u (day, model, purpose, calls, errors, inputs, tokens)
-  values (p_day, p_model, p_purpose, greatest(p_calls, 0), greatest(p_errors, 0), greatest(p_inputs, 0), greatest(p_tokens, 0))
-  on conflict (day, model, purpose) do update
-    set calls = u.calls + excluded.calls, errors = u.errors + excluded.errors,
-        inputs = u.inputs + excluded.inputs, tokens = u.tokens + excluded.tokens, updated_at = now();
+-- admin_count takes the embedding totals in the same batch, so one flush
+-- stays one call. Without p_embeddings it does exactly what it did; a server
+-- that still sends two arguments keeps working.
+drop function public.admin_count(uuid, jsonb);
+create function public.admin_count(p_writer uuid, p_rows jsonb, p_embeddings jsonb default null)
+returns void language sql security invoker set search_path = '' as $$
+  insert into public.admin_daily as d (day, writer, operation, calls, refused, failures, elapsed_ms)
+  select day, p_writer, operation, calls, refused, failures, elapsed_ms
+  from jsonb_to_recordset(p_rows) as r(
+    day date, operation text, calls bigint, refused bigint, failures bigint, elapsed_ms bigint
+  )
+  on conflict (day, writer, operation) do update set
+    calls = excluded.calls, refused = excluded.refused, failures = excluded.failures,
+    elapsed_ms = excluded.elapsed_ms
+  where d.calls < excluded.calls;
+
+  insert into public.admin_embedding_daily as e (day, writer, lane, provider, model, calls, input_tokens, failures)
+  select day, p_writer, lane, provider, model, calls, input_tokens, failures
+  from jsonb_to_recordset(coalesce(p_embeddings, '[]'::jsonb)) as r(
+    day date, lane text, provider text, model text, calls bigint, input_tokens bigint, failures bigint
+  )
+  on conflict (day, writer, lane, provider, model) do update set
+    calls = excluded.calls, input_tokens = excluded.input_tokens, failures = excluded.failures
+  where e.calls < excluded.calls;
+
+  -- Retain today and the preceding 29 UTC dates, as before.
+  delete from public.admin_daily where day < (now() at time zone 'UTC')::date - 29;
+  delete from public.admin_embedding_daily where day < (now() at time zone 'UTC')::date - 29;
 $$;
-revoke execute on function public.embedding_usage_add(date, text, text, bigint, bigint, bigint, bigint) from public, anon, authenticated;
-grant execute on function public.embedding_usage_add(date, text, text, bigint, bigint, bigint, bigint) to service_role;
+revoke execute on function public.admin_count(uuid, jsonb, jsonb) from public, anon, authenticated;
+grant execute on function public.admin_count(uuid, jsonb, jsonb) to service_role;
 
 create or replace function public.brain_match_cues_large(
   p_owner uuid,

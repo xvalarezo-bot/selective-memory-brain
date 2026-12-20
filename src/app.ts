@@ -13,7 +13,6 @@ import { LEGAL_DOCS, legalLang, legalPage, legalTheme, type LegalDoc } from "./l
 import { AcceptCache, DISCLAIMER_REQUIRED, DISCLAIMER_VERSION, acceptProblem, acceptStatus, recordAccept, type DisclaimerLang, type DisclaimerScreen } from "./disclaimer.js";
 import { DEFAULT_RATE_LIMITS, type AppConfig } from "./config.js";
 import { createEmbedder, createRecallEmbedder, type Embedder, type RecallEmbedder } from "./embeddings.js";
-import { EmbeddingUsage } from "./embedding-usage.js";
 import { Brain, BrainError } from "./brain.js";
 import { reviewBulk } from "./review.js";
 import { RateLimiter, limitWith, limiter } from "./limiter.js";
@@ -53,9 +52,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const embedder = givenEmbedder ?? createEmbedder(cfg.embedProvider);
-  // The token counter for paid embedding calls; saved to embedding_usage.
-  const usage = new EmbeddingUsage(db);
-  const recallEmbedder = cfg.recall ? givenRecall ?? createRecallEmbedder(cfg.recall.provider, usage.record) : null;
+  // Paid embedding calls are counted by the admin counters (ADMIN_OWNER_ID),
+  // like every other operation; with no admin they are not counted.
+  const counters = cfg.adminOwnerId ? new AdminCounters(db) : undefined;
+  const recallEmbedder = cfg.recall
+    ? givenRecall ?? createRecallEmbedder(cfg.recall.provider, (lane, u) => counters?.recordEmbeddingUsage(lane, u))
+    : null;
   const recall = cfg.recall && recallEmbedder ? { embedder: recallEmbedder, floor: cfg.recall.floor, top: cfg.recall.top } : null;
   const opts = { semanticThreshold: cfg.semanticThreshold, sweepLimit: cfg.sweepLimit, maxMemories: cfg.maxMemories, recall };
   const brainFor = (ownerId: string) => new Brain(db, ownerId, embedder, opts);
@@ -96,7 +98,6 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     "object-src 'none'",
   ].join("; ");
 
-  const counters = cfg.adminOwnerId ? new AdminCounters(db) : undefined;
   const app = express();
   app.disable("x-powered-by");
   // Only trust X-Forwarded-For from the proxies the host puts in front of us;

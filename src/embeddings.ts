@@ -14,6 +14,7 @@
 
 import { createHash } from "node:crypto";
 import { normalizeText } from "./text.js";
+import type { EmbeddingLane, EmbeddingUsage } from "./admin-counters.js";
 
 export const EMBEDDING_DIM = 384;
 /** text-embedding-3-large at its default size, as the Dec 2026 benchmark measured it. */
@@ -25,26 +26,18 @@ export interface Embedder {
   embedMany(texts: string[]): Promise<number[][]>;
 }
 
-/** What one embedding API call used, for the token counter. Never any text. */
-export interface EmbeddingCall {
-  model: string;
-  inputs: number;
-  tokens: number;   // as the API reported it (usage.total_tokens); 0 when it failed
-  ok: boolean;
-}
-
 export type RecallProvider = "openai-large" | "hash-large";
 
-/** An embedder for the larger recall space. `purpose` only labels the token
- *  count; it never changes what is sent. */
+/** An embedder for the larger recall space. `lane` only labels the usage
+ *  count (src/admin-counters.ts); it never changes what is sent. */
 export interface RecallEmbedder {
   readonly name: string;
   readonly dims: number;
-  embedMany(texts: string[], purpose: UsagePurpose): Promise<number[][]>;
+  embedMany(texts: string[], lane: EmbeddingLane): Promise<number[][]>;
 }
 
-export type UsagePurpose = "query" | "backfill" | "reembed";
-export type UsageSink = (purpose: UsagePurpose, call: EmbeddingCall) => void;
+/** Where each API call's usage goes: AdminCounters.recordEmbeddingUsage. */
+export type UsageSink = (lane: EmbeddingLane, usage: EmbeddingUsage) => void;
 
 export function createRecallEmbedder(provider: RecallProvider, onUsage: UsageSink = () => {},
   env: NodeJS.ProcessEnv = process.env): RecallEmbedder {
@@ -118,6 +111,10 @@ const OPENAI_TIMEOUT_MS = 6_000;
  *  read from the environment, which Cloud Run fills from Secret Manager; it is
  *  never logged, and an API error names only its status, never the answer's
  *  body, which can echo what was sent. */
+/** One API call's usage, for the counter: input tokens as the API reported them (0 when it failed). */
+const usage = (inputTokens: number, failed: boolean): EmbeddingUsage =>
+  ({ provider: "openai", model: RECALL_MODEL, calls: 1, inputTokens, failures: failed ? 1 : 0 });
+
 export class OpenAILargeEmbedder implements RecallEmbedder {
   readonly name = `openai:${RECALL_MODEL}`;
   readonly dims = RECALL_DIM;
@@ -126,13 +123,13 @@ export class OpenAILargeEmbedder implements RecallEmbedder {
     if (!key) throw new Error("RECALL_EMBEDDER=openai-large needs OPENAI_API_KEY");
   }
 
-  async embedMany(texts: string[], purpose: UsagePurpose): Promise<number[][]> {
+  async embedMany(texts: string[], lane: EmbeddingLane): Promise<number[][]> {
     const out: number[][] = [];
-    for (let k = 0; k < texts.length; k += OPENAI_BATCH) out.push(...await this.batch(texts.slice(k, k + OPENAI_BATCH), purpose));
+    for (let k = 0; k < texts.length; k += OPENAI_BATCH) out.push(...await this.batch(texts.slice(k, k + OPENAI_BATCH), lane));
     return out;
   }
 
-  private async batch(texts: string[], purpose: UsagePurpose): Promise<number[][]> {
+  private async batch(texts: string[], lane: EmbeddingLane): Promise<number[][]> {
     if (!texts.length) return [];
     let status = 0;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -148,19 +145,19 @@ export class OpenAILargeEmbedder implements RecallEmbedder {
       } catch (err) {
         status = 0;
         if (attempt === 0) continue;
-        this.onUsage(purpose, { model: RECALL_MODEL, inputs: texts.length, tokens: 0, ok: false });
+        this.onUsage(lane, usage(0, true));
         throw new Error(`embedding API unreachable (${(err as Error)?.name === "TimeoutError" ? "timed out" : "network error"})`);
       }
       status = r.status;
       if (r.ok) {
         const data: any = await r.json().catch(() => null);
         const rows = Array.isArray(data?.data) ? [...data.data].sort((a: any, b: any) => a.index - b.index) : [];
-        const tokens = Number(data?.usage?.total_tokens ?? data?.usage?.prompt_tokens ?? 0);
+        const tokens = Number(data?.usage?.prompt_tokens ?? data?.usage?.total_tokens ?? 0);
         if (rows.length !== texts.length || rows.some((x: any) => !Array.isArray(x?.embedding) || x.embedding.length !== RECALL_DIM)) {
-          this.onUsage(purpose, { model: RECALL_MODEL, inputs: texts.length, tokens: Number.isFinite(tokens) ? tokens : 0, ok: false });
+          this.onUsage(lane, usage(Number.isFinite(tokens) ? tokens : 0, true));
           throw new Error("unexpected embedding API response");
         }
-        this.onUsage(purpose, { model: RECALL_MODEL, inputs: texts.length, tokens: Number.isFinite(tokens) ? tokens : 0, ok: true });
+        this.onUsage(lane, usage(Number.isFinite(tokens) ? tokens : 0, false));
         return rows.map((x: any) => x.embedding as number[]);
       }
       await r.body?.cancel().catch(() => {});
@@ -169,7 +166,7 @@ export class OpenAILargeEmbedder implements RecallEmbedder {
       if (attempt === 0 && (status === 429 || status >= 500)) continue;
       break;
     }
-    this.onUsage(purpose, { model: RECALL_MODEL, inputs: texts.length, tokens: 0, ok: false });
+    this.onUsage(lane, usage(0, true));
     throw new Error(`embedding API error ${status}`);
   }
 }
