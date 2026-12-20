@@ -16,7 +16,10 @@
 --   p_semantic_top memories with the best meaning scores (null: no cap). Exact
 --   cues, the exact-cue half bonus, word weighting, the x0.8 identifier
 --   factor and the final ranking are as they were.
--- * brain_cue_large_set: saves larger vectors for cues that have none.
+-- * memory_cues.large_claimed_at: a cue is claimed before it is sent, so two
+--   requests or instances never pay to embed it twice.
+-- * brain_cue_large_set: saves larger vectors for cues that have none, and
+--   refuses an all-zero vector.
 -- * A trigger that empties a cue's larger vector if its text or its 384-number
 --   vector changes, so the two never disagree.
 -- * admin_embedding_daily: paid embedding usage (calls, input tokens,
@@ -33,6 +36,10 @@ alter table public.memory_cues add column embedding_large extensions.vector(3072
 -- 12 KB a vector: kept out of line uncompressed (floats don't compress), so no
 -- time is spent trying.
 alter table public.memory_cues alter column embedding_large set storage external;
+-- When a request or the re-embed claimed this cue for embedding, so two
+-- requests or server instances never pay to embed it twice. A claim older than
+-- two minutes has lapsed (src/recall-fill.ts).
+alter table public.memory_cues add column large_claimed_at timestamptz;
 
 -- Finds the cues still waiting for a larger vector without reading the rest.
 create index memory_cues_large_missing_idx on public.memory_cues (owner_id, id)
@@ -56,7 +63,8 @@ create trigger memory_cues_clear_large
 
 -- Saves larger vectors for an owner's semantic cues that have none yet. A row
 -- whose cue is gone, belongs to someone else, already has a vector or now
--- reads differently is skipped. Returns how many were saved.
+-- reads differently is skipped. A vector of the wrong size or with no length
+-- (all zeros) refuses the whole call. Returns how many were saved.
 create or replace function public.brain_cue_large_set(p_owner uuid, p_rows jsonb)
 returns integer
 language plpgsql
@@ -71,8 +79,12 @@ begin
   if jsonb_array_length(p_rows) > 200 then
     raise exception 'at most 200 cues at a time';
   end if;
+  if exists (select 1 from jsonb_array_elements(p_rows) r
+              where extensions.vector_norm((r->>'embedding')::extensions.vector(3072)) = 0) then
+    raise exception 'a vector with no length (all zeros) is refused';
+  end if;
   update public.memory_cues c
-     set embedding_large = (r->>'embedding')::extensions.vector(3072)
+     set embedding_large = (r->>'embedding')::extensions.vector(3072), large_claimed_at = null
     from jsonb_array_elements(p_rows) r
    where c.owner_id = p_owner and c.id = (r->>'id')::uuid and c.kind = 'semantic'
      and c.cue_text = r->>'text' and c.embedding_large is null;

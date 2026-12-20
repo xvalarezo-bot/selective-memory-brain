@@ -965,6 +965,8 @@ When I share something worth keeping (a preference, a decision, a fact about my 
     main: "Beta: AI apps can make mistakes, and Selective Memory comes with no guarantees. Use it at your own risk, and export your memories now and then to keep a copy. Privacy Policy · Terms",
     privacy: "Privacy Policy",
     terms: "Terms",
+    recall: (date: string, started: boolean) =>
+      `${started ? "Since" : "From"} ${date}, recall ${started ? "sends" : "will send"} text to OpenAI to match by meaning: the text of your cues, which include each memory's summary (up to 200 characters), and each message or search it checks. Cues of archived memories and of memories waiting for your review are not sent. Privacy Policy`,
     acceptSignin: "I have read the beta notice above and I accept it.",
     acceptConsent: "I have read the beta notice and I accept it.",
     acceptFirst: "Tick the box to accept the beta notice first.",
@@ -2031,6 +2033,8 @@ Cuando comparta algo que valga la pena guardar (una preferencia, una decisión, 
     main: "Beta: las apps de IA pueden cometer errores y Selective Memory no ofrece garantías. Úsalo bajo tu propia responsabilidad y exporta tus recuerdos de vez en cuando para guardar una copia. Política de privacidad · Términos",
     privacy: "Política de privacidad",
     terms: "Términos",
+    recall: (date: string, started: boolean) =>
+      `${started ? "Desde el" : "A partir del"} ${date}, la función de recordar ${started ? "envía" : "enviará"} texto a OpenAI para buscar por significado: el texto de tus pistas, que incluyen el resumen de cada recuerdo (hasta 200 caracteres), y cada mensaje o búsqueda que revisa. No se envían las pistas de recuerdos archivados ni de recuerdos que esperan tu revisión. Política de privacidad`,
     acceptSignin: "He leído el aviso de beta de arriba y lo acepto.",
     acceptConsent: "He leído el aviso de beta y lo acepto.",
     acceptFirst: "Primero marca la casilla para aceptar el aviso de beta.",

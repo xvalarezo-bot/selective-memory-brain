@@ -44,4 +44,5 @@ drop trigger if exists memory_cues_clear_large on public.memory_cues;
 drop function if exists public.memory_cues_clear_large();
 drop index if exists public.memory_cues_large_missing_idx;
 alter table public.memory_cues drop column if exists embedding_large;
+alter table public.memory_cues drop column if exists large_claimed_at;
 commit;

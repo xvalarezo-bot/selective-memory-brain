@@ -84,13 +84,29 @@ recall to them at once, with nothing to re-embed.
   rule comes from the Dec 2026 offline benchmark (sealed SMB50 v2 and v3 sets, 25 off-topic
   questions): top 2 + floor was the only rule whose floor carried over between the sets (0.41 and
   0.38), at about one false wake per question or fewer and no off-topic wakes.
+- **Notice first:** with `openai-large`, `RECALL_OPENAI_FROM` is required. Before that UTC time no
+  text goes to OpenAI and recall stays on the 384-number vectors; the web app shows the advance
+  notice (EN/ES, linking the privacy policy) from deploy until 30 days after it, as the policy's
+  "Changes to this policy" promises. `npm run reembed:large -- --run` refuses before it too.
+- **Only active memories:** cues of archived memories and of memories waiting for review are never
+  sent, by the server or the re-embed. Recall can't wake those memories anyway.
 - **Cues without a larger vector** (new since the last sweep, or made while the space was off)
   get one at the start of the next sweep or search, up to 50 at a time, in a call made beside the
-  message's own; `npm run reembed:large` fills them in bulk. Until then such a cue matches by its
-  exact words only. A cue whose text or 384-number vector changes loses its larger vector (a
-  trigger), so the two never disagree.
-- **If OpenAI fails** for a message, that message is matched on the 384-number vectors with the
-  old rule, not on exact cues only.
+  message's own; `npm run reembed:large` fills them in bulk. A cue whose text or 384-number vector
+  changes loses its larger vector (a trigger), so the two never disagree.
+- **Never forgetting on the way:** a message is matched in the larger space only if it embedded
+  cleanly and, after this request's backfill, every active cue of the account has a larger vector.
+  Otherwise (OpenAI down, the backfill failed, more than 50 cues were missing, or another request
+  holds some) it is matched on the 384-number vectors with the old rule.
+- **One payment per cue:** before a cue is sent it is claimed in the database
+  (`memory_cues.large_claimed_at`, one UPDATE, so of two racing requests or instances one wins); a
+  claim lapses after two minutes. Requests for one account in one process also share one backfill.
+- **Checked answers:** each answer must give every input exactly one index and a vector of 3,072
+  finite numbers that is not all zeros; anything else is refused and nothing is saved
+  (`brain_cue_large_set` refuses a zero vector too).
+- **Spend cap:** the re-embed caps by a bound that always holds: a text is billed at most its UTF-8
+  bytes plus one token (the tokenizer never makes a token from less than a byte). Each batch is cut
+  to fit what is left.
 - **Usage counts:** every OpenAI call is counted with the admin counters
   (`AdminCounters.recordEmbeddingUsage`, only when `ADMIN_OWNER_ID` is set): calls, input tokens as
   the API reported them, and failures, by UTC day, lane (`sweep`, `recall`, `write`, `backfill`),

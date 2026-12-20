@@ -7,7 +7,8 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
-import { startServer, signUp, admin, type Harness, type User } from "./harness.js";
+import { startServer, signUp, admin, web, type Harness, type User } from "./harness.js";
+import { createApp } from "../../src/app.js";
 import { Brain, type BrainOptions } from "../../src/brain.js";
 import { EMBEDDING_DIM, RECALL_DIM, toPgVector, type Embedder, type RecallEmbedder } from "../../src/embeddings.js";
 import { AdminCounters } from "../../src/admin-counters.js";
@@ -15,7 +16,7 @@ import { planReembed, runReembed } from "../../src/reembed.js";
 import { normalizeText } from "../../src/text.js";
 
 let h: Harness;
-before(async () => { h = await startServer({ recall: { provider: "hash-large", floor: 0.4, top: 2 } }); });
+before(async () => { h = await startServer({ recall: { provider: "hash-large", floor: 0.4, top: 2, startsAt: 0 } }); });
 after(async () => { await h.stop(); });
 
 /** How close each cue is to the query, by cue text. A query starts with "q:". */
@@ -41,16 +42,17 @@ class Broken implements RecallEmbedder {
 
 const base = new Controlled(EMBEDDING_DIM);
 const opts = (recall: BrainOptions["recall"]): BrainOptions => ({ semanticThreshold: 0.4, sweepLimit: 5, maxMemories: 0, recall });
-const largeBrain = (u: User, embedder: RecallEmbedder = new Controlled(RECALL_DIM)) =>
-  new Brain(admin(), u.id, base, opts({ embedder, floor: 0.4, top: 2 }));
+const largeBrain = (u: User, embedder: RecallEmbedder = new Controlled(RECALL_DIM), startsAt = 0) =>
+  new Brain(admin(), u.id, base, opts({ embedder, floor: 0.4, top: 2, startsAt }));
 
 /** Memories with one semantic cue each: a 384-number vector made as the server
  *  would, and no larger vector yet, as every cue has before the re-embed. */
-async function remember(u: User, items: { summary: string; cue: string; sim: number }[]): Promise<string[]> {
+async function remember(u: User, items: { summary: string; cue: string; sim: number; status?: "archived" | "staged" }[]): Promise<string[]> {
   for (const i of items) SIM.set(i.cue, i.sim);
   const db = admin();
   const { data, error } = await db.from("memories")
-    .insert(items.map(i => ({ owner_id: u.id, actor: "test", summary: i.summary, summary_norm: normalizeText(i.summary) })))
+    .insert(items.map(i => ({ owner_id: u.id, actor: "test", summary: i.summary, summary_norm: normalizeText(i.summary),
+      ...(i.status === "archived" ? { status: "archived", archive_reason: "RETIRED", archived_at: new Date().toISOString() } : i.status ? { status: i.status } : {}) })))
     .select("id");
   assert.equal(error, null, error?.message);
   const ids = (data ?? []).map((r: any) => r.id as string);
@@ -219,6 +221,89 @@ test("embedding usage adds up in admin_embedding_daily through admin_count, whic
   assert.ok(set.error, "a user can't save larger vectors");
   const match = await asUser.rpc("brain_match_cues_large", { p_owner: u.id, p_embedding: null, p_message_norm: "x", p_threshold: 0.4, p_limit: 5 });
   assert.ok(match.error, "a user can't call the matcher");
+});
+
+test("cues of archived memories and of memories waiting for review are never sent, and don't hold recall back", async () => {
+  const f = await fixture("ten");
+  await remember(f.u, [
+    { summary: "Archived plan ten", cue: "archived plan ten", sim: 0.95, status: "archived" },
+    { summary: "Waiting plan ten", cue: "waiting plan ten", sim: 0.95, status: "staged" },
+  ]);
+  const embedder = new Controlled(RECALL_DIM);
+  const sent: string[] = [];
+  const watching: RecallEmbedder = { name: "watching", dims: RECALL_DIM, async embedMany(texts, lane) { if (lane === "backfill") sent.push(...texts); return embedder.embedMany(texts); } };
+  const s = await largeBrain(f.u, watching).sweep("q: near the zebra crossing", null);
+  // The larger space was used (top 2 cap), not the 384-number fallback.
+  assert.deepEqual(ids(s.hits), [f.a, f.b, f.e].sort());
+  assert.ok(!sent.includes("archived plan ten") && !sent.includes("waiting plan ten"));
+  assert.equal(sent.length, 5);
+  assert.equal(await missingLarge(f.u), 2);
+  const plan = await planReembed(admin(), f.u.id);
+  assert.equal(plan.missing, 0);
+  assert.equal((await runReembed(admin(), watching, { maxUsd: 1, owner: f.u.id })).embedded, 0);
+});
+
+test("a cue another request or instance holds is not embedded twice; recall uses the 384-number vectors until it is done", async () => {
+  const f = await fixture("eleven");
+  const db = admin();
+  const { error } = await db.from("memory_cues").update({ large_claimed_at: new Date().toISOString() }).eq("owner_id", f.u.id).eq("memory_id", f.c);
+  assert.equal(error, null, error?.message);
+  const sent: string[] = [];
+  const embedder = new Controlled(RECALL_DIM);
+  const watching: RecallEmbedder = { name: "watching", dims: RECALL_DIM, async embedMany(texts, lane) { if (lane === "backfill") sent.push(...texts); return embedder.embedMany(texts); } };
+  const held = await largeBrain(f.u, watching).sweep("q: near the zebra crossing", null);
+  assert.equal(sent.length, 4);
+  assert.ok(!sent.includes("violin lesson schedule eleven"));
+  assert.equal(await missingLarge(f.u), 1);
+  // No top 2 cap: the old rule, so nothing becomes unrecallable meanwhile.
+  assert.deepEqual(ids(held.hits), [f.a, f.b, f.c, f.e].sort());
+  // A claim older than two minutes has lapsed: the next sweep takes the cue.
+  const { error: e2 } = await db.from("memory_cues").update({ large_claimed_at: new Date(Date.now() - 180_000).toISOString() }).eq("owner_id", f.u.id).eq("memory_id", f.c);
+  assert.equal(e2, null, e2?.message);
+  const after = await largeBrain(f.u, watching).sweep("q: near the zebra crossing", null);
+  assert.equal(await missingLarge(f.u), 0);
+  assert.deepEqual(ids(after.hits), [f.a, f.b, f.e].sort());
+  const { data: claims } = await db.from("memory_cues").select("large_claimed_at").eq("owner_id", f.u.id).not("large_claimed_at", "is", null);
+  assert.deepEqual(claims, [], "a saved vector clears its claim");
+});
+
+test("two requests at once in one server pay once for each missing cue", async () => {
+  const f = await fixture("twelve");
+  let paid = 0;
+  const embedder = new Controlled(RECALL_DIM);
+  const slow: RecallEmbedder = { name: "slow", dims: RECALL_DIM, async embedMany(texts, lane) {
+    if (lane === "backfill") paid += texts.length;
+    await new Promise(r => setTimeout(r, 50));
+    return embedder.embedMany(texts);
+  } };
+  await Promise.all([largeBrain(f.u, slow).search("q: one"), largeBrain(f.u, slow).sweep("q: two", null, new Date(), { dryRun: true })]);
+  assert.equal(paid, 5);
+  assert.equal(await missingLarge(f.u), 0);
+});
+
+test("before the notice date nothing goes to the provider, and recall is as it was", async () => {
+  const f = await fixture("thirteen");
+  const embedder = new Controlled(RECALL_DIM);
+  const s = await largeBrain(f.u, embedder, Date.now() + 86_400_000).sweep("q: near the zebra crossing", null);
+  assert.equal(embedder.calls, 0);
+  assert.deepEqual(ids(s.hits), [f.a, f.b, f.c, f.e].sort());
+  assert.equal(await missingLarge(f.u), 5);
+});
+
+test("the web app gets the advance notice of the change, with its date", async () => {
+  const from = Date.now() + 7 * 86_400_000;
+  const server = createApp({ cfg: { ...h.cfg, recall: { provider: "openai-large", floor: 0.4, top: 2, startsAt: from } }, recallEmbedder: new Controlled(RECALL_DIM) })
+    .listen(0, "127.0.0.1");
+  await new Promise(r => server.once("listening", r));
+  try {
+    const port = (server.address() as { port: number }).port;
+    const u = await signUp();
+    const me = await web({ base: `http://127.0.0.1:${port}`, cfg: h.cfg, stop: async () => {} }, u, "/me");
+    assert.equal(me.status, 200);
+    assert.deepEqual(me.body.recall_notice, { provider: "openai", from: new Date(from).toISOString() });
+    // The test stand-in space announces nothing.
+    assert.equal((await web(h, u, "/me")).body.recall_notice, undefined);
+  } finally { await new Promise(r => server.close(() => r(null))); }
 });
 
 test("the server says which space recall uses", async () => {

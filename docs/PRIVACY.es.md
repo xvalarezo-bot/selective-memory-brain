@@ -89,11 +89,13 @@ incluso en Estados Unidos.
 |---|---|---|
 | Supabase | Base de datos e inicio de sesión | Todo lo que aparece en "Qué se guarda" |
 | Google Cloud | Ejecuta el servidor (Cloud Run) y guarda sus registros | Las peticiones mientras se atienden, y los registros del servidor |
-| OpenAI | Convierte texto en embeddings para recordar (text-embedding-3-large), a través de su API | El texto de las pistas, y el de cada mensaje o búsqueda con el que se busca, para convertirlo en embeddings |
+| OpenAI | Convierte texto en embeddings para recordar (text-embedding-3-large), a través de su API, desde la fecha que indica el aviso de la app | El texto de las pistas de tus recuerdos activos, que incluye el resumen de cada recuerdo (hasta 200 caracteres, guardado como pista automáticamente), y el de cada mensaje o búsqueda con el que se busca, para convertirlo en embeddings |
 
 El texto de pistas y mensajes se envía a OpenAI solo para convertirlo en embeddings; lo que
 vuelve es el embedding, que se guarda con la pista como dice "Qué se guarda", y los mensajes
-siguen sin guardarse. Los embeddings de 384 números se hacen dentro de nuestro servidor. Las apps de IA que conectas no
+siguen sin guardarse. No se envía nada antes de la fecha que anuncia la app, y nunca se envían
+las pistas de recuerdos archivados ni de recuerdos que esperan tu revisión. Los embeddings de 384
+números se hacen dentro de nuestro servidor. Las apps de IA que conectas no
 son proveedores nuestros: tú las eliges, ven los recuerdos que se les dan y los tratan según sus
 propias condiciones de privacidad.
 

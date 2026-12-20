@@ -4,7 +4,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { recallConfig, LARGE_RECALL_DEFAULTS } from "../../src/config.js";
-import { HashLargeEmbedder, OpenAILargeEmbedder, OPENAI_BATCH, RECALL_DIM, RECALL_MODEL, cosine, hashEmbed } from "../../src/embeddings.js";
+import { HashLargeEmbedder, OpenAILargeEmbedder, OPENAI_BATCH, RECALL_DIM, RECALL_MODEL, cosine, hashEmbed, isRecallVector } from "../../src/embeddings.js";
+import { tokenBound } from "../../src/reembed.js";
 import { AdminCounters, type EmbeddingLane, type EmbeddingUsage } from "../../src/admin-counters.js";
 
 const KEY = "sk-test-not-a-real-key-123";
@@ -16,22 +17,28 @@ test("recall stays on the 384-number vectors unless RECALL_EMBEDDER turns the la
   assert.throws(() => recallConfig({ RECALL_EMBEDDER: "openai" }), /must be off, openai-large or hash-large/);
 });
 
-test("openai-large needs a key, and defaults to the measured rule: top 2 + floor 0.40", () => {
-  assert.throws(() => recallConfig({ RECALL_EMBEDDER: "openai-large" }), /needs OPENAI_API_KEY/);
-  assert.throws(() => recallConfig({ RECALL_EMBEDDER: "openai-large", OPENAI_API_KEY: "  " }), /needs OPENAI_API_KEY/);
-  assert.deepEqual(recallConfig({ RECALL_EMBEDDER: "openai-large", OPENAI_API_KEY: KEY }), { provider: "openai-large", floor: 0.4, top: 2 });
+const FROM = "2027-01-05T15:00:00Z";
+
+test("openai-large needs a key and the notice date, and defaults to the measured rule: top 2 + floor 0.40", () => {
+  assert.throws(() => recallConfig({ RECALL_EMBEDDER: "openai-large", RECALL_OPENAI_FROM: FROM }), /needs OPENAI_API_KEY/);
+  assert.throws(() => recallConfig({ RECALL_EMBEDDER: "openai-large", OPENAI_API_KEY: "  ", RECALL_OPENAI_FROM: FROM }), /needs OPENAI_API_KEY/);
+  assert.throws(() => recallConfig({ RECALL_EMBEDDER: "openai-large", OPENAI_API_KEY: KEY }), /needs RECALL_OPENAI_FROM/);
+  for (const bad of ["2027-01-05", "tomorrow", "2027-01-05T15:00:00+01:00", "2027-13-45T99:00:00Z"])
+    assert.throws(() => recallConfig({ RECALL_EMBEDDER: "openai-large", OPENAI_API_KEY: KEY, RECALL_OPENAI_FROM: bad }), /RECALL_OPENAI_FROM/, bad);
+  assert.deepEqual(recallConfig({ RECALL_EMBEDDER: "openai-large", OPENAI_API_KEY: KEY, RECALL_OPENAI_FROM: FROM }),
+    { provider: "openai-large", floor: 0.4, top: 2, startsAt: Date.parse(FROM) });
   assert.deepEqual(LARGE_RECALL_DEFAULTS, { floor: 0.4, top: 2 });
 });
 
 test("the floor and the top can be overridden, and a bad value is refused rather than guessed", () => {
-  const base = { RECALL_EMBEDDER: "openai-large", OPENAI_API_KEY: KEY };
-  assert.deepEqual(recallConfig({ ...base, RECALL_FLOOR: "0.38", RECALL_TOP: "0" }), { provider: "openai-large", floor: 0.38, top: 0 });
+  const base = { RECALL_EMBEDDER: "openai-large", OPENAI_API_KEY: KEY, RECALL_OPENAI_FROM: FROM };
+  assert.deepEqual(recallConfig({ ...base, RECALL_FLOOR: "0.38", RECALL_TOP: "0" }), { provider: "openai-large", floor: 0.38, top: 0, startsAt: Date.parse(FROM) });
   for (const bad of ["1.5", "-0.1", "abc", "0.4x", "1e-1"]) assert.throws(() => recallConfig({ ...base, RECALL_FLOOR: bad }), /RECALL_FLOOR/, bad);
   for (const bad of ["2.5", "-1", "51", " 2", "two"]) assert.throws(() => recallConfig({ ...base, RECALL_TOP: bad }), /RECALL_TOP/, bad);
 });
 
 test("the test-only hash space is refused in production", () => {
-  assert.deepEqual(recallConfig({ RECALL_EMBEDDER: "hash-large" }), { provider: "hash-large", floor: 0.4, top: 2 });
+  assert.deepEqual(recallConfig({ RECALL_EMBEDDER: "hash-large" }), { provider: "hash-large", floor: 0.4, top: 2, startsAt: 0 });
   assert.throws(() => recallConfig({ RECALL_EMBEDDER: "hash-large", NODE_ENV: "production" }), /tests only/);
 });
 
@@ -168,4 +175,24 @@ test("embedding counts that could not be saved stay queued, and only numbers and
   c.recordEmbeddingUsage("write", use({ calls: 1, failures: 5, inputTokens: -3 }));
   assert.ok(await c.flush());
   assert.deepEqual(sent[2].p_embeddings, [{ day: "2026-12-21", lane: "write", provider: "openai", model: RECALL_MODEL, calls: 1, input_tokens: 0, failures: 1 }]);
+});
+
+test("the spend bound holds for any language: at least the UTF-8 bytes, never below one token", () => {
+  assert.equal(tokenBound(""), 1);
+  assert.equal(tokenBound("x"), 2);
+  assert.equal(tokenBound("ñ"), 3);
+  assert.equal(tokenBound("記憶"), 7);
+  assert.equal(tokenBound("🧠"), 5);
+  // A typical cue is far under its bound (about 4 characters a token).
+  const cue = "renew the harbor lease before March";
+  assert.ok(tokenBound(cue) >= cue.length);
+});
+
+test("only 3,072 finite numbers with some length count as a vector", () => {
+  const ok = new Array(RECALL_DIM).fill(0); ok[5] = 0.3;
+  assert.ok(isRecallVector(ok));
+  assert.ok(!isRecallVector(new Array(RECALL_DIM).fill(0)));
+  assert.ok(!isRecallVector(ok.slice(1)));
+  for (const bad of [NaN, Infinity, null, "0.1"]) { const v = ok.slice(); v[9] = bad as any; assert.ok(!isRecallVector(v), String(bad)); }
+  assert.ok(!isRecallVector(null));
 });

@@ -81,11 +81,13 @@ country, including in the United States.
 |---|---|---|
 | Supabase | Database and sign-in | Everything listed under "What is stored" |
 | Google Cloud | Runs the server (Cloud Run) and keeps its logs | Requests while they are handled, and server logs |
-| OpenAI | Turns text into embeddings for recall (text-embedding-3-large), through its API | Cue text, and the text of each message or search recall matches, to turn it into embeddings |
+| OpenAI | Turns text into embeddings for recall (text-embedding-3-large), through its API, from the date the app's notice gives | The text of the cues of your active memories, which includes each memory's summary (up to 200 characters, saved as a cue automatically), and the text of each message or search recall matches, to turn it into embeddings |
 
 Cue and message text is sent to OpenAI only to be turned into embeddings; what comes back is
 the embedding, kept with the cue as listed under "What is stored", and messages are still not
-stored. The 384-number embeddings are made inside our server. The AI apps you connect are not our providers: you choose them,
+stored. Nothing is sent before the date the app announces, and cues of archived memories and of
+memories waiting for your review are never sent. The 384-number embeddings are made inside our
+server. The AI apps you connect are not our providers: you choose them,
 they see the memories they're given, and they handle them under their own privacy terms.
 
 We never sell or share your personal data, and we don't give it to anyone else unless the law

@@ -6,7 +6,8 @@
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Embedder, RecallEmbedder } from "./embeddings.js";
-import { toPgVector } from "./embeddings.js";
+import { isRecallVector, toPgVector } from "./embeddings.js";
+import { claimCues, embedAndSave, missingCues } from "./recall-fill.js";
 import { PROJECT_FENCE, TODO_FENCE, clampUnit, cueProblem, effectiveStrength, fence, humanGap, normalizeText, oneLine, quoteBody, quoted, safeLine } from "./text.js";
 import {
   CLAIM_KINDS, clampSigned, cueHistogram, gradeDecay, mergedValence, normalizePrefix,
@@ -89,7 +90,19 @@ export interface BrainOptions {
 /** The larger recall space and its wake rule: on meaning, a memory wakes only
  *  if its best cue scores at least `floor` and it is among the `top` best
  *  meaning scores (0 = no cap). Exact cues wake as before. */
-export interface LargeRecall { embedder: RecallEmbedder; floor: number; top: number }
+export interface LargeRecall {
+  embedder: RecallEmbedder; floor: number; top: number;
+  /** No text goes to the larger space's provider before this time (ms since
+   *  1970): the date the in-app notice announces. Left out: at once (tests). */
+  startsAt?: number;
+}
+
+/** Whether the larger space may be used now. */
+export const recallStarted = (r: LargeRecall, now = Date.now()) => (r.startsAt ?? 0) <= now;
+
+/** One account's backfill in this process, shared by concurrent requests. */
+const fillsInFlight = new Map<string, Promise<FillResult>>();
+export interface FillResult { saved: number; remaining: boolean }
 
 /** Cues one sweep embeds into the larger space when they have no vector there
  *  yet (new since the last sweep, or missed by the re-embed). Kept small so one
@@ -596,23 +609,25 @@ export class Brain {
   }
 
   // ------------------------------------------------------------- recall space
-  /** The vector recall matches a message with. In the larger space when it is
-   *  on; if OpenAI fails, the 384-number vectors (which every cue still has),
-   *  so recall falls back to the rule it had before rather than to exact cues
-   *  only. Cues still missing a larger vector get one first, in the same go. */
+  /** The vector recall matches a message with. In the larger space only when
+   *  it is on and has started (the notice date has passed), the message
+   *  embedded cleanly, and every active cue of this account has a larger
+   *  vector once this request's backfill is done. Otherwise the 384-number
+   *  vectors, which every cue always has, with the rule recall had before: a
+   *  cue still waiting for its larger vector, or a failed backfill, never makes
+   *  a memory unrecallable. */
   private async queryVector(text: string, lane: "sweep" | "recall"): Promise<QueryVector> {
     const recall = this.opts.recall;
-    if (recall) {
-      try {
-        const [[vec]] = await Promise.all([
-          recall.embedder.embedMany([text], lane),
-          this.fillLargeVectors(BACKFILL_PER_SWEEP).catch(err => {
-            console.error(`recall backfill skipped: ${err instanceof Error ? err.message : String(err)}`);
-            return 0;
-          }),
-        ]);
-        if (Array.isArray(vec) && vec.length === recall.embedder.dims) return { vec, large: true, error: null };
-      } catch { /* counted as a failure by the usage counter; fall back below */ }
+    if (recall && recallStarted(recall)) {
+      const [query, fill] = await Promise.allSettled([
+        recall.embedder.embedMany([text], lane),
+        this.fillLargeVectors(BACKFILL_PER_SWEEP),
+      ]);
+      if (fill.status === "rejected")
+        console.error(`recall backfill skipped: ${fill.reason instanceof Error ? fill.reason.message : String(fill.reason)}`);
+      const vec = query.status === "fulfilled" ? query.value[0] : null;
+      if (isRecallVector(vec) && vec.length === recall.embedder.dims && fill.status === "fulfilled" && !fill.value.remaining)
+        return { vec, large: true, error: null };
     }
     return this.baseVector(text);
   }
@@ -634,26 +649,26 @@ export class Brain {
     });
   }
 
-  /** Gives up to `max` of this owner's semantic cues that have no vector in the
-   *  larger space one. Returns how many were saved. A cue whose text changed in
-   *  the meantime is left for the next go. */
-  async fillLargeVectors(max: number): Promise<number> {
+  /** Gives up to `max` of this account's active cues that lack a larger vector
+   *  one. `remaining` is true while any active cue still lacks one afterwards
+   *  (more than `max` were missing, another request holds some, or a cue
+   *  changed meanwhile). Requests for one account in this process share one
+   *  backfill; other processes are kept out by the claim in the database. */
+  fillLargeVectors(max: number): Promise<FillResult> {
     const recall = this.opts.recall;
-    if (!recall || max <= 0) return 0;
-    const { data, error } = await this.db.from("memory_cues").select("id, cue_text")
-      .eq("owner_id", this.ownerId).eq("kind", "semantic").is("embedding_large", null)
-      .order("id").limit(max);
-    fail("read cues to embed", error);
-    const rows = (data ?? []) as { id: string; cue_text: string }[];
-    if (!rows.length) return 0;
-    const vectors = await recall.embedder.embedMany(rows.map(r => r.cue_text), "backfill");
-    if (vectors.length !== rows.length) throw new Error("embedding returned the wrong number of vectors");
-    const { data: saved, error: setErr } = await this.db.rpc("brain_cue_large_set", {
-      p_owner: this.ownerId,
-      p_rows: rows.map((r, i) => ({ id: r.id, text: r.cue_text, embedding: toPgVector(vectors[i]) })),
-    });
-    fail("save larger cue vectors", setErr);
-    return Number(saved ?? 0);
+    if (!recall || max <= 0) return Promise.resolve({ saved: 0, remaining: false });
+    const running = fillsInFlight.get(this.ownerId);
+    if (running) return running;
+    const run = (async (): Promise<FillResult> => {
+      const candidates = await missingCues(this.db, { owner: this.ownerId, limit: max + 1 });
+      if (!candidates.length) return { saved: 0, remaining: false };
+      const wanted = candidates.slice(0, max);
+      const held = await claimCues(this.db, wanted);
+      const saved = await embedAndSave(this.db, recall.embedder, held, "backfill");
+      return { saved, remaining: candidates.length > max || held.length < wanted.length || saved < held.length };
+    })().finally(() => fillsInFlight.delete(this.ownerId));
+    fillsInFlight.set(this.ownerId, run);
+    return run;
   }
 
   // ------------------------------------------------------------- sweep

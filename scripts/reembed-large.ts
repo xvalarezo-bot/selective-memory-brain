@@ -3,12 +3,14 @@
 // 20270109000000_recall_large migration, from a machine that may read the key:
 //
 //   npm run reembed:large                      # plan: counts and estimated cost, no API call
-//   npm run reembed:large -- --run             # embed what is missing, cap $1.00
+//   npm run reembed:large -- --run             # embed what is missing (active memories only), cap $1.00
 //   npm run reembed:large -- --run --max-usd 0.25
 //   npm run reembed:large -- --run --owner <account id>   # one account only
 //
 // Reads SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, and for --run
-// OPENAI_API_KEY, which should come straight from Secret Manager into the
+// RECALL_OPENAI_FROM, the same UTC time the server announces in its notice
+// (--run refuses before it, so no text goes to OpenAI ahead of the notice
+// date), and OPENAI_API_KEY, which should come straight from Secret Manager into the
 // environment of this one command (docs/DEPLOY.md shows how). The key is
 // never printed. Prints counts, tokens and cost only. Its calls are counted
 // with the admin counters (admin_embedding_daily, lane "backfill"), like the
@@ -37,11 +39,14 @@ async function main() {
   const owner = values.owner;
   if (owner !== undefined && !/^[0-9a-f-]{36}$/i.test(owner)) { console.error("--owner must be an account id"); process.exit(2); }
   const plan = await planReembed(db, owner);
-  console.log(`semantic cues: ${plan.semanticCues}, without a larger vector: ${plan.missing} (${plan.missingChars} characters)`);
-  console.log(`estimated: ${plan.tokensTypical} tokens typical / ${plan.tokensHigh} high, $${plan.usdTypical.toFixed(4)} / $${plan.usdHigh.toFixed(4)} (cap $${maxUsd.toFixed(2)})`);
+  console.log(`semantic cues: ${plan.semanticCues}; active memories' cues without a larger vector: ${plan.missing} (${plan.missingChars} characters)`);
+  console.log(`estimated: ${plan.tokensTypical} tokens typical / ${plan.tokensHigh} at most, $${plan.usdTypical.toFixed(4)} / $${plan.usdHigh.toFixed(4)} (cap $${maxUsd.toFixed(2)}, never passed)`);
   if (!values.run) { console.log("plan only; add --run to embed"); return; }
   if (!plan.missing) { console.log("nothing to embed"); return; }
-  if (plan.usdHigh > maxUsd) { console.error("the high estimate is over the cap; nothing was sent. Raise --max-usd if that is expected."); process.exit(1); }
+  const from = Date.parse(env("RECALL_OPENAI_FROM"));
+  if (!Number.isFinite(from)) { console.error("RECALL_OPENAI_FROM must be the UTC time the server's notice announces"); process.exit(2); }
+  if (from > Date.now()) { console.error(`the notice date (${new Date(from).toISOString()}) has not come yet; nothing was sent`); process.exit(1); }
+  if (plan.usdHigh > maxUsd) console.log("the most it could cost is over the cap: it will stop at the cap; run again with a higher --max-usd for the rest");
   const counters = new AdminCounters(db);
   let tokens = 0, failures = 0;
   const embedder = new OpenAILargeEmbedder(env("OPENAI_API_KEY"), (lane, u) => {

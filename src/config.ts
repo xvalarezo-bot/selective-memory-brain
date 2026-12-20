@@ -44,6 +44,10 @@ export interface RecallConfig {
   /** ...and it is among this many memories with the best meaning scores
    *  (0 = no such cap). */
   top: number;
+  /** RECALL_OPENAI_FROM: when text may first go to the provider (ms since
+   *  1970). Until then recall stays on the 384-number vectors and the web app
+   *  shows the advance notice the privacy policy promises. */
+  startsAt: number;
 }
 
 /** The wake rule picked from the Dec 2026 benchmark for text-embedding-3-large
@@ -51,9 +55,10 @@ export interface RecallConfig {
 export const LARGE_RECALL_DEFAULTS = Object.freeze({ floor: 0.4, top: 2 });
 
 /** RECALL_EMBEDDER: unset or "off" keeps recall on the 384-number vectors;
- *  "openai-large" needs OPENAI_API_KEY (from a secret); "hash-large" is for
- *  tests and is refused in production. RECALL_FLOOR and RECALL_TOP override the
- *  measured rule. */
+ *  "openai-large" needs OPENAI_API_KEY (from a secret) and RECALL_OPENAI_FROM,
+ *  the date the in-app notice announces; "hash-large" is for tests and is
+ *  refused in production. RECALL_FLOOR and RECALL_TOP override the measured
+ *  rule. */
 export function recallConfig(env: NodeJS.ProcessEnv = process.env): RecallConfig | null {
   const v = (env.RECALL_EMBEDDER ?? "").trim();
   if (v === "" || v === "off") return null;
@@ -72,7 +77,15 @@ export function recallConfig(env: NodeJS.ProcessEnv = process.env): RecallConfig
     top = /^\d+$/.test(topRaw) ? Number(topRaw) : NaN;
     if (!Number.isSafeInteger(top) || top < 0 || top > 50) throw new Error("RECALL_TOP must be a whole number between 0 and 50, in plain digits");
   }
-  return { provider: v, floor, top };
+  const fromRaw = (env.RECALL_OPENAI_FROM ?? "").trim();
+  let startsAt = 0;
+  if (fromRaw) {
+    startsAt = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(\.\d+)?Z$/.test(fromRaw) ? Date.parse(fromRaw) : NaN;
+    if (!Number.isFinite(startsAt)) throw new Error("RECALL_OPENAI_FROM must be a UTC time such as 2027-01-05T15:00:00Z");
+  } else if (v === "openai-large") {
+    throw new Error("RECALL_EMBEDDER=openai-large needs RECALL_OPENAI_FROM, the UTC time the in-app notice announces (no text goes to OpenAI before it)");
+  }
+  return { provider: v, floor, top, startsAt };
 }
 
 /** Requests one account may make, whichever of its tokens or sessions makes

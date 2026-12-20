@@ -58,7 +58,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   const recallEmbedder = cfg.recall
     ? givenRecall ?? createRecallEmbedder(cfg.recall.provider, (lane, u) => counters?.recordEmbeddingUsage(lane, u))
     : null;
-  const recall = cfg.recall && recallEmbedder ? { embedder: recallEmbedder, floor: cfg.recall.floor, top: cfg.recall.top } : null;
+  const recall = cfg.recall && recallEmbedder
+    ? { embedder: recallEmbedder, floor: cfg.recall.floor, top: cfg.recall.top, startsAt: cfg.recall.startsAt } : null;
+  // The advance notice of the change (docs/PRIVACY.md, "Changes to this
+  // policy"): shown in the web app from deploy until 30 days after the start.
+  const recallNotice = () => cfg.recall?.provider === "openai-large" && Date.now() < cfg.recall.startsAt + 30 * 86_400_000
+    ? { provider: "openai", from: new Date(cfg.recall.startsAt).toISOString() } : null;
   const opts = { semanticThreshold: cfg.semanticThreshold, sweepLimit: cfg.sweepLimit, maxMemories: cfg.maxMemories, recall };
   const brainFor = (ownerId: string) => new Brain(db, ownerId, embedder, opts);
   const roomsFor = (ownerId: string, brain = brainFor(ownerId)) => new Rooms(db, ownerId, brain);
@@ -278,6 +283,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     res.json({
       ...(cfg.adminOwnerId && req.ownerId === cfg.adminOwnerId ? { is_admin: true } : {}),
       id: req.ownerId, email: req.userEmail, mcp_url: `${cfg.publicUrl}/mcp`, embeddings: embedder.name,
+      ...(recallNotice() ? { recall_notice: recallNotice() } : {}),
       settings: await brain.settings(), memory_count: count ?? 0, memory_limit: cfg.maxMemories || null,
       staged_count: await brain.stagedCount(),
       todo_open_count: await todos.openCount(), todo_staged_count: await todos.stagedCount(),

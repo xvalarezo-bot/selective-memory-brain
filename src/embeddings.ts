@@ -151,14 +151,11 @@ export class OpenAILargeEmbedder implements RecallEmbedder {
       status = r.status;
       if (r.ok) {
         const data: any = await r.json().catch(() => null);
-        const rows = Array.isArray(data?.data) ? [...data.data].sort((a: any, b: any) => a.index - b.index) : [];
         const tokens = Number(data?.usage?.prompt_tokens ?? data?.usage?.total_tokens ?? 0);
-        if (rows.length !== texts.length || rows.some((x: any) => !Array.isArray(x?.embedding) || x.embedding.length !== RECALL_DIM)) {
-          this.onUsage(lane, usage(Number.isFinite(tokens) ? tokens : 0, true));
-          throw new Error("unexpected embedding API response");
-        }
-        this.onUsage(lane, usage(Number.isFinite(tokens) ? tokens : 0, false));
-        return rows.map((x: any) => x.embedding as number[]);
+        const vectors = orderedVectors(data, texts.length);
+        this.onUsage(lane, usage(Number.isFinite(tokens) ? tokens : 0, !vectors));
+        if (!vectors) throw new Error("unexpected embedding API response");
+        return vectors;
       }
       await r.body?.cancel().catch(() => {});
       // Busy or failing on OpenAI's side: one more try. Anything else (a bad
@@ -169,6 +166,31 @@ export class OpenAILargeEmbedder implements RecallEmbedder {
     this.onUsage(lane, usage(0, true));
     throw new Error(`embedding API error ${status}`);
   }
+}
+
+/** A usable vector in the larger space: exactly RECALL_DIM finite numbers and
+ *  not all zero (a zero vector has no direction, so every cosine is undefined). */
+export function isRecallVector(v: unknown): v is number[] {
+  if (!Array.isArray(v) || v.length !== RECALL_DIM) return false;
+  let norm = 0;
+  for (const x of v) {
+    if (typeof x !== "number" || !Number.isFinite(x)) return false;
+    norm += x * x;
+  }
+  return norm > 1e-12;
+}
+
+/** The answer's vectors in input order, or null unless every input has exactly
+ *  one answer (each index 0..n-1 once) holding a usable vector. */
+function orderedVectors(data: any, n: number): number[][] | null {
+  if (!Array.isArray(data?.data) || data.data.length !== n) return null;
+  const out: (number[] | undefined)[] = new Array(n);
+  for (const row of data.data) {
+    const i = row?.index;
+    if (!Number.isInteger(i) || i < 0 || i >= n || out[i] !== undefined || !isRecallVector(row?.embedding)) return null;
+    out[i] = row.embedding;
+  }
+  return out as number[][];
 }
 
 /** Tests only: the hash scheme at 3,072 numbers, so the larger recall space can
