@@ -215,6 +215,9 @@ app before it applies.
   memories. Names are compared after folding lookalike letters from other alphabets, and
   camelCase names such as "ClaudeAI" are split into words first. Gemini is verified only on
   gemini.google.com, not the rest of google.com, where anyone can publish pages.
+  Muse is verified only when it sends you back to its own callback,
+  https://agent.meta.ai/api/hatch/oauth/callback: not muse.ai, not the rest of meta.ai and not
+  another page on agent.meta.ai.
 
 To report a security problem, write to [xavierv@pantheonai.app](mailto:xavierv@pantheonai.app) (also listed
 at `/.well-known/security.txt`) rather than opening a public issue.
