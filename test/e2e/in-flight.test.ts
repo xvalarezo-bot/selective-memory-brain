@@ -40,3 +40,18 @@ test("in-flight tracking: a request that fails is not kept in flight", async () 
   await t.idle(tick);
   assert.equal(t.inFlight.size, 0);
 });
+
+test("in-flight tracking: a request the page sends during cleanup's last wait is still waited for", async () => {
+  const t = trackedFetch(slow(0, 100));
+  let ticks = 0;
+  let page: Promise<unknown> | undefined;
+  // The page sends a read in the middle of the second, last quiet wait.
+  await t.idle(async () => {
+    if (++ticks === 2) page = t.fetch("https://brain.example.test/api/memories").then(r => r.json());
+    await tick();
+  });
+  const stillDownloading = t.inFlight.size;
+  assert.deepEqual(await page, { ok: true }, "the page still reads its own body");
+  assert.equal(stillDownloading, 0, "idle came back while that read was still downloading");
+  assert.ok(ticks > 2, "the late read started the quiet count again");
+});

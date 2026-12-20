@@ -7,7 +7,11 @@
 /** Wraps `base`; `inFlight` holds one promise per request not yet finished. */
 export function trackedFetch(base: typeof fetch) {
   const inFlight = new Set<Promise<void>>();
+  // Counts every request ever sent, so idle can tell that one started and
+  // finished inside a single tick, which inFlight alone wouldn't show.
+  let sentCount = 0;
   const fetch = ((input: any, init?: any) => {
+    sentCount++;
     const sent = base(input, init);
     // A clone is read here, so the page's own copy of the body is untouched.
     const done: Promise<void> = sent.then(r => r.clone().arrayBuffer()).then(() => {}, () => {});
@@ -15,12 +19,17 @@ export function trackedFetch(base: typeof fetch) {
     void done.then(() => inFlight.delete(done));
     return sent;
   }) as typeof globalThis.fetch;
-  /** Resolves once nothing has been in flight for `quietTicks` turns of `tick`. */
+  /** Resolves once `quietTicks` turns of `tick` in a row passed with nothing
+   *  in flight before them, nothing sent during them and nothing in flight
+   *  after them. A request the page sends during the last turn starts the
+   *  count again, so idle never comes back while it is still downloading. */
   async function idle(tick: () => Promise<unknown>, quietTicks = 2) {
     for (let quiet = 0; quiet < quietTicks;) {
-      if (inFlight.size) { quiet = 0; await Promise.allSettled([...inFlight]); }
-      else quiet++;
+      const busy = inFlight.size > 0;
+      if (busy) await Promise.allSettled([...inFlight]);
+      const before = sentCount;
       await tick();
+      quiet = busy || sentCount !== before || inFlight.size > 0 ? 0 : quiet + 1;
     }
   }
   return { fetch, inFlight, idle };
