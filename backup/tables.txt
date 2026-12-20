@@ -61,3 +61,4 @@ public.import_run_pieces     skip
 public.import_run_chunks     skip
 # Aggregate service counters restart after a rebuild.
 public.admin_daily           skip
+public.admin_embedding_daily skip

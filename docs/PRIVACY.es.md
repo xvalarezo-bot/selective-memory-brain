@@ -37,7 +37,7 @@ no coincidieran, escríbenos y lo corregimos.
 |---|---|
 | Tu correo y tu inicio de sesión (Supabase Auth) | Tus mensajes de chat. `brain_sweep` lee un mensaje para buscar pistas y guarda solo qué recuerdos despertó, para no repetirlos en el mismo chat |
 | Recuerdos: resumen, detalles, tipo, importancia, quién los escribió, cuándo se recordaron | Contraseñas (las gestiona Supabase) |
-| Pistas y sus embeddings (384 números cada una, para buscar por significado) | Tokens legibles. Solo se guarda un hash SHA-256 de cada token |
+| Pistas y sus embeddings (384 números cada una, y 3.072 más para recordar, para buscar por significado) | Tokens legibles. Solo se guarda un hash SHA-256 de cada token |
 | Turnos de las salas de reunión, hasta que la sala se cierra | Nada de otras cuentas |
 | Apps conectadas y tokens personales (nombre, nivel de acceso, último uso) | |
 | Tu nombre de usuario, tus amigos, los apodos que les pusiste, a quién bloqueaste, solicitudes y códigos | Tu correo, que nadie ve: tus amigos te encuentran por tu nombre de usuario; una solicitud por correo nunca dice si tienes cuenta |
@@ -89,10 +89,11 @@ incluso en Estados Unidos.
 |---|---|---|
 | Supabase | Base de datos e inicio de sesión | Todo lo que aparece en "Qué se guarda" |
 | Google Cloud | Ejecuta el servidor (Cloud Run) y guarda sus registros | Las peticiones mientras se atienden, y los registros del servidor |
-| OpenAI | Solo si este servicio se configura para usar los embeddings de OpenAI (hoy no lo está) | El texto de pistas y mensajes, para convertirlo en embeddings |
+| OpenAI | Convierte texto en embeddings para recordar (text-embedding-3-large), a través de su API | El texto de las pistas, y el de cada mensaje o búsqueda con el que se busca, para convertirlo en embeddings |
 
-Con la configuración que usa hoy este servicio, el texto de pistas y mensajes se convierte en
-embeddings dentro de nuestro servidor y no va a ningún otro sitio. Las apps de IA que conectas no
+El texto de pistas y mensajes se envía a OpenAI solo para convertirlo en embeddings; lo que
+vuelve es el embedding, que se guarda con la pista como dice "Qué se guarda", y los mensajes
+siguen sin guardarse. Los embeddings de 384 números se hacen dentro de nuestro servidor. Las apps de IA que conectas no
 son proveedores nuestros: tú las eliges, ven los recuerdos que se les dan y los tratan según sus
 propias condiciones de privacidad.
 

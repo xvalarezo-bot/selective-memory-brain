@@ -12,7 +12,8 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { LEGAL_DOCS, legalLang, legalPage, legalTheme, type LegalDoc } from "./legal.js";
 import { AcceptCache, DISCLAIMER_REQUIRED, DISCLAIMER_VERSION, acceptProblem, acceptStatus, recordAccept, type DisclaimerLang, type DisclaimerScreen } from "./disclaimer.js";
 import { DEFAULT_RATE_LIMITS, type AppConfig } from "./config.js";
-import { createEmbedder, type Embedder } from "./embeddings.js";
+import { createEmbedder, createRecallEmbedder, type Embedder, type RecallEmbedder } from "./embeddings.js";
+import { EmbeddingUsage } from "./embedding-usage.js";
 import { Brain, BrainError } from "./brain.js";
 import { reviewBulk } from "./review.js";
 import { RateLimiter, limitWith, limiter } from "./limiter.js";
@@ -28,7 +29,11 @@ import { REAUTH_HEADER, REAUTH_WINDOW_MS, URL_TOKEN_MAX_DAYS, actorFromLabel, be
 import { checkClientName } from "./names.js";
 import { decide, getClient, checkAuthorize, oauthRouter } from "./oauth.js";
 
-export interface AppDeps { cfg: AppConfig; db?: SupabaseClient; embedder?: Embedder }
+export interface AppDeps {
+  cfg: AppConfig; db?: SupabaseClient; embedder?: Embedder;
+  /** Tests: the larger-space embedder to use in place of cfg.recall's. */
+  recallEmbedder?: RecallEmbedder;
+}
 
 type Authed = Request & { ownerId?: string; userEmail?: string | null; signedInAt?: number | null };
 
@@ -43,12 +48,16 @@ export const OPEN_BEFORE_ACCEPT: ReadonlySet<string> = new Set([
   "GET /me", "POST /disclaimer/accept", "GET /export", "DELETE /account", "GET /oauth/client", "POST /oauth/decision",
 ]);
 
-export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps) {
+export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmbedder: givenRecall }: AppDeps) {
   const db = givenDb ?? createClient(cfg.supabaseUrl, cfg.supabaseServiceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const embedder = givenEmbedder ?? createEmbedder(cfg.embedProvider);
-  const opts = { semanticThreshold: cfg.semanticThreshold, sweepLimit: cfg.sweepLimit, maxMemories: cfg.maxMemories };
+  // The token counter for paid embedding calls; saved to embedding_usage.
+  const usage = new EmbeddingUsage(db);
+  const recallEmbedder = cfg.recall ? givenRecall ?? createRecallEmbedder(cfg.recall.provider, usage.record) : null;
+  const recall = cfg.recall && recallEmbedder ? { embedder: recallEmbedder, floor: cfg.recall.floor, top: cfg.recall.top } : null;
+  const opts = { semanticThreshold: cfg.semanticThreshold, sweepLimit: cfg.sweepLimit, maxMemories: cfg.maxMemories, recall };
   const brainFor = (ownerId: string) => new Brain(db, ownerId, embedder, opts);
   const roomsFor = (ownerId: string, brain = brainFor(ownerId)) => new Rooms(db, ownerId, brain);
   const todosFor = (ownerId: string, brain = brainFor(ownerId)) => new TodoList(db, ownerId, brain, { maxOpen: cfg.maxOpenTodos });
@@ -123,7 +132,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   // /health is the path to use. Cloud Run's front end keeps paths ending in "z" for itself and
   // answers /healthz with its own 404, so /healthz stays only for hosts already set up with it.
   app.get(["/health", "/healthz"], (_req, res) => {
-    res.json({ ok: true, version: SERVER_VERSION, embeddings: embedder.name });
+    res.json({ ok: true, version: SERVER_VERSION, embeddings: embedder.name, recall_embeddings: recallEmbedder?.name ?? "off" });
   });
 
   // Runtime settings for the browser: only public values.

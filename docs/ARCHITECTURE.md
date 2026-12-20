@@ -70,6 +70,31 @@ meaning counts; and from "load everything": a large memory costs nothing until s
 database is the same either way; switching providers needs the cues re-embedded (export, then
 import). `hash` is an offline word-overlap stand-in used by the tests.
 
+**The larger recall space.** With `RECALL_EMBEDDER=openai-large`, recall matches in a second space:
+OpenAI text-embedding-3-large at its full 3,072 numbers, kept in `memory_cues.embedding_large`
+beside the 384-number vector every cue still gets. Only recall (sweep and search) uses it; dreams,
+imports and every write stay on the 384-number vectors, so turning the larger space off returns
+recall to them at once, with nothing to re-embed.
+
+- **Who may wake on meaning:** a memory whose best cue scores at least `RECALL_FLOOR` (0.40) and
+  that is among the `RECALL_TOP` (2) memories with the best meaning scores, counted over all
+  active memories before this chat's seen ones are left out. Exact cues wake as before, and the
+  exact-cue half bonus, word weighting, the x0.8 identifier factor and the final ranking are
+  unchanged (`brain_match_cues_large`, a copy of `brain_match_cues` with that one change). The
+  rule comes from the Dec 2026 offline benchmark (sealed SMB50 v2 and v3 sets, 25 off-topic
+  questions): top 2 + floor was the only rule whose floor carried over between the sets (0.41 and
+  0.38), at about one false wake per question or fewer and no off-topic wakes.
+- **Cues without a larger vector** (new since the last sweep, or made while the space was off)
+  get one at the start of the next sweep or search, up to 50 at a time, in a call made beside the
+  message's own; `npm run reembed:large` fills them in bulk. Until then such a cue matches by its
+  exact words only. A cue whose text or 384-number vector changes loses its larger vector (a
+  trigger), so the two never disagree.
+- **If OpenAI fails** for a message, that message is matched on the 384-number vectors with the
+  old rule, not on exact cues only.
+- **Token counter:** every OpenAI call adds its reported tokens to `public.embedding_usage`, by
+  day (UTC), model and purpose (`query`, `backfill`, `reembed`), with call, error and input counts.
+  Counts only. Saved every ten seconds and when the server stops.
+
 ## Meeting rooms
 
 One live room per account. AI apps post `TURN`s in a fixed line format (`My turn`, `Input`,

@@ -5,15 +5,51 @@
 //  openai text-embedding-3-small, shortened to 384 numbers. Needs OPENAI_API_KEY.
 //  hash   a tiny word/letter hashing scheme with no model at all. Good for
 //         tests and offline development; it matches shared words, not meaning.
+//
+// Recall can also run in a second, larger space (RECALL_EMBEDDER, see
+// createRecallEmbedder below): OpenAI text-embedding-3-large at its full 3,072
+// numbers, kept in memory_cues.embedding_large beside the 384-number vectors.
+// The 384-number vectors are still made for every cue, so dreams keep working
+// and turning the larger space off returns recall to them at once.
 
 import { createHash } from "node:crypto";
 import { normalizeText } from "./text.js";
 
 export const EMBEDDING_DIM = 384;
+/** text-embedding-3-large at its default size, as the Dec 2026 benchmark measured it. */
+export const RECALL_DIM = 3072;
+export const RECALL_MODEL = "text-embedding-3-large";
 
 export interface Embedder {
   readonly name: string;
   embedMany(texts: string[]): Promise<number[][]>;
+}
+
+/** What one embedding API call used, for the token counter. Never any text. */
+export interface EmbeddingCall {
+  model: string;
+  inputs: number;
+  tokens: number;   // as the API reported it (usage.total_tokens); 0 when it failed
+  ok: boolean;
+}
+
+export type RecallProvider = "openai-large" | "hash-large";
+
+/** An embedder for the larger recall space. `purpose` only labels the token
+ *  count; it never changes what is sent. */
+export interface RecallEmbedder {
+  readonly name: string;
+  readonly dims: number;
+  embedMany(texts: string[], purpose: UsagePurpose): Promise<number[][]>;
+}
+
+export type UsagePurpose = "query" | "backfill" | "reembed";
+export type UsageSink = (purpose: UsagePurpose, call: EmbeddingCall) => void;
+
+export function createRecallEmbedder(provider: RecallProvider, onUsage: UsageSink = () => {},
+  env: NodeJS.ProcessEnv = process.env): RecallEmbedder {
+  if (provider === "hash-large") return new HashLargeEmbedder();
+  return new OpenAILargeEmbedder(env.OPENAI_API_KEY ?? "", onUsage);
 }
 
 export function createEmbedder(provider: "local" | "openai" | "hash"): Embedder {
@@ -72,6 +108,82 @@ class OpenAIEmbedder implements Embedder {
   }
 }
 
+/** At most this many texts go in one API request (OpenAI takes up to 2,048). */
+export const OPENAI_BATCH = 100;
+const OPENAI_TIMEOUT_MS = 6_000;
+
+/** OpenAI text-embedding-3-large at its full 3,072 numbers: no `dimensions`
+ *  setting and no query or document mode, the way the Dec 2026 benchmark
+ *  (embed-bench.mts, gate-bench.mts) embedded cues and questions. The key is
+ *  read from the environment, which Cloud Run fills from Secret Manager; it is
+ *  never logged, and an API error names only its status, never the answer's
+ *  body, which can echo what was sent. */
+export class OpenAILargeEmbedder implements RecallEmbedder {
+  readonly name = `openai:${RECALL_MODEL}`;
+  readonly dims = RECALL_DIM;
+  constructor(private key: string, private onUsage: UsageSink = () => {},
+    private fetchImpl: typeof fetch = (...a) => fetch(...a), private retryDelayMs = 500) {
+    if (!key) throw new Error("RECALL_EMBEDDER=openai-large needs OPENAI_API_KEY");
+  }
+
+  async embedMany(texts: string[], purpose: UsagePurpose): Promise<number[][]> {
+    const out: number[][] = [];
+    for (let k = 0; k < texts.length; k += OPENAI_BATCH) out.push(...await this.batch(texts.slice(k, k + OPENAI_BATCH), purpose));
+    return out;
+  }
+
+  private async batch(texts: string[], purpose: UsagePurpose): Promise<number[][]> {
+    if (!texts.length) return [];
+    let status = 0;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) await new Promise(r => setTimeout(r, this.retryDelayMs));
+      let r: Response;
+      try {
+        r = await this.fetchImpl("https://api.openai.com/v1/embeddings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.key}` },
+          body: JSON.stringify({ model: RECALL_MODEL, input: texts }),
+          signal: AbortSignal.timeout(OPENAI_TIMEOUT_MS),
+        });
+      } catch (err) {
+        status = 0;
+        if (attempt === 0) continue;
+        this.onUsage(purpose, { model: RECALL_MODEL, inputs: texts.length, tokens: 0, ok: false });
+        throw new Error(`embedding API unreachable (${(err as Error)?.name === "TimeoutError" ? "timed out" : "network error"})`);
+      }
+      status = r.status;
+      if (r.ok) {
+        const data: any = await r.json().catch(() => null);
+        const rows = Array.isArray(data?.data) ? [...data.data].sort((a: any, b: any) => a.index - b.index) : [];
+        const tokens = Number(data?.usage?.total_tokens ?? data?.usage?.prompt_tokens ?? 0);
+        if (rows.length !== texts.length || rows.some((x: any) => !Array.isArray(x?.embedding) || x.embedding.length !== RECALL_DIM)) {
+          this.onUsage(purpose, { model: RECALL_MODEL, inputs: texts.length, tokens: Number.isFinite(tokens) ? tokens : 0, ok: false });
+          throw new Error("unexpected embedding API response");
+        }
+        this.onUsage(purpose, { model: RECALL_MODEL, inputs: texts.length, tokens: Number.isFinite(tokens) ? tokens : 0, ok: true });
+        return rows.map((x: any) => x.embedding as number[]);
+      }
+      await r.body?.cancel().catch(() => {});
+      // Busy or failing on OpenAI's side: one more try. Anything else (a bad
+      // key, a refused input) will not change on a retry.
+      if (attempt === 0 && (status === 429 || status >= 500)) continue;
+      break;
+    }
+    this.onUsage(purpose, { model: RECALL_MODEL, inputs: texts.length, tokens: 0, ok: false });
+    throw new Error(`embedding API error ${status}`);
+  }
+}
+
+/** Tests only: the hash scheme at 3,072 numbers, so the larger recall space can
+ *  be exercised end to end with no key and no network. Refused in production. */
+export class HashLargeEmbedder implements RecallEmbedder {
+  readonly name = "hash-large";
+  readonly dims = RECALL_DIM;
+  async embedMany(texts: string[]): Promise<number[][]> {
+    return texts.map(t => hashEmbed(t, RECALL_DIM));
+  }
+}
+
 export class HashEmbedder implements Embedder {
   readonly name = "hash";
   async embedMany(texts: string[]): Promise<number[][]> {
@@ -79,18 +191,18 @@ export class HashEmbedder implements Embedder {
   }
 }
 
-function bucket(feature: string): [number, number] {
+function bucket(feature: string, dim: number): [number, number] {
   const h = createHash("sha1").update(feature).digest();
-  return [h.readUInt32BE(0) % EMBEDDING_DIM, h[4] & 1 ? 1 : -1];
+  return [h.readUInt32BE(0) % dim, h[4] & 1 ? 1 : -1];
 }
 
-export function hashEmbed(text: string): number[] {
-  const v = new Array<number>(EMBEDDING_DIM).fill(0);
+export function hashEmbed(text: string, dim = EMBEDDING_DIM): number[] {
+  const v = new Array<number>(dim).fill(0);
   const words = normalizeText(text).split(" ").filter(Boolean);
   for (const w of words) {
-    const [i, s] = bucket("w:" + w); v[i] += 2 * s;
+    const [i, s] = bucket("w:" + w, dim); v[i] += 2 * s;
     const padded = `#${w}#`;
-    for (let k = 0; k + 3 <= padded.length; k++) { const [j, t] = bucket("g:" + padded.slice(k, k + 3)); v[j] += 0.5 * t; }
+    for (let k = 0; k + 3 <= padded.length; k++) { const [j, t] = bucket("g:" + padded.slice(k, k + 3), dim); v[j] += 0.5 * t; }
   }
   const norm = Math.sqrt(v.reduce((a, b) => a + b * b, 0)) || 1;
   return v.map(x => x / norm);

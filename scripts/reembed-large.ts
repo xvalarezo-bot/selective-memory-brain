@@ -1,0 +1,59 @@
+// Fills memory_cues.embedding_large (OpenAI text-embedding-3-large, 3,072
+// numbers) for every semantic cue that has none. Run by hand, after the
+// 20270108000000_recall_large migration, from a machine that may read the key:
+//
+//   npm run reembed:large                      # plan: counts and estimated cost, no API call
+//   npm run reembed:large -- --run             # embed what is missing, cap $1.00
+//   npm run reembed:large -- --run --max-usd 0.25
+//   npm run reembed:large -- --run --owner <account id>   # one account only
+//
+// Reads SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, and for --run
+// OPENAI_API_KEY, which should come straight from Secret Manager into the
+// environment of this one command (docs/DEPLOY.md shows how). The key is
+// never printed. Prints counts, tokens and cost only. Tokens are added to
+// public.embedding_usage under purpose "reembed". Safe to run again: only cues
+// still missing a vector are embedded, and live recall keeps working
+// throughout (a cue without a larger vector is matched once it has one).
+
+import { parseArgs } from "node:util";
+import { createClient } from "@supabase/supabase-js";
+import { OpenAILargeEmbedder } from "../src/embeddings.js";
+import { EmbeddingUsage } from "../src/embedding-usage.js";
+import { planReembed, runReembed } from "../src/reembed.js";
+
+const { values } = parseArgs({ options: { run: { type: "boolean" }, "max-usd": { type: "string" }, owner: { type: "string" } } });
+
+function env(name: string): string {
+  const v = (process.env[name] ?? "").trim();
+  if (!v) { console.error(`${name} is not set`); process.exit(2); }
+  return v;
+}
+
+async function main() {
+  const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
+  const maxUsd = values["max-usd"] === undefined ? 1 : Number(values["max-usd"]);
+  if (!Number.isFinite(maxUsd) || maxUsd <= 0 || maxUsd > 20) { console.error("--max-usd must be a number above 0 and at most 20"); process.exit(2); }
+  const owner = values.owner;
+  if (owner !== undefined && !/^[0-9a-f-]{36}$/i.test(owner)) { console.error("--owner must be an account id"); process.exit(2); }
+  const plan = await planReembed(db, owner);
+  console.log(`semantic cues: ${plan.semanticCues}, without a larger vector: ${plan.missing} (${plan.missingChars} characters)`);
+  console.log(`estimated: ${plan.tokensTypical} tokens typical / ${plan.tokensHigh} high, $${plan.usdTypical.toFixed(4)} / $${plan.usdHigh.toFixed(4)} (cap $${maxUsd.toFixed(2)})`);
+  if (!values.run) { console.log("plan only; add --run to embed"); return; }
+  if (!plan.missing) { console.log("nothing to embed"); return; }
+  if (plan.usdHigh > maxUsd) { console.error("the high estimate is over the cap; nothing was sent. Raise --max-usd if that is expected."); process.exit(1); }
+  const usage = new EmbeddingUsage(db, 2_000);
+  const embedder = new OpenAILargeEmbedder(env("OPENAI_API_KEY"), usage.record);
+  const tokensSoFar = () => usage.sinceStart.get("reembed")?.tokens ?? 0;
+  try {
+    const r = await runReembed(db, embedder, { maxUsd, tokensSoFar, owner });
+    console.log(`embedded ${r.embedded}, saved ${r.saved} in ${r.calls} calls; ${r.tokens} tokens, $${r.usd.toFixed(4)}${r.stoppedAtCap ? "; STOPPED at the cap, run again with a higher --max-usd" : ""}`);
+    const after = await planReembed(db, owner);
+    console.log(`still without a larger vector: ${after.missing}`);
+  } finally {
+    await usage.close();
+    const t = usage.sinceStart.get("reembed");
+    if (t?.errors) console.log(`API calls that failed: ${t.errors}`);
+  }
+}
+
+main().catch(err => { console.error(err instanceof Error ? err.message : String(err)); process.exit(1); });

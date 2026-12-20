@@ -32,7 +32,7 @@ cued, and easy to take with you or delete.
 |---|---|
 | Your email and sign-in (Supabase Auth) | Your chat messages. `brain_sweep` reads a message to match cues and keeps only which memories it woke, so they aren't repeated in the same chat |
 | Memories: summary, details, kind, importance, who wrote them, when they were recalled | Passwords (Supabase handles them) |
-| Cues and their embeddings (384 numbers each, for matching by meaning) | Tokens in readable form. Only a SHA-256 hash of each token is kept |
+| Cues and their embeddings (384 numbers each, and 3,072 more for recall, for matching by meaning) | Tokens in readable form. Only a SHA-256 hash of each token is kept |
 | Meeting room turns, until the room closes | Anything from other accounts |
 | Connected apps and personal tokens (name, access level, last used) | |
 | Your username, your friends, the nicknames you gave them, who you blocked, requests and codes | Your email shown to anyone: friends find you by username; a request by email never says whether you have an account |
@@ -81,10 +81,11 @@ country, including in the United States.
 |---|---|---|
 | Supabase | Database and sign-in | Everything listed under "What is stored" |
 | Google Cloud | Runs the server (Cloud Run) and keeps its logs | Requests while they are handled, and server logs |
-| OpenAI | Only if this service is set to use OpenAI's embeddings (it isn't today) | Cue and message text, to turn it into embeddings |
+| OpenAI | Turns text into embeddings for recall (text-embedding-3-large), through its API | Cue text, and the text of each message or search recall matches, to turn it into embeddings |
 
-With the setting this service uses today, cue and message text is turned into embeddings inside
-our server and goes nowhere else. The AI apps you connect are not our providers: you choose them,
+Cue and message text is sent to OpenAI only to be turned into embeddings; what comes back is
+the embedding, kept with the cue as listed under "What is stored", and messages are still not
+stored. The 384-number embeddings are made inside our server. The AI apps you connect are not our providers: you choose them,
 they see the memories they're given, and they handle them under their own privacy terms.
 
 We never sell or share your personal data, and we don't give it to anyone else unless the law

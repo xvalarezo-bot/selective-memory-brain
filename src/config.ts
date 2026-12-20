@@ -1,5 +1,7 @@
 // Runtime configuration, read once from the environment.
 
+import type { RecallProvider } from "./embeddings.js";
+
 export interface AppConfig {
   port: number;
   publicUrl: string;            // where people and AI apps reach this server
@@ -8,6 +10,9 @@ export interface AppConfig {
   supabaseServiceKey: string;   // server only, never sent anywhere
   embedProvider: "local" | "openai" | "hash";
   semanticThreshold: number;
+  /** The larger recall space (RECALL_EMBEDDER). Left out or null: recall uses
+   *  the 384-number vectors only, exactly as before. */
+  recall?: RecallConfig | null;
   sweepLimit: number;
   accessTokenTtlSeconds: number;
   refreshTokenTtlSeconds: number;
@@ -28,6 +33,46 @@ export interface AppConfig {
   reauthWindowMs?: number;
   /** How long a restore piece may take before the server answers "still saving" (202). Tests shorten it. */
   importAnswerMs?: number;
+}
+
+/** Recall in the larger space: which embedder, and the wake rule measured for
+ *  it. Only meaning is gated here; an exact cue still wakes its memory. */
+export interface RecallConfig {
+  provider: RecallProvider;
+  /** A memory wakes on meaning only if its best cue scores at least this. */
+  floor: number;
+  /** ...and it is among this many memories with the best meaning scores
+   *  (0 = no such cap). */
+  top: number;
+}
+
+/** The wake rule picked from the Dec 2026 benchmark for text-embedding-3-large
+ *  (gate cross-validation on the sealed v2 and v3 sets): top 2 + floor 0.40. */
+export const LARGE_RECALL_DEFAULTS = Object.freeze({ floor: 0.4, top: 2 });
+
+/** RECALL_EMBEDDER: unset or "off" keeps recall on the 384-number vectors;
+ *  "openai-large" needs OPENAI_API_KEY (from a secret); "hash-large" is for
+ *  tests and is refused in production. RECALL_FLOOR and RECALL_TOP override the
+ *  measured rule. */
+export function recallConfig(env: NodeJS.ProcessEnv = process.env): RecallConfig | null {
+  const v = (env.RECALL_EMBEDDER ?? "").trim();
+  if (v === "" || v === "off") return null;
+  if (v !== "openai-large" && v !== "hash-large") throw new Error("RECALL_EMBEDDER must be off, openai-large or hash-large");
+  if (v === "hash-large" && env.NODE_ENV === "production") throw new Error("RECALL_EMBEDDER=hash-large is for tests only");
+  if (v === "openai-large" && !(env.OPENAI_API_KEY ?? "").trim()) throw new Error("RECALL_EMBEDDER=openai-large needs OPENAI_API_KEY (mount it from a secret)");
+  const floorRaw = env.RECALL_FLOOR;
+  let floor: number = LARGE_RECALL_DEFAULTS.floor;
+  if (floorRaw !== undefined && floorRaw !== "") {
+    floor = Number(floorRaw);
+    if (!/^\d*\.?\d+$/.test(floorRaw.trim()) || !Number.isFinite(floor) || floor < 0 || floor > 1) throw new Error("RECALL_FLOOR must be a number between 0 and 1");
+  }
+  const topRaw = env.RECALL_TOP;
+  let top: number = LARGE_RECALL_DEFAULTS.top;
+  if (topRaw !== undefined && topRaw !== "") {
+    top = /^\d+$/.test(topRaw) ? Number(topRaw) : NaN;
+    if (!Number.isSafeInteger(top) || top < 0 || top > 50) throw new Error("RECALL_TOP must be a whole number between 0 and 50, in plain digits");
+  }
+  return { provider: v, floor, top };
 }
 
 /** Requests one account may make, whichever of its tokens or sessions makes
@@ -169,6 +214,7 @@ export function loadConfig(): AppConfig {
     supabaseServiceKey: required("SUPABASE_SERVICE_ROLE_KEY"),
     embedProvider: provider,
     semanticThreshold: num("SEMANTIC_THRESHOLD", defaultThreshold(provider), 0, 1),
+    recall: recallConfig(),
     sweepLimit: num("SWEEP_LIMIT", 5, 1, 20),
     accessTokenTtlSeconds: num("OAUTH_ACCESS_TOKEN_TTL", 3600, 60, 60 * 60 * 24 * 30),
     refreshTokenTtlSeconds: num("OAUTH_REFRESH_TOKEN_TTL", 60 * 60 * 24 * 90, 3600, 60 * 60 * 24 * 365),

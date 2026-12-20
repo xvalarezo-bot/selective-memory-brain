@@ -1,0 +1,226 @@
+// Recall in the larger space (20270108000000_recall_large): the 3,072-number
+// vectors, the top 2 + floor wake rule, the backfill a sweep does, the
+// fallback to the 384-number vectors, the re-embed and the token counter.
+// Synthetic memories only, with hand-made vectors, so each case controls how
+// close in meaning every cue is. No OpenAI call is made.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID, createHash } from "node:crypto";
+import { createClient } from "@supabase/supabase-js";
+import { startServer, signUp, admin, type Harness, type User } from "./harness.js";
+import { Brain, type BrainOptions } from "../../src/brain.js";
+import { EMBEDDING_DIM, RECALL_DIM, toPgVector, type Embedder, type RecallEmbedder } from "../../src/embeddings.js";
+import { EmbeddingUsage } from "../../src/embedding-usage.js";
+import { planReembed, runReembed } from "../../src/reembed.js";
+import { normalizeText } from "../../src/text.js";
+
+let h: Harness;
+before(async () => { h = await startServer({ recall: { provider: "hash-large", floor: 0.4, top: 2 } }); });
+after(async () => { await h.stop(); });
+
+/** How close each cue is to the query, by cue text. A query starts with "q:". */
+const SIM = new Map<string, number>();
+function vectorFor(text: string, dim: number): number[] {
+  const v = new Array(dim).fill(0);
+  if (text.startsWith("q:")) { v[0] = 1; return v; }
+  const axis = 1 + (createHash("sha1").update(text).digest().readUInt32BE(0) % (dim - 1));
+  const s = SIM.get(text) ?? 0;
+  v[0] = s;
+  v[axis] = Math.sqrt(1 - s * s);
+  return v;
+}
+class Controlled implements Embedder, RecallEmbedder {
+  calls = 0;
+  constructor(readonly dims: number, readonly name = `controlled-${dims}`) {}
+  async embedMany(texts: string[]) { this.calls++; return texts.map(t => vectorFor(t, this.dims)); }
+}
+class Broken implements RecallEmbedder {
+  readonly name = "broken"; readonly dims = RECALL_DIM;
+  async embedMany(): Promise<number[][]> { throw new Error("embedding API error 503"); }
+}
+
+const base = new Controlled(EMBEDDING_DIM);
+const opts = (recall: BrainOptions["recall"]): BrainOptions => ({ semanticThreshold: 0.4, sweepLimit: 5, maxMemories: 0, recall });
+const largeBrain = (u: User, embedder: RecallEmbedder = new Controlled(RECALL_DIM)) =>
+  new Brain(admin(), u.id, base, opts({ embedder, floor: 0.4, top: 2 }));
+
+/** Memories with one semantic cue each: a 384-number vector made as the server
+ *  would, and no larger vector yet, as every cue has before the re-embed. */
+async function remember(u: User, items: { summary: string; cue: string; sim: number }[]): Promise<string[]> {
+  for (const i of items) SIM.set(i.cue, i.sim);
+  const db = admin();
+  const { data, error } = await db.from("memories")
+    .insert(items.map(i => ({ owner_id: u.id, actor: "test", summary: i.summary, summary_norm: normalizeText(i.summary) })))
+    .select("id");
+  assert.equal(error, null, error?.message);
+  const ids = (data ?? []).map((r: any) => r.id as string);
+  const { error: e } = await db.from("memory_cues").insert(items.map((i, k) => ({
+    memory_id: ids[k], owner_id: u.id, kind: "semantic", cue_text: i.cue, cue_norm: normalizeText(i.cue),
+    embedding: toPgVector(vectorFor(i.cue, EMBEDDING_DIM)),
+  })));
+  assert.equal(e, null, e?.message);
+  return ids;
+}
+
+async function missingLarge(u: User): Promise<number> {
+  const { count, error } = await admin().from("memory_cues").select("id", { count: "exact", head: true })
+    .eq("owner_id", u.id).eq("kind", "semantic").is("embedding_large", null);
+  assert.equal(error, null, error?.message);
+  return count ?? -1;
+}
+
+/** Five memories: four that differ only in meaning, one woken by an exact cue. */
+async function fixture(tag: string) {
+  const u = await signUp();
+  const [a, b, c, d, e] = await remember(u, [
+    { summary: `Harbor lease ${tag}`, cue: `harbor lease renewal ${tag}`, sim: 0.9 },
+    { summary: `Garden timer ${tag}`, cue: `garden irrigation timer ${tag}`, sim: 0.6 },
+    { summary: `Violin lessons ${tag}`, cue: `violin lesson schedule ${tag}`, sim: 0.5 },
+    { summary: `Passport photo ${tag}`, cue: `passport photo booth ${tag}`, sim: 0.3 },
+    { summary: `Crossing guard ${tag}`, cue: `zebra crossing`, sim: 0 },
+  ]);
+  return { u, a, b, c, d, e };
+}
+const ids = (hits: { id: string }[]) => hits.map(x => x.id).sort();
+
+test("a sweep in the larger space gives cues their missing vectors first, then wakes the top 2 on meaning above the floor, plus exact cues", async () => {
+  const f = await fixture("one");
+  assert.equal(await missingLarge(f.u), 5);
+  const embedder = new Controlled(RECALL_DIM);
+  const s = await largeBrain(f.u, embedder).sweep("q: near the zebra crossing", null);
+  assert.equal(s.embedding_error, null);
+  assert.equal(await missingLarge(f.u), 0);
+  // 0.9 and 0.6 are the top 2; 0.5 is above the floor but third; 0.3 is below it.
+  assert.deepEqual(ids(s.hits), [f.a, f.b, f.e].sort());
+  assert.equal(s.hits.find(x => x.id === f.e)?.match, "exact");
+  assert.equal(s.hits.find(x => x.id === f.a)?.similarity, 0.9);
+  // Nothing left to backfill: the next sweep embeds only its message.
+  const callsBefore = embedder.calls;
+  await largeBrain(f.u, embedder).sweep("q: something else", null, new Date(), { dryRun: true });
+  assert.equal(embedder.calls - callsBefore, 1);
+});
+
+test("recall on the 384-number vectors is as it was: no top cap", async () => {
+  const f = await fixture("two");
+  const s = await new Brain(admin(), f.u.id, base, opts(null)).sweep("q: near the zebra crossing", null);
+  assert.deepEqual(ids(s.hits), [f.a, f.b, f.c, f.e].sort());
+  // The base matcher never touches the larger vectors.
+  assert.equal(await missingLarge(f.u), 5);
+});
+
+test("when OpenAI fails, recall falls back to the 384-number vectors rather than to exact cues only", async () => {
+  const f = await fixture("three");
+  const s = await largeBrain(f.u, new Broken()).sweep("q: near the zebra crossing", null);
+  assert.equal(s.embedding_error, null);
+  assert.deepEqual(ids(s.hits), [f.a, f.b, f.c, f.e].sort());
+});
+
+test("a memory this chat has already seen still holds its top place: the third is not promoted", async () => {
+  const f = await fixture("four");
+  const { data: sess, error } = await admin().from("brain_sessions").insert({ owner_id: f.u.id, actor: "test" }).select("id").single();
+  assert.equal(error, null, error?.message);
+  const brain = largeBrain(f.u);
+  const first = await brain.sweep("q: harbor plans", sess!.id);
+  assert.deepEqual(ids(first.hits), [f.a, f.b].sort());
+  const second = await brain.sweep("q: harbor plans", sess!.id);
+  assert.deepEqual(second.hits, []);
+});
+
+test("a deliberate search reaches further: a lower floor and no top cap", async () => {
+  const f = await fixture("five");
+  const hits = await largeBrain(f.u).search("q: anything", 10);
+  for (const id of [f.a, f.b, f.c, f.d]) assert.ok(hits.some(x => x.id === id), "every memory at or above 0.25 is found");
+});
+
+test("a cue whose text or 384-number vector changes loses its larger vector, and the next sweep gives it a new one", async () => {
+  const f = await fixture("six");
+  await largeBrain(f.u).sweep("q: first", null, new Date(), { dryRun: true });
+  assert.equal(await missingLarge(f.u), 0);
+  const db = admin();
+  const { error } = await db.from("memory_cues").update({ cue_text: "harbor lease renewal six b", cue_norm: "harbor lease renewal six b" })
+    .eq("owner_id", f.u.id).eq("memory_id", f.a);
+  assert.equal(error, null, error?.message);
+  assert.equal(await missingLarge(f.u), 1);
+  const { error: e2 } = await db.from("memory_cues").update({ embedding: toPgVector(vectorFor("other", EMBEDDING_DIM)) })
+    .eq("owner_id", f.u.id).eq("memory_id", f.b);
+  assert.equal(e2, null, e2?.message);
+  assert.equal(await missingLarge(f.u), 2);
+  // A reminder firing is not a change.
+  const { error: e3 } = await db.from("memory_cues").update({ fired_at: new Date().toISOString() }).eq("owner_id", f.u.id).eq("memory_id", f.c);
+  assert.equal(e3, null, e3?.message);
+  assert.equal(await missingLarge(f.u), 2);
+  await largeBrain(f.u).sweep("q: again", null, new Date(), { dryRun: true });
+  assert.equal(await missingLarge(f.u), 0);
+});
+
+test("the re-embed fills only what is missing, for one account, and a second run has nothing to do", async () => {
+  const f = await fixture("seven");
+  const plan = await planReembed(admin(), f.u.id);
+  assert.equal(plan.semanticCues, 5);
+  assert.equal(plan.missing, 5);
+  assert.ok(plan.usdHigh > 0 && plan.usdHigh < 0.001);
+  const r = await runReembed(admin(), new Controlled(RECALL_DIM), { maxUsd: 1, owner: f.u.id });
+  assert.equal(r.embedded, 5);
+  assert.equal(r.saved, 5);
+  assert.equal((await planReembed(admin(), f.u.id)).missing, 0);
+  const again = await runReembed(admin(), new Controlled(RECALL_DIM), { maxUsd: 1, owner: f.u.id });
+  assert.equal(again.embedded, 0);
+  // A cap below the first batch's worst case sends nothing.
+  const g = await fixture("eight");
+  const capped = await runReembed(admin(), new Controlled(RECALL_DIM), { maxUsd: 1e-9, owner: g.u.id });
+  assert.equal(capped.stoppedAtCap, true);
+  assert.equal(capped.embedded, 0);
+  assert.equal(await missingLarge(g.u), 5);
+});
+
+test("larger vectors are saved only for the owner's own cues, at the right size", async () => {
+  const f = await fixture("nine");
+  const other = await signUp();
+  const { data: cue } = await admin().from("memory_cues").select("id, cue_text").eq("owner_id", f.u.id).eq("memory_id", f.a).single();
+  const row = { id: cue!.id, text: cue!.cue_text, embedding: toPgVector(vectorFor(cue!.cue_text, RECALL_DIM)) };
+  const wrongOwner = await admin().rpc("brain_cue_large_set", { p_owner: other.id, p_rows: [row] });
+  assert.equal(wrongOwner.error, null, wrongOwner.error?.message);
+  assert.equal(wrongOwner.data, 0);
+  const wrongText = await admin().rpc("brain_cue_large_set", { p_owner: f.u.id, p_rows: [{ ...row, text: "something else" }] });
+  assert.equal(wrongText.data, 0);
+  const short = await admin().rpc("brain_cue_large_set", { p_owner: f.u.id, p_rows: [{ ...row, embedding: toPgVector([1, 0, 0]) }] });
+  assert.ok(short.error, "a vector of the wrong size is refused");
+  assert.equal((await admin().rpc("brain_cue_large_set", { p_owner: f.u.id, p_rows: [row] })).data, 1);
+});
+
+test("the token counter adds up in embedding_usage, which signed-in users can neither read nor write", async () => {
+  const model = `test-model-${randomUUID()}`;
+  const usage = new EmbeddingUsage(admin(), 60_000);
+  usage.record("query", { model, inputs: 1, tokens: 11, ok: true });
+  usage.record("query", { model, inputs: 1, tokens: 0, ok: false });
+  usage.record("backfill", { model, inputs: 30, tokens: 300, ok: true });
+  await usage.close();
+  usage.record("query", { model, inputs: 1, tokens: 9, ok: true });
+  await usage.close();
+  const { data, error } = await admin().from("embedding_usage").select("purpose, calls, errors, inputs, tokens").eq("model", model).order("purpose");
+  assert.equal(error, null, error?.message);
+  assert.deepEqual(data, [
+    { purpose: "backfill", calls: 1, errors: 0, inputs: 30, tokens: 300 },
+    { purpose: "query", calls: 3, errors: 1, inputs: 3, tokens: 20 },
+  ]);
+
+  const u = await signUp();
+  const asUser = createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, {
+    auth: { persistSession: false }, global: { headers: { Authorization: `Bearer ${u.jwt}` } },
+  });
+  const read = await asUser.from("embedding_usage").select("tokens").eq("model", model);
+  assert.ok(read.error || (read.data ?? []).length === 0, "a user can't read the counter");
+  const add = await asUser.rpc("embedding_usage_add", { p_day: "2026-12-21", p_model: model, p_purpose: "query", p_calls: 1, p_errors: 0, p_inputs: 1, p_tokens: 1 });
+  assert.ok(add.error, "a user can't add to the counter");
+  const set = await asUser.rpc("brain_cue_large_set", { p_owner: u.id, p_rows: [] });
+  assert.ok(set.error, "a user can't save larger vectors");
+  const match = await asUser.rpc("brain_match_cues_large", { p_owner: u.id, p_embedding: null, p_message_norm: "x", p_threshold: 0.4, p_limit: 5 });
+  assert.ok(match.error, "a user can't call the matcher");
+});
+
+test("the server says which space recall uses", async () => {
+  const res = await fetch(`${h.base}/health`);
+  const body: any = await res.json();
+  assert.equal(body.recall_embeddings, "hash-large");
+  assert.equal(body.embeddings, "hash");
+});

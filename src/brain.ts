@@ -5,7 +5,7 @@
 
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Embedder } from "./embeddings.js";
+import type { Embedder, RecallEmbedder } from "./embeddings.js";
 import { toPgVector } from "./embeddings.js";
 import { PROJECT_FENCE, TODO_FENCE, clampUnit, cueProblem, effectiveStrength, fence, humanGap, normalizeText, oneLine, quoteBody, quoted, safeLine } from "./text.js";
 import {
@@ -81,7 +81,23 @@ export interface BrainOptions {
   semanticThreshold: number;
   sweepLimit: number;
   maxMemories?: number; // 0 or undefined = no limit (a hook for plan limits)
+  /** Recall in the larger space (RECALL_EMBEDDER). Left out: the 384-number
+   *  vectors and semanticThreshold, as before. */
+  recall?: LargeRecall | null;
 }
+
+/** The larger recall space and its wake rule: on meaning, a memory wakes only
+ *  if its best cue scores at least `floor` and it is among the `top` best
+ *  meaning scores (0 = no cap). Exact cues wake as before. */
+export interface LargeRecall { embedder: RecallEmbedder; floor: number; top: number }
+
+/** Cues one sweep embeds into the larger space when they have no vector there
+ *  yet (new since the last sweep, or missed by the re-embed). Kept small so one
+ *  sweep never waits on a long backfill; `npm run reembed:large` does the bulk. */
+export const BACKFILL_PER_SWEEP = 50;
+
+/** A query vector and the space it belongs to. */
+interface QueryVector { vec: number[] | null; large: boolean; error: string | null }
 
 export interface BrainSettings {
   paused: boolean;
@@ -579,6 +595,67 @@ export class Brain {
     throw new BrainError("too many memories already have this summary; give it a more specific one", 409);
   }
 
+  // ------------------------------------------------------------- recall space
+  /** The vector recall matches a message with. In the larger space when it is
+   *  on; if OpenAI fails, the 384-number vectors (which every cue still has),
+   *  so recall falls back to the rule it had before rather than to exact cues
+   *  only. Cues still missing a larger vector get one first, in the same go. */
+  private async queryVector(text: string): Promise<QueryVector> {
+    const recall = this.opts.recall;
+    if (recall) {
+      try {
+        const [[vec]] = await Promise.all([
+          recall.embedder.embedMany([text], "query"),
+          this.fillLargeVectors(BACKFILL_PER_SWEEP).catch(err => {
+            console.error(`recall backfill skipped: ${err instanceof Error ? err.message : String(err)}`);
+            return 0;
+          }),
+        ]);
+        if (Array.isArray(vec) && vec.length === recall.embedder.dims) return { vec, large: true, error: null };
+      } catch { /* counted by the token counter; fall back below */ }
+    }
+    return this.baseVector(text);
+  }
+
+  private async baseVector(text: string): Promise<QueryVector> {
+    try {
+      const [vec] = await this.embedder.embedMany([text]);
+      return { vec, large: false, error: null };
+    } catch (err) {
+      return { vec: null, large: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  private matchLarge(vec: number[], text: string, floor: number, limit: number, session: string | null, top: number) {
+    return this.db.rpc("brain_match_cues_large", {
+      p_owner: this.ownerId, p_embedding: toPgVector(vec), p_message_norm: normalizeText(text),
+      p_threshold: floor, p_limit: limit, p_session: session, p_message: text,
+      p_semantic_top: top > 0 ? top : null,
+    });
+  }
+
+  /** Gives up to `max` of this owner's semantic cues that have no vector in the
+   *  larger space one. Returns how many were saved. A cue whose text changed in
+   *  the meantime is left for the next go. */
+  async fillLargeVectors(max: number): Promise<number> {
+    const recall = this.opts.recall;
+    if (!recall || max <= 0) return 0;
+    const { data, error } = await this.db.from("memory_cues").select("id, cue_text")
+      .eq("owner_id", this.ownerId).eq("kind", "semantic").is("embedding_large", null)
+      .order("id").limit(max);
+    fail("read cues to embed", error);
+    const rows = (data ?? []) as { id: string; cue_text: string }[];
+    if (!rows.length) return 0;
+    const vectors = await recall.embedder.embedMany(rows.map(r => r.cue_text), "backfill");
+    if (vectors.length !== rows.length) throw new Error("embedding returned the wrong number of vectors");
+    const { data: saved, error: setErr } = await this.db.rpc("brain_cue_large_set", {
+      p_owner: this.ownerId,
+      p_rows: rows.map((r, i) => ({ id: r.id, text: r.cue_text, embedding: toPgVector(vectors[i]) })),
+    });
+    fail("save larger cue vectors", setErr);
+    return Number(saved ?? 0);
+  }
+
   // ------------------------------------------------------------- sweep
   /** Passive recall for one user message. Wakes only memories whose cues the
    *  message touches; returns nothing when nothing matches. */
@@ -586,13 +663,8 @@ export class Brain {
     if (!opts.dryRun && (await this.settings()).paused)
       return { now: now.toISOString(), hits: [] as RecallHit[], linked: [] as LinkedNeighbor[], reminders: [] as Reminder[], embedding_error: null as string | null, paused: true };
     const text = (message ?? "").slice(0, 8000);
-    let embedding: number[] | null = null;
-    let embeddingError: string | null = null;
-    try {
-      [embedding] = await this.embedder.embedMany([text]);
-    } catch (err) {
-      embeddingError = err instanceof Error ? err.message : String(err);
-    }
+    let q = await this.queryVector(text);
+    let embeddingError = q.error;
     // Inside one session, do not surface the same memory twice.
     let validSession: string | null = null;
     if (sessionId && isUuid(sessionId)) {
@@ -605,14 +677,23 @@ export class Brain {
     // The matcher also weighs the rare words the message shares with a memory.
     const match = (session: string | null, words: boolean) => this.db.rpc("brain_match_cues", {
       p_owner: this.ownerId,
-      p_embedding: embedding ? toPgVector(embedding) : null,
+      p_embedding: q.vec ? toPgVector(q.vec) : null,
       p_message_norm: normalizeText(text),
       p_threshold: this.opts.semanticThreshold,
       p_limit: this.opts.sweepLimit * 3,
       ...(session ? { p_session: session } : {}),
       ...(words ? { p_message: text } : {}),
     });
-    let { data, error } = await match(validSession, true);
+    let { data, error } = q.large
+      ? await this.matchLarge(q.vec!, text, this.opts.recall!.floor, this.opts.sweepLimit * 3, validSession, this.opts.recall!.top)
+      : await match(validSession, true);
+    // A database without the larger space yet (the server deployed before its
+    // migration): recall on the 384-number vectors as before.
+    if (q.large && error && (error as { code?: string }).code === "PGRST202") {
+      q = await this.baseVector(text);
+      embeddingError = q.error;
+      ({ data, error } = await match(validSession, true));
+    }
     // A database not yet migrated has no p_message (and an older one no
     // p_session either): match as before. The filter below still keeps
     // repeats out.
@@ -751,13 +832,21 @@ export class Brain {
     const q = query.trim().slice(0, 500);
     if (!q) return [];
     const byId = new Map<string, RecallHit>();
-    const [vec] = await this.embedder.embedMany([q]).catch(() => [null as unknown as number[]]);
+    let qv = await this.queryVector(q);
     const searchCues = (words: boolean) => this.db.rpc("brain_match_cues", {
-      p_owner: this.ownerId, p_embedding: vec ? toPgVector(vec) : null,
+      p_owner: this.ownerId, p_embedding: qv.vec ? toPgVector(qv.vec) : null,
       p_message_norm: normalizeText(q), p_threshold: Math.max(0.2, this.opts.semanticThreshold - 0.15), p_limit: limit,
       ...(words ? { p_message: q } : {}),
     });
-    let { data, error } = await searchCues(true);
+    // A deliberate search reaches further than a sweep: a lower floor, and no
+    // cap on how many memories may match on meaning.
+    let { data, error } = qv.large
+      ? await this.matchLarge(qv.vec!, q, Math.max(0.2, this.opts.recall!.floor - 0.15), limit, null, 0)
+      : await searchCues(true);
+    if (qv.large && error && (error as { code?: string }).code === "PGRST202") {
+      qv = await this.baseVector(q);
+      ({ data, error } = await searchCues(true));
+    }
     // A database not yet migrated has no p_message: search on meaning and exact cues as before.
     if (error && (error as { code?: string }).code === "PGRST202") ({ data, error } = await searchCues(false));
     fail("search cues", error);

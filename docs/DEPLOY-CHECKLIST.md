@@ -21,7 +21,8 @@ for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
 - [ ] **Embedder chosen, once.** `EMBED_PROVIDER=local` (free, runs in the server, needs 1 GB of
       memory) or `openai`. Pick before you save memories: cues are stored as vectors from that
       model, and switching later leaves old cues matching only by exact phrase until they are
-      saved again. There is no re-embedding tool yet.
+      saved again. (The larger recall space, `RECALL_EMBEDDER=openai-large`, is separate: it
+      keeps these vectors and has its own re-embed, `npm run reembed:large`; see DEPLOY.md.)
 - [ ] **Recall checked with that embedder.** On a machine with internet access run
       `npm run calibrate:recall` (or `EMBED_PROVIDER=openai npm run calibrate:recall`). It scores
       labelled examples across thresholds and prints the best one. The default for `local` (0.4)
