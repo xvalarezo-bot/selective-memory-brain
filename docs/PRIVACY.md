@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-12-14
+Last updated: 2026-12-20
 
 Selective Memory is a memory service for your AI apps, now in beta. This policy says what we keep,
 why, who else handles it, how long we keep it and what you can do about it. "We" means the people
@@ -15,7 +15,11 @@ cued, and easy to take with you or delete.
 - We never sell or share your personal data, for advertising or anything else.
 - We don't use your memories, or anything else you store, to train AI models, and we don't let
   anyone else do that with them.
-- There are no ads, no analytics and no tracking cookies.
+- There are no ads, third-party analytics or tracking cookies.
+- The service owner can see totals for accounts, connected apps, activity, signups,
+  memory creation and database size. Daily service counters keep only the number
+  of calls, errors and total time by operation. They contain no identifiers, email
+  addresses, app names, messages or memory text.
 - Delete a memory or your whole account in the app and it is gone at once. During the beta the
   database has no automatic backups, so no older copy of it is kept in a backup.
 - You must be at least 13 years old to use Selective Memory.
@@ -36,12 +40,12 @@ cued, and easy to take with you or delete.
 
 ## Who can see it
 
-- **Only you.** Every row has an owner. Postgres row-level security lets a signed-in user read only
+- **Only you.** Each private account record has an owner. Postgres row-level security lets a signed-in user read only
   their own rows, and nobody, owners included, can change rows directly with a browser key: every
   change goes through the server, which applies pause, limits and cue rules. The end-to-end tests
   check both, with a second account's key and with the owner's own key.
-- **The server** uses the Supabase secret key and always filters by the account the request
-  belongs to. That key stays on the server and is never sent to the browser.
+- **The server** uses the Supabase secret key and filters private records by the requesting account.
+  Only aggregate totals are available in the service dashboard. That key stays on the server and is never sent to the browser.
 - **Connected AI apps** see what the tools return for your account: woken memories, recall results,
   room turns, your to-do list and your project boards. A read-only connection can't save or
   archive anything, add or complete a to-do, or open, change or close a project.

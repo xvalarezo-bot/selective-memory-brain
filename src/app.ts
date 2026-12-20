@@ -1,5 +1,6 @@
 // HTTP server: MCP endpoint, OAuth, the web app's API, and the web app itself.
 
+import { adminOverview, countCall } from "./admin.js";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import express from "express";
@@ -181,6 +182,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     const unverifiedName = client ? (() => { const c = checkClientName(client.client_name, client.redirect_uris); return !!c.reserved && !c.verified; })() : false;
     const brain = brainFor(caller.ownerId);
     const server = createMcpServer({
+      recordCall: cfg.adminOwnerId ? (op, failed, ms) => countCall(db, op, failed, ms) : undefined,
       social: socialFor(caller.ownerId), shares: cfg.sharing ? sharesFor(caller.ownerId) : undefined,
       brain, rooms: roomsFor(caller.ownerId, brain), todos: todosFor(caller.ownerId, brain),
       projects: projectsFor(caller.ownerId, brain), links: linksFor(caller.ownerId, brain), dreams: dreamsFor(caller.ownerId, brain), dreamConfig: cfg.dreams, defaultActor: actorFromLabel(caller.label), unverifiedName, canWrite: caller.canWrite,
@@ -201,10 +203,18 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
 
   // ---------------------------------------------------------------- web API
   const api = express.Router();
+  api.use(["/me", "/admin"], (_req, res, next) => {
+    res.set("Cache-Control", "private, no-store");
+    next();
+  });
   api.use(express.json({ limit: "10mb" }));
   api.use(async (req: Authed, res, next) => {
     const user = await resolveSupabaseUser(db, bearerFrom(req.get("authorization"))).catch(() => null);
     if (!user) return void res.status(401).json({ error: "sign in first" });
+    if (cfg.adminOwnerId && !/^\/admin(?:\/|$)/i.test(req.path)) {
+      const start = performance.now();
+      res.once("finish", () => { void countCall(db, "web", res.statusCode >= 400, performance.now() - start); });
+    }
     req.ownerId = user.id;
     req.userEmail = user.email;
     req.signedInAt = user.signedInAt;
@@ -235,6 +245,14 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   const h = (fn: (req: Authed, res: Response) => Promise<unknown>) =>
     (req: Authed, res: Response, next: NextFunction) => { fn(req, res).catch(next); };
 
+  api.get("/admin", h(async (req, res) => {
+    if (!cfg.adminOwnerId || req.ownerId !== cfg.adminOwnerId)
+      return void res.status(404).json({ error: "not found" });
+    const data = await adminOverview(db);
+    if (!data) return void res.status(503).json({ error: "metrics unavailable" });
+    res.json(data);
+  }));
+
   api.get("/me", h(async (req, res) => {
     const brain = brainFor(req.ownerId!);
     const todos = todosFor(req.ownerId!, brain);
@@ -243,6 +261,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     const { count } = await db.from("memories").select("id", { count: "exact", head: true })
       .eq("owner_id", req.ownerId!).eq("status", "active");
     res.json({
+      ...(cfg.adminOwnerId && req.ownerId === cfg.adminOwnerId ? { is_admin: true } : {}),
       id: req.ownerId, email: req.userEmail, mcp_url: `${cfg.publicUrl}/mcp`, embeddings: embedder.name,
       settings: await brain.settings(), memory_count: count ?? 0, memory_limit: cfg.maxMemories || null,
       staged_count: await brain.stagedCount(),

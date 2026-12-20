@@ -20,6 +20,8 @@ export interface AppConfig {
   trustProxy: number;           // proxy hops in front of the server (0 = reached directly)
   /** Memory sharing between friends (MEMORY_SHARING=on). Off unless turned on. */
   sharing?: boolean;
+  /** Server-only Supabase user UUID. Unset disables admin and counters. */
+  adminOwnerId?: string;
   /** Per-account request limits; DEFAULT_RATE_LIMITS when left out. */
   rateLimits?: RateLimits;
   /** How recent a sign-in must be for delete, full export and new tokens. Tests shorten it; the server uses REAUTH_WINDOW_MS. */
@@ -136,6 +138,14 @@ export function defaultDreamThresholds(provider: "local" | "openai" | "hash"): {
   return { related: 0.65, duplicate: 0.9 };
 }
 
+export function adminOwnerId(raw: string | undefined): string | undefined {
+  const id = raw?.trim().toLowerCase();
+  if (!id) return undefined;
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id))
+    throw new Error("ADMIN_OWNER_ID must be one Supabase user UUID");
+  return id;
+}
+
 export function loadConfig(): AppConfig {
   const port = num("PORT", 3000, 1, 65535);
   const provider = (process.env.EMBED_PROVIDER ?? "local").trim();
@@ -176,6 +186,7 @@ export function loadConfig(): AppConfig {
     },
     webDir: process.env.WEB_DIR ?? null,
     trustProxy: num("TRUST_PROXY", 0, 0, 10),
+    adminOwnerId: adminOwnerId(process.env.ADMIN_OWNER_ID),
     sharing: process.env.MEMORY_SHARING === "on",
     rateLimits: rateLimits(),
   };

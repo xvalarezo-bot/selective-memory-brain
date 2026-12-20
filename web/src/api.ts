@@ -449,6 +449,7 @@ export interface CueAudit {
 export interface TimelineRow { id: string; created_at: string; type: MemoryType; summary: string }
 export interface Hit { id: string; summary: string; type: MemoryType; actor: string; matched_cue: string; match: "exact" | "semantic"; similarity: number | null; score: number }
 export interface Me {
+  is_admin?: boolean;
   id: string; email: string | null; mcp_url: string; embeddings: string;
   settings: { paused: boolean; onboarded: boolean; review_writes: boolean }; memory_count: number; memory_limit: number | null;
   staged_count: number;

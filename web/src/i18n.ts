@@ -64,6 +64,20 @@ const agoIn = (words: { never: string; now: string; min: (n: number) => string; 
 };
 
 const en = {
+  admin: {
+    title: "Service overview", lead: "All accounts · Daily totals in UTC", failed: "Couldn’t load service totals.",
+    accounts: "Accounts", active: "Active users", day: "24 hours", week: "7 days", month: "30 days",
+    activity: "A sign-in or use of a connected app counts as activity. Each account counts once per period.",
+    db: "Database size", models: "Avg. models per account", distribution: "Accounts by model count",
+    estimate: "Estimated from distinct live app and token labels per account. One app may use several models.",
+    trends: "Last 30 days", signups: "Signups", memories: "New memories", daily: "Daily totals", date: "Date",
+    retained: "Current accounts and retained memories by creation date. Pending review is excluded. Today is partial.",
+    performance: "Usage and performance", period: "Last 7 UTC days, including today",
+    operation: "Activity", calls: "Calls", latency: "Avg. time", errors: "Errors",
+    sweep: "Sweep", recall: "Recall", write: "Write", other: "Other tools", web: "Web API",
+    scope: "Tool calls include deep recalls and checkpoints. Web requests are separate. Counters start when enabled and may miss calls during outages.",
+    noCalls: "No calls recorded in this period.",
+  },
   // Landing page
   lead: "A private memory for your AI apps. It stays quiet until something in the conversation reminds it.",
   signIn: "Sign in",
@@ -208,7 +222,7 @@ const en = {
     loading: "Loading…",
     loadingBrain: "Loading your brain…",
     screens: "Screens",
-    nav: { memories: "Memories", todos: "To-dos", projects: "Projects", friends: "Friends", shared: "Shared with you", review: "Review", status: "Brain status", recall: "Try recall", rooms: "Meeting room", connect: "Connect apps", privacy: "Privacy & data" },
+    nav: { admin: "Admin", memories: "Memories", todos: "To-dos", projects: "Projects", friends: "Friends", shared: "Shared with you", review: "Review", status: "Brain status", recall: "Try recall", rooms: "Meeting room", connect: "Connect apps", privacy: "Privacy & data" },
     friendsWaiting: (n: number) => `${n} friend request${n === 1 ? "" : "s"} waiting`,
     sharesWaiting: (n: number) => `${n} shared memor${n === 1 ? "y" : "ies"} waiting`,
     waiting: (n: number) => `${n} waiting for review`,
@@ -1123,6 +1137,20 @@ When I share something worth keeping (a preference, a decision, a fact about my 
 export type Strings = typeof en;
 
 const es: Strings = {
+  admin: {
+    title: "Resumen del servicio", lead: "Todas las cuentas · Totales diarios en UTC", failed: "No se pudieron cargar los totales del servicio.",
+    accounts: "Cuentas", active: "Usuarios activos", day: "24 horas", week: "7 días", month: "30 días",
+    activity: "Cuenta un inicio de sesión o el uso de una app conectada. Cada cuenta se suma una vez por periodo.",
+    db: "Tamaño de la base de datos", models: "Promedio de modelos por cuenta", distribution: "Cuentas por número de modelos",
+    estimate: "Estimación por nombres distintos de apps y tokens vigentes por cuenta. Una app puede usar varios modelos.",
+    trends: "Últimos 30 días", signups: "Registros", memories: "Recuerdos nuevos", daily: "Totales diarios", date: "Fecha",
+    retained: "Cuentas actuales y recuerdos conservados por fecha de creación. Se excluyen los pendientes de revisión. El día de hoy es parcial.",
+    performance: "Uso y rendimiento", period: "Últimos 7 días UTC, incluido hoy",
+    operation: "Actividad", calls: "Llamadas", latency: "Tiempo medio", errors: "Errores",
+    sweep: "Barrido", recall: "Consulta", write: "Escritura", other: "Otras herramientas", web: "API web",
+    scope: "Las llamadas incluyen consultas profundas y guardados parciales. Las solicitudes web se cuentan aparte. Los contadores comienzan al activarse y pueden perder llamadas durante interrupciones.",
+    noCalls: "No hay llamadas registradas en este periodo.",
+  },
   lead: "Una memoria privada para tus apps de IA. Se queda en silencio hasta que algo en la conversación se la recuerda.",
   signIn: "Iniciar sesión",
   createAccount: "Crear cuenta",
@@ -1262,7 +1290,7 @@ const es: Strings = {
     loading: "Cargando…",
     loadingBrain: "Cargando tu cerebro…",
     screens: "Pantallas",
-    nav: { memories: "Recuerdos", todos: "Pendientes", projects: "Proyectos", friends: "Amigos", shared: "Compartido contigo", review: "Revisar", status: "Estado del cerebro", recall: "Probar memoria", rooms: "Sala de reuniones", connect: "Conectar apps", privacy: "Privacidad y datos" },
+    nav: { admin: "Administración", memories: "Recuerdos", todos: "Pendientes", projects: "Proyectos", friends: "Amigos", shared: "Compartido contigo", review: "Revisar", status: "Estado del cerebro", recall: "Probar memoria", rooms: "Sala de reuniones", connect: "Conectar apps", privacy: "Privacidad y datos" },
     friendsWaiting: (n: number) => `${n} solicitud${n === 1 ? "" : "es"} de amistad esperando`,
     sharesWaiting: (n: number) => `${n} recuerdo${n === 1 ? "" : "s"} compartido${n === 1 ? "" : "s"} esperando`,
     waiting: n => `${n} por revisar`,
