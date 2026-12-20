@@ -20,7 +20,8 @@ cued, and easy to take with you or delete.
   memory creation and database size. Daily service counters keep totals for calls,
   refusals, failures and processing time per operation. A random server process key
   lets us retry updates without counting them twice. Counters contain no account
-  identifiers, email addresses, app names, messages or memory text.
+  identifiers, email addresses, app names, messages or memory text. Each successful counter
+  update removes totals outside the most recent 30 UTC days.
 - Delete a memory or your whole account in the app and it is gone at once. During the beta the
   database has no automatic backups, so no older copy of it is kept in a backup.
 - You must be at least 13 years old to use Selective Memory.

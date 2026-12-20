@@ -12,12 +12,13 @@ const overview = z.object({
   days: z.array(z.object({ day: z.iso.date(), signups: n, memories: n })).length(30),
   operations: z.array(z.object({ operation, calls: n, refused: n, failures: n, elapsed_ms: n })).max(5),
 });
-export type AdminOverview = z.infer<typeof overview>;
+// Only the server that owns the buffer can report its flush status.
+export type AdminOverview = z.infer<typeof overview> & { counters_pending: boolean };
 
-export async function adminOverview(db: SupabaseClient): Promise<AdminOverview | null> {
+export async function adminOverview(db: SupabaseClient, pending: boolean): Promise<AdminOverview | null> {
   try {
     const { data, error } = await db.rpc("admin_overview");
-    if (!error) return overview.parse(data);
+    if (!error) return { ...overview.parse(data), counters_pending: pending };
   } catch { /* No raw database or validation errors in the response. */ }
   return null;
 }

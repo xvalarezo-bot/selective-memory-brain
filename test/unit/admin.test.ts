@@ -63,6 +63,7 @@ test("only the server's configured user gets the allowlisted admin report", asyn
   assert.match(response.headers.get("cache-control") ?? "", /no-store/);
   const report = await response.json();
   assert.equal(report.accounts, 2);
+  assert.equal(report.counters_pending, false);
   assert.doesNotMatch(JSON.stringify(report), /never-return|owner_id|summary|email|argument/);
   for (const invalid of [null, { ...overview, operations: [{ ...overview.operations[0], operation: secret }] }]) {
     data = invalid;
@@ -70,6 +71,41 @@ test("only the server's configured user gets the allowlisted admin report", asyn
     assert.equal(r.status, 503);
     assert.deepEqual(await r.json(), { error: "metrics unavailable" });
   }
+});
+
+test("a failed flush leaves the report available and refresh clears the pending notice", async t => {
+  let offline = true;
+  const batches: Batch[] = [];
+  const db = {
+    auth: { getUser: async () => ({ data: { user: { id: owner } } }) },
+    from: () => ({
+      select() { return this; }, eq() { return this; }, in() { return this; },
+      limit() { return { data: [{}] }; },
+    }),
+    rpc(name: string, batch: Batch) {
+      if (name === "admin_overview") return { data: overview };
+      assert.equal(name, "admin_count");
+      batches.push(batch);
+      return { abortSignal: async () => ({ error: offline ? new Error(secret) : null }) };
+    },
+  };
+  const server = createApp({ cfg: testConfig({ adminOwnerId: owner }), db: db as any }).listen(0, "127.0.0.1");
+  t.after(() => { server.close(); });
+  await new Promise(r => server.once("listening", r));
+  const get = (path: string) => fetch("http://127.0.0.1:" + (server.address() as AddressInfo).port + "/api/" + path,
+    { headers: { authorization: "Bearer user" } });
+  assert.equal((await get("missing")).status, 404);
+  const saved = await get("admin");
+  assert.equal(saved.status, 200);
+  const data = await saved.json();
+  assert.equal(data.counters_pending, true);
+  assert.equal(data.accounts, 2);
+  assert.equal(data.operations[0].calls, 1);
+  assert.ok(!JSON.stringify(data).includes(secret));
+  offline = false;
+  assert.equal((await (await get("admin")).json()).counters_pending, false);
+  assert.ok(batches.length >= 2);
+  assert.deepEqual(batches.at(-1), batches[0]);
 });
 
 test("refusals stay separate from service failures", () => {

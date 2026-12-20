@@ -96,28 +96,36 @@ with a 404. Use `/health` for any health check there.
 
 #### Optional owner dashboard on Cloud Run
 
-Before enabling `ADMIN_OWNER_ID`, apply migration `20270108000000_admin_metrics`.
-For the admin-enabled revision, add the following flags to the Cloud Run
-update command, alongside the existing settings. Use the single owner's
-Supabase Auth user UUID.
+Apply migration `20270108000000_admin_metrics` first. For the server revision
+with the dashboard, set the owner's Supabase Auth user UUID. Keep Cloud Run's
+default request-based billing to start. Updating the variable alone leaves
+the service's billing setting unchanged.
 
 ```bash
 gcloud run services update <service> --region <region> \
-  --no-cpu-throttling --update-env-vars ADMIN_OWNER_ID=<owner-uuid>
+  --update-env-vars ADMIN_OWNER_ID=<owner-uuid>
 ```
 
-This selects **instance-based billing**. Cloud Run can charge for idle CPU
-while an instance exists. The default request-based CPU setting can suspend
-the two-second counter timer between requests. Leave the variable unset if
-you do not want the dashboard or its background work. Changing the variable
-alone does not change billing.
+Tools and web requests count locally before replying. Each process sends
+totals every two seconds while busy and retries a failed batch after ten
+seconds. Between requests, Cloud Run can suspend those timers. A dashboard
+read flushes only the process serving that request. Other processes can lag
+until they receive traffic or shut down gracefully. A crash or extended
+outage can lose unsent totals.
 
-Tools and web requests count locally before replying. Each process writes its
-own totals, retries failed batches after ten seconds, and flushes on an owner
-report or graceful shutdown. A process crash or extended database outage
-can still lose unsent totals. To check the setup, make a test call, wait a
-few seconds, then open **Settings → Admin** and refresh. Check that a refused
-request raises Refusals while Server failures stays unchanged.
+Check **Settings → Admin** after a test call. If a counter write fails but
+the report can still load, a notice appears above the saved usage totals.
+Refresh to retry. Verify that a refused request raises Refusals while Server
+failures stays unchanged.
+
+Only consider `--no-cpu-throttling` if the delay between requests is a
+problem. It selects instance-based billing and can charge for idle CPU.
+Leave `ADMIN_OWNER_ID` unset to disable the dashboard and its counters.
+
+For local development, earlier drafts of this unreleased migration used the
+same timestamp. A development stack that already applied a draft needs a
+fresh local database with the final migrations. Preserve local data first.
+Never reset a hosted database to update this feature.
 
 ### Railway or any Docker host
 Deploy from the Dockerfile, set the variables, expose the port in `PORT`.

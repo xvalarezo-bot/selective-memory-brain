@@ -13,7 +13,7 @@ create table public.admin_daily (
 );
 alter table public.admin_daily enable row level security;
 revoke all on public.admin_daily from public, anon, authenticated;
-grant select, insert, update on public.admin_daily to service_role;
+grant select, insert, update, delete on public.admin_daily to service_role;
 
 -- Independent writers never update a shared hot row. A batch contains
 -- cumulative totals, so retries and late arrivals cannot add calls twice.
@@ -28,6 +28,11 @@ returns void language sql security invoker set search_path = '' as $$
     calls = excluded.calls, refused = excluded.refused, failures = excluded.failures,
     elapsed_ms = excluded.elapsed_ms
   where d.calls < excluded.calls;
+
+  -- Retain today and the preceding 29 UTC dates. Running this after the
+  -- upsert also removes expired rows from a late replay. The primary key
+  -- starts with day, so an empty cleanup is an indexed range check.
+  delete from public.admin_daily where day < (now() at time zone 'UTC')::date - 29;
 $$;
 revoke execute on function public.admin_count(uuid, jsonb) from public, anon, authenticated;
 grant execute on function public.admin_count(uuid, jsonb) to service_role;

@@ -251,8 +251,9 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   api.get("/admin", h(async (req, res) => {
     if (!cfg.adminOwnerId || req.ownerId !== cfg.adminOwnerId)
       return void res.status(404).json({ error: "not found" });
-    // Include the current process’s latest totals even before the next scheduled flush.
-    const data = await counters?.flush() ? await adminOverview(db) : null;
+    // A failed counter write stays queued. Still serve the saved totals if the read succeeds.
+    const pending = await counters?.flush() === false;
+    const data = await adminOverview(db, pending);
     if (!data) return void res.status(503).json({ error: "metrics unavailable" });
     res.json(data);
   }));

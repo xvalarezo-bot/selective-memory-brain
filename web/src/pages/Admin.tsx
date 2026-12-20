@@ -62,6 +62,7 @@ function Totals({ data: d }: { data: AdminOverview }) {
     </div>
     <section className="card stack">
       <div><h2>{a.performance}</h2><p className="muted small">{a.period}</p></div>
+      {d.counters_pending && <p className="notice warn" role="status" data-testid="admin-pending">{a.pending}</p>}
       <table className="admin-usage">
         <thead><tr>{[a.operation, a.calls, a.latency, a.refused, a.failures].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
         <tbody>{(["sweep","recall","write","other","web"] as const).map(key => {
@@ -72,7 +73,7 @@ function Totals({ data: d }: { data: AdminOverview }) {
             <td data-label={a.failures} className={row?.failures ? "admin-errors" : ""}>{fmt(row?.failures ?? 0)}</td></tr>;
         })}</tbody>
       </table>
-      {!d.operations.length && <p>{a.noCalls}</p>}
+      {!d.counters_pending && !d.operations.length && <p>{a.noCalls}</p>}
       <p className="muted small">{a.scope}</p>
     </section>
     <section className="card stack">

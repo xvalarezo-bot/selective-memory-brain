@@ -24,7 +24,8 @@ no coincidieran, escríbenos y lo corregimos.
   guardan totales de llamadas, rechazos, fallos y tiempo por operación. Una clave
   aleatoria por proceso del servidor permite reintentos sin duplicar los totales.
   Los contadores no incluyen identificadores de cuenta, correos, nombres de apps,
-  mensajes ni texto de los recuerdos.
+  mensajes ni texto de los recuerdos. Cada actualización correcta de los contadores
+  elimina los totales anteriores a los últimos 30 días UTC.
 - Si borras un recuerdo o toda tu cuenta en la app, desaparece en ese mismo momento. Durante la
   beta la base de datos no tiene copias de seguridad automáticas, así que no queda ninguna copia
   anterior en una copia de seguridad.

@@ -115,9 +115,9 @@ Apply migration `20270108000000_admin_metrics` before enabling this feature.
 Set the server variable `ADMIN_OWNER_ID` to the single owner's Supabase Auth
 user UUID. Leave it empty to disable both the dashboard and counters. The
 owner can open **Settings → Admin** (on a phone, **More → Admin**) at `/admin`.
-Connected apps and personal tokens cannot access the report. On Cloud Run,
-enable instance-based CPU allocation for background flushes as described in
-[the deploy guide](docs/DEPLOY.md). This changes Cloud Run billing.
+Connected apps and personal tokens cannot access the report. Keep Cloud Run's
+default billing to start. Idle instances may report late, as described in
+[the deploy guide](docs/DEPLOY.md).
 
 - Accounts exclude deleted users. Signups and new memories use creation dates
   of remaining rows over 30 UTC days, including today. Archived memories count,
@@ -138,8 +138,11 @@ enable instance-based CPU allocation for background flushes as described in
   in batches every two seconds while busy. A random process key prevents
   conflicts between servers and makes retries safe. There are no account
   identifiers or user content in the counters. Reports sum all writers and
-  never expose process keys. A crash can lose unsent counts. A backup restore
-  starts the counters over. Database size covers the whole PostgreSQL database.
+  never expose process keys. If a flush fails, the dashboard shows a notice
+  with saved totals while the batch waits to retry. Each successful batch
+  removes counter rows outside the latest 30 UTC days. A crash can lose
+  unsent counts. A backup restore starts the counters over. Database size
+  covers the whole PostgreSQL database.
 
 ## Connect an AI app
 

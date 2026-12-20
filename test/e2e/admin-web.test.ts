@@ -10,6 +10,7 @@ test("admin hides private fields, offers retry and shows daily totals only for t
     if (path !== "/admin") return;
     if (++loads === 1) return json({ error: "private raw detail" }, 503);
     return json({
+      counters_pending: loads === 2,
       accounts: 10, active_1d: 2, active_7d: 3, active_30d: 4, connected_apps: 17, db_bytes: 1048576,
       distribution: [2, 3, 2, 3], operations: [{ operation: "recall", calls: 10, refused: 2, failures: 1, elapsed_ms: 900 }],
       days: Array.from({ length: 30 }, (_, i) => ({ day: "2026-11-" + String(i + 1).padStart(2, "0"), signups: 0, memories: i })),
@@ -30,6 +31,9 @@ test("admin hides private fields, offers retry and shows daily totals only for t
     assert.equal(page.querySelector('[data-label="Refusals"]')?.textContent, "0");
     assert.equal(page.querySelector('tr:nth-child(2) [data-label="Refusals"]')?.textContent, "2");
     assert.equal(page.querySelector('[data-label="Server failures"].admin-errors')?.textContent, "1");
+    assert.match(byTest("admin-pending")!.textContent!, /Showing saved totals/);
+    await click(page.querySelector(".page-head button"));
+    await until("successful refresh", () => loads === 3 && !byTest("admin-pending") && document.querySelector(".admin details"));
     assert.ok(!document.body.innerHTML.includes(EMAIL));
     assert.ok(document.querySelector('a[href="/admin"]'));
   } finally { await stopApp(); }
@@ -40,6 +44,6 @@ test("admin hides private fields, offers retry and shows daily totals only for t
     await until("non-owner redirected", () => location.pathname === "/memories" && document.querySelector(".shell"));
     assert.equal(document.querySelector('a[href="/admin"]'), null);
     assert.equal(byTest("admin-page"), null);
-    assert.equal(loads, 2);
+    assert.equal(loads, 3);
   } finally { await stopApp(); }
 });
