@@ -1,5 +1,8 @@
 // HTTP server: MCP endpoint, OAuth, the web app's API, and the web app itself.
 
+import onHeaders from "on-headers";
+import { AdminCounters } from "./admin-counters.js";
+import { adminOverview, outcomeFor } from "./admin.js";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import express from "express";
@@ -84,6 +87,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     "object-src 'none'",
   ].join("; ");
 
+  const counters = cfg.adminOwnerId ? new AdminCounters(db) : undefined;
   const app = express();
   app.disable("x-powered-by");
   // Only trust X-Forwarded-For from the proxies the host puts in front of us;
@@ -181,6 +185,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     const unverifiedName = client ? (() => { const c = checkClientName(client.client_name, client.redirect_uris); return !!c.reserved && !c.verified; })() : false;
     const brain = brainFor(caller.ownerId);
     const server = createMcpServer({
+      recordCall: counters?.record,
       social: socialFor(caller.ownerId), shares: cfg.sharing ? sharesFor(caller.ownerId) : undefined,
       brain, rooms: roomsFor(caller.ownerId, brain), todos: todosFor(caller.ownerId, brain),
       projects: projectsFor(caller.ownerId, brain), links: linksFor(caller.ownerId, brain), dreams: dreamsFor(caller.ownerId, brain), dreamConfig: cfg.dreams, defaultActor: actorFromLabel(caller.label), unverifiedName, canWrite: caller.canWrite,
@@ -201,10 +206,18 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
 
   // ---------------------------------------------------------------- web API
   const api = express.Router();
+  api.use(["/me", "/admin"], (_req, res, next) => {
+    res.set("Cache-Control", "private, no-store");
+    next();
+  });
   api.use(express.json({ limit: "10mb" }));
   api.use(async (req: Authed, res, next) => {
     const user = await resolveSupabaseUser(db, bearerFrom(req.get("authorization"))).catch(() => null);
     if (!user) return void res.status(401).json({ error: "sign in first" });
+    if (counters && !/^\/admin(?:\/|$)/i.test(req.path)) {
+      const start = performance.now();
+      onHeaders(res, () => counters.record("web", outcomeFor(res.statusCode), performance.now() - start));
+    }
     req.ownerId = user.id;
     req.userEmail = user.email;
     req.signedInAt = user.signedInAt;
@@ -235,6 +248,16 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
   const h = (fn: (req: Authed, res: Response) => Promise<unknown>) =>
     (req: Authed, res: Response, next: NextFunction) => { fn(req, res).catch(next); };
 
+  api.get("/admin", h(async (req, res) => {
+    if (!cfg.adminOwnerId || req.ownerId !== cfg.adminOwnerId)
+      return void res.status(404).json({ error: "not found" });
+    // A failed counter write stays queued. Still serve the saved totals if the read succeeds.
+    const pending = await counters?.flush() === false;
+    const data = await adminOverview(db, pending);
+    if (!data) return void res.status(503).json({ error: "metrics unavailable" });
+    res.json(data);
+  }));
+
   api.get("/me", h(async (req, res) => {
     const brain = brainFor(req.ownerId!);
     const todos = todosFor(req.ownerId!, brain);
@@ -243,6 +266,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     const { count } = await db.from("memories").select("id", { count: "exact", head: true })
       .eq("owner_id", req.ownerId!).eq("status", "active");
     res.json({
+      ...(cfg.adminOwnerId && req.ownerId === cfg.adminOwnerId ? { is_admin: true } : {}),
       id: req.ownerId, email: req.userEmail, mcp_url: `${cfg.publicUrl}/mcp`, embeddings: embedder.name,
       settings: await brain.settings(), memory_count: count ?? 0, memory_limit: cfg.maxMemories || null,
       staged_count: await brain.stagedCount(),
@@ -755,7 +779,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder }: AppDeps
     res.status(500).json({ error: "internal error" });
   });
 
-  return app;
+  return Object.assign(app, { flushCounters: () => counters?.flush() });
 }
 
 /** How many times each tool is called in one MCP request (one message, or a

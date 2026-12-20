@@ -64,6 +64,21 @@ const agoIn = (words: { never: string; now: string; min: (n: number) => string; 
 };
 
 const en = {
+  admin: {
+    title: "Service overview", lead: "All accounts · Daily totals in UTC", failed: "Couldn’t load service totals.",
+    accounts: "Accounts", active: "Active users", day: "24 hours", week: "7 days", month: "30 days",
+    activity: "A sign-in or use of a connected app counts as activity. Each account counts once per period.",
+    db: "Database size", apps: "Avg. connected apps per account", distribution: "Accounts by connected app count",
+    estimate: "Each distinct name on a live app connection or personal token counts once per account.",
+    trends: "Last 30 days", signups: "Signups", memories: "New memories", daily: "Daily totals", date: "Date",
+    retained: "Current accounts and retained memories by creation date. Pending review is excluded. Today is partial.",
+    performance: "Usage and performance", period: "Last 7 UTC days, including today",
+    operation: "Activity", calls: "Calls", latency: "Avg. time", refused: "Refusals", failures: "Server failures",
+    sweep: "Sweep", recall: "Recall", write: "Write", other: "Other tools", web: "Web API",
+    scope: "Refusals include invalid input and blocked actions. Server failures include internal errors and 5xx responses. Recall includes deep recall. Write includes checkpoints. Totals may be delayed while servers are idle.",
+    pending: "Showing saved totals. Some recent calls are waiting to sync. Refresh to check again.",
+    noCalls: "No calls recorded in this period.",
+  },
   // Landing page
   lead: "A private memory for your AI apps. It stays quiet until something in the conversation reminds it.",
   signIn: "Sign in",
@@ -208,7 +223,7 @@ const en = {
     loading: "Loading…",
     loadingBrain: "Loading your brain…",
     screens: "Screens",
-    nav: { memories: "Memories", todos: "To-dos", projects: "Projects", friends: "Friends", shared: "Shared with you", review: "Review", status: "Brain status", recall: "Try recall", rooms: "Meeting room", connect: "Connect apps", privacy: "Privacy & data" },
+    nav: { admin: "Admin", memories: "Memories", todos: "To-dos", projects: "Projects", friends: "Friends", shared: "Shared with you", review: "Review", status: "Brain status", recall: "Try recall", rooms: "Meeting room", connect: "Connect apps", privacy: "Privacy & data" },
     friendsWaiting: (n: number) => `${n} friend request${n === 1 ? "" : "s"} waiting`,
     sharesWaiting: (n: number) => `${n} shared memor${n === 1 ? "y" : "ies"} waiting`,
     waiting: (n: number) => `${n} waiting for review`,
@@ -1123,6 +1138,21 @@ When I share something worth keeping (a preference, a decision, a fact about my 
 export type Strings = typeof en;
 
 const es: Strings = {
+  admin: {
+    title: "Resumen del servicio", lead: "Todas las cuentas · Totales diarios en UTC", failed: "No se pudieron cargar los totales del servicio.",
+    accounts: "Cuentas", active: "Usuarios activos", day: "24 horas", week: "7 días", month: "30 días",
+    activity: "Cuenta un inicio de sesión o el uso de una app conectada. Cada cuenta se suma una vez por periodo.",
+    db: "Tamaño de la base de datos", apps: "Promedio de apps conectadas por cuenta", distribution: "Cuentas por número de apps conectadas",
+    estimate: "Cada nombre distinto de una conexión o token personal vigente se cuenta una vez por cuenta.",
+    trends: "Últimos 30 días", signups: "Registros", memories: "Recuerdos nuevos", daily: "Totales diarios", date: "Fecha",
+    retained: "Cuentas actuales y recuerdos conservados por fecha de creación. Se excluyen los pendientes de revisión. El día de hoy es parcial.",
+    performance: "Uso y rendimiento", period: "Últimos 7 días UTC, incluido hoy",
+    operation: "Actividad", calls: "Llamadas", latency: "Tiempo medio", refused: "Rechazos", failures: "Fallos del servidor",
+    sweep: "Barrido", recall: "Consulta", write: "Escritura", other: "Otras herramientas", web: "API web",
+    scope: "Los rechazos incluyen datos inválidos y acciones bloqueadas. Los fallos del servidor incluyen errores internos y respuestas 5xx. Se incluyen consultas profundas y guardados parciales. Los totales pueden tardar en actualizarse si los servidores están inactivos.",
+    pending: "Se muestran los totales guardados. Algunas llamadas recientes están pendientes de sincronización. Actualiza para volver a comprobarlo.",
+    noCalls: "No hay llamadas registradas en este periodo.",
+  },
   lead: "Una memoria privada para tus apps de IA. Se queda en silencio hasta que algo en la conversación se la recuerda.",
   signIn: "Iniciar sesión",
   createAccount: "Crear cuenta",
@@ -1262,7 +1292,7 @@ const es: Strings = {
     loading: "Cargando…",
     loadingBrain: "Cargando tu cerebro…",
     screens: "Pantallas",
-    nav: { memories: "Recuerdos", todos: "Pendientes", projects: "Proyectos", friends: "Amigos", shared: "Compartido contigo", review: "Revisar", status: "Estado del cerebro", recall: "Probar memoria", rooms: "Sala de reuniones", connect: "Conectar apps", privacy: "Privacidad y datos" },
+    nav: { admin: "Administración", memories: "Recuerdos", todos: "Pendientes", projects: "Proyectos", friends: "Amigos", shared: "Compartido contigo", review: "Revisar", status: "Estado del cerebro", recall: "Probar memoria", rooms: "Sala de reuniones", connect: "Conectar apps", privacy: "Privacidad y datos" },
     friendsWaiting: (n: number) => `${n} solicitud${n === 1 ? "" : "es"} de amistad esperando`,
     sharesWaiting: (n: number) => `${n} recuerdo${n === 1 ? "" : "s"} compartido${n === 1 ? "" : "s"} esperando`,
     waiting: n => `${n} por revisar`,

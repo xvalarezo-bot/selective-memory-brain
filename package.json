@@ -32,12 +32,14 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@supabase/supabase-js": "^2.120.0",
     "express": "^5.2.1",
+    "on-headers": "^1.1.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^21.0.4",
     "@types/express": "^5.0.6",
     "@types/node": "^22.10.0",
+    "@types/on-headers": "^1.0.4",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",

@@ -18,6 +18,7 @@ import { MemoriesPage, type CountTicket } from "./pages/Memories";
 import { RecallPage } from "./pages/Recall";
 import { RoomsPage } from "./pages/Rooms";
 import { ReviewPage } from "./pages/Review";
+import { AdminPage } from "./pages/Admin";
 import { StatusPage } from "./pages/Status";
 import { TodosPage } from "./pages/Todos";
 import { ProjectsPage } from "./pages/Projects";
@@ -31,7 +32,7 @@ import { SharedPage } from "./pages/Shared";
 import { clearInvite, pendingInvite } from "./invite";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
 
-type NavKey = "memories" | "todos" | "projects" | "friends" | "shared" | "review" | "status" | "recall" | "rooms" | "connect" | "privacy";
+type NavKey = "memories" | "todos" | "projects" | "friends" | "shared" | "review" | "status" | "recall" | "rooms" | "connect" | "privacy" | "admin";
 type Group = "brain" | "workspace" | "settings";
 /** Every screen, in the sidebar's groups and order. */
 const NAV: { to: string; key: NavKey; group: Group; icon: IconName }[] = [
@@ -46,6 +47,7 @@ const NAV: { to: string; key: NavKey; group: Group; icon: IconName }[] = [
   { to: "/shared", key: "shared", group: "workspace", icon: "shared" },
   { to: "/connect-apps", key: "connect", group: "settings", icon: "connect" },
   { to: "/privacy", key: "privacy", group: "settings", icon: "privacy" },
+  { to: "/admin", key: "admin", group: "settings", icon: "lock" },
 ];
 const GROUPS: Group[] = ["brain", "workspace", "settings"];
 /** On a phone, five fixed tabs; everything else is under More. */
@@ -250,14 +252,17 @@ function Shell() {
   }} />;
   // A friend's code scanned before signing in waits on this device until now.
   if (path !== "/add" && pendingInvite()) { navigate("/add", { replace: true }); return null; }
+  if (under(path, "/admin") && (!me.is_admin || path !== "/admin")) {
+    navigate("/memories", { replace: true }); return null;
+  }
   if (path !== "/add" && (path === "/" || !(NAV.some(n => under(path, n.to)) || EXTRA.includes(path)))) { navigate("/memories", { replace: true }); return null; }
 
   const liveCount = activeCount && activeCount.uid === session.user.id ? activeCount : null;
   const waiting = me.staged_count + me.todo_staged_count + me.project_staged_count + (me.link_staged_count ?? 0) + (me.dream_pending_count ?? 0);
-  const screens = NAV.filter(n => n.key !== "shared" || me.sharing);
+  const screens = NAV.filter(n => (n.key !== "shared" || me.sharing) && (n.key !== "admin" || me.is_admin));
   const here = screens.find(n => under(path, n.to));
-  const who = profile?.username ? `@${profile.username}` : me.email ?? "";
-  const avatar = <span className="avatar" aria-hidden="true">{initials(profile?.username, me.email)}</span>;
+  const who = path === "/admin" ? t.shell.profile : profile?.username ? `@${profile.username}` : me.email ?? "";
+  const avatar = <span className="avatar" aria-hidden="true">{path === "/admin" ? <Icon name="profile" /> : initials(profile?.username, me.email)}</span>;
   // A count waiting on a screen, said in words for a screen reader. `tab` marks the phone's copy.
   const badge = (key: NavKey, tab = false) => {
     const id = (name: string) => tab ? undefined : name;
@@ -298,7 +303,7 @@ function Shell() {
         <Link to="/profile" className={`account${path === "/profile" ? " active" : ""}`} aria-current={path === "/profile" ? "page" : undefined}
           aria-label={t.shell.openProfile(who)} data-testid="account-link">
           {avatar}
-          <span className="account-text"><strong title={who}>{who}</strong><span data-testid="account-count">{t.shell.count(liveCount ? liveCount.n : me.memory_count, me.memory_limit)}</span></span>
+          <span className="account-text"><strong title={who}>{who}</strong>{path !== "/admin" && <span data-testid="account-count">{t.shell.count(liveCount ? liveCount.n : me.memory_count, me.memory_limit)}</span>}</span>
         </Link>
       </aside>
       <div className="main-col">
@@ -321,7 +326,7 @@ function Shell() {
         <main className="content">
           <ErrorBoundary resetKey={path} fallback={reset => <CrashNote onRetry={reset} />}>
           <p className="beta-banner" data-testid="beta-main"><DisclaimerText text={t.beta.main} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
-          {problem && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
+          {path !== "/admin" && problem && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
           {path === "/add" && <AddFriendPage />}
           {under(path, "/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing}
             count={liveCount} onCountRead={countRead} onCountReadDone={countReadDone} />}
@@ -335,6 +340,7 @@ function Shell() {
           {under(path, "/rooms") && <RoomsPage appBlocked={me.settings.paused || me.settings.review_writes} />}
           {under(path, "/connect-apps") && <ConnectPage me={me} />}
           {under(path, "/privacy") && <PrivacyPage me={me} onChange={refreshMe} />}
+          {path === "/admin" && me.is_admin && <AdminPage />}
           {path === "/profile" && <ProfilePage me={me} onChange={refreshMe} />}
           {path === "/more" && <MorePage screens={screens.filter(n => !TABS.some(x => x.to === n.to)).map(n => ({ to: n.to, icon: n.icon, name: t.shell.nav[n.key], badge: badge(n.key, true) }))} />}
           </ErrorBoundary>

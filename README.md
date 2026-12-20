@@ -109,6 +109,41 @@ Create a free Supabase project, push the database migration, and run the Docker 
 (Render, Fly.io, Railway, Google Cloud Run). Step by step: [docs/DEPLOY.md](docs/DEPLOY.md), and the
 [go-live checklist](docs/DEPLOY-CHECKLIST.md) to tick off.
 
+### Optional owner dashboard
+
+Apply migration `20270108000000_admin_metrics` before enabling this feature.
+Set the server variable `ADMIN_OWNER_ID` to the single owner's Supabase Auth
+user UUID. Leave it empty to disable both the dashboard and counters. The
+owner can open **Settings → Admin** (on a phone, **More → Admin**) at `/admin`.
+Connected apps and personal tokens cannot access the report. Keep Cloud Run's
+default billing to start. Idle instances may report late, as described in
+[the deploy guide](docs/DEPLOY.md).
+
+- Accounts exclude deleted users. Signups and new memories use creation dates
+  of remaining rows over 30 UTC days, including today. Archived memories count,
+  pending review and repeat writes to the same row do not.
+- Connected apps count distinct live OAuth and personal token names per
+  account, ignoring case, surrounding spaces and repeated refresh grants.
+  Two different names for one app count twice. Activity means a sign-in or
+  connected app token use in the last 24 hours, 7 days or 30 days. An already
+  signed-in web visit alone may not count.
+- The last seven UTC days include calls, refusals, server failures and mean
+  latency for MCP handlers and authenticated web requests. Deep recall counts
+  as recall and checkpoint as write. A tool call saving several memories counts
+  once. A refused call is a web 4xx or an MCP handler rejecting a request with
+  a 4xx BrainError. Server failures include 5xx and unexpected tool exceptions,
+  even if the MCP transport returns HTTP 200. The dashboard, authentication
+  and MCP protocol or schema errors before the handler are excluded.
+- Each process records calls in memory and sends cumulative daily totals
+  in batches every two seconds while busy. A random process key prevents
+  conflicts between servers and makes retries safe. There are no account
+  identifiers or user content in the counters. Reports sum all writers and
+  never expose process keys. If a flush fails, the dashboard shows a notice
+  with saved totals while the batch waits to retry. Each successful batch
+  removes counter rows outside the latest 30 UTC days. A crash can lose
+  unsent counts. A backup restore starts the counters over. Database size
+  covers the whole PostgreSQL database.
+
 ## Connect an AI app
 
 In the web app, open **Connect** for your server's MCP URL (`https://your-server/mcp`) and the

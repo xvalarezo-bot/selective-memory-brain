@@ -1,6 +1,6 @@
 # Política de privacidad
 
-Última actualización: 2026-12-14
+Última actualización: 2026-12-20
 
 Selective Memory es un servicio de memoria para tus apps de IA, ahora en beta. Esta política
 explica qué guardamos, para qué, quién más lo trata, cuánto tiempo lo conservamos y qué puedes
@@ -18,7 +18,14 @@ no coincidieran, escríbenos y lo corregimos.
 - Nunca vendemos ni compartimos tus datos personales, ni para publicidad ni para nada más.
 - No usamos tus recuerdos, ni nada más que guardes, para entrenar modelos de IA, y no dejamos que
   nadie más lo haga con ellos.
-- No hay anuncios, ni analítica, ni cookies de seguimiento.
+- No hay anuncios, analítica de terceros ni cookies de seguimiento.
+- Quien administra el servicio puede ver totales de cuentas, apps conectadas, actividad,
+  registros, creación de recuerdos y tamaño de la base de datos. Los contadores diarios
+  guardan totales de llamadas, rechazos, fallos y tiempo por operación. Una clave
+  aleatoria por proceso del servidor permite reintentos sin duplicar los totales.
+  Los contadores no incluyen identificadores de cuenta, correos, nombres de apps,
+  mensajes ni texto de los recuerdos. Cada actualización correcta de los contadores
+  elimina los totales anteriores a los últimos 30 días UTC.
 - Si borras un recuerdo o toda tu cuenta en la app, desaparece en ese mismo momento. Durante la
   beta la base de datos no tiene copias de seguridad automáticas, así que no queda ninguna copia
   anterior en una copia de seguridad.
@@ -40,13 +47,13 @@ no coincidieran, escríbenos y lo corregimos.
 
 ## Quién puede verlo
 
-- **Solo tú.** Cada fila tiene un dueño. La seguridad a nivel de fila de Postgres deja que una
+- **Solo tú.** Cada registro privado tiene un dueño. La seguridad a nivel de fila de Postgres deja que una
   persona con sesión iniciada lea solo sus propias filas, y nadie, ni siquiera el dueño, puede
   cambiar filas directamente con una clave del navegador: todo cambio pasa por el servidor, que
   aplica la pausa, los límites y las reglas de pistas. Las pruebas de extremo a extremo comprueban
   ambas cosas, con la clave de una segunda cuenta y con la del propio dueño.
-- **El servidor** usa la clave secreta de Supabase y siempre filtra por la cuenta a la que
-  pertenece cada petición. Esa clave se queda en el servidor y nunca se envía al navegador.
+- **El servidor** usa la clave secreta de Supabase y filtra los registros privados por la cuenta
+  que los solicita. El panel del servicio solo muestra totales. Esa clave se queda en el servidor y nunca se envía al navegador.
 - **Las apps de IA conectadas** ven lo que las herramientas devuelven para tu cuenta: recuerdos
   despertados, resultados de búsqueda, turnos de las salas, tu lista de pendientes y tus tableros
   de proyecto. Una conexión de solo lectura no puede guardar ni archivar nada, agregar ni completar

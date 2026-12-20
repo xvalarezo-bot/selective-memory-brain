@@ -125,3 +125,27 @@ test("wake says what apps asked to send is waiting for the owner, and that nothi
   assert.match(formatWakeNotices([], [], { items: [], more: 0 }, { friendRequests: 1, shares: 0 })[0], /: 1 friend request that apps/);
   assert.deepEqual(formatWakeNotices([], [], { items: [], more: 0 }, { friendRequests: 0, shares: 0 }), []);
 });
+
+test("MCP counts a refused recall separately from an internal failure, even when both return tool errors", async () => {
+  const { BrainError } = await import("../../src/brain.js");
+  const calls: string[] = [];
+  const server = createMcpServer({
+    brain: { assertAwake: async () => {
+      throw calls.length ? new BrainError("synthetic failure", 502) : new BrainError("paused", 423);
+    } } as any,
+    rooms: {} as any, todos: {} as any, projects: {} as any, social: {} as any, links: {} as any,
+    dreams: {} as any, dreamConfig: {} as any, defaultActor: "synthetic",
+    recordCall: (op, outcome) => { calls.push(op + "/" + outcome); },
+  });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await server.connect(a);
+  const client = new Client({ name: "unit", version: "1" });
+  await client.connect(b);
+  try {
+    for (let i = 0; i < 2; i++) {
+      const r = await client.callTool({ name: "brain_recall", arguments: { query: "synthetic" } });
+      assert.equal(r.isError, true);
+    }
+    assert.deepEqual(calls, ["recall/refused", "recall/failure"]);
+  } finally { await client.close(); }
+});

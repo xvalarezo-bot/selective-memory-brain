@@ -1,0 +1,105 @@
+import { useEffect, useState } from "react";
+import type { AdminOverview } from "../../../src/admin";
+import { api } from "../api";
+import { useT } from "../i18n";
+import { ErrorNote, Loading } from "../ui";
+
+export function AdminPage() {
+  const { t } = useT();
+  const [revision, refresh] = useState(0);
+  const [state, setState] = useState<AdminOverview | "error" | null>(null);
+  useEffect(() => {
+    let current = true;
+    setState(null);
+    api<AdminOverview>("/admin").then(
+      data => { if (current) setState(data); },
+      () => { if (current) setState("error"); },
+    );
+    return () => { current = false; };
+  }, [revision]);
+  const reload = () => refresh(n => n + 1);
+  return <section className="admin" data-testid="admin-page">
+    <header className="page-head">
+      <div><h1>{t.admin.title}</h1><p className="muted">{t.admin.lead}</p></div>
+      <button className="btn" disabled={!state} onClick={reload}>{t.status.refresh}</button>
+    </header>
+    {!state ? <Loading /> : state === "error" ? <ErrorNote error={t.admin.failed} onRetry={reload} />
+      : <Totals data={state} />}
+  </section>;
+}
+
+function Totals({ data: d }: { data: AdminOverview }) {
+  const { t: { admin: a }, lang } = useT();
+  const fmt = new Intl.NumberFormat(lang, { maximumFractionDigits: 2 }).format;
+  const date = (day: string) => new Date(day + "T00:00:00Z").toLocaleDateString(lang, {
+    day: "numeric", month: "short", timeZone: "UTC",
+  });
+  const gib = d.db_bytes >= 1024 ** 3;
+  const metrics = [
+    [a.accounts, fmt(d.accounts)],
+    [a.apps, d.accounts ? fmt(d.connected_apps / d.accounts) : "—"],
+    [a.db, fmt(d.db_bytes / 1024 ** (gib ? 3 : 2)) + (gib ? " GiB" : " MiB")],
+  ];
+  return <div className="stack">
+    <dl className="admin-grid admin-summary">
+      {metrics.map(([key, value]) => <div className="card" key={key}>
+        <dt className="muted">{key}</dt><dd>{value}</dd>
+      </div>)}
+    </dl>
+    <div className="admin-grid">
+      <section className="card stack">
+        <h2>{a.active}</h2>
+        <dl className="admin-split">{[d.active_1d, d.active_7d, d.active_30d].map((value, i) =>
+          <div key={i}><dt>{[a.day, a.week, a.month][i]}</dt><dd>{fmt(value)}</dd></div>)}</dl>
+        <p className="muted small">{a.activity}</p>
+      </section>
+      <section className="card stack">
+        <h2>{a.distribution}</h2>
+        <dl className="admin-split">{d.distribution.map((count, i) =>
+          <div key={i}><dt>{i === 3 ? "3+" : i}</dt><dd>{fmt(count)}</dd></div>)}</dl>
+        <p className="muted small">{a.estimate}</p>
+      </section>
+    </div>
+    <section className="card stack">
+      <div><h2>{a.performance}</h2><p className="muted small">{a.period}</p></div>
+      {d.counters_pending && <p className="notice warn" role="status" data-testid="admin-pending">{a.pending}</p>}
+      <table className="admin-usage">
+        <thead><tr>{[a.operation, a.calls, a.latency, a.refused, a.failures].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+        <tbody>{(["sweep","recall","write","other","web"] as const).map(key => {
+          const row = d.operations.find(r => r.operation === key);
+          return <tr key={key}><th scope="row">{a[key]}</th><td data-label={a.calls}>{fmt(row?.calls ?? 0)}</td>
+            <td data-label={a.latency}>{row?.calls ? fmt(row.elapsed_ms / row.calls) + " ms" : "—"}</td>
+            <td data-label={a.refused}>{fmt(row?.refused ?? 0)}</td>
+            <td data-label={a.failures} className={row?.failures ? "admin-errors" : ""}>{fmt(row?.failures ?? 0)}</td></tr>;
+        })}</tbody>
+      </table>
+      {!d.counters_pending && !d.operations.length && <p>{a.noCalls}</p>}
+      <p className="muted small">{a.scope}</p>
+    </section>
+    <section className="card stack">
+      <h2>{a.trends}</h2>
+      <div className="admin-grid">
+        {(["memories", "signups"] as const).map(key => {
+          const peak = Math.max(1, ...d.days.map(row => row[key]));
+          const total = d.days.reduce((sum, row) => sum + row[key], 0);
+          return <figure key={key}>
+            <figcaption>{a[key]} <strong>{fmt(total)}</strong></figcaption>
+            <div className="admin-bars" aria-hidden="true">{d.days.map(row =>
+              <span key={row.day} title={date(row.day) + " · " + fmt(row[key])}
+                style={{ height: row[key] ? `max(3px, ${row[key] / peak * 100}%)` : 0 }} />)}</div>
+            <div className="admin-axis muted small"><span>{date(d.days[0].day)}</span><span>{date(d.days[d.days.length - 1].day)}</span></div>
+          </figure>;
+        })}
+      </div>
+      <p className="muted small">{a.retained}</p>
+      <details><summary>{a.daily}</summary>
+        <table><thead><tr><th scope="col">{a.date}</th><th scope="col">{a.memories}</th><th scope="col">{a.signups}</th></tr></thead>
+          <tbody>{[...d.days].reverse().map(row => <tr key={row.day}>
+            <th scope="row"><time dateTime={row.day}>{date(row.day)}</time></th>
+            <td>{fmt(row.memories)}</td><td>{fmt(row.signups)}</td>
+          </tr>)}</tbody>
+        </table>
+      </details>
+    </section>
+  </div>;
+}

@@ -59,3 +59,5 @@ public.social_attempts       skip
 public.import_runs           skip
 public.import_run_pieces     skip
 public.import_run_chunks     skip
+# Aggregate service counters restart after a rebuild.
+public.admin_daily           skip

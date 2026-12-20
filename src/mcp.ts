@@ -1,5 +1,6 @@
 // The MCP surface: the tools an AI app sees when it connects.
 
+import { outcomeFor, type Operation, type Outcome } from "./admin.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { Brain, BrainError, type SavedMemory } from "./brain.js";
@@ -70,6 +71,7 @@ interface Ctx {
   defaultActor: string; canWrite?: boolean;
   /** The connection took a well-known AI name its addresses don't back up. */
   unverifiedName?: boolean;
+  recordCall?: (operation: Operation, outcome: Outcome, ms: number) => void;
 }
 
 const actorField = z.string().max(64).optional()
@@ -100,18 +102,6 @@ function text(t: string, isError = false) {
   return { content: [{ type: "text" as const, text: t }], ...(isError ? { isError: true } : {}) };
 }
 
-function guard<A>(fn: (args: A) => Promise<string>) {
-  return async (args: A) => {
-    try {
-      return text(await fn(args));
-    } catch (err) {
-      if (err instanceof BrainError) return text(err.message, true);
-      console.error("tool error", err);
-      return text("the brain hit an internal error; try again", true);
-    }
-  };
-}
-
 /** Names an app may not take, because they mean the account owner. */
 const RESERVED_ACTORS = new Set(["chair", "owner", "user", "you", "system", "admin", "human"]);
 
@@ -135,6 +125,23 @@ export function boundActor(actor: string | undefined, connection: string, unveri
 }
 
 export function createMcpServer(ctx: Ctx): McpServer {
+  function guard<A>(fn: (args: A) => Promise<string>, operation: Operation = "other") {
+    return async (args: A) => {
+      const start = performance.now();
+      let outcome: Outcome = "ok";
+      try {
+        return text(await fn(args));
+      } catch (err) {
+        outcome = err instanceof BrainError ? outcomeFor(err.status) : "failure";
+        if (err instanceof BrainError) return text(err.message, true);
+        console.error("tool error", err);
+        return text("the brain hit an internal error; try again", true);
+      } finally {
+        ctx.recordCall?.(operation, outcome, performance.now() - start);
+      }
+    };
+  }
+
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: INSTRUCTIONS });
   const who = (actor?: string) => boundActor(actor, ctx.defaultActor, ctx.unverifiedName === true);
   const canWrite = ctx.canWrite !== false;
@@ -176,7 +183,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
   }, guard(async ({ message, session_id, include_linked, actor }) => {
     const s = await ctx.brain.sweep(message, session_id ?? null, new Date(), { readOnly, includeLinked: !!include_linked });
     return Brain.formatSweep(s, await roomLine(who(actor), s.paused));
-  }));
+  }, "sweep"));
 
   server.registerTool("brain_recall", {
     title: "Recall on purpose",
@@ -205,7 +212,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
       ...hits.map(h => `- [${h.id}] ${safeLine(h.summary)} (${h.type}; ${h.match === "exact" ? "words" : `meaning ${h.similarity}`})`),
       ...await neighbors(hits.map(h => h.id), LINKED_PER_MEMORY),
     ]).join("\n");
-  }));
+  }, "recall"));
 
   if (canWrite) server.registerTool("brain_write", {
     title: "Save memories",
@@ -213,7 +220,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
     inputSchema: { memories: z.array(memoryShape).min(1).max(25), actor: actorField },
   }, guard(async ({ memories, actor }) => {
     return formatSaved(await ctx.brain.write(who(actor), memories, { fromApp: true }));
-  }));
+  }, "write"));
 
   if (canWrite) server.registerTool("brain_checkpoint", {
     title: "Checkpoint mid-chat",
@@ -221,7 +228,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
     inputSchema: { memories: z.array(memoryShape).min(1).max(25), actor: actorField },
   }, guard(async ({ memories, actor }) => {
     return formatSaved(await ctx.brain.write(who(actor), memories, { fromApp: true }), "checkpointed");
-  }));
+  }, "write"));
 
   server.registerTool("brain_recall_deep", {
     title: "Recall one memory in depth",
@@ -232,7 +239,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
     const m = await ctx.brain.deep(id);
     if (!m || m.status === "staged") throw new BrainError("no memory with that id");
     return formatDeep(m);
-  }));
+  }, "recall"));
 
   server.registerTool("brain_timeline", {
     title: "What was happening around a date",
