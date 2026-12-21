@@ -431,10 +431,12 @@ test("archived memories with closer cues never take an active memory's place amo
   // archived: an archived memory keeps its larger vector.
   const filled = await runReembed(admin(), new Controlled(RECALL_DIM), { maxUsd: 1, owner: u.id });
   assert.equal(filled.saved, 242);
-  const { error } = await admin().from("memories")
+  // Selected by summary: 240 ids would not fit in one request URL.
+  const { data: archived, error } = await admin().from("memories")
     .update({ status: "archived", archive_reason: "RETIRED", archived_at: new Date().toISOString() })
-    .eq("owner_id", u.id).in("id", old);
+    .eq("owner_id", u.id).like("summary", "Old plan % eighteen").select("id");
   assert.equal(error, null, error?.message);
+  assert.equal(archived?.length, old.length);
   const s = await largeBrain(u).sweep("q: something different", null, new Date(), { dryRun: true });
   assert.equal(s.embedding_error, null);
   assert.deepEqual(ids(s.hits), [a, b].sort(), "the two active memories wake, as before the index");
