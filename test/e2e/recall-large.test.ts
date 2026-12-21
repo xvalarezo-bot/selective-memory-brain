@@ -419,6 +419,46 @@ test("a small account beside a large one still gets its own top 2 through the in
   assert.ok(found.length > 2);
 });
 
+test("archived memories with closer cues never take an active memory's place among the nearest cues", async () => {
+  const u = await signUp();
+  const old = await remember(u, Array.from({ length: 240 }, (_, i) =>
+    ({ summary: `Old plan ${i} eighteen`, cue: `old ledger plan ${i} eighteen`, sim: 0.88 - i * 0.0002 })));
+  const [a, b] = await remember(u, [
+    { summary: "Current plan eighteen", cue: "current ledger plan eighteen", sim: 0.8 },
+    { summary: "Backup plan eighteen", cue: "backup ledger plan eighteen", sim: 0.71 },
+  ]);
+  // Vectors are filled while every memory is active, then the closer ones are
+  // archived: an archived memory keeps its larger vector.
+  const filled = await runReembed(admin(), new Controlled(RECALL_DIM), { maxUsd: 1, owner: u.id });
+  assert.equal(filled.saved, 242);
+  const { error } = await admin().from("memories")
+    .update({ status: "archived", archive_reason: "RETIRED", archived_at: new Date().toISOString() })
+    .eq("owner_id", u.id).in("id", old);
+  assert.equal(error, null, error?.message);
+  const s = await largeBrain(u).sweep("q: something different", null, new Date(), { dryRun: true });
+  assert.equal(s.embedding_error, null);
+  assert.deepEqual(ids(s.hits), [a, b].sort(), "the two active memories wake, as before the index");
+  assert.ok(Math.abs((s.hits.find(x => x.id === a)?.similarity ?? 0) - 0.8) < 0.01);
+  const found = await largeBrain(u).search("q: something different");
+  assert.deepEqual(ids(found.filter(x => x.id === a || x.id === b)), [a, b].sort(), "a deliberate search finds them too");
+});
+
+test("an exact match outside the nearest cues keeps its meaning score and its first place", async () => {
+  const u = await signUp();
+  await remember(u, Array.from({ length: 240 }, (_, i) =>
+    ({ summary: `Crowd note ${i} nineteen`, cue: `crowd note ${i} nineteen`, sim: 0.88 - i * 0.0002 })));
+  const [target] = await remember(u, [{ summary: "Violet ledger nineteen", cue: "violet ledger nineteen", sim: 0.8 }]);
+  const filled = await runReembed(admin(), new Controlled(RECALL_DIM), { maxUsd: 1, owner: u.id });
+  assert.equal(filled.saved, 241);
+  // 240 closer cues fill the nearest places, so the exact cue is outside them.
+  const s = await largeBrain(u).sweep("q: violet ledger nineteen", null, new Date(), { dryRun: true });
+  assert.equal(s.embedding_error, null);
+  const hit = s.hits.find(x => x.id === target);
+  assert.equal(hit?.match, "exact");
+  assert.ok(Math.abs((hit?.similarity ?? 0) - 0.8) < 0.01, `meaning score ${hit?.similarity}`);
+  assert.equal(s.hits[0]?.id, target, "the exact match still ranks first");
+});
+
 test("larger vectors are stored at half precision, and one that rounds to all zeros is refused", async () => {
   const f = await fixture("seventeen");
   const [cue] = await missingCues(admin(), { owner: f.u.id, limit: 1 });

@@ -15,17 +15,22 @@
 --   nothing is sent to OpenAI again. Cosine scores move by about 0.001.
 -- * An HNSW index on it (halfvec_cosine_ops; pgvector indexes halfvec up to
 --   4,000 numbers).
--- * brain_match_cues_large finds the account's nearest semantic cues through
---   that index (at least 200, 8 for each memory the call may return;
---   iterative index scan, so another account's cues never crowd out this
---   one's) and keeps its refusal (SMBRI) while an active cue lacks a larger
---   vector. Only those cues' vectors are read, and their distances are exact.
---   If the index comes back with fewer cues than the account has (up to that
---   number), the call scores the account's cues exactly instead.
--- * brain_match_cues_large_rows scores on meaning only those cues. Any other
---   cue gets no meaning score, as a cue without a vector had before. Exact
---   cues, the exact-cue half bonus, word weighting, the x0.8 identifier
---   factor, the top 2 + floor rule and the final ranking are unchanged.
+-- * brain_match_cues_large finds the account's nearest semantic cues of
+--   ACTIVE memories through that index (at least 200, 8 for each memory the
+--   call may return; iterative index scan, so neither another account's cues
+--   nor this account's archived ones crowd out its active ones) and keeps its
+--   refusal (SMBRI) while an active cue lacks a larger vector. Only those
+--   cues' vectors are read, and their distances are exact. If the index comes
+--   back with fewer cues than the account's active memories have (up to that
+--   number), the call scores those cues exactly instead, in a plan that
+--   cannot use the approximate index.
+-- * brain_match_cues_large_rows scores on meaning those nearest cues, and
+--   also, exactly, every cue of an active memory that an exact cue hits, even
+--   when it is outside the nearest ones: an exact match keeps its meaning
+--   score. Any other cue gets no meaning score, as a cue without a vector had
+--   before. Exact cues, the exact-cue half bonus, word weighting, the x0.8
+--   identifier factor, the top 2 + floor rule and the final ranking are
+--   unchanged.
 -- * brain_cue_large_set saves half-precision vectors and refuses one that
 --   rounds to all zeros.
 --
@@ -132,18 +137,34 @@ as $$
     -- The account's nearest semantic cues and their exact cosine distances,
     -- as brain_match_cues_large found them through the HNSW index.
     select n.id, n.dist from unnest(p_near_ids, p_near_dist) as n(id, dist)
-  ), scored as (
-    -- Every semantic cue, for exact cues and word counts (no vector is read);
-    -- a meaning score only for the nearest ones, as any other is too far to
-    -- wake on meaning.
-    select c.memory_id, c.cue_text,
+  ), base as materialized (
+    -- Every semantic cue, for exact cues and word counts. No vector is read.
+    select c.id, c.memory_id, c.cue_text,
            (c.cue_norm <> '' and position(' ' || c.cue_norm || ' ' in ' ' || p_message_norm || ' ') > 0) as exact,
            case when c.cue_norm = '' then 0
                 else array_length(string_to_array(c.cue_norm, ' '), 1) end as cue_words,
-           case when n.id is null then null else 1 - n.dist end as similarity
+           n.dist as near_dist
     from memory_cues c
     left join near n on n.id = c.id
     where c.owner_id = p_owner and c.kind = 'semantic'
+  ), hit as materialized (
+    -- Active memories an exact cue hits. Their meaning score must not depend
+    -- on whether one of their cues made the nearest list.
+    select distinct b.memory_id
+    from base b join memories m on m.id = b.memory_id
+    where b.exact and m.owner_id = p_owner and m.status = 'active'
+  ), scored as (
+    -- A meaning score for the nearest cues, and an exact one for every cue of
+    -- a hit memory outside them (only those vectors are read). Any other cue
+    -- is too far to wake on meaning.
+    select b.memory_id, b.cue_text, b.exact, b.cue_words,
+           case when b.near_dist is not null then 1 - b.near_dist
+                when p_embedding is not null and b.memory_id in (select h.memory_id from hit h) then (
+                  select 1 - (c2.embedding_large <=> p_embedding::extensions.halfvec(3072))
+                  from memory_cues c2
+                  where c2.id = b.id and c2.owner_id = p_owner and c2.embedding_large is not null)
+           end as similarity
+    from base b
   ), per_memory as (
     select s.memory_id,
            bool_or(s.exact) as any_exact,
@@ -274,6 +295,7 @@ declare
   v_seq text := current_setting('enable_seqscan');
   v_ids uuid[];
   v_dist double precision[];
+  v_active uuid[];
 begin
   if exists (
     select 1 from public.memory_cues c join public.memories m on m.id = c.memory_id
@@ -283,6 +305,13 @@ begin
     raise exception 'recall_incomplete: some active cues have no larger vector yet' using errcode = 'SMBRI';
   end if;
   if p_embedding is not null then
+    -- Only active memories may take a candidate place: archived ones never
+    -- wake, so counting them would push active cues out of the list. The ids
+    -- are a plain filter on the index scan, so the iterative scan keeps
+    -- going past archived cues as it does past other accounts' (no vector is
+    -- read for this).
+    select coalesce(array_agg(m.id), '{}') into v_active
+      from public.memories m where m.owner_id = p_owner and m.status = 'active';
     -- The account's v_k nearest semantic cues, through the HNSW index only:
     -- the index keeps scanning past other accounts' cues (iterative scan,
     -- pgvector 0.8) and looks at least v_k cues deep. A plan that sorts every
@@ -297,24 +326,33 @@ begin
       from (select c.id, c.embedding_large <=> p_embedding::extensions.halfvec(3072) as dist
               from public.memory_cues c
              where c.owner_id = p_owner and c.kind = 'semantic'
+               and c.memory_id = any (v_active)
              order by c.embedding_large <=> p_embedding::extensions.halfvec(3072)
              limit v_k) n;
     perform set_config('enable_sort', v_sort, true);
     perform set_config('enable_seqscan', v_seq, true);
     -- An approximate index can come back short: a filtered search on a small
     -- account, or vectors its graph links poorly. When it found fewer cues
-    -- than it should have, this call scores the account's cues exactly
-    -- instead, which reads every one of its vectors: cheap for a small
-    -- account, slower for a large one, never wrong. (Counting reads no vector.)
+    -- than the account's active memories have, this call scores those cues
+    -- exactly instead, which reads every one of their vectors: cheap for a
+    -- small account, slower for a large one, never wrong. (Counting reads no
+    -- vector.) The distances are computed in a materialized step before any
+    -- ordering, so no plan can answer this from the approximate index.
     if coalesce(array_length(v_ids, 1), 0) < v_k and coalesce(array_length(v_ids, 1), 0) < (
       select count(*) from public.memory_cues c
-       where c.owner_id = p_owner and c.kind = 'semantic' and c.embedding_large is not null) then
-      select array_agg(n.id), array_agg(n.dist) into v_ids, v_dist
-        from (select c.id, c.embedding_large <=> p_embedding::extensions.halfvec(3072) as dist
-                from public.memory_cues c
-               where c.owner_id = p_owner and c.kind = 'semantic' and c.embedding_large is not null
-               order by 2
-               limit v_k) n;
+       where c.owner_id = p_owner and c.kind = 'semantic' and c.embedding_large is not null
+         and c.memory_id = any (v_active)) then
+      with d as materialized (
+        select c.id, c.embedding_large <=> p_embedding::extensions.halfvec(3072) as dist
+          from public.memory_cues c
+         where c.owner_id = p_owner and c.kind = 'semantic' and c.embedding_large is not null
+           and c.memory_id = any (v_active)
+      ), top as (
+        select d.id, d.dist from d order by d.dist, d.id limit v_k
+      )
+      select array_agg(top.id order by top.dist, top.id), array_agg(top.dist order by top.dist, top.id)
+        into v_ids, v_dist
+        from top;
     end if;
   end if;
   return query select * from public.brain_match_cues_large_rows(

@@ -87,11 +87,14 @@ recall to them at once, with nothing to re-embed.
   0.38), at about one false wake per question or fewer and no off-topic wakes.
 - **Fast matching:** an HNSW index on `embedding_large` (`halfvec_cosine_ops`; pgvector indexes
   plain vectors only up to 2,000 numbers, half-precision ones up to 4,000). `brain_match_cues_large`
-  takes the account's nearest semantic cues through it (at least 200, 8 for each memory the call
-  may return; iterative index scan, so other accounts' cues never crowd an account out), computes
-  their distances exactly, and the matcher scores only those on meaning. Only those vectors are
-  read. If the index comes back with fewer cues than it should (a small account, or vectors its
-  graph links poorly), that call scores the account's cues exactly instead: slower, never wrong.
+  takes the nearest semantic cues of the account's active memories through it (at least 200, 8
+  for each memory the call may return; iterative index scan, so neither other accounts' cues nor
+  the account's archived ones crowd its active ones out), computes their distances exactly, and
+  the matcher scores those on meaning, plus, exactly, the cues of any active memory an exact cue
+  hits, so an exact match keeps its meaning score even outside the nearest ones. Only those
+  vectors are read. If the index comes back with fewer cues than it should (a small account, or
+  vectors its graph links poorly), that call scores the active memories' cues exactly instead, in
+  a plan that cannot use the index: slower, never wrong.
   Before this (20270110000000), every sweep read every vector of the account, and on Dec 21 2026 a
   sweep on a cold instance ran past the statement timeout. Needs pgvector 0.8 or later.
 - **Notice first:** with `openai-large`, `RECALL_OPENAI_FROM` is required: a full UTC time that is a
