@@ -2,7 +2,7 @@
 
 import onHeaders from "on-headers";
 import { AdminCounters } from "./admin-counters.js";
-import { adminOverview, outcomeFor } from "./admin.js";
+import { adminOverview, outcomeFor, telemetry } from "./admin.js";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import express from "express";
@@ -55,6 +55,13 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   // Paid embedding calls are counted by the admin counters (ADMIN_OWNER_ID),
   // like every other operation; with no admin they are not counted.
   const counters = cfg.adminOwnerId ? new AdminCounters(db) : undefined;
+  const isAdmin = (id: string | undefined) => !!cfg.adminOwnerId && id === cfg.adminOwnerId;
+  const readAdmin = async (id: string | undefined) => {
+    if (!isAdmin(id) || !counters) return null;
+    // Keep saved totals readable when the current process has an unsent batch.
+    const flushed = await counters.flush();
+    return adminOverview(db, !flushed);
+  };
   const recallEmbedder = cfg.recall
     ? givenRecall ?? createRecallEmbedder(cfg.recall.provider, (lane, u) => counters?.recordEmbeddingUsage(lane, u))
     : null;
@@ -201,6 +208,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     const brain = brainFor(caller.ownerId);
     const server = createMcpServer({
       recordCall: counters?.record,
+      // The authenticated token's owner is the only source of identity. The
+      // capability is absent from every other request, including tools/list.
+      adminTelemetry: isAdmin(caller.ownerId) ? async () => {
+        const report = await readAdmin(caller.ownerId);
+        return report ? telemetry(report) : null;
+      } : undefined,
       social: socialFor(caller.ownerId), shares: cfg.sharing ? sharesFor(caller.ownerId) : undefined,
       brain, rooms: roomsFor(caller.ownerId, brain), todos: todosFor(caller.ownerId, brain),
       projects: projectsFor(caller.ownerId, brain), links: linksFor(caller.ownerId, brain), dreams: dreamsFor(caller.ownerId, brain), dreamConfig: cfg.dreams, defaultActor: actorFromLabel(caller.label), unverifiedName, canWrite: caller.canWrite,
@@ -264,11 +277,9 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     (req: Authed, res: Response, next: NextFunction) => { fn(req, res).catch(next); };
 
   api.get("/admin", h(async (req, res) => {
-    if (!cfg.adminOwnerId || req.ownerId !== cfg.adminOwnerId)
+    if (!isAdmin(req.ownerId))
       return void res.status(404).json({ error: "not found" });
-    // A failed counter write stays queued. Still serve the saved totals if the read succeeds.
-    const pending = await counters?.flush() === false;
-    const data = await adminOverview(db, pending);
+    const data = await readAdmin(req.ownerId);
     if (!data) return void res.status(503).json({ error: "metrics unavailable" });
     res.json(data);
   }));
@@ -281,7 +292,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     const { count } = await db.from("memories").select("id", { count: "exact", head: true })
       .eq("owner_id", req.ownerId!).eq("status", "active");
     res.json({
-      ...(cfg.adminOwnerId && req.ownerId === cfg.adminOwnerId ? { is_admin: true } : {}),
+      ...(isAdmin(req.ownerId) ? { is_admin: true } : {}),
       id: req.ownerId, email: req.userEmail, mcp_url: `${cfg.publicUrl}/mcp`, embeddings: embedder.name,
       ...(recallNotice() ? { recall_notice: recallNotice() } : {}),
       settings: await brain.settings(), memory_count: count ?? 0, memory_limit: cfg.maxMemories || null,

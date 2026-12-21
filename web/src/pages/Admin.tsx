@@ -76,6 +76,7 @@ function Totals({ data: d }: { data: AdminOverview }) {
       {!d.counters_pending && !d.operations.length && <p>{a.noCalls}</p>}
       <p className="muted small">{a.scope}</p>
     </section>
+    <EmbeddingUsage lanes={d.embeddings} />
     <section className="card stack">
       <h2>{a.trends}</h2>
       <div className="admin-grid">
@@ -102,4 +103,40 @@ function Totals({ data: d }: { data: AdminOverview }) {
       </details>
     </section>
   </div>;
+}
+
+function EmbeddingUsage({ lanes }: { lanes: AdminOverview["embeddings"] }) {
+  const { t: { admin: a }, lang } = useT();
+  if (!lanes) return <section className="card stack" data-testid="admin-embeddings">
+    <h2>{a.embeddings}</h2>
+    <p className="notice warn" role="status">{a.embeddingUnavailable}</p>
+  </section>;
+  const fmt = new Intl.NumberFormat(lang).format;
+  // At this rate a single confirmed token costs $0.00000013.
+  const usd = new Intl.NumberFormat(lang, {
+    style: "currency", currency: "USD", currencyDisplay: "narrowSymbol", maximumFractionDigits: 8,
+  }).format;
+  const keys = ["sweep", "recall", "write", "backfill"] as const;
+  const total = keys.reduce((sum, key) => sum + lanes[key].estimated_cost_usd, 0);
+  return <section className="card stack" data-testid="admin-embeddings">
+    <div className="admin-embedding-head">
+      <div><h2 id="embedding-title">{a.embeddings}</h2><p className="muted small">{a.period}</p></div>
+      <dl><dt className="muted small">{a.totalCost}</dt><dd>{usd(total)}</dd></dl>
+    </div>
+    <table className="admin-usage" aria-labelledby="embedding-title">
+      <thead><tr>{[a.operation, a.calls, a.tokens, a.embeddingFailures, a.cost].map(label =>
+        <th scope="col" key={label}>{label}</th>)}</tr></thead>
+      <tbody>{keys.map(key => {
+        const row = lanes[key];
+        return <tr key={key}>
+          <th scope="row">{a[key]}</th>
+          <td data-label={a.calls}>{fmt(row.calls)}</td>
+          <td data-label={a.tokens}>{fmt(row.input_tokens)}</td>
+          <td data-label={a.embeddingFailures} className={row.failures ? "admin-errors" : ""}>{fmt(row.failures)}</td>
+          <td data-label={a.cost}>{usd(row.estimated_cost_usd)}</td>
+        </tr>;
+      })}</tbody>
+    </table>
+    <p className="muted small">{a.pricing}</p>
+  </section>;
 }

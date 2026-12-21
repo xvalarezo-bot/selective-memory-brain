@@ -11,6 +11,12 @@ test("admin hides private fields, offers retry and shows daily totals only for t
     if (++loads === 1) return json({ error: "private raw detail" }, 503);
     return json({
       counters_pending: loads === 2,
+      embeddings: loads === 3 ? null : {
+        sweep: { calls: 5, input_tokens: 1000000, failures: 1, estimated_cost_usd: 0.13 },
+        recall: { calls: 1, input_tokens: 1, failures: 0, estimated_cost_usd: 0.00000013 },
+        write: { calls: 0, input_tokens: 0, failures: 0, estimated_cost_usd: 0 },
+        backfill: { calls: 2, input_tokens: 500000, failures: 0, estimated_cost_usd: 0.065 },
+      },
       accounts: 10, active_1d: 2, active_7d: 3, active_30d: 4, connected_apps: 17, db_bytes: 1048576,
       distribution: [2, 3, 2, 3], operations: [{ operation: "recall", calls: 10, refused: 2, failures: 1, elapsed_ms: 900 }],
       days: Array.from({ length: 30 }, (_, i) => ({ day: "2026-11-" + String(i + 1).padStart(2, "0"), signups: 0, memories: i })),
@@ -32,8 +38,24 @@ test("admin hides private fields, offers retry and shows daily totals only for t
     assert.equal(page.querySelector('tr:nth-child(2) [data-label="Refusals"]')?.textContent, "2");
     assert.equal(page.querySelector('[data-label="Server failures"].admin-errors')?.textContent, "1");
     assert.match(byTest("admin-pending")!.textContent!, /Showing saved totals/);
+    const card = byTest("admin-embeddings")!;
+    assert.equal(card.querySelector("dd")?.textContent, "$0.19500013");
+    assert.deepEqual([...card.querySelectorAll("tbody tr")].map(tr =>
+      [...tr.querySelectorAll("th,td")].map(cell => cell.textContent)), [
+      ["Sweep", "5", "1,000,000", "1", "$0.13"],
+      ["Recall", "1", "1", "0", "$0.00000013"],
+      ["Write", "0", "0", "0", "$0.00"],
+      ["Backfill", "2", "500,000", "0", "$0.065"],
+    ]);
     await click(page.querySelector(".page-head button"));
     await until("successful refresh", () => loads === 3 && !byTest("admin-pending") && document.querySelector(".admin details"));
+    const missing = byTest("admin-embeddings")!;
+    assert.match(missing.textContent!, /Embedding usage unavailable/);
+    assert.doesNotMatch(missing.textContent!, /\$/);
+    assert.match(page.textContent!, /90 ms/);
+    assert.match(page.textContent!, /1 MiB/);
+    await click(page.querySelector(".page-head button"));
+    await until("embedding usage restored", () => byTest("admin-embeddings")?.querySelector("dd")?.textContent === "$0.19500013");
     assert.ok(!document.body.innerHTML.includes(EMAIL));
     assert.ok(document.querySelector('a[href="/admin"]'));
   } finally { await stopApp(); }
@@ -44,6 +66,6 @@ test("admin hides private fields, offers retry and shows daily totals only for t
     await until("non-owner redirected", () => location.pathname === "/memories" && document.querySelector(".shell"));
     assert.equal(document.querySelector('a[href="/admin"]'), null);
     assert.equal(byTest("admin-page"), null);
-    assert.equal(loads, 3);
+    assert.equal(loads, 4);
   } finally { await stopApp(); }
 });

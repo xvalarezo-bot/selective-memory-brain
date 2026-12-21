@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-12-20
+Last updated: 2026-12-21
 
 Selective Memory is a memory service for your AI apps, now in beta. This policy says what we keep,
 why, who else handles it, how long we keep it and what you can do about it. "We" means the people
@@ -17,7 +17,9 @@ cued, and easy to take with you or delete.
   anyone else do that with them.
 - There are no ads, third-party analytics or tracking cookies.
 - The service owner can see totals for accounts, connected apps, activity, signups,
-  memory creation and database size. Daily service counters keep totals for calls,
+  memory creation and database size. The owner's connected apps can read service totals
+  for accounts, database size, performance and embedding usage, including input token
+  counts and estimated cost. Daily service counters keep totals for calls,
   refusals, failures and processing time per operation. A random server process key
   lets us retry updates without counting them twice. Counters contain no account
   identifiers, email addresses, app names, messages or memory text. Each successful counter

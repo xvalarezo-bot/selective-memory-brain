@@ -1,6 +1,6 @@
 // The MCP surface: the tools an AI app sees when it connects.
 
-import { outcomeFor, type Operation, type Outcome } from "./admin.js";
+import { outcomeFor, type Operation, type Outcome, type telemetry } from "./admin.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { Brain, BrainError, type SavedMemory } from "./brain.js";
@@ -72,6 +72,7 @@ interface Ctx {
   /** The connection took a well-known AI name its addresses don't back up. */
   unverifiedName?: boolean;
   recordCall?: (operation: Operation, outcome: Outcome, ms: number) => void;
+  adminTelemetry?: () => Promise<ReturnType<typeof telemetry> | null>;
 }
 
 const actorField = z.string().max(64).optional()
@@ -125,7 +126,7 @@ export function boundActor(actor: string | undefined, connection: string, unveri
 }
 
 export function createMcpServer(ctx: Ctx): McpServer {
-  function guard<A>(fn: (args: A) => Promise<string>, operation: Operation = "other") {
+  function guard<A>(fn: (args: A) => Promise<string>, operation: Operation | null = "other") {
     return async (args: A) => {
       const start = performance.now();
       let outcome: Outcome = "ok";
@@ -137,7 +138,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
         console.error("tool error", err);
         return text("the brain hit an internal error; try again", true);
       } finally {
-        ctx.recordCall?.(operation, outcome, performance.now() - start);
+        if (operation) ctx.recordCall?.(operation, outcome, performance.now() - start);
       }
     };
   }
@@ -157,6 +158,19 @@ export function createMcpServer(ctx: Ctx): McpServer {
       throw new BrainError(`the owner has review on, so apps can't ${cant}. Tell the user; they ${doIt} in the web app.`, 409);
   };
   const REVIEW_REFUSES = (what: string) => ` While the owner has review on, apps can't ${what}: tell the user, who does it in the web app.`;
+
+  const readTelemetry = ctx.adminTelemetry;
+  if (readTelemetry) server.registerTool("brain_admin_telemetry", {
+    title: "Service telemetry",
+    description: "Service-wide account count and database bytes, plus calls, failures, mean latency and embedding usage for the last 7 UTC days including today. Estimated USD uses confirmed input tokens at $0.13 per million. A zero-call lane has zero mean latency. counters_pending=1 means recent calls may still be syncing. embeddings_available=0 means embedding totals are unavailable and omitted. Timeouts are not tracked separately.",
+    inputSchema: z.strictObject({}),
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  }, guard(async () => {
+    await awake();
+    const totals = await readTelemetry();
+    if (!totals) throw new BrainError("metrics unavailable", 503);
+    return JSON.stringify(totals);
+  }, null)); // A report should not count its own read.
 
   server.registerTool("brain_wake", {
     title: "Wake the brain",
