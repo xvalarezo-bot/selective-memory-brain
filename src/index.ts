@@ -13,6 +13,7 @@ const server = app.listen(cfg.port, () => {
   console.log(`  web app:  ${cfg.publicUrl}/`);
   console.log(`  MCP URL:  ${cfg.publicUrl}/mcp`);
   console.log(`  embeddings: ${cfg.embedProvider}`);
+  console.log(`  recall:   ${cfg.recall ? `${cfg.recall.provider}, top ${cfg.recall.top || "no cap"} + floor ${cfg.recall.floor}` : "384-number vectors"}`);
 });
 // Drain the last partial batch after in-flight responses have been counted.
 const stop = () => server.close(async () => {

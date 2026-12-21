@@ -326,6 +326,10 @@ function Shell() {
         <main className="content">
           <ErrorBoundary resetKey={path} fallback={reset => <CrashNote onRetry={reset} />}>
           <p className="beta-banner" data-testid="beta-main"><DisclaimerText text={t.beta.main} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
+          {me.recall_notice && <p className="beta-banner" role="note" data-testid="recall-notice"><DisclaimerText
+            text={t.beta.recall(new Date(me.recall_notice.from).toLocaleString(lang, { dateStyle: "long", timeStyle: "short", timeZone: "UTC" }) + " UTC",
+              Date.parse(me.recall_notice.from) <= Date.now())}
+            privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>}
           {path !== "/admin" && problem && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
           {path === "/add" && <AddFriendPage />}
           {under(path, "/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing}

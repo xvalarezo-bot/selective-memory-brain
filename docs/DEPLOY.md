@@ -66,6 +66,7 @@ Set these environment variables on your host (see `.env.example` for all of them
 | `PORT` | usually set by the host; defaults to 3000 |
 | `TRUST_PROXY` | `1` on Render, Fly.io, Cloud Run, Railway and other hosts that put a proxy in front of your container. Leave it unset (0) only if people reach the server directly |
 | `EMBED_PROVIDER` | `local` (default) or `openai` with `OPENAI_API_KEY` |
+| `RECALL_EMBEDDER` | leave unset (off), or `openai-large` for recall with text-embedding-3-large (below); needs `OPENAI_API_KEY` from a secret |
 | `MEMORY_SHARING` | leave unset (off) to keep shared memories off; `on` lets friends send each other memories. Usernames, friends and QR codes work either way |
 
 Give the container at least **1 GB of memory** with `EMBED_PROVIDER=local`; the model needs it.
@@ -129,6 +130,53 @@ Never reset a hosted database to update this feature.
 
 ### Railway or any Docker host
 Deploy from the Dockerfile, set the variables, expose the port in `PORT`.
+
+### Recall with text-embedding-3-large
+
+Recall can match in OpenAI's text-embedding-3-large space (3,072 numbers per cue) beside the
+384-number vectors (ARCHITECTURE.md, "The larger recall space"). Cue text, which includes each
+memory's summary, and message text then go to OpenAI to be embedded, so the privacy policy and an
+in-app notice come first: nothing is sent before `RECALL_OPENAI_FROM`. The key lives only in Secret
+Manager and reaches the server and the re-embed as an environment variable; it is never in git,
+plain config or logs. Use a key for this alone (here `openai-recall-key`), apart from any used
+for experiments, so its usage, rotation and spending alerts stay separate.
+
+1. **Migration first:** `npx --yes supabase db push` applies `20270109000000_recall_large`. It
+   only adds, and gives `admin_count` an optional third argument; the running server keeps working
+   exactly as before.
+2. **Key as a secret** (once): `read -rs K && printf %s "$K" | gcloud secrets create
+   openai-recall-key --data-file=- && unset K`, and let the server's service account read it
+   (`roles/secretmanager.secretAccessor` on that secret).
+3. **Notice:** pick the start, far enough ahead for people to see the notice (for example a
+   week), and deploy with `--update-secrets OPENAI_API_KEY=openai-recall-key:latest
+   --update-env-vars RECALL_EMBEDDER=openai-large,RECALL_OPENAI_FROM=<UTC time>` (written in full,
+   such as `2027-01-05T15:00:00Z`; `EMBED_PROVIDER` must stay `local`). From now on the
+   web app shows the notice and the updated privacy policy; recall stays on the 384-number vectors
+   and nothing is sent until that time. `/health` shows
+   `"recall_embeddings":"openai:text-embedding-3-large"`.
+4. **After the start,** fill existing cues from a machine that may read the keys:
+   ```bash
+   export SUPABASE_URL=… SUPABASE_SERVICE_ROLE_KEY="$(gcloud secrets versions access latest --secret=<service-role-secret>)"
+   export RECALL_OPENAI_FROM=<the same UTC time>
+   npm run reembed:large                                   # plan: counts and the most it can cost, no API call
+   OPENAI_API_KEY="$(gcloud secrets versions access latest --secret=openai-recall-key)" npm run reembed:large -- --run
+   ```
+   Until an account's active cues all have a larger vector, its recall stays on the 384-number
+   vectors (sweeps also fill 50 at a time), so nothing goes unrecalled meanwhile. Running it again
+   embeds only what is still missing; it never passes `--max-usd` (default $1). It prints the
+   requests it sent (retries included), the tokens OpenAI confirmed and their cost, and apart from
+   those the most it held against the cap. A batch whose cues changed before a retry is left for
+   the next run ("left for the next run").
+
+What it uses, counted with the admin counters (needs `ADMIN_OWNER_ID` on the server):
+`select day, lane, sum(calls), sum(input_tokens), sum(failures) from public.admin_embedding_daily
+group by 1, 2 order by 1 desc, 2;` (input tokens as OpenAI reported them; $0.13 per 1M tokens on
+2026-12-20). Needs the admin metrics migration (20270108000000) applied first.
+
+**To go back to MiniLM recall:** `gcloud run services update <service> --update-env-vars
+RECALL_EMBEDDER=off` (or `--remove-env-vars RECALL_EMBEDDER`). Recall is on the 384-number vectors
+again at once; nothing needs re-embedding. To also remove the larger vectors, the claims and the embedding usage counts, run
+`supabase/rollback/20270109000000_recall_large_down.sql` afterwards (it says how).
 
 ## 4. Check it
 

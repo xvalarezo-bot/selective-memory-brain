@@ -1,5 +1,7 @@
 // Runtime configuration, read once from the environment.
 
+import type { RecallProvider } from "./embeddings.js";
+
 export interface AppConfig {
   port: number;
   publicUrl: string;            // where people and AI apps reach this server
@@ -8,6 +10,9 @@ export interface AppConfig {
   supabaseServiceKey: string;   // server only, never sent anywhere
   embedProvider: "local" | "openai" | "hash";
   semanticThreshold: number;
+  /** The larger recall space (RECALL_EMBEDDER). Left out or null: recall uses
+   *  the 384-number vectors only, exactly as before. */
+  recall?: RecallConfig | null;
   sweepLimit: number;
   accessTokenTtlSeconds: number;
   refreshTokenTtlSeconds: number;
@@ -28,6 +33,73 @@ export interface AppConfig {
   reauthWindowMs?: number;
   /** How long a restore piece may take before the server answers "still saving" (202). Tests shorten it. */
   importAnswerMs?: number;
+}
+
+/** Recall in the larger space: which embedder, and the wake rule measured for
+ *  it. Only meaning is gated here; an exact cue still wakes its memory. */
+export interface RecallConfig {
+  provider: RecallProvider;
+  /** A memory wakes on meaning only if its best cue scores at least this. */
+  floor: number;
+  /** ...and it is among this many memories with the best meaning scores
+   *  (0 = no such cap). */
+  top: number;
+  /** RECALL_OPENAI_FROM: when text may first go to the provider (ms since
+   *  1970). Until then recall stays on the 384-number vectors and the web app
+   *  shows the advance notice the privacy policy promises. */
+  startsAt: number;
+}
+
+/** The wake rule picked from the Dec 2026 benchmark for text-embedding-3-large
+ *  (gate cross-validation on the sealed v2 and v3 sets): top 2 + floor 0.40. */
+export const LARGE_RECALL_DEFAULTS = Object.freeze({ floor: 0.4, top: 2 });
+
+/** RECALL_EMBEDDER: unset or "off" keeps recall on the 384-number vectors;
+ *  "openai-large" needs OPENAI_API_KEY (from a secret) and RECALL_OPENAI_FROM,
+ *  the date the in-app notice announces; "hash-large" is for tests and is
+ *  refused in production. RECALL_FLOOR and RECALL_TOP override the measured
+ *  rule. */
+export function recallConfig(env: NodeJS.ProcessEnv = process.env): RecallConfig | null {
+  const v = (env.RECALL_EMBEDDER ?? "").trim();
+  if (v === "" || v === "off") return null;
+  if (v !== "openai-large" && v !== "hash-large") throw new Error("RECALL_EMBEDDER must be off, openai-large or hash-large");
+  if (v === "hash-large" && env.NODE_ENV === "production") throw new Error("RECALL_EMBEDDER=hash-large is for tests only");
+  if (v === "openai-large" && !(env.OPENAI_API_KEY ?? "").trim()) throw new Error("RECALL_EMBEDDER=openai-large needs OPENAI_API_KEY (mount it from a secret)");
+  const floorRaw = env.RECALL_FLOOR;
+  let floor: number = LARGE_RECALL_DEFAULTS.floor;
+  if (floorRaw !== undefined && floorRaw !== "") {
+    floor = Number(floorRaw);
+    if (!/^\d*\.?\d+$/.test(floorRaw.trim()) || !Number.isFinite(floor) || floor < 0 || floor > 1) throw new Error("RECALL_FLOOR must be a number between 0 and 1");
+  }
+  const topRaw = env.RECALL_TOP;
+  let top: number = LARGE_RECALL_DEFAULTS.top;
+  if (topRaw !== undefined && topRaw !== "") {
+    top = /^\d+$/.test(topRaw) ? Number(topRaw) : NaN;
+    if (!Number.isSafeInteger(top) || top < 0 || top > 50) throw new Error("RECALL_TOP must be a whole number between 0 and 50, in plain digits");
+  }
+  const fromRaw = (env.RECALL_OPENAI_FROM ?? "").trim();
+  let startsAt = 0;
+  if (fromRaw) {
+    startsAt = noticeTime(fromRaw);
+  } else if (v === "openai-large") {
+    throw new Error("RECALL_EMBEDDER=openai-large needs RECALL_OPENAI_FROM, the UTC time the in-app notice announces (no text goes to OpenAI before it)");
+  }
+  return { provider: v, floor, top, startsAt };
+}
+
+/** RECALL_OPENAI_FROM, read one way everywhere (the server and the re-embed):
+ *  a UTC time written in full, YYYY-MM-DDTHH:MM[:SS[.sss]]Z, that is a real
+ *  date. Anything else, "0" or a bare year included, is refused rather than
+ *  read as some other time. Returns ms since 1970. */
+export function noticeTime(raw: string): number {
+  const v = raw.trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?Z$/.exec(v);
+  const t = m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] ?? 0), +((m[7] ?? "0").padEnd(3, "0"))) : NaN;
+  const d = new Date(t);
+  if (!m || !Number.isFinite(t) || d.getUTCFullYear() !== +m[1] || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]
+      || d.getUTCHours() !== +m[4] || d.getUTCMinutes() !== +m[5] || d.getUTCSeconds() !== +(m[6] ?? 0) || +m[1] < 2020)
+    throw new Error("RECALL_OPENAI_FROM must be the notice date as a UTC time such as 2027-01-05T15:00:00Z");
+  return t;
 }
 
 /** Requests one account may make, whichever of its tokens or sessions makes
@@ -146,6 +218,17 @@ export function adminOwnerId(raw: string | undefined): string | undefined {
   return id;
 }
 
+/** The larger space with the cue embedder it runs beside. EMBED_PROVIDER=openai
+ *  sends every cue and message to OpenAI from the first request, whatever the
+ *  notice date, so it is refused with RECALL_EMBEDDER=openai-large: the
+ *  384-number vectors must stay local (or the test hash). */
+function recallWithEmbedder(provider: "local" | "openai" | "hash"): RecallConfig | null {
+  const recall = recallConfig();
+  if (recall?.provider === "openai-large" && provider === "openai")
+    throw new Error("EMBED_PROVIDER=openai can't be used with RECALL_EMBEDDER=openai-large: it would send text to OpenAI before RECALL_OPENAI_FROM. Use EMBED_PROVIDER=local");
+  return recall;
+}
+
 export function loadConfig(): AppConfig {
   const port = num("PORT", 3000, 1, 65535);
   const provider = (process.env.EMBED_PROVIDER ?? "local").trim();
@@ -169,6 +252,7 @@ export function loadConfig(): AppConfig {
     supabaseServiceKey: required("SUPABASE_SERVICE_ROLE_KEY"),
     embedProvider: provider,
     semanticThreshold: num("SEMANTIC_THRESHOLD", defaultThreshold(provider), 0, 1),
+    recall: recallWithEmbedder(provider),
     sweepLimit: num("SWEEP_LIMIT", 5, 1, 20),
     accessTokenTtlSeconds: num("OAUTH_ACCESS_TOKEN_TTL", 3600, 60, 60 * 60 * 24 * 30),
     refreshTokenTtlSeconds: num("OAUTH_REFRESH_TOKEN_TTL", 60 * 60 * 24 * 90, 3600, 60 * 60 * 24 * 365),

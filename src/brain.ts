@@ -5,8 +5,9 @@
 
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Embedder } from "./embeddings.js";
-import { toPgVector } from "./embeddings.js";
+import type { Embedder, RecallEmbedder } from "./embeddings.js";
+import { isRecallVector, toPgVector } from "./embeddings.js";
+import { claimCues, embedAndSave, missingCues } from "./recall-fill.js";
 import { PROJECT_FENCE, TODO_FENCE, clampUnit, cueProblem, effectiveStrength, fence, humanGap, normalizeText, oneLine, quoteBody, quoted, safeLine } from "./text.js";
 import {
   CLAIM_KINDS, clampSigned, cueHistogram, gradeDecay, mergedValence, normalizePrefix,
@@ -81,7 +82,43 @@ export interface BrainOptions {
   semanticThreshold: number;
   sweepLimit: number;
   maxMemories?: number; // 0 or undefined = no limit (a hook for plan limits)
+  /** Recall in the larger space (RECALL_EMBEDDER). Left out: the 384-number
+   *  vectors and semanticThreshold, as before. */
+  recall?: LargeRecall | null;
 }
+
+/** The larger recall space and its wake rule: on meaning, a memory wakes only
+ *  if its best cue scores at least `floor` and it is among the `top` best
+ *  meaning scores (0 = no cap). Exact cues wake as before. */
+export interface LargeRecall {
+  embedder: RecallEmbedder; floor: number; top: number;
+  /** No text goes to the larger space's provider before this time (ms since
+   *  1970): the date the in-app notice announces. Left out: at once (tests). */
+  startsAt?: number;
+}
+
+/** The larger matcher can't answer for this message: not migrated yet
+ *  (PGRST202), or an active cue still has no larger vector (SMBRI). Either way
+ *  the message is matched on the 384-number vectors. */
+const largeUnavailable = (error: unknown) => {
+  const code = (error as { code?: string } | null)?.code;
+  return code === "PGRST202" || code === "SMBRI";
+};
+
+/** Whether the larger space may be used now. */
+export const recallStarted = (r: LargeRecall, now = Date.now()) => (r.startsAt ?? 0) <= now;
+
+/** One account's backfill in this process, shared by concurrent requests. */
+const fillsInFlight = new Map<string, Promise<FillResult>>();
+export interface FillResult { saved: number; remaining: boolean }
+
+/** Cues one sweep embeds into the larger space when they have no vector there
+ *  yet (new since the last sweep, or missed by the re-embed). Kept small so one
+ *  sweep never waits on a long backfill; `npm run reembed:large` does the bulk. */
+export const BACKFILL_PER_SWEEP = 50;
+
+/** A query vector and the space it belongs to. */
+interface QueryVector { vec: number[] | null; large: boolean; error: string | null }
 
 export interface BrainSettings {
   paused: boolean;
@@ -579,6 +616,73 @@ export class Brain {
     throw new BrainError("too many memories already have this summary; give it a more specific one", 409);
   }
 
+  // ------------------------------------------------------------- recall space
+  /** The vector recall matches a message with. In the larger space only when
+   *  it is on and has started (the notice date has passed), the message
+   *  embedded cleanly, and every active cue of this account has a larger
+   *  vector once this request's backfill is done. Otherwise the 384-number
+   *  vectors, which every cue always has, with the rule recall had before: a
+   *  cue still waiting for its larger vector, or a failed backfill, never makes
+   *  a memory unrecallable. */
+  private async queryVector(text: string, lane: "sweep" | "recall"): Promise<QueryVector> {
+    const recall = this.opts.recall;
+    if (recall && recallStarted(recall)) {
+      const [query, fill] = await Promise.allSettled([
+        recall.embedder.embedMany([text], lane),
+        this.fillLargeVectors(BACKFILL_PER_SWEEP),
+      ]);
+      if (fill.status === "rejected")
+        console.error(`recall backfill skipped: ${fill.reason instanceof Error ? fill.reason.message : String(fill.reason)}`);
+      const vec = query.status === "fulfilled" ? query.value[0] : null;
+      if (isRecallVector(vec) && vec.length === recall.embedder.dims && fill.status === "fulfilled" && !fill.value.remaining)
+        return { vec, large: true, error: null };
+    }
+    return this.baseVector(text);
+  }
+
+  private async baseVector(text: string): Promise<QueryVector> {
+    try {
+      const [vec] = await this.embedder.embedMany([text]);
+      return { vec, large: false, error: null };
+    } catch (err) {
+      return { vec: null, large: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  private matchLarge(vec: number[], text: string, floor: number, limit: number, session: string | null, top: number) {
+    return this.db.rpc("brain_match_cues_large", {
+      p_owner: this.ownerId, p_embedding: toPgVector(vec), p_message_norm: normalizeText(text),
+      p_threshold: floor, p_limit: limit, p_session: session, p_message: text,
+      p_semantic_top: top > 0 ? top : null,
+    });
+  }
+
+  /** Gives up to `max` of this account's active cues that lack a larger vector
+   *  one. `remaining` is true while any active cue still lacks one afterwards
+   *  (more than `max` were missing, another request holds some, or a cue
+   *  changed meanwhile). Requests for one account in this process share one
+   *  backfill; other processes are kept out by the claim in the database. */
+  fillLargeVectors(max: number): Promise<FillResult> {
+    const recall = this.opts.recall;
+    if (!recall || max <= 0) return Promise.resolve({ saved: 0, remaining: false });
+    const running = fillsInFlight.get(this.ownerId);
+    if (running) return running;
+    const run = (async (): Promise<FillResult> => {
+      const candidates = await missingCues(this.db, { owner: this.ownerId, limit: max + 1 });
+      if (!candidates.length) return { saved: 0, remaining: false };
+      const held = await claimCues(this.db, candidates.slice(0, max));
+      if (!held.length) return { saved: 0, remaining: true };
+      const saved = await embedAndSave(this.db, recall.embedder, held, "backfill");
+      // Read again: a memory made, restored or approved while this ran has
+      // cues that the first read didn't see. (The matcher checks once more in
+      // the snapshot it matches in.)
+      const left = await missingCues(this.db, { owner: this.ownerId, limit: 1 });
+      return { saved, remaining: left.length > 0 };
+    })().finally(() => fillsInFlight.delete(this.ownerId));
+    fillsInFlight.set(this.ownerId, run);
+    return run;
+  }
+
   // ------------------------------------------------------------- sweep
   /** Passive recall for one user message. Wakes only memories whose cues the
    *  message touches; returns nothing when nothing matches. */
@@ -586,13 +690,8 @@ export class Brain {
     if (!opts.dryRun && (await this.settings()).paused)
       return { now: now.toISOString(), hits: [] as RecallHit[], linked: [] as LinkedNeighbor[], reminders: [] as Reminder[], embedding_error: null as string | null, paused: true };
     const text = (message ?? "").slice(0, 8000);
-    let embedding: number[] | null = null;
-    let embeddingError: string | null = null;
-    try {
-      [embedding] = await this.embedder.embedMany([text]);
-    } catch (err) {
-      embeddingError = err instanceof Error ? err.message : String(err);
-    }
+    let q = await this.queryVector(text, "sweep");
+    let embeddingError = q.error;
     // Inside one session, do not surface the same memory twice.
     let validSession: string | null = null;
     if (sessionId && isUuid(sessionId)) {
@@ -605,14 +704,23 @@ export class Brain {
     // The matcher also weighs the rare words the message shares with a memory.
     const match = (session: string | null, words: boolean) => this.db.rpc("brain_match_cues", {
       p_owner: this.ownerId,
-      p_embedding: embedding ? toPgVector(embedding) : null,
+      p_embedding: q.vec ? toPgVector(q.vec) : null,
       p_message_norm: normalizeText(text),
       p_threshold: this.opts.semanticThreshold,
       p_limit: this.opts.sweepLimit * 3,
       ...(session ? { p_session: session } : {}),
       ...(words ? { p_message: text } : {}),
     });
-    let { data, error } = await match(validSession, true);
+    let { data, error } = q.large
+      ? await this.matchLarge(q.vec!, text, this.opts.recall!.floor, this.opts.sweepLimit * 3, validSession, this.opts.recall!.top)
+      : await match(validSession, true);
+    // A database without the larger space yet (the server deployed before its
+    // migration): recall on the 384-number vectors as before.
+    if (q.large && error && largeUnavailable(error)) {
+      q = await this.baseVector(text);
+      embeddingError = q.error;
+      ({ data, error } = await match(validSession, true));
+    }
     // A database not yet migrated has no p_message (and an older one no
     // p_session either): match as before. The filter below still keeps
     // repeats out.
@@ -751,13 +859,21 @@ export class Brain {
     const q = query.trim().slice(0, 500);
     if (!q) return [];
     const byId = new Map<string, RecallHit>();
-    const [vec] = await this.embedder.embedMany([q]).catch(() => [null as unknown as number[]]);
+    let qv = await this.queryVector(q, "recall");
     const searchCues = (words: boolean) => this.db.rpc("brain_match_cues", {
-      p_owner: this.ownerId, p_embedding: vec ? toPgVector(vec) : null,
+      p_owner: this.ownerId, p_embedding: qv.vec ? toPgVector(qv.vec) : null,
       p_message_norm: normalizeText(q), p_threshold: Math.max(0.2, this.opts.semanticThreshold - 0.15), p_limit: limit,
       ...(words ? { p_message: q } : {}),
     });
-    let { data, error } = await searchCues(true);
+    // A deliberate search reaches further than a sweep: a lower floor, and no
+    // cap on how many memories may match on meaning.
+    let { data, error } = qv.large
+      ? await this.matchLarge(qv.vec!, q, Math.max(0.2, this.opts.recall!.floor - 0.15), limit, null, 0)
+      : await searchCues(true);
+    if (qv.large && error && largeUnavailable(error)) {
+      qv = await this.baseVector(q);
+      ({ data, error } = await searchCues(true));
+    }
     // A database not yet migrated has no p_message: search on meaning and exact cues as before.
     if (error && (error as { code?: string }).code === "PGRST202") ({ data, error } = await searchCues(false));
     fail("search cues", error);

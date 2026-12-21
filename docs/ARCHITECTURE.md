@@ -70,6 +70,65 @@ meaning counts; and from "load everything": a large memory costs nothing until s
 database is the same either way; switching providers needs the cues re-embedded (export, then
 import). `hash` is an offline word-overlap stand-in used by the tests.
 
+**The larger recall space.** With `RECALL_EMBEDDER=openai-large`, recall matches in a second space:
+OpenAI text-embedding-3-large at its full 3,072 numbers, kept in `memory_cues.embedding_large`
+beside the 384-number vector every cue still gets. Only recall (sweep and search) uses it; dreams,
+imports and every write stay on the 384-number vectors, so turning the larger space off returns
+recall to them at once, with nothing to re-embed.
+
+- **Who may wake on meaning:** a memory whose best cue scores at least `RECALL_FLOOR` (0.40) and
+  that is among the `RECALL_TOP` (2) memories with the best meaning scores, counted over all
+  active memories before this chat's seen ones are left out. Exact cues wake as before, and the
+  exact-cue half bonus, word weighting, the x0.8 identifier factor and the final ranking are
+  unchanged (`brain_match_cues_large`, a copy of `brain_match_cues` with that one change). The
+  rule comes from the Dec 2026 offline benchmark (sealed SMB50 v2 and v3 sets, 25 off-topic
+  questions): top 2 + floor was the only rule whose floor carried over between the sets (0.41 and
+  0.38), at about one false wake per question or fewer and no off-topic wakes.
+- **Notice first:** with `openai-large`, `RECALL_OPENAI_FROM` is required: a full UTC time that is a
+  real date, read by one strict check (`noticeTime`) in the server and the re-embed alike. Before
+  it no text goes to OpenAI and recall stays on the 384-number vectors; the web app shows the
+  advance notice (EN/ES, linking the privacy policy) from deploy until 30 days after it, as the
+  policy's "Changes to this policy" promises. `npm run reembed:large -- --run` refuses before it
+  too. `EMBED_PROVIDER=openai` is refused alongside, since it would send text from the first request.
+  The notice is web-only for now: before sign-up opens beyond the current family accounts, add a
+  versioned acknowledgment (accounts stay on MiniLM until they accept; a line in `brain_wake` for
+  connected apps).
+- **Only active memories:** cues of archived memories and of memories waiting for review are never
+  sent, by the server or the re-embed. Recall can't wake those memories anyway.
+- **Cues without a larger vector** (new since the last sweep, or made while the space was off)
+  get one at the start of the next sweep or search, up to 50 at a time, in a call made beside the
+  message's own; `npm run reembed:large` fills them in bulk. A cue whose text or 384-number vector
+  changes loses its larger vector (a trigger), so the two never disagree.
+- **Never forgetting on the way:** a message is matched in the larger space only if it embedded
+  cleanly and every active cue of the account has a larger vector, checked after this request's
+  backfill and again by `brain_match_cues_large` itself in the snapshot it matches in (it refuses
+  with SQLSTATE `SMBRI` otherwise). In every other case (OpenAI down, the backfill failed, more
+  than 50 cues missing, another request holds some, a memory made or restored meanwhile) the
+  message is matched on the 384-number vectors with the old rule.
+- **One payment per cue, current text only:** before a cue is sent it is claimed in one UPDATE
+  (`memory_cues.large_claimed_at`) that also requires, in the same statement, the owner it was read
+  for, no vector yet, no live claim by someone else and an active memory; the text sent is the one
+  the claim returned. Of two racing requests or instances one wins; a claim lapses after two
+  minutes. Requests for one account in one process also share one backfill. A batch that failed
+  (a 429, a 5xx, a lost answer) is sent again only after its cues are read once more and are all
+  still eligible with the same text; otherwise it is left for the next sweep or run, so a memory
+  archived, sent back to review or edited during the first attempt is never sent again.
+- **Checked answers:** each answer must give every input exactly one index and a vector of 3,072
+  finite numbers that is not all zeros; anything else is refused and nothing is saved
+  (`brain_cue_large_set` refuses a zero vector too).
+- **Spend cap:** the re-embed caps by a bound that always holds: a text is billed at most its UTF-8
+  bytes plus one token (the tokenizer never makes a token from less than a byte). Every request
+  that could be billed, a retry after a lost answer included, reserves its whole bound first, and
+  the run stops at the first one that doesn't fit, whether or not the API reports usage. Its report
+  keeps the two apart: requests sent and tokens the API confirmed, and what was held against the cap.
+- **Usage counts:** every OpenAI request is counted with the admin counters, each attempt on its
+  own, retries included (`AdminCounters.recordEmbeddingUsage`, only when `ADMIN_OWNER_ID` is set):
+  calls, input tokens as the API confirmed them (0 for a failed request or one with no count), and
+  failures, by UTC day, lane (`sweep`, `recall`, `write`, `backfill`),
+  provider and model, in `public.admin_embedding_daily`, sent in the same `admin_count` batch as the
+  other counters. Numbers and fixed labels only. Writes call no paid API (their larger vectors come
+  through backfill), so the `write` lane stays empty; `npm run reembed:large` counts as `backfill`.
+
 ## Meeting rooms
 
 One live room per account. AI apps post `TURN`s in a fixed line format (`My turn`, `Input`,

@@ -451,6 +451,8 @@ export interface Hit { id: string; summary: string; type: MemoryType; actor: str
 export interface Me {
   is_admin?: boolean;
   id: string; email: string | null; mcp_url: string; embeddings: string;
+  /** The advance notice of recall sending text to OpenAI, while it applies. */
+  recall_notice?: { provider: string; from: string };
   settings: { paused: boolean; onboarded: boolean; review_writes: boolean }; memory_count: number; memory_limit: number | null;
   staged_count: number;
   todo_open_count: number; todo_staged_count: number;
