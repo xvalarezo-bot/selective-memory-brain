@@ -993,6 +993,8 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
 .admin th:first-child { text-align: left; }
 .admin thead { color: var(--muted); font-size: .9rem; }
 .admin-errors { color: var(--danger); font-weight: 700; }
+.admin-embedding-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .75rem; }
+.admin-embedding-head dl { text-align: right; }
 .admin figcaption, .admin-axis { display: flex; justify-content: space-between; gap: .5rem; }
 .admin-bars { display: flex; align-items: end; gap: 2px; height: 6rem; margin: .75rem 0 .3rem; border-bottom: 1px solid var(--line-strong); }
 .admin-bars span { flex: 1; background: var(--select); border-radius: 3px 3px 0 0; }
@@ -1006,7 +1008,8 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
   .admin table, .admin thead { font-size: .875rem; }
   .admin th:nth-child(3) { width: 29%; }
 }
-@media (max-width: 600px) {
+@media (max-width: 740px) {
+  .admin-embedding-head dl { text-align: left; }
   .admin-usage thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
   .admin-usage tbody, .admin-usage tr { display: grid; }
   .admin-usage tr { grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line); }

@@ -1,6 +1,6 @@
 # Política de privacidad
 
-Última actualización: 2026-12-20
+Última actualización: 2026-12-21
 
 Selective Memory es un servicio de memoria para tus apps de IA, ahora en beta. Esta política
 explica qué guardamos, para qué, quién más lo trata, cuánto tiempo lo conservamos y qué puedes
@@ -20,7 +20,10 @@ no coincidieran, escríbenos y lo corregimos.
   nadie más lo haga con ellos.
 - No hay anuncios, analítica de terceros ni cookies de seguimiento.
 - Quien administra el servicio puede ver totales de cuentas, apps conectadas, actividad,
-  registros, creación de recuerdos y tamaño de la base de datos. Los contadores diarios
+  registros, creación de recuerdos y tamaño de la base de datos. Las apps conectadas a la
+  cuenta de administración pueden consultar cifras globales de cuentas, tamaño de la base
+  de datos, rendimiento y uso de embeddings, incluidos los tokens de entrada y el costo
+  estimado. Los contadores diarios
   guardan totales de llamadas, rechazos, fallos y tiempo por operación. Una clave
   aleatoria por proceso del servidor permite reintentos sin duplicar los totales.
   Los contadores no incluyen identificadores de cuenta, correos, nombres de apps,

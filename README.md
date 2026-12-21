@@ -111,11 +111,16 @@ Create a free Supabase project, push the database migration, and run the Docker 
 
 ### Optional owner dashboard
 
-Apply migration `20270108000000_admin_metrics` before enabling this feature.
+Apply the existing migrations through `20270109000000_recall_large` before enabling this feature.
 Set the server variable `ADMIN_OWNER_ID` to the single owner's Supabase Auth
 user UUID. Leave it empty to disable both the dashboard and counters. The
 owner can open **Settings → Admin** (on a phone, **More → Admin**) at `/admin`.
-Connected apps and personal tokens cannot access the report. Keep Cloud Run's
+Only the owner's verified web session can read the full dashboard. The owner's
+connected apps and personal tokens (including read-only ones) can call the
+no-argument MCP tool `brain_admin_telemetry` while memory is awake. It returns
+only numbers for accounts, database bytes, seven-day sweep, recall and write
+statistics, and embedding usage. Other accounts cannot list or call it.
+Keep Cloud Run's
 default billing to start. Idle instances may report late, as described in
 [the deploy guide](docs/DEPLOY.md).
 
@@ -134,6 +139,12 @@ default billing to start. Idle instances may report late, as described in
   a 4xx BrainError. Server failures include 5xx and unexpected tool exceptions,
   even if the MCP transport returns HTTP 200. The dashboard, authentication
   and MCP protocol or schema errors before the handler are excluded.
+- Embedding usage covers sweep, recall, write and backfill over those same
+  seven UTC days. Retries count as calls. Estimated USD uses confirmed input
+  tokens at $0.13 per million. Reservations are excluded. A lost response may
+  mean the estimate is lower than the bill. There is no separate timeout counter.
+  In MCP, `avg_latency_ms` is zero for an operation with no calls and
+  `counters_pending` is 1 if this instance could not flush its latest totals.
 - Each process records calls in memory and sends cumulative daily totals
   in batches every two seconds while busy. A random process key prevents
   conflicts between servers and makes retries safe. There are no account

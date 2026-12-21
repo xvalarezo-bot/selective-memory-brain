@@ -97,7 +97,9 @@ with a 404. Use `/health` for any health check there.
 
 #### Optional owner dashboard on Cloud Run
 
-Apply migration `20270108000000_admin_metrics` first. For the server revision
+Apply the existing migrations through `20270109000000_recall_large` first.
+The dashboard reads the counters from both the admin and recall migrations.
+This works with OpenAI recall turned off. For the server revision
 with the dashboard, set the owner's Supabase Auth user UUID. Keep Cloud Run's
 default request-based billing to start. Updating the variable alone leaves
 the service's billing setting unchanged.
@@ -121,7 +123,9 @@ failures stays unchanged.
 
 Only consider `--no-cpu-throttling` if the delay between requests is a
 problem. It selects instance-based billing and can charge for idle CPU.
-Leave `ADMIN_OWNER_ID` unset to disable the dashboard and its counters.
+Leave `ADMIN_OWNER_ID` unset to disable the dashboard, its MCP tool and server counters.
+Only the configured owner's connections can list and call `brain_admin_telemetry`.
+Use a trusted connection for that account. Read-only tokens also have access.
 
 For local development, earlier drafts of this unreleased migration used the
 same timestamp. A development stack that already applied a draft needs a
@@ -168,10 +172,10 @@ for experiments, so its usage, rotation and spending alerts stay separate.
    those the most it held against the cap. A batch whose cues changed before a retry is left for
    the next run ("left for the next run").
 
-What it uses, counted with the admin counters (needs `ADMIN_OWNER_ID` on the server):
-`select day, lane, sum(calls), sum(input_tokens), sum(failures) from public.admin_embedding_daily
-group by 1, 2 order by 1 desc, 2;` (input tokens as OpenAI reported them; $0.13 per 1M tokens on
-2026-12-20). Needs the admin metrics migration (20270108000000) applied first.
+Check **Admin → Embedding usage** or call `brain_admin_telemetry` from the owner account.
+Both show the last seven UTC days including today, with one call per attempt and
+estimated cost at $0.13 per million confirmed input tokens. The backfill lane includes
+the bulk command and automatic processing of missing vectors.
 
 **To go back to MiniLM recall:** `gcloud run services update <service> --update-env-vars
 RECALL_EMBEDDER=off` (or `--remove-env-vars RECALL_EMBEDDER`). Recall is on the 384-number vectors

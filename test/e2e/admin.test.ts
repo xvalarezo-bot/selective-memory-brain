@@ -99,3 +99,73 @@ test("only the configured web owner can see service aggregates, with separate re
   const invalid = { ...batch, p_rows: [{ ...batch.p_rows[0], operation: "arbitrary" }] };
   assert.ok((await db.rpc("admin_count", invalid)).error);
 });
+
+test("only owner connections can discover and call aggregate telemetry, matching seven UTC days on the dashboard", async t => {
+  const owner = await signUp();
+  const other = await signUp();
+  const h = await startServer({ adminOwnerId: owner.id });
+  const disabled = await startServer();
+  t.after(async () => { await h.stop(); await disabled.stop(); });
+  const tool = "brain_admin_telemetry";
+  const token = (await personalToken(h, owner, "read", "Private Reader")).token;
+  const foreign = (await personalToken(h, other, "write", "Xavier")).token;
+  const reader = await mcp(h, token);
+  const outsider = await mcp(h, foreign);
+  const off = await mcp(disabled, token);
+  t.after(async () => { await Promise.all([reader.close(), outsider.close(), off.close()]); });
+
+  for (const client of [outsider, off]) {
+    assert.ok(!(await client.client.listTools()).tools.some(x => x.name === tool));
+    for (const args of [{}, { actor: "Xavier", owner_id: owner.id }]) {
+      const denied = await client.call(tool, args);
+      assert.equal(denied.isError, true);
+      assert.doesNotMatch(denied.text, /db_bytes|input_tokens|accounts/);
+    }
+  }
+  assert.ok((await reader.client.listTools()).tools.some(x => x.name === tool && x.annotations?.readOnlyHint));
+  assert.equal((await reader.call(tool, { owner_id: other.id })).isError, true);
+  const before = (await web<AdminOverview>(h, owner, "/admin")).body;
+  const day = before.days.at(-1)!.day;
+  const first = before.days.at(-7)!.day;
+  const expired = before.days.at(-8)!.day;
+  const db = admin();
+  const writer = randomUUID();
+  const usage = { provider: "openai", model: "text-embedding-3-large", lane: "sweep", calls: 5, failures: 1 };
+  const batch = {
+    p_writer: writer,
+    p_rows: [
+      { day, operation: "recall", calls: 3, refused: 0, failures: 1, elapsed_ms: 45 },
+      { day: first, operation: "recall", calls: 1, refused: 0, failures: 0, elapsed_ms: 75 },
+      { day: expired, operation: "recall", calls: 90, refused: 0, failures: 0, elapsed_ms: 900 },
+    ],
+    p_embeddings: [
+      { ...usage, day, input_tokens: 250000 }, { ...usage, day: first, input_tokens: 500000 },
+      { ...usage, day: expired, input_tokens: 999999 },
+      { ...usage, day, lane: "backfill", input_tokens: 1 },
+    ],
+  };
+  for (const snapshot of [batch, batch, {
+    p_writer: randomUUID(), p_rows: [], p_embeddings: [batch.p_embeddings[0]],
+  }]) assert.ifError((await db.rpc("admin_count", snapshot)).error);
+  const result = await reader.call(tool);
+  assert.equal(result.isError, false, result.text);
+  const data = JSON.parse(result.text);
+  const after = (await web<AdminOverview>(h, owner, "/admin")).body;
+  assert.equal(data.accounts, after.accounts);
+  assert.ok(data.db_bytes > 0);
+  assert.deepEqual(data.embeddings, after.embeddings);
+  assert.equal(data.embeddings.sweep.input_tokens - before.embeddings.sweep.input_tokens, 1000000);
+  assert.equal(data.embeddings.sweep.calls - before.embeddings.sweep.calls, 15);
+  assert.equal(data.embeddings.sweep.failures - before.embeddings.sweep.failures, 3);
+  assert.ok(Math.abs(data.embeddings.sweep.estimated_cost_usd - before.embeddings.sweep.estimated_cost_usd - 0.13) < 1e-9);
+  assert.equal(data.embeddings.backfill.input_tokens - before.embeddings.backfill.input_tokens, 1);
+  const prev = before.operations.find(r => r.operation === "recall");
+  const calls = (prev?.calls ?? 0) + 4;
+  assert.deepEqual(data.operations.recall, {
+    calls, failures: (prev?.failures ?? 0) + 1, avg_latency_ms: ((prev?.elapsed_ms ?? 0) + 120) / calls,
+  });
+  for (const value of [owner.id, other.id, owner.email, other.email, writer, token, foreign, "Private Reader", usage.model])
+    assert.ok(!result.text.includes(value) && !JSON.stringify(after).includes(value));
+  assert.equal((await web(h, owner, "/settings", { method: "PATCH", body: { paused: true } })).status, 200);
+  assert.equal((await reader.call(tool)).isError, true);
+});
