@@ -397,6 +397,46 @@ test("the larger matcher refuses while an active cue has no larger vector, so th
   assert.ok(s.hits.some(x => x.id === late), "the new memory is still recalled");
 });
 
+// 20270110000000_recall_large_halfvec: half-precision vectors and an HNSW
+// index. The matcher scores on meaning only the account's nearest cues that
+// the index returns, and scores exactly when the index comes back short.
+test("a small account beside a large one still gets its own top 2 through the index", async () => {
+  const crowd = await signUp();
+  await remember(crowd, Array.from({ length: 300 }, (_, i) =>
+    ({ summary: `Crowd plan ${i} sixteen`, cue: `crowd harbor plan ${i} sixteen`, sim: 0.95 })));
+  const filled = await runReembed(admin(), new Controlled(RECALL_DIM), { maxUsd: 1, owner: crowd.id });
+  assert.equal(filled.saved, 300);
+  const f = await fixture("sixteen");
+  const s = await largeBrain(f.u).sweep("q: near the zebra crossing", null);
+  assert.equal(s.embedding_error, null);
+  // Another account's 300 closer cues never take this one's places.
+  assert.deepEqual(ids(s.hits), [f.a, f.b, f.e].sort());
+  assert.equal(s.hits.find(x => x.id === f.a)?.similarity, 0.9, "half precision moves a cosine by about 0.001 at most");
+  const big = await largeBrain(crowd).sweep("q: near the harbor", null, new Date(), { dryRun: true });
+  assert.equal(big.hits.length, 2, "the large account wakes its own top 2");
+  // A deliberate search on the large account reaches past the top 2.
+  const found = await largeBrain(crowd).search("q: harbor plans");
+  assert.ok(found.length > 2);
+});
+
+test("larger vectors are stored at half precision, and one that rounds to all zeros is refused", async () => {
+  const f = await fixture("seventeen");
+  const [cue] = await missingCues(admin(), { owner: f.u.id, limit: 1 });
+  const tiny = new Array(RECALL_DIM).fill(0); tiny[0] = 1e-9;
+  const zero = await admin().rpc("brain_cue_large_set", { p_owner: f.u.id, p_rows: [{ id: cue.id, text: cue.cue_text, embedding: toPgVector(tiny) }] });
+  assert.match(zero.error?.message ?? "", /no length/);
+  const v = vectorFor(cue.cue_text, RECALL_DIM);
+  const saved = await admin().rpc("brain_cue_large_set", { p_owner: f.u.id, p_rows: [{ id: cue.id, text: cue.cue_text, embedding: toPgVector(v) }] });
+  assert.equal(saved.error, null, saved.error?.message);
+  assert.equal(saved.data, 1);
+  const { data, error } = await admin().from("memory_cues").select("embedding_large").eq("id", cue.id).single();
+  assert.equal(error, null, error?.message);
+  const back: number[] = JSON.parse((data as any).embedding_large);
+  assert.equal(back.length, RECALL_DIM);
+  // Half precision: about three significant digits.
+  assert.ok(Math.abs(back[0] - v[0]) < 1e-3, `${back[0]} vs ${v[0]}`);
+});
+
 test("the server says which space recall uses", async () => {
   const res = await fetch(`${h.base}/health`);
   const body: any = await res.json();
