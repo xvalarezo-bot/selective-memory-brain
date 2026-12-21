@@ -107,6 +107,10 @@ function Totals({ data: d }: { data: AdminOverview }) {
 
 function EmbeddingUsage({ lanes }: { lanes: AdminOverview["embeddings"] }) {
   const { t: { admin: a }, lang } = useT();
+  if (!lanes) return <section className="card stack" data-testid="admin-embeddings">
+    <h2>{a.embeddings}</h2>
+    <p className="notice warn" role="status">{a.embeddingUnavailable}</p>
+  </section>;
   const fmt = new Intl.NumberFormat(lang).format;
   // At this rate a single confirmed token costs $0.00000013.
   const usd = new Intl.NumberFormat(lang, {

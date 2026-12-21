@@ -25,12 +25,15 @@ function reportTables() {
     select() { return this; }, eq() { return this; }, in() { return this; },
     limit() { return { data: [{}] }; },
     gte() { return this; }, lte() { return this; }, order() { return this; },
-    range() { return { data: [], count: 0 }; },
+    range() { return this; }, abortSignal() { return { data: [], count: 0 }; },
   };
 }
 
+const usageRow = { lane: "sweep", calls: 3, failures: 1, input_tokens: 750000, writer: owner,
+  provider: "openai", model: "text-embedding-3-large", body: secret };
+
 test("telemetry sums pages, strips extra fields, uses UTC and only exposes fixed numeric totals", async () => {
-  const row = { lane: "sweep", calls: 3, failures: 1, input_tokens: 750000, writer: owner, model: secret, body: secret };
+  const row = usageRow;
   let pages = 0;
   let bad = false;
   const db = createClient("https://db.invalid", "synthetic", { auth: { persistSession: false }, global: {
@@ -38,7 +41,7 @@ test("telemetry sums pages, strips extra fields, uses UTC and only exposes fixed
       const u = new URL(String(url));
       if (u.pathname.endsWith("/rpc/admin_overview")) return Response.json(overview);
       assert.ok(u.pathname.endsWith("/admin_embedding_daily"));
-      assert.equal(u.searchParams.get("select"), "lane,calls,input_tokens,failures");
+      assert.equal(u.searchParams.get("select"), "lane,calls,input_tokens,failures,provider,model");
       assert.deepEqual(u.searchParams.getAll("day"), ["gte.2026-11-24", "lte.2026-11-30"]);
       const offset = Number(u.searchParams.get("offset"));
       assert.equal(offset, pages++ % 2);
@@ -53,7 +56,7 @@ test("telemetry sums pages, strips extra fields, uses UTC and only exposes fixed
   const emptyLane = { calls: 0, failures: 0, input_tokens: 0, estimated_cost_usd: 0 };
   const emptyOp = { calls: 0, failures: 0, avg_latency_ms: 0 };
   assert.deepEqual(telemetry(report), {
-    accounts: 2, db_bytes: 1000, counters_pending: 1,
+    accounts: 2, db_bytes: 1000, counters_pending: 1, embeddings_available: 1,
     operations: { sweep: emptyOp, recall: emptyOp, write: { calls: 1, failures: 0, avg_latency_ms: 500 } },
     embeddings: {
       sweep: { calls: 6, failures: 2, input_tokens: 1000000, estimated_cost_usd: 0.13 },
@@ -62,7 +65,53 @@ test("telemetry sums pages, strips extra fields, uses UTC and only exposes fixed
   });
   assert.doesNotMatch(JSON.stringify(report), /writer|email|owner_id|summary|never-return|model|body/);
   bad = true;
-  assert.equal(await adminOverview(db, false), null, "no partial data or unknown lane names");
+  assert.equal((await adminOverview(db, false))?.embeddings, null, "no partial data or unknown lane names");
+});
+
+test("missing, rejected or unpriced embedding rows leave the numeric core report usable", async () => {
+  for (const failure of [
+    () => Response.json({ message: secret }, { status: 404 }),
+    () => { throw new Error(secret); },
+    ...[{ model: secret }, { provider: secret }].map(field => () =>
+      Response.json([{ ...usageRow, ...field }], { headers: { "content-range": "0-0/1" } })),
+  ]) {
+    const db = createClient("https://db.invalid", "synthetic", { auth: { persistSession: false }, global: {
+      fetch: async url => String(url).endsWith("/rpc/admin_overview") ? Response.json(overview) : failure(),
+    } });
+    const report = await adminOverview(db, true);
+    assert.ok(report);
+    assert.equal(report.embeddings, null);
+    assert.equal(report.days.length, 30);
+    const result = telemetry(report);
+    assert.equal(result.embeddings_available, 0);
+    assert.ok(!("embeddings" in result));
+    assert.equal(result.accounts, 2);
+    assert.equal(result.db_bytes, 1000);
+    assert.equal(result.operations.write.avg_latency_ms, 500);
+    assert.equal(result.counters_pending, 1);
+    assert.ok(!JSON.stringify([report, result]).includes(secret));
+  }
+});
+
+test("a changing page count restarts once without keeping partial totals", async () => {
+  for (const stable of [true, false]) {
+    const offsets: number[] = [];
+    const db = createClient("https://db.invalid", "synthetic", { auth: { persistSession: false }, global: {
+      fetch: async url => {
+        const u = new URL(String(url));
+        if (u.pathname.endsWith("/rpc/admin_overview")) return Response.json(overview);
+        const offset = Number(u.searchParams.get("offset"));
+        offsets.push(offset);
+        const count = offsets.length === 1 ? 2 : !stable && offsets.length === 4 ? 4 : 3;
+        return Response.json([usageRow], { headers: { "content-range": offset + "-" + offset + "/" + count } });
+      },
+    } });
+    const report = await adminOverview(db, false);
+    assert.ok(report);
+    assert.deepEqual(offsets, stable ? [0, 1, 0, 1, 2] : [0, 1, 0, 1]);
+    if (stable) assert.equal(report.embeddings?.sweep.calls, 9);
+    else assert.equal(report.embeddings, null);
+  }
 });
 
 test("admin accepts a single configured UUID and defaults off", () => {
@@ -107,6 +156,8 @@ test("only the server's configured user gets the allowlisted admin report", asyn
   const report = await response.json();
   assert.equal(report.accounts, 2);
   assert.equal(report.counters_pending, false);
+  assert.equal(report.embeddings.sweep.estimated_cost_usd, 0);
+  assert.equal(telemetry(report).embeddings_available, 1);
   assert.doesNotMatch(JSON.stringify(report), /never-return|owner_id|summary|email|argument/);
   for (const invalid of [null, { ...overview, operations: [{ ...overview.operations[0], operation: secret }] }]) {
     data = invalid;

@@ -11,7 +11,7 @@ test("admin hides private fields, offers retry and shows daily totals only for t
     if (++loads === 1) return json({ error: "private raw detail" }, 503);
     return json({
       counters_pending: loads === 2,
-      embeddings: {
+      embeddings: loads === 3 ? null : {
         sweep: { calls: 5, input_tokens: 1000000, failures: 1, estimated_cost_usd: 0.13 },
         recall: { calls: 1, input_tokens: 1, failures: 0, estimated_cost_usd: 0.00000013 },
         write: { calls: 0, input_tokens: 0, failures: 0, estimated_cost_usd: 0 },
@@ -49,6 +49,13 @@ test("admin hides private fields, offers retry and shows daily totals only for t
     ]);
     await click(page.querySelector(".page-head button"));
     await until("successful refresh", () => loads === 3 && !byTest("admin-pending") && document.querySelector(".admin details"));
+    const missing = byTest("admin-embeddings")!;
+    assert.match(missing.textContent!, /Embedding usage unavailable/);
+    assert.doesNotMatch(missing.textContent!, /\$/);
+    assert.match(page.textContent!, /90 ms/);
+    assert.match(page.textContent!, /1 MiB/);
+    await click(page.querySelector(".page-head button"));
+    await until("embedding usage restored", () => byTest("admin-embeddings")?.querySelector("dd")?.textContent === "$0.19500013");
     assert.ok(!document.body.innerHTML.includes(EMAIL));
     assert.ok(document.querySelector('a[href="/admin"]'));
   } finally { await stopApp(); }
@@ -59,6 +66,6 @@ test("admin hides private fields, offers retry and shows daily totals only for t
     await until("non-owner redirected", () => location.pathname === "/memories" && document.querySelector(".shell"));
     assert.equal(document.querySelector('a[href="/admin"]'), null);
     assert.equal(byTest("admin-page"), null);
-    assert.equal(loads, 3);
+    assert.equal(loads, 4);
   } finally { await stopApp(); }
 });

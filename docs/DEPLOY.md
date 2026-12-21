@@ -97,8 +97,9 @@ with a 404. Use `/health` for any health check there.
 
 #### Optional owner dashboard on Cloud Run
 
-Apply the existing migrations through `20270109000000_recall_large` first.
-The dashboard reads the counters from both the admin and recall migrations.
+Before the server deploy, confirm that `20270108000000_admin_metrics` and
+`20270109000000_recall_large` are applied, in that order. The dashboard
+uses the first for the core report and the second for embedding usage.
 This works with OpenAI recall turned off. For the server revision
 with the dashboard, set the owner's Supabase Auth user UUID. Keep Cloud Run's
 default request-based billing to start. Updating the variable alone leaves
@@ -176,6 +177,13 @@ Check **Admin → Embedding usage** or call `brain_admin_telemetry` from the own
 Both show the last seven UTC days including today, with one call per attempt and
 estimated cost at $0.13 per million confirmed input tokens. The backfill lane includes
 the bulk command and automatic processing of missing vectors.
+
+If embedding usage is unavailable, refresh the dashboard. The core report
+stays visible and MCP returns `embeddings_available: 0` without the embedding
+totals. Check that the recall migration is applied and the server can read
+`admin_embedding_daily`. An unknown provider or model also hides the card's
+figures until pricing is defined for it. A successful read with no usage
+returns `embeddings_available: 1` and zeroes for all four lanes.
 
 **To go back to MiniLM recall:** `gcloud run services update <service> --update-env-vars
 RECALL_EMBEDDER=off` (or `--remove-env-vars RECALL_EMBEDDER`). Recall is on the 384-number vectors

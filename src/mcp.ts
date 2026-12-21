@@ -162,7 +162,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
   const readTelemetry = ctx.adminTelemetry;
   if (readTelemetry) server.registerTool("brain_admin_telemetry", {
     title: "Service telemetry",
-    description: "Service-wide account count and database bytes, plus calls, failures, mean latency and embedding usage for the last 7 UTC days including today. Estimated USD uses confirmed input tokens at $0.13 per million. A zero-call lane has zero mean latency. counters_pending=1 means recent calls may still be syncing. Timeouts are not tracked separately.",
+    description: "Service-wide account count and database bytes, plus calls, failures, mean latency and embedding usage for the last 7 UTC days including today. Estimated USD uses confirmed input tokens at $0.13 per million. A zero-call lane has zero mean latency. counters_pending=1 means recent calls may still be syncing. embeddings_available=0 means embedding totals are unavailable and omitted. Timeouts are not tracked separately.",
     inputSchema: z.strictObject({}),
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, guard(async () => {

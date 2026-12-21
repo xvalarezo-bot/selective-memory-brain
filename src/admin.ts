@@ -16,15 +16,18 @@ const overview = z.object({
 });
 const embeddingRow = z.object({
   lane: z.enum(["sweep", "recall", "write", "backfill"]),
+  // Only this pair has a known price. Never bill a new model at the old rate.
+  provider: z.literal("openai"), model: z.literal("text-embedding-3-large"),
   calls: n, input_tokens: n, failures: n,
 });
 const emptyLane = () => ({ calls: 0, input_tokens: 0, failures: 0, estimated_cost_usd: 0 });
 type Embeddings = Record<EmbeddingLane, ReturnType<typeof emptyLane>>;
-export type AdminOverview = z.infer<typeof overview> & { counters_pending: boolean; embeddings: Embeddings };
+export type AdminOverview = z.infer<typeof overview> & { counters_pending: boolean; embeddings: Embeddings | null };
 
 // Read only aggregate measures. Anchor both ends to the database's UTC calendar
 // from admin_overview. Page in primary-key order even if PostgREST caps results.
-async function embeddingTotals(db: SupabaseClient, days: AdminOverview["days"]): Promise<Embeddings> {
+async function embeddingTotals(db: SupabaseClient, days: AdminOverview["days"],
+  signal: AbortSignal, retry = true): Promise<Embeddings | null> {
   const totals: Embeddings = {
     sweep: emptyLane(), recall: emptyLane(), write: emptyLane(), backfill: emptyLane(),
   };
@@ -32,15 +35,16 @@ async function embeddingTotals(db: SupabaseClient, days: AdminOverview["days"]):
   let expected: number | undefined;
   do {
     const { data, error, count } = await db.from("admin_embedding_daily")
-      .select("lane,calls,input_tokens,failures", { count: "exact" })
+      .select("lane,calls,input_tokens,failures,provider,model", { count: "exact" })
       .gte("day", days.at(-7)!.day).lte("day", days.at(-1)!.day)
       .order("day").order("writer").order("lane").order("provider").order("model")
-      .range(offset, offset + 999);
-    // Avoid returning partial or double-counted totals if the set of writers
-    // changes between pages. Refreshing the report starts a new read.
-    if (error || !data || count == null || (expected !== undefined && count !== expected)
-        || offset + data.length > count || (!data.length && offset < count))
-      throw new Error("Incomplete embedding counters");
+      .range(offset, offset + 999).abortSignal(signal);
+    if (error || !data || count == null) return null;
+    // A new writer can shift offsets. Discard the partial sum and restart
+    // once with the same deadline, never combining pages from both attempts.
+    if (expected !== undefined && count !== expected)
+      return retry ? embeddingTotals(db, days, signal, false) : null;
+    if (offset + data.length > count || (!data.length && offset < count)) return null;
     expected = count;
     for (const row of z.array(embeddingRow).parse(data)) {
       const total = totals[row.lane];
@@ -61,7 +65,9 @@ export async function adminOverview(db: SupabaseClient, pending: boolean): Promi
     const { data, error } = await db.rpc("admin_overview");
     if (!error) {
       const report = overview.parse(data);
-      const embeddings = await embeddingTotals(db, report.days);
+      // The PR 77 report is still useful if the optional usage table is
+      // unavailable. Never turn a failed read into a zero-cost estimate.
+      const embeddings = await embeddingTotals(db, report.days, AbortSignal.timeout(5000)).catch(() => null);
       return { ...report, embeddings, counters_pending: pending };
     }
   } catch { /* No raw database or validation errors in the response. */ }
@@ -81,7 +87,8 @@ export function telemetry(report: AdminOverview) {
   return {
     accounts: report.accounts, db_bytes: report.db_bytes, counters_pending: Number(report.counters_pending),
     operations: { sweep: operationTotals("sweep"), recall: operationTotals("recall"), write: operationTotals("write") },
-    embeddings: report.embeddings,
+    embeddings_available: Number(report.embeddings !== null),
+    ...(report.embeddings !== null ? { embeddings: report.embeddings } : {}),
   };
 }
 

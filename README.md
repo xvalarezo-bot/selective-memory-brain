@@ -120,8 +120,9 @@ connected apps and personal tokens (including read-only ones) can call the
 no-argument MCP tool `brain_admin_telemetry` while memory is awake. It returns
 only numbers for accounts, database bytes, seven-day sweep, recall and write
 statistics, and embedding usage. Other accounts cannot list or call it.
-Keep Cloud Run's
-default billing to start. Idle instances may report late, as described in
+If embedding totals cannot be read or priced, the other metrics remain available.
+The tool returns `embeddings_available: 0` and omits `embeddings` in that case.
+Keep Cloud Run's default billing to start. Idle instances may report late, as described in
 [the deploy guide](docs/DEPLOY.md).
 
 - Accounts exclude deleted users. Signups and new memories use creation dates

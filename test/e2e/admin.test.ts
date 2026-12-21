@@ -153,6 +153,8 @@ test("only owner connections can discover and call aggregate telemetry, matching
   const after = (await web<AdminOverview>(h, owner, "/admin")).body;
   assert.equal(data.accounts, after.accounts);
   assert.ok(data.db_bytes > 0);
+  assert.ok(before.embeddings);
+  assert.equal(data.embeddings_available, 1);
   assert.deepEqual(data.embeddings, after.embeddings);
   assert.equal(data.embeddings.sweep.input_tokens - before.embeddings.sweep.input_tokens, 1000000);
   assert.equal(data.embeddings.sweep.calls - before.embeddings.sweep.calls, 15);
@@ -166,6 +168,28 @@ test("only owner connections can discover and call aggregate telemetry, matching
   });
   for (const value of [owner.id, other.id, owner.email, other.email, writer, token, foreign, "Private Reader", usage.model])
     assert.ok(!result.text.includes(value) && !JSON.stringify(after).includes(value));
+
+  // An unpriced model must not turn the saved totals into a false cost or
+  // take down the rest of the report. Remove only this fixture afterwards.
+  const model = "unpriced-" + randomUUID();
+  assert.ifError((await db.rpc("admin_count", {
+    p_writer: writer, p_rows: [], p_embeddings: [{ ...batch.p_embeddings[0], model }],
+  })).error);
+  try {
+    const partial = await web<AdminOverview>(h, owner, "/admin");
+    assert.equal(partial.status, 200);
+    assert.equal(partial.body.embeddings, null);
+    assert.equal(partial.body.accounts, data.accounts);
+    const fallback = await reader.call(tool);
+    assert.equal(fallback.isError, false);
+    assert.ok(!fallback.text.includes(model));
+    const numbers = JSON.parse(fallback.text);
+    assert.equal(numbers.embeddings_available, 0);
+    assert.ok(!("embeddings" in numbers));
+    assert.deepEqual(numbers.operations, data.operations);
+  } finally {
+    assert.ifError((await db.from("admin_embedding_daily").delete().eq("writer", writer).eq("model", model)).error);
+  }
   assert.equal((await web(h, owner, "/settings", { method: "PATCH", body: { paused: true } })).status, 200);
   assert.equal((await reader.call(tool)).isError, true);
 });

@@ -191,8 +191,12 @@ test("larger vectors are saved only for the owner's own cues, at the right size"
   assert.equal((await admin().rpc("brain_cue_large_set", { p_owner: f.u.id, p_rows: [row] })).data, 1);
 });
 
-test("embedding usage adds up in admin_embedding_daily through admin_count, which signed-in users can't reach", async () => {
+test("embedding usage adds up in admin_embedding_daily through admin_count, which signed-in users can't reach", async t => {
   const model = `test-model-${randomUUID()}`;
+  // Keep this unpriced model out of subsequent dashboard tests on the same database.
+  t.after(async () => {
+    assert.ifError((await admin().from("admin_embedding_daily").delete().eq("model", model)).error);
+  });
   const counters = new AdminCounters(admin());
   counters.recordEmbeddingUsage("sweep", { provider: "openai", model, calls: 1, inputTokens: 11, failures: 0 });
   counters.recordEmbeddingUsage("sweep", { provider: "openai", model, calls: 1, inputTokens: 0, failures: 1 });
