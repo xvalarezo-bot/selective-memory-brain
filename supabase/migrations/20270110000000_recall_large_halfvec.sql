@@ -15,22 +15,14 @@
 --   nothing is sent to OpenAI again. Cosine scores move by about 0.001.
 -- * An HNSW index on it (halfvec_cosine_ops; pgvector indexes halfvec up to
 --   4,000 numbers).
--- * brain_match_cues_large finds the account's nearest semantic cues of
---   ACTIVE memories through that index (at least 200, 8 for each memory the
---   call may return; iterative index scan, so neither another account's cues
---   nor this account's archived ones crowd out its active ones) and keeps its
---   refusal (SMBRI) while an active cue lacks a larger vector. Only those
---   cues' vectors are read, and their distances are exact. If the index comes
---   back with fewer cues than the account's active memories have (up to that
---   number), the call scores those cues exactly instead, in a plan that
---   cannot use the approximate index.
--- * brain_match_cues_large_rows scores on meaning those nearest cues, and
---   also, exactly, every cue of an active memory that an exact cue hits, even
---   when it is outside the nearest ones: an exact match keeps its meaning
---   score. Any other cue gets no meaning score, as a cue without a vector had
---   before. Exact cues, the exact-cue half bonus, word weighting, the x0.8
---   identifier factor, the top 2 + floor rule and the final ranking are
---   unchanged.
+-- * brain_match_cues_large searches active memories through HNSW. A full
+--   page of cues can still represent too few memories. Widen once in that
+--   case, then use exact distances if the index still comes up short.
+--   Keep the SMBRI refusal while an active cue lacks a larger vector.
+-- * brain_match_cues_large_rows also scores all cues of exact hits and,
+--   for deliberate recall only, memories matching distinctive query terms.
+--   The similarity floor, sweep top two, word bonus, identifier penalty
+--   and ranking formula are unchanged.
 -- * brain_cue_large_set saves half-precision vectors and refuses one that
 --   rounds to all zeros.
 --
@@ -94,17 +86,14 @@ $$;
 revoke execute on function public.brain_cue_large_set(uuid, jsonb) from public, anon, authenticated;
 grant execute on function public.brain_cue_large_set(uuid, jsonb) to service_role;
 
--- How many of the account's nearest semantic cues are scored on meaning: at
--- least 200, and 8 for each memory the call may return. Kept in one place so
--- the matcher and its wrapper agree.
+-- Initial HNSW budget in cues. The result limit itself counts memories.
 create or replace function public.brain_large_candidates(p_limit integer)
 returns integer language sql immutable set search_path = '' as $$
   select greatest(200, 8 * greatest(1, least(coalesce(p_limit, 8), 50)));
 $$;
 revoke execute on function public.brain_large_candidates(integer) from public, anon, authenticated;
 
--- The matcher of 20270109000000, with one change: meaning scores only for the
--- nearest cues the wrapper found through the index (p_near_ids, p_near_dist).
+-- The wrapper supplies the nearest cue IDs and their distances.
 drop function public.brain_match_cues_large_rows(uuid, extensions.vector, text, double precision, integer, uuid, text, integer);
 create function public.brain_match_cues_large_rows(
   p_owner uuid,
@@ -147,16 +136,39 @@ as $$
     from memory_cues c
     left join near n on n.id = c.id
     where c.owner_id = p_owner and c.kind = 'semantic'
+  ), active as materialized (
+    select id from memories where owner_id = p_owner and status = 'active'
+  ), corpus as (
+    select count(*)::double precision as n from active
+  ), q as materialized (
+    select coalesce(public.brain_lex_terms(p_message), '{}') as terms
+  ), term_matches as materialized (
+    -- Reuse the same owner-scoped matches for term frequencies and recall.
+    -- A term in several cues of one memory counts only once.
+    select distinct c.memory_id, t.term
+    from memory_cues c
+    join active a on a.id = c.memory_id
+    cross join lateral unnest(c.lex_terms) as t(term)
+    where c.owner_id = p_owner and c.kind = 'semantic'
+      and c.lex_terms && (select terms from q)
+      and t.term = any ((select terms from q)::text[])
+  ), q_df as (
+    select term, count(*)::double precision as df from term_matches group by term
+  ), q_idf as materialized (
+    select d.term, d.df, ln((k.n - d.df + 0.5) / (d.df + 0.5) + 1) as idf, d.df <= 0.1 * k.n as distinctive
+    from q_df d cross join corpus k
   ), hit as materialized (
-    -- Active memories an exact cue hits. Their meaning score must not depend
-    -- on whether one of their cues made the nearest list.
-    select distinct b.memory_id
-    from base b join memories m on m.id = b.memory_id
-    where b.exact and m.owner_id = p_owner and m.status = 'active'
+    -- Exact hits always need their best similarity. Deliberate recall can
+    -- also promote a memory by a rare word even when no entire cue matches.
+    -- Score all cues of that memory, then apply the usual floor in cand.
+    select b.memory_id
+    from base b join active a on a.id = b.memory_id
+    where b.exact
+    union
+    select t.memory_id
+    from term_matches t join q_idf qi on qi.term = t.term
+    where p_semantic_top is null and qi.distinctive
   ), scored as (
-    -- A meaning score for the nearest cues, and an exact one for every cue of
-    -- a hit memory outside them (only those vectors are read). Any other cue
-    -- is too far to wake on meaning.
     select b.memory_id, b.cue_text, b.exact, b.cue_words,
            case when b.near_dist is not null then 1 - b.near_dist
                 when p_embedding is not null and b.memory_id in (select h.memory_id from hit h) then (
@@ -182,8 +194,7 @@ as $$
     order by p.best_similarity desc, p.memory_id
     limit greatest(coalesce(p_semantic_top, 0), 0)
   ), cand as (
-    -- Who may wake is decided here, before words are counted: any exact cue
-    -- hit, or meaning at or above the floor from one of the top memories.
+    -- Word matches alone never bypass the floor or the sweep's top set.
     select p.*
     from per_memory p join memories m on m.id = p.memory_id
     where m.owner_id = p_owner and m.status = 'active'
@@ -194,26 +205,6 @@ as $$
       and (p_session is null or not exists (
         select 1 from session_recalls sr
         where sr.session_id = p_session and sr.memory_id = p.memory_id and sr.owner_id = p_owner))
-  ), active as materialized (
-    select id from memories where owner_id = p_owner and status = 'active'
-  ), corpus as (
-    select count(*)::double precision as n from active
-  ), q as materialized (
-    select coalesce(public.brain_lex_terms(p_message), '{}') as terms
-  ), q_df as materialized (
-    -- How many of this owner's active memories carry each message term: one
-    -- index scan for cues holding any of the terms, then a count per term.
-    select t.term, count(distinct c.memory_id)::double precision as df
-    from memory_cues c
-    join active a on a.id = c.memory_id
-    cross join lateral unnest(c.lex_terms) as t(term)
-    where c.owner_id = p_owner and c.kind = 'semantic'
-      and c.lex_terms && (select terms from q)
-      and t.term = any ((select terms from q)::text[])
-    group by t.term
-  ), q_idf as materialized (
-    select d.term, d.df, ln((k.n - d.df + 0.5) / (d.df + 0.5) + 1) as idf, d.df <= 0.1 * k.n as distinctive
-    from q_df d cross join corpus k
   ), cand_terms as (
     select distinct c.memory_id, t.term
     from memory_cues c cross join lateral unnest(c.lex_terms) as t(term)
@@ -296,6 +287,9 @@ declare
   v_ids uuid[];
   v_dist double precision[];
   v_active uuid[];
+  v_needed integer;
+  v_found integer;
+  v_distinct integer;
 begin
   if exists (
     select 1 from public.memory_cues c join public.memories m on m.id = c.memory_id
@@ -312,43 +306,52 @@ begin
     -- read for this).
     select coalesce(array_agg(m.id), '{}') into v_active
       from public.memories m where m.owner_id = p_owner and m.status = 'active';
-    -- The account's v_k nearest semantic cues, through the HNSW index only:
-    -- the index keeps scanning past other accounts' cues (iterative scan,
-    -- pgvector 0.8) and looks at least v_k cues deep. A plan that sorts every
-    -- cue of the account by distance, which reads every vector (what timed
-    -- out on Dec 21), is ruled out for this one query, then the settings go
-    -- back to what they were. All of it is local to this transaction.
+    -- Sweep selects its top memories before session suppression. Deliberate
+    -- recall (no semantic cap) needs enough distinct memories for the page.
+    v_needed := least(cardinality(v_active),
+      greatest(1, least(coalesce(p_semantic_top, p_limit, 8), 50)));
+
     perform set_config('hnsw.iterative_scan', 'relaxed_order', true);
-    perform set_config('hnsw.ef_search', least(1000, v_k)::text, true);
     perform set_config('enable_sort', 'off', true);
     perform set_config('enable_seqscan', 'off', true);
-    select array_agg(n.id), array_agg(n.dist) into v_ids, v_dist
-      from (select c.id, c.embedding_large <=> p_embedding::extensions.halfvec(3072) as dist
-              from public.memory_cues c
-             where c.owner_id = p_owner and c.kind = 'semantic'
-               and c.memory_id = any (v_active)
-             order by c.embedding_large <=> p_embedding::extensions.halfvec(3072)
-             limit v_k) n;
+    for attempt in 1..2 loop
+      perform set_config('hnsw.ef_search', v_k::text, true);
+      select array_agg(n.id), array_agg(n.dist), count(distinct n.memory_id)
+        into v_ids, v_dist, v_distinct
+        from (select c.id, c.memory_id, c.embedding_large <=> p_embedding::extensions.halfvec(3072) as dist
+                from public.memory_cues c
+               where c.owner_id = p_owner and c.kind = 'semantic'
+                 and c.memory_id = any (v_active)
+               order by c.embedding_large <=> p_embedding::extensions.halfvec(3072)
+               limit v_k) n;
+      v_found := coalesce(cardinality(v_ids), 0);
+      -- A repeat or import can give one memory hundreds of cues. Retry
+      -- only a full but crowded page. At most 2 * 400 cues on the retry.
+      exit when v_found < v_k or v_distinct >= v_needed or attempt = 2;
+      v_k := 2 * v_k;
+    end loop;
     perform set_config('enable_sort', v_sort, true);
     perform set_config('enable_seqscan', v_seq, true);
-    -- An approximate index can come back short: a filtered search on a small
-    -- account, or vectors its graph links poorly. When it found fewer cues
-    -- than the account's active memories have, this call scores those cues
-    -- exactly instead, which reads every one of their vectors: cheap for a
-    -- small account, slower for a large one, never wrong. (Counting reads no
-    -- vector.) The distances are computed in a materialized step before any
-    -- ordering, so no plan can answer this from the approximate index.
-    if coalesce(array_length(v_ids, 1), 0) < v_k and coalesce(array_length(v_ids, 1), 0) < (
-      select count(*) from public.memory_cues c
-       where c.owner_id = p_owner and c.kind = 'semantic' and c.embedding_large is not null
-         and c.memory_id = any (v_active)) then
+
+    -- A short page is fine if it contains every active cue. Otherwise, or
+    -- if even the wider page is crowded, score exactly. Materialize before
+    -- sorting so HNSW cannot supply the fallback, and keep the best cue per
+    -- memory BEFORE limiting, or the same memory can fill this page too.
+    if (v_found = v_k and v_distinct < v_needed) or
+       (v_found < v_k and v_found < (
+          select count(*) from public.memory_cues c
+           where c.owner_id = p_owner and c.kind = 'semantic' and c.embedding_large is not null
+             and c.memory_id = any (v_active))) then
       with d as materialized (
-        select c.id, c.embedding_large <=> p_embedding::extensions.halfvec(3072) as dist
+        select c.id, c.memory_id, c.embedding_large <=> p_embedding::extensions.halfvec(3072) as dist
           from public.memory_cues c
          where c.owner_id = p_owner and c.kind = 'semantic' and c.embedding_large is not null
            and c.memory_id = any (v_active)
+      ), winners as (
+        select distinct on (d.memory_id) d.id, d.dist
+          from d order by d.memory_id, d.dist, d.id
       ), top as (
-        select d.id, d.dist from d order by d.dist, d.id limit v_k
+        select w.id, w.dist from winners w order by w.dist, w.id limit v_k
       )
       select array_agg(top.id order by top.dist, top.id), array_agg(top.dist order by top.dist, top.id)
         into v_ids, v_dist

@@ -49,7 +49,6 @@ const largeBrain = (u: User, embedder: RecallEmbedder = new Controlled(RECALL_DI
 /** Memories with one semantic cue each: a 384-number vector made as the server
  *  would, and no larger vector yet, as every cue has before the re-embed. */
 async function remember(u: User, items: { summary: string; cue: string; sim: number; status?: "archived" | "staged" }[]): Promise<string[]> {
-  for (const i of items) SIM.set(i.cue, i.sim);
   const db = admin();
   const { data, error } = await db.from("memories")
     .insert(items.map(i => ({ owner_id: u.id, actor: "test", summary: i.summary, summary_norm: normalizeText(i.summary),
@@ -57,12 +56,17 @@ async function remember(u: User, items: { summary: string; cue: string; sim: num
     .select("id");
   assert.equal(error, null, error?.message);
   const ids = (data ?? []).map((r: any) => r.id as string);
-  const { error: e } = await db.from("memory_cues").insert(items.map((i, k) => ({
-    memory_id: ids[k], owner_id: u.id, kind: "semantic", cue_text: i.cue, cue_norm: normalizeText(i.cue),
+  await addCues(u, items.map((i, k) => ({ ...i, memory_id: ids[k] })));
+  return ids;
+}
+
+async function addCues(u: User, items: { memory_id: string; cue: string; sim: number }[]) {
+  for (const i of items) SIM.set(i.cue, i.sim);
+  const { error: e } = await admin().from("memory_cues").insert(items.map(i => ({
+    memory_id: i.memory_id, owner_id: u.id, kind: "semantic", cue_text: i.cue, cue_norm: normalizeText(i.cue),
     embedding: toPgVector(vectorFor(i.cue, EMBEDDING_DIM)),
   })));
   assert.equal(e, null, e?.message);
-  return ids;
 }
 
 async function missingLarge(u: User): Promise<number> {
@@ -459,6 +463,73 @@ test("an exact match outside the nearest cues keeps its meaning score and its fi
   assert.equal(hit?.match, "exact");
   assert.ok(Math.abs((hit?.similarity ?? 0) - 0.8) < 0.01, `meaning score ${hit?.similarity}`);
   assert.equal(s.hits[0]?.id, target, "the exact match still ranks first");
+});
+
+test("a distinctive term can lift a memory outside the nearest cues in recall, without changing sweep or bypassing the floor", async () => {
+  const u = await signUp();
+  await remember(u, Array.from({ length: 240 }, (_, i) =>
+    ({ summary: `Ordinary advice ${i}`, cue: `general advice ${i}`, sim: 0.60 - i * 0.0001 })));
+  const [target] = await remember(u, [
+    { summary: "Windowsill routine", cue: "orchid water schedule", sim: 0.56 },
+  ]);
+  // A second cue containing the same term must not count as another memory.
+  await addCues(u, [{ memory_id: target, cue: "orchid potting guide", sim: 0.15 }]);
+  const filled = await runReembed(admin(), new Controlled(RECALL_DIM), { maxUsd: 1, owner: u.id });
+  assert.equal(filled.saved, 242);
+  const brain = largeBrain(u);
+  const query = "q: orchid care";
+  const sweep = await brain.sweep(query, null, new Date(), { dryRun: true });
+  assert.equal(sweep.hits.length, 2);
+  assert.ok(!ids(sweep.hits).includes(target));
+  const found = await brain.search(query);
+  assert.equal(found[0]?.id, target);
+  assert.equal(found[0].match, "semantic");
+  assert.equal(found[0].similarity, 0.56);
+  assert.ok(Math.abs(found[0].score - 0.671) < 0.001);
+  // Raise the floor above the target's cosine but below its boosted score.
+  // The same lexical match must now be excluded, even for deliberate recall.
+  const { data, error } = await admin().rpc("brain_match_cues_large", {
+    p_owner: u.id, p_embedding: toPgVector(vectorFor(query, RECALL_DIM)),
+    p_message: query, p_message_norm: normalizeText(query), p_threshold: 0.57, p_limit: 10,
+  });
+  assert.ifError(error);
+  assert.equal(data.length, 10);
+  assert.ok(!data.some((row: { memory_id: string }) => row.memory_id === target));
+});
+
+test("one memory with more cues than both index budgets cannot monopolize sweep or recall", async () => {
+  const u = await signUp();
+  const [first, second, third] = await remember(u, [
+    { summary: "Repeated record", cue: "first phrase", sim: 0.90 },
+    { summary: "Another record", cue: "second phrase", sim: 0.80 },
+    { summary: "Third record", cue: "third phrase", sim: 0.71 },
+  ]);
+  // An import can retain up to 500 cues per memory. Fill both the first
+  // 200 and the wider 400 with closer cues from the same active memory.
+  await addCues(u, Array.from({ length: 440 }, (_, i) =>
+    ({ memory_id: first, cue: `alternate phrase ${i}`, sim: 0.89 - i * 0.0001 })));
+  const filled = await runReembed(admin(), new Controlled(RECALL_DIM), { maxUsd: 1, owner: u.id });
+  assert.equal(filled.saved, 443);
+  const brain = largeBrain(u);
+  const sweep = await brain.sweep("q: different", null, new Date(), { dryRun: true });
+  assert.deepEqual(sweep.hits.map(x => x.id), [first, second]);
+  assert.deepEqual((await brain.search("q: different")).map(x => x.id), [first, second, third]);
+});
+
+test("recall fills ten distinct places when nine memories occupy the first 200 cues", async () => {
+  const u = await signUp();
+  const nine = await remember(u, Array.from({ length: 9 }, (_, i) =>
+    ({ summary: `Repeat ${i}`, cue: `initial phrase ${i}`, sim: 0.90 })));
+  await addCues(u, nine.flatMap((memory_id, i) => Array.from({ length: 23 }, (_, j) =>
+    ({ memory_id, cue: `repeated phrase ${i} version ${j}`, sim: 0.88 - j * 0.001 }))));
+  const [tenth] = await remember(u, [
+    { summary: "Last place", cue: "another phrase", sim: 0.80 },
+    { summary: "Below last", cue: "next page", sim: 0.71 },
+  ]);
+  const filled = await runReembed(admin(), new Controlled(RECALL_DIM), { maxUsd: 1, owner: u.id });
+  assert.equal(filled.saved, 218);
+  const found = await largeBrain(u).search("q: different");
+  assert.deepEqual(ids(found), [...nine, tenth].sort());
 });
 
 test("larger vectors are stored at half precision, and one that rounds to all zeros is refused", async () => {

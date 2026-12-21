@@ -85,18 +85,19 @@ recall to them at once, with nothing to re-embed.
   rule comes from the Dec 2026 offline benchmark (sealed SMB50 v2 and v3 sets, 25 off-topic
   questions): top 2 + floor was the only rule whose floor carried over between the sets (0.41 and
   0.38), at about one false wake per question or fewer and no off-topic wakes.
-- **Fast matching:** an HNSW index on `embedding_large` (`halfvec_cosine_ops`; pgvector indexes
-  plain vectors only up to 2,000 numbers, half-precision ones up to 4,000). `brain_match_cues_large`
-  takes the nearest semantic cues of the account's active memories through it (at least 200, 8
-  for each memory the call may return; iterative index scan, so neither other accounts' cues nor
-  the account's archived ones crowd its active ones out), computes their distances exactly, and
-  the matcher scores those on meaning, plus, exactly, the cues of any active memory an exact cue
-  hits, so an exact match keeps its meaning score even outside the nearest ones. Only those
-  vectors are read. If the index comes back with fewer cues than it should (a small account, or
-  vectors its graph links poorly), that call scores the active memories' cues exactly instead, in
-  a plan that cannot use the index: slower, never wrong.
-  Before this (20270110000000), every sweep read every vector of the account, and on Dec 21 2026 a
-  sweep on a cold instance ran past the statement timeout. Needs pgvector 0.8 or later.
+- **Fast matching** uses a pgvector 0.8+ HNSW index on `halfvec(3072)`. The first search asks for
+  200 cues or eight per requested result, whichever is larger. Only the owner's active memories
+  qualify. HNSW is approximate, so its nearest cues can differ from a full scan.
+- **Distinct results.** Repeated writes or imports can give one memory hundreds of cues. If a
+  full shortlist covers too few memories for the sweep's top set or the recall page, the matcher
+  doubles the cue budget once. If it still lacks enough distinct memories, or the index returns
+  fewer cues than expected, the matcher computes exact distances and keeps the best cue per
+  active memory before limiting the results. This fallback can read every active vector.
+- **Word matches.** Exact phrase hits retain their meaning scores outside the shortlist. In
+  deliberate recall, the matcher also scores all cues of active memories sharing a distinctive
+  query term (present in at most 10% of the account's active memories). A partial word match
+  must still meet the similarity floor before the word bonus applies. The default sweep keeps
+  its top-two rule.
 - **Notice first:** with `openai-large`, `RECALL_OPENAI_FROM` is required: a full UTC time that is a
   real date, read by one strict check (`noticeTime`) in the server and the re-embed alike. Before
   it no text goes to OpenAI and recall stays on the 384-number vectors; the web app shows the
