@@ -33,8 +33,23 @@ export type RecallProvider = "openai-large" | "hash-large";
 export interface RecallEmbedder {
   readonly name: string;
   readonly dims: number;
-  embedMany(texts: string[], lane: EmbeddingLane): Promise<number[][]>;
+  embedMany(texts: string[], lane: EmbeddingLane, opts?: EmbedOptions): Promise<number[][]>;
 }
+
+/** A spend limit for one call. `reserve` is asked before every request that
+ *  could be billed (a retry too) for the most it could cost; false means
+ *  stop, and the call throws BudgetExceeded without sending anything more. */
+export interface EmbedOptions { reserve?: (tokens: number) => boolean }
+
+export class BudgetExceeded extends Error {
+  constructor() { super("the spend cap was reached; nothing more was sent"); this.name = "BudgetExceeded"; }
+}
+
+/** The most tokens a text can be billed as: its UTF-8 bytes, plus one. The
+ *  model's byte-level tokenizer never makes a token from less than one byte,
+ *  so this holds for any language and any length; the extra one covers an
+ *  empty input. Used for caps and high estimates, never for the bill. */
+export const tokenBound = (text: string) => Buffer.byteLength(text, "utf8") + 1;
 
 /** Where each API call's usage goes: AdminCounters.recordEmbeddingUsage. */
 export type UsageSink = (lane: EmbeddingLane, usage: EmbeddingUsage) => void;
@@ -123,17 +138,21 @@ export class OpenAILargeEmbedder implements RecallEmbedder {
     if (!key) throw new Error("RECALL_EMBEDDER=openai-large needs OPENAI_API_KEY");
   }
 
-  async embedMany(texts: string[], lane: EmbeddingLane): Promise<number[][]> {
+  async embedMany(texts: string[], lane: EmbeddingLane, opts: EmbedOptions = {}): Promise<number[][]> {
     const out: number[][] = [];
-    for (let k = 0; k < texts.length; k += OPENAI_BATCH) out.push(...await this.batch(texts.slice(k, k + OPENAI_BATCH), lane));
+    for (let k = 0; k < texts.length; k += OPENAI_BATCH) out.push(...await this.batch(texts.slice(k, k + OPENAI_BATCH), lane, opts));
     return out;
   }
 
-  private async batch(texts: string[], lane: EmbeddingLane): Promise<number[][]> {
+  private async batch(texts: string[], lane: EmbeddingLane, opts: EmbedOptions): Promise<number[][]> {
     if (!texts.length) return [];
+    // A lost answer may still have been billed, so every attempt reserves the
+    // batch's whole bound before it is sent.
+    const bound = texts.reduce((a, t) => a + tokenBound(t), 0);
     let status = 0;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (attempt) await new Promise(r => setTimeout(r, this.retryDelayMs));
+      if (opts.reserve && !opts.reserve(bound)) throw new BudgetExceeded();
       let r: Response;
       try {
         r = await this.fetchImpl("https://api.openai.com/v1/embeddings", {

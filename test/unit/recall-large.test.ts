@@ -3,7 +3,7 @@
 // usage reaches the admin counters (recordEmbeddingUsage).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { recallConfig, LARGE_RECALL_DEFAULTS } from "../../src/config.js";
+import { recallConfig, noticeTime, LARGE_RECALL_DEFAULTS } from "../../src/config.js";
 import { HashLargeEmbedder, OpenAILargeEmbedder, OPENAI_BATCH, RECALL_DIM, RECALL_MODEL, cosine, hashEmbed, isRecallVector } from "../../src/embeddings.js";
 import { tokenBound } from "../../src/reembed.js";
 import { AdminCounters, type EmbeddingLane, type EmbeddingUsage } from "../../src/admin-counters.js";
@@ -195,4 +195,13 @@ test("only 3,072 finite numbers with some length count as a vector", () => {
   assert.ok(!isRecallVector(ok.slice(1)));
   for (const bad of [NaN, Infinity, null, "0.1"]) { const v = ok.slice(); v[9] = bad as any; assert.ok(!isRecallVector(v), String(bad)); }
   assert.ok(!isRecallVector(null));
+});
+
+test("the notice date is read one strict way: a full UTC time that is a real date", () => {
+  assert.equal(noticeTime("2027-01-05T15:00:00Z"), Date.parse("2027-01-05T15:00:00Z"));
+  assert.equal(noticeTime("2027-01-05T15:00Z"), Date.parse("2027-01-05T15:00:00Z"));
+  assert.equal(noticeTime(" 2027-01-05T15:00:00.5Z "), Date.parse("2027-01-05T15:00:00.500Z"));
+  for (const bad of ["0", "2027", "2027-01-05", "1735689600000", "2027-02-30T00:00:00Z", "2027-01-05T24:00:00Z",
+    "2027-01-05T15:00:00+00:00", "1970-01-01T00:00:00Z", "", "tomorrow"])
+    assert.throws(() => noticeTime(bad), /RECALL_OPENAI_FROM/, bad);
 });

@@ -9,7 +9,7 @@
 // - Every vector is checked (3,072 finite numbers, not all zero) before it is saved.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { isRecallVector, toPgVector, type RecallEmbedder } from "./embeddings.js";
+import { isRecallVector, toPgVector, type EmbedOptions, type RecallEmbedder } from "./embeddings.js";
 import type { EmbeddingLane } from "./admin-counters.js";
 
 export const CLAIM_MS = 120_000;
@@ -28,20 +28,35 @@ export async function missingCues(db: SupabaseClient, opts: { owner?: string; af
   return ((data ?? []) as any[]).map(r => ({ id: String(r.id), owner_id: String(r.owner_id), cue_text: String(r.cue_text) }));
 }
 
-/** Claims these cues for embedding. Returns the ones this caller now holds, in
- *  the order given; a cue someone else holds (claimed less than CLAIM_MS ago),
- *  or that got a vector meanwhile, is left out. The claim is one UPDATE, so of
- *  two callers racing for a cue exactly one gets it. */
+/** Claims these cues for embedding and returns the ones this caller now
+ *  holds, as they read at the claim: the text that is sent is the cue's text
+ *  at that moment, never an earlier read. One UPDATE decides it all at once:
+ *  the cue must still belong to the owner it was read for, still be semantic,
+ *  still lack a vector, not be held by someone else (claimed less than CLAIM_MS
+ *  ago), and its memory must still be active in the same statement, so a memory
+ *  archived or sent back to review after the read is never sent. Of two
+ *  callers racing for a cue exactly one gets it. */
 export async function claimCues(db: SupabaseClient, rows: CueRow[], now = Date.now()): Promise<CueRow[]> {
   if (!rows.length) return [];
   const stale = new Date(now - CLAIM_MS).toISOString();
+  const wanted = new Map(rows.map(r => [r.id, r]));
+  const owners = [...new Set(rows.map(r => r.owner_id))];
   const { data, error } = await db.from("memory_cues").update({ large_claimed_at: new Date(now).toISOString() })
-    .in("id", rows.map(r => r.id)).eq("kind", "semantic").is("embedding_large", null)
+    .in("id", [...wanted.keys()]).in("owner_id", owners).eq("kind", "semantic").is("embedding_large", null)
     .or(`large_claimed_at.is.null,large_claimed_at.lt."${stale}"`)
-    .select("id");
+    .eq("memories.status", "active")
+    .select("id, owner_id, cue_text, memories!inner(status)");
   if (error) throw new Error(`claim cues to embed: ${error.message}`);
-  const held = new Set(((data ?? []) as { id: unknown }[]).map(r => String(r.id)));
-  return rows.filter(r => held.has(r.id));
+  const held = new Map<string, CueRow>();
+  for (const r of (data ?? []) as any[]) {
+    const want = wanted.get(String(r?.id));
+    // Only what was asked for, for the owner it was read for, and never a cue
+    // whose memory the claim saw as anything but active.
+    if (!want || String(r.owner_id) !== want.owner_id || typeof r.cue_text !== "string") continue;
+    if (r.memories != null && r.memories.status !== "active") continue;
+    held.set(want.id, { id: want.id, owner_id: want.owner_id, cue_text: r.cue_text });
+  }
+  return rows.filter(r => held.has(r.id)).map(r => held.get(r.id)!);
 }
 
 /** Lets go of claims after a failed embed, so the next request can try at once. */
@@ -53,11 +68,12 @@ export async function releaseCues(db: SupabaseClient, rows: CueRow[]): Promise<v
 
 /** Embeds claimed cues and saves their vectors. Returns how many were saved.
  *  Nothing is saved unless every vector is usable. */
-export async function embedAndSave(db: SupabaseClient, embedder: RecallEmbedder, rows: CueRow[], lane: EmbeddingLane): Promise<number> {
+export async function embedAndSave(db: SupabaseClient, embedder: RecallEmbedder, rows: CueRow[], lane: EmbeddingLane,
+  opts?: EmbedOptions): Promise<number> {
   if (!rows.length) return 0;
   let vectors: number[][];
   try {
-    vectors = await embedder.embedMany(rows.map(r => r.cue_text), lane);
+    vectors = await embedder.embedMany(rows.map(r => r.cue_text), lane, opts);
     if (vectors.length !== rows.length || !vectors.every(isRecallVector)) throw new Error("embedding returned unusable vectors");
   } catch (err) {
     await releaseCues(db, rows).catch(() => {});

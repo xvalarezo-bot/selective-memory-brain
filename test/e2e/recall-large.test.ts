@@ -13,6 +13,7 @@ import { Brain, type BrainOptions } from "../../src/brain.js";
 import { EMBEDDING_DIM, RECALL_DIM, toPgVector, type Embedder, type RecallEmbedder } from "../../src/embeddings.js";
 import { AdminCounters } from "../../src/admin-counters.js";
 import { planReembed, runReembed } from "../../src/reembed.js";
+import { claimCues, missingCues } from "../../src/recall-fill.js";
 import { normalizeText } from "../../src/text.js";
 
 let h: Harness;
@@ -304,6 +305,49 @@ test("the web app gets the advance notice of the change, with its date", async (
     // The test stand-in space announces nothing.
     assert.equal((await web(h, u, "/me")).body.recall_notice, undefined);
   } finally { await new Promise(r => server.close(() => r(null))); }
+});
+
+test("a memory archived or sent back to review after its cue was read is not claimed, so its text is never sent", async () => {
+  const f = await fixture("fourteen");
+  const db = admin();
+  const read = await missingCues(db, { owner: f.u.id, limit: 10 });
+  assert.equal(read.length, 5);
+  const { error } = await db.from("memories").update({ status: "archived", archive_reason: "RETIRED", archived_at: new Date().toISOString() }).eq("id", f.a);
+  assert.equal(error, null, error?.message);
+  const { error: e2 } = await db.from("memories").update({ status: "staged" }).eq("id", f.b);
+  assert.equal(e2, null, e2?.message);
+  // The text a cue has at the claim is what goes out, not the earlier read.
+  const { error: e3 } = await db.from("memory_cues").update({ cue_text: "violin lesson moved fourteen", cue_norm: "violin lesson moved fourteen" })
+    .eq("owner_id", f.u.id).eq("memory_id", f.c);
+  assert.equal(e3, null, e3?.message);
+  // Someone else's cue can't be claimed under this owner.
+  const other = await signUp();
+  await remember(other, [{ summary: "Other plan fourteen", cue: "other plan fourteen", sim: 0.5 }]);
+  const [otherCue] = await missingCues(db, { owner: other.id, limit: 1 });
+  const held = await claimCues(db, [...read, { ...otherCue, owner_id: f.u.id }]);
+  const cueOf = (m: string) => read.find(r => r.cue_text.includes(m))!;
+  assert.deepEqual(held.map(r => r.id).sort(), [cueOf("violin"), cueOf("passport"), cueOf("zebra")].map(r => r.id).sort());
+  assert.equal(held.find(r => r.id === cueOf("violin").id)?.cue_text, "violin lesson moved fourteen");
+});
+
+test("the larger matcher refuses while an active cue has no larger vector, so the server matches on the 384-number vectors", async () => {
+  const f = await fixture("fifteen");
+  const q = toPgVector(vectorFor("q: x", RECALL_DIM));
+  const refused = await admin().rpc("brain_match_cues_large", { p_owner: f.u.id, p_embedding: q, p_message_norm: "x", p_threshold: 0.4, p_limit: 5, p_semantic_top: 2 });
+  assert.equal(refused.error?.code, "SMBRI");
+  await largeBrain(f.u).sweep("q: first", null, new Date(), { dryRun: true });
+  const ok = await admin().rpc("brain_match_cues_large", { p_owner: f.u.id, p_embedding: q, p_message_norm: "x", p_threshold: 0.4, p_limit: 5, p_semantic_top: 2 });
+  assert.equal(ok.error, null, ok.error?.message);
+  // A memory made after the backfill: refused again until it has its vector,
+  // and a sweep meanwhile still finds it on the 384-number vectors.
+  const [late] = await remember(f.u, [{ summary: "Late plan fifteen", cue: "late harbor plan fifteen", sim: 0.95 }]);
+  assert.equal((await admin().rpc("brain_match_cues_large", { p_owner: f.u.id, p_embedding: q, p_message_norm: "x", p_threshold: 0.4, p_limit: 5 })).error?.code, "SMBRI");
+  const broken: RecallEmbedder = { name: "backfill-down", dims: RECALL_DIM, async embedMany(texts, lane) {
+    if (lane === "backfill") throw new Error("embedding API error 503");
+    return texts.map(t => vectorFor(t, RECALL_DIM));
+  } };
+  const s = await largeBrain(f.u, broken).sweep("q: plans", null, new Date(), { dryRun: true });
+  assert.ok(s.hits.some(x => x.id === late), "the new memory is still recalled");
 });
 
 test("the server says which space recall uses", async () => {

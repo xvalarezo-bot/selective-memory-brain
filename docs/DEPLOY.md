@@ -149,7 +149,8 @@ for experiments, so its usage, rotation and spending alerts stay separate.
    (`roles/secretmanager.secretAccessor` on that secret).
 3. **Notice:** pick the start, far enough ahead for people to see the notice (for example a
    week), and deploy with `--update-secrets OPENAI_API_KEY=openai-recall-key:latest
-   --update-env-vars RECALL_EMBEDDER=openai-large,RECALL_OPENAI_FROM=<UTC time>`. From now on the
+   --update-env-vars RECALL_EMBEDDER=openai-large,RECALL_OPENAI_FROM=<UTC time>` (written in full,
+   such as `2027-01-05T15:00:00Z`; `EMBED_PROVIDER` must stay `local`). From now on the
    web app shows the notice and the updated privacy policy; recall stays on the 384-number vectors
    and nothing is sent until that time. `/health` shows
    `"recall_embeddings":"openai:text-embedding-3-large"`.

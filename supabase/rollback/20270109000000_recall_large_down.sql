@@ -22,6 +22,7 @@
 
 begin;
 drop function if exists public.brain_match_cues_large(uuid, extensions.vector, text, double precision, integer, uuid, text, integer);
+drop function if exists public.brain_match_cues_large_rows(uuid, extensions.vector, text, double precision, integer, uuid, text, integer);
 drop function if exists public.brain_cue_large_set(uuid, jsonb);
 drop function if exists public.admin_count(uuid, jsonb, jsonb);
 create function public.admin_count(p_writer uuid, p_rows jsonb)

@@ -97,6 +97,14 @@ export interface LargeRecall {
   startsAt?: number;
 }
 
+/** The larger matcher can't answer for this message: not migrated yet
+ *  (PGRST202), or an active cue still has no larger vector (SMBRI). Either way
+ *  the message is matched on the 384-number vectors. */
+const largeUnavailable = (error: unknown) => {
+  const code = (error as { code?: string } | null)?.code;
+  return code === "PGRST202" || code === "SMBRI";
+};
+
 /** Whether the larger space may be used now. */
 export const recallStarted = (r: LargeRecall, now = Date.now()) => (r.startsAt ?? 0) <= now;
 
@@ -662,10 +670,14 @@ export class Brain {
     const run = (async (): Promise<FillResult> => {
       const candidates = await missingCues(this.db, { owner: this.ownerId, limit: max + 1 });
       if (!candidates.length) return { saved: 0, remaining: false };
-      const wanted = candidates.slice(0, max);
-      const held = await claimCues(this.db, wanted);
+      const held = await claimCues(this.db, candidates.slice(0, max));
+      if (!held.length) return { saved: 0, remaining: true };
       const saved = await embedAndSave(this.db, recall.embedder, held, "backfill");
-      return { saved, remaining: candidates.length > max || held.length < wanted.length || saved < held.length };
+      // Read again: a memory made, restored or approved while this ran has
+      // cues that the first read didn't see. (The matcher checks once more in
+      // the snapshot it matches in.)
+      const left = await missingCues(this.db, { owner: this.ownerId, limit: 1 });
+      return { saved, remaining: left.length > 0 };
     })().finally(() => fillsInFlight.delete(this.ownerId));
     fillsInFlight.set(this.ownerId, run);
     return run;
@@ -704,7 +716,7 @@ export class Brain {
       : await match(validSession, true);
     // A database without the larger space yet (the server deployed before its
     // migration): recall on the 384-number vectors as before.
-    if (q.large && error && (error as { code?: string }).code === "PGRST202") {
+    if (q.large && error && largeUnavailable(error)) {
       q = await this.baseVector(text);
       embeddingError = q.error;
       ({ data, error } = await match(validSession, true));
@@ -858,7 +870,7 @@ export class Brain {
     let { data, error } = qv.large
       ? await this.matchLarge(qv.vec!, q, Math.max(0.2, this.opts.recall!.floor - 0.15), limit, null, 0)
       : await searchCues(true);
-    if (qv.large && error && (error as { code?: string }).code === "PGRST202") {
+    if (qv.large && error && largeUnavailable(error)) {
       qv = await this.baseVector(q);
       ({ data, error } = await searchCues(true));
     }

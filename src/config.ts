@@ -80,12 +80,26 @@ export function recallConfig(env: NodeJS.ProcessEnv = process.env): RecallConfig
   const fromRaw = (env.RECALL_OPENAI_FROM ?? "").trim();
   let startsAt = 0;
   if (fromRaw) {
-    startsAt = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(\.\d+)?Z$/.test(fromRaw) ? Date.parse(fromRaw) : NaN;
-    if (!Number.isFinite(startsAt)) throw new Error("RECALL_OPENAI_FROM must be a UTC time such as 2027-01-05T15:00:00Z");
+    startsAt = noticeTime(fromRaw);
   } else if (v === "openai-large") {
     throw new Error("RECALL_EMBEDDER=openai-large needs RECALL_OPENAI_FROM, the UTC time the in-app notice announces (no text goes to OpenAI before it)");
   }
   return { provider: v, floor, top, startsAt };
+}
+
+/** RECALL_OPENAI_FROM, read one way everywhere (the server and the re-embed):
+ *  a UTC time written in full, YYYY-MM-DDTHH:MM[:SS[.sss]]Z, that is a real
+ *  date. Anything else, "0" or a bare year included, is refused rather than
+ *  read as some other time. Returns ms since 1970. */
+export function noticeTime(raw: string): number {
+  const v = raw.trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?Z$/.exec(v);
+  const t = m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] ?? 0), +((m[7] ?? "0").padEnd(3, "0"))) : NaN;
+  const d = new Date(t);
+  if (!m || !Number.isFinite(t) || d.getUTCFullYear() !== +m[1] || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]
+      || d.getUTCHours() !== +m[4] || d.getUTCMinutes() !== +m[5] || d.getUTCSeconds() !== +(m[6] ?? 0) || +m[1] < 2020)
+    throw new Error("RECALL_OPENAI_FROM must be the notice date as a UTC time such as 2027-01-05T15:00:00Z");
+  return t;
 }
 
 /** Requests one account may make, whichever of its tokens or sessions makes
@@ -204,6 +218,17 @@ export function adminOwnerId(raw: string | undefined): string | undefined {
   return id;
 }
 
+/** The larger space with the cue embedder it runs beside. EMBED_PROVIDER=openai
+ *  sends every cue and message to OpenAI from the first request, whatever the
+ *  notice date, so it is refused with RECALL_EMBEDDER=openai-large: the
+ *  384-number vectors must stay local (or the test hash). */
+function recallWithEmbedder(provider: "local" | "openai" | "hash"): RecallConfig | null {
+  const recall = recallConfig();
+  if (recall?.provider === "openai-large" && provider === "openai")
+    throw new Error("EMBED_PROVIDER=openai can't be used with RECALL_EMBEDDER=openai-large: it would send text to OpenAI before RECALL_OPENAI_FROM. Use EMBED_PROVIDER=local");
+  return recall;
+}
+
 export function loadConfig(): AppConfig {
   const port = num("PORT", 3000, 1, 65535);
   const provider = (process.env.EMBED_PROVIDER ?? "local").trim();
@@ -227,7 +252,7 @@ export function loadConfig(): AppConfig {
     supabaseServiceKey: required("SUPABASE_SERVICE_ROLE_KEY"),
     embedProvider: provider,
     semanticThreshold: num("SEMANTIC_THRESHOLD", defaultThreshold(provider), 0, 1),
-    recall: recallConfig(),
+    recall: recallWithEmbedder(provider),
     sweepLimit: num("SWEEP_LIMIT", 5, 1, 20),
     accessTokenTtlSeconds: num("OAUTH_ACCESS_TOKEN_TTL", 3600, 60, 60 * 60 * 24 * 30),
     refreshTokenTtlSeconds: num("OAUTH_REFRESH_TOKEN_TTL", 60 * 60 * 24 * 90, 3600, 60 * 60 * 24 * 365),

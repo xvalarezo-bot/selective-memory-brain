@@ -23,6 +23,10 @@ for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
       model, and switching later leaves old cues matching only by exact phrase until they are
       saved again. (The larger recall space, `RECALL_EMBEDDER=openai-large`, is separate: it
       keeps these vectors and has its own re-embed, `npm run reembed:large`; see DEPLOY.md.)
+- [ ] **Before sign-up opens beyond family accounts** (with `RECALL_EMBEDDER=openai-large`): add a
+      versioned acknowledgment of the recall notice, so an account stays on MiniLM until it
+      accepts, and a line in `brain_wake` for people who only use connected apps. Until then the
+      notice is in the web app only.
 - [ ] **Recall checked with that embedder.** On a machine with internet access run
       `npm run calibrate:recall` (or `EMBED_PROVIDER=openai npm run calibrate:recall`). It scores
       labelled examples across thresholds and prints the best one. The default for `local` (0.4)

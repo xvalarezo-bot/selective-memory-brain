@@ -11,7 +11,9 @@
 --   384 it has now. Empty until the server or `npm run reembed:large` fills it.
 --   The 384-number vectors stay and keep being made for every cue, so dreams
 --   are unchanged and recall can go back to them at any time.
--- * brain_match_cues_large: the matcher of 20261231000000 on the larger
+-- * brain_match_cues_large: refuses (SMBRI) while an active cue still lacks a
+--   larger vector; otherwise brain_match_cues_large_rows, the matcher of
+--   20261231000000 on the larger
 --   vectors, with one change to who may wake on meaning: only the
 --   p_semantic_top memories with the best meaning scores (null: no cap). Exact
 --   cues, the exact-cue half bonus, word weighting, the x0.8 identifier
@@ -147,7 +149,7 @@ $$;
 revoke execute on function public.admin_count(uuid, jsonb, jsonb) from public, anon, authenticated;
 grant execute on function public.admin_count(uuid, jsonb, jsonb) to service_role;
 
-create or replace function public.brain_match_cues_large(
+create or replace function public.brain_match_cues_large_rows(
   p_owner uuid,
   p_embedding extensions.vector,
   p_message_norm text,
@@ -281,5 +283,44 @@ as $$
   limit greatest(1, least(p_limit, 50));
 $$;
 
+revoke execute on function public.brain_match_cues_large_rows(uuid, extensions.vector, text, double precision, integer, uuid, text, integer) from public, anon, authenticated;
+
+-- What the server calls. It refuses (SQLSTATE SMBRI) while any of the owner's
+-- active memories has a semantic cue without a larger vector, so the server
+-- matches that message on the 384-number vectors instead and nothing is
+-- missed: a memory made or restored while a backfill ran is seen here, in the
+-- same snapshot the match reads (a STABLE function takes no new snapshot).
+create or replace function public.brain_match_cues_large(
+  p_owner uuid,
+  p_embedding extensions.vector,
+  p_message_norm text,
+  p_threshold double precision default 0.5,
+  p_limit integer default 8,
+  p_session uuid default null,
+  p_message text default null,
+  p_semantic_top integer default null
+)
+returns table (
+  memory_id uuid, summary text, type text, actor text, strength real, salience real,
+  created_at timestamptz, last_fired_at timestamptz,
+  cue_text text, exact boolean, similarity double precision,
+  best_similarity double precision, lexical double precision, activation double precision
+)
+language plpgsql stable
+set search_path = public, extensions
+set jit = off
+as $$
+begin
+  if exists (
+    select 1 from public.memory_cues c join public.memories m on m.id = c.memory_id
+     where c.owner_id = p_owner and c.kind = 'semantic' and c.embedding_large is null
+       and m.owner_id = p_owner and m.status = 'active'
+  ) then
+    raise exception 'recall_incomplete: some active cues have no larger vector yet' using errcode = 'SMBRI';
+  end if;
+  return query select * from public.brain_match_cues_large_rows(
+    p_owner, p_embedding, p_message_norm, p_threshold, p_limit, p_session, p_message, p_semantic_top);
+end;
+$$;
 revoke execute on function public.brain_match_cues_large(uuid, extensions.vector, text, double precision, integer, uuid, text, integer) from public, anon, authenticated;
 grant execute on function public.brain_match_cues_large(uuid, extensions.vector, text, double precision, integer, uuid, text, integer) to service_role;

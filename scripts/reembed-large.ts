@@ -23,6 +23,7 @@ import { createClient } from "@supabase/supabase-js";
 import { OpenAILargeEmbedder } from "../src/embeddings.js";
 import { AdminCounters } from "../src/admin-counters.js";
 import { planReembed, runReembed } from "../src/reembed.js";
+import { noticeTime } from "../src/config.js";
 
 const { values } = parseArgs({ options: { run: { type: "boolean" }, "max-usd": { type: "string" }, owner: { type: "string" } } });
 
@@ -38,14 +39,18 @@ async function main() {
   if (!Number.isFinite(maxUsd) || maxUsd <= 0 || maxUsd > 20) { console.error("--max-usd must be a number above 0 and at most 20"); process.exit(2); }
   const owner = values.owner;
   if (owner !== undefined && !/^[0-9a-f-]{36}$/i.test(owner)) { console.error("--owner must be an account id"); process.exit(2); }
+  if (values.run) {
+    // Checked before anything is read or sent: the same strict reading as the server.
+    let from: number;
+    try { from = noticeTime(env("RECALL_OPENAI_FROM")); }
+    catch (err) { console.error((err as Error).message); process.exit(2); }
+    if (from > Date.now()) { console.error(`the notice date (${new Date(from).toISOString()}) has not come yet; nothing was sent`); process.exit(1); }
+  }
   const plan = await planReembed(db, owner);
   console.log(`semantic cues: ${plan.semanticCues}; active memories' cues without a larger vector: ${plan.missing} (${plan.missingChars} characters)`);
   console.log(`estimated: ${plan.tokensTypical} tokens typical / ${plan.tokensHigh} at most, $${plan.usdTypical.toFixed(4)} / $${plan.usdHigh.toFixed(4)} (cap $${maxUsd.toFixed(2)}, never passed)`);
   if (!values.run) { console.log("plan only; add --run to embed"); return; }
   if (!plan.missing) { console.log("nothing to embed"); return; }
-  const from = Date.parse(env("RECALL_OPENAI_FROM"));
-  if (!Number.isFinite(from)) { console.error("RECALL_OPENAI_FROM must be the UTC time the server's notice announces"); process.exit(2); }
-  if (from > Date.now()) { console.error(`the notice date (${new Date(from).toISOString()}) has not come yet; nothing was sent`); process.exit(1); }
   if (plan.usdHigh > maxUsd) console.log("the most it could cost is over the cap: it will stop at the cap; run again with a higher --max-usd for the rest");
   const counters = new AdminCounters(db);
   let tokens = 0, failures = 0;
