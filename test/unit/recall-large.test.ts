@@ -123,7 +123,7 @@ test("an answer of the wrong size or shape is refused, and a network failure is 
   const r = recorder();
   await assert.rejects(new OpenAILargeEmbedder(KEY, r.sink, down, 0).embedMany(["x"], "sweep"), /unreachable \(network error\)/);
   assert.equal(n, 2);
-  assert.equal(r.seen.length, 1);
+  assert.deepEqual(r.seen.map(s => s.u.failures), [1, 1], "each attempt is counted");
   assert.throws(() => new OpenAILargeEmbedder(""), /needs OPENAI_API_KEY/);
 });
 

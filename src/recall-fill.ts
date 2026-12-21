@@ -59,6 +59,25 @@ export async function claimCues(db: SupabaseClient, rows: CueRow[], now = Date.n
   return rows.filter(r => held.has(r.id)).map(r => held.get(r.id)!);
 }
 
+/** True while every one of these cues may still be sent as it was claimed:
+ *  it still belongs to the same owner, is still semantic, still lacks a larger
+ *  vector, still has the same text, and its memory is still active. Asked
+ *  before a failed batch is sent again, because the owner may have archived
+ *  the memory, sent it back to review or edited the cue while the first
+ *  attempt ran. Any doubt (a read error, a missing row) is a no. */
+export async function stillEligible(db: SupabaseClient, rows: CueRow[]): Promise<boolean> {
+  if (!rows.length) return true;
+  const { data, error } = await db.from("memory_cues").select("id, owner_id, cue_text, memories!inner(status)")
+    .in("id", rows.map(r => r.id)).eq("kind", "semantic").is("embedding_large", null).eq("memories.status", "active");
+  if (error) return false;
+  const now = new Map(((data ?? []) as any[]).map(r => [String(r?.id), r]));
+  return rows.every(r => {
+    const x = now.get(r.id);
+    return !!x && String(x.owner_id) === r.owner_id && x.cue_text === r.cue_text
+      && (x.memories == null || x.memories.status === "active");
+  });
+}
+
 /** Lets go of claims after a failed embed, so the next request can try at once. */
 export async function releaseCues(db: SupabaseClient, rows: CueRow[]): Promise<void> {
   if (!rows.length) return;
@@ -67,13 +86,20 @@ export async function releaseCues(db: SupabaseClient, rows: CueRow[]): Promise<v
 }
 
 /** Embeds claimed cues and saves their vectors. Returns how many were saved.
- *  Nothing is saved unless every vector is usable. */
+ *  Nothing is saved unless every vector is usable. A failed batch is sent
+ *  again only if its cues are all still eligible (stillEligible); otherwise
+ *  the call throws RetryDeferred and the cues wait for the next sweep. */
 export async function embedAndSave(db: SupabaseClient, embedder: RecallEmbedder, rows: CueRow[], lane: EmbeddingLane,
   opts?: EmbedOptions): Promise<number> {
   if (!rows.length) return 0;
   let vectors: number[][];
   try {
-    vectors = await embedder.embedMany(rows.map(r => r.cue_text), lane, opts);
+    const theirs = opts?.beforeRetry;
+    vectors = await embedder.embedMany(rows.map(r => r.cue_text), lane, {
+      ...opts,
+      beforeRetry: async (start, count) =>
+        (await stillEligible(db, rows.slice(start, start + count))) && (theirs ? await theirs(start, count) : true),
+    });
     if (vectors.length !== rows.length || !vectors.every(isRecallVector)) throw new Error("embedding returned unusable vectors");
   } catch (err) {
     await releaseCues(db, rows).catch(() => {});

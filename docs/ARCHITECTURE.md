@@ -109,17 +109,22 @@ recall to them at once, with nothing to re-embed.
   (`memory_cues.large_claimed_at`) that also requires, in the same statement, the owner it was read
   for, no vector yet, no live claim by someone else and an active memory; the text sent is the one
   the claim returned. Of two racing requests or instances one wins; a claim lapses after two
-  minutes. Requests for one account in one process also share one backfill.
+  minutes. Requests for one account in one process also share one backfill. A batch that failed
+  (a 429, a 5xx, a lost answer) is sent again only after its cues are read once more and are all
+  still eligible with the same text; otherwise it is left for the next sweep or run, so a memory
+  archived, sent back to review or edited during the first attempt is never sent again.
 - **Checked answers:** each answer must give every input exactly one index and a vector of 3,072
   finite numbers that is not all zeros; anything else is refused and nothing is saved
   (`brain_cue_large_set` refuses a zero vector too).
 - **Spend cap:** the re-embed caps by a bound that always holds: a text is billed at most its UTF-8
   bytes plus one token (the tokenizer never makes a token from less than a byte). Every request
   that could be billed, a retry after a lost answer included, reserves its whole bound first, and
-  the run stops at the first one that doesn't fit, whether or not the API reports usage.
-- **Usage counts:** every OpenAI call is counted with the admin counters
-  (`AdminCounters.recordEmbeddingUsage`, only when `ADMIN_OWNER_ID` is set): calls, input tokens as
-  the API reported them, and failures, by UTC day, lane (`sweep`, `recall`, `write`, `backfill`),
+  the run stops at the first one that doesn't fit, whether or not the API reports usage. Its report
+  keeps the two apart: requests sent and tokens the API confirmed, and what was held against the cap.
+- **Usage counts:** every OpenAI request is counted with the admin counters, each attempt on its
+  own, retries included (`AdminCounters.recordEmbeddingUsage`, only when `ADMIN_OWNER_ID` is set):
+  calls, input tokens as the API confirmed them (0 for a failed request or one with no count), and
+  failures, by UTC day, lane (`sweep`, `recall`, `write`, `backfill`),
   provider and model, in `public.admin_embedding_daily`, sent in the same `admin_count` batch as the
   other counters. Numbers and fixed labels only. Writes call no paid API (their larger vectors come
   through backfill), so the `write` lane stays empty; `npm run reembed:large` counts as `backfill`.

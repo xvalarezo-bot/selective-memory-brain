@@ -53,19 +53,20 @@ async function main() {
   if (!plan.missing) { console.log("nothing to embed"); return; }
   if (plan.usdHigh > maxUsd) console.log("the most it could cost is over the cap: it will stop at the cap; run again with a higher --max-usd for the rest");
   const counters = new AdminCounters(db);
-  let tokens = 0, failures = 0;
+  let tokens = 0;
   const embedder = new OpenAILargeEmbedder(env("OPENAI_API_KEY"), (lane, u) => {
-    tokens += u.inputTokens; failures += u.failures;
+    tokens += u.inputTokens;
     counters.recordEmbeddingUsage(lane, u);
   });
   const tokensSoFar = () => tokens;
   try {
     const r = await runReembed(db, embedder, { maxUsd, tokensSoFar, owner });
-    console.log(`embedded ${r.embedded}, saved ${r.saved} in ${r.calls} calls; ${r.tokens} tokens, $${r.usd.toFixed(4)}${r.stoppedAtCap ? "; STOPPED at the cap, run again with a higher --max-usd" : ""}`);
+    console.log(`embedded ${r.embedded}, saved ${r.saved}${r.deferred ? `, ${r.deferred} left for the next run (changed before a retry)` : ""}`);
+    console.log(`API requests: ${r.calls}${r.failedCalls ? ` (${r.failedCalls} failed)` : ""}; tokens confirmed by OpenAI: ${r.tokens}, $${r.usd.toFixed(4)}`);
+    console.log(`held against the cap: ${r.reservedTokens} tokens at most, $${r.reservedUsd.toFixed(4)}${r.stoppedAtCap ? "; STOPPED at the cap, run again with a higher --max-usd" : ""}`);
     const after = await planReembed(db, owner);
     console.log(`still without a larger vector: ${after.missing}`);
   } finally {
-    if (failures) console.log(`API calls that failed: ${failures}`);
     if (!(await counters.flush())) console.log("the usage counts could not be saved; the numbers above are what was used");
   }
 }

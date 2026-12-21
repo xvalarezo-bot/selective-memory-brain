@@ -163,7 +163,10 @@ for experiments, so its usage, rotation and spending alerts stay separate.
    ```
    Until an account's active cues all have a larger vector, its recall stays on the 384-number
    vectors (sweeps also fill 50 at a time), so nothing goes unrecalled meanwhile. Running it again
-   embeds only what is still missing; it never passes `--max-usd` (default $1).
+   embeds only what is still missing; it never passes `--max-usd` (default $1). It prints the
+   requests it sent (retries included), the tokens OpenAI confirmed and their cost, and apart from
+   those the most it held against the cap. A batch whose cues changed before a retry is left for
+   the next run ("left for the next run").
 
 What it uses, counted with the admin counters (needs `ADMIN_OWNER_ID` on the server):
 `select day, lane, sum(calls), sum(input_tokens), sum(failures) from public.admin_embedding_daily

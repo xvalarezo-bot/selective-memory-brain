@@ -10,7 +10,7 @@ import { createClient } from "@supabase/supabase-js";
 import { startServer, signUp, admin, web, type Harness, type User } from "./harness.js";
 import { createApp } from "../../src/app.js";
 import { Brain, type BrainOptions } from "../../src/brain.js";
-import { EMBEDDING_DIM, RECALL_DIM, toPgVector, type Embedder, type RecallEmbedder } from "../../src/embeddings.js";
+import { EMBEDDING_DIM, OpenAILargeEmbedder, RECALL_DIM, toPgVector, type Embedder, type RecallEmbedder } from "../../src/embeddings.js";
 import { AdminCounters } from "../../src/admin-counters.js";
 import { planReembed, runReembed } from "../../src/reembed.js";
 import { claimCues, missingCues } from "../../src/recall-fill.js";
@@ -329,6 +329,49 @@ test("a memory archived or sent back to review after its cue was read is not cla
   assert.deepEqual(held.map(r => r.id).sort(), [cueOf("violin"), cueOf("passport"), cueOf("zebra")].map(r => r.id).sort());
   assert.equal(held.find(r => r.id === cueOf("violin").id)?.cue_text, "violin lesson moved fourteen");
 });
+
+/** An OpenAI client whose API answers the first request holding `cue` with a
+ *  429, after the owner archives that cue's memory, and every other request
+ *  with hand-made vectors. Records how many requests held the cue. */
+function archiveDuring429(memoryId: string, cue: string) {
+  let held = 0;
+  const fetchImpl = (async (_: unknown, init?: RequestInit) => {
+    const texts: string[] = JSON.parse(String(init?.body)).input;
+    if (texts.includes(cue) && held++ === 0) {
+      const { error } = await admin().from("memories").update({ status: "archived", archive_reason: "RETIRED", archived_at: new Date().toISOString() }).eq("id", memoryId);
+      assert.equal(error, null, error?.message);
+      return new Response("slow down", { status: 429 });
+    }
+    return Response.json({ data: texts.map((t, index) => ({ index, embedding: vectorFor(t, RECALL_DIM) })), usage: { prompt_tokens: texts.length } });
+  }) as unknown as typeof fetch;
+  return { embedder: new OpenAILargeEmbedder("synthetic", () => {}, fetchImpl, 0), sent: () => held };
+}
+
+for (const path of ["sweep", "re-embed"] as const) {
+  test(`${path}: a memory archived while its cue's request got a 429 is not sent again on the retry`, async () => {
+    const f = await fixture(`retry ${path}`);
+    const cue = `harbor lease renewal retry ${path}`;
+    const api = archiveDuring429(f.a, cue);
+    if (path === "sweep") {
+      const s = await largeBrain(f.u, api.embedder).sweep("q: near the zebra crossing", null);
+      // The backfill was left for later, so this sweep matched on the 384-number vectors.
+      assert.ok(!s.hits.some(x => x.id === f.a), "an archived memory doesn't wake");
+    } else {
+      const r = await runReembed(admin(), api.embedder, { maxUsd: 1, owner: f.u.id });
+      assert.equal(r.deferred, 5);
+      assert.equal(r.calls, 1);
+      assert.equal(r.failedCalls, 1);
+    }
+    assert.equal(api.sent(), 1, "the archived cue's text went out once, on the first attempt only");
+    const { data, error } = await admin().from("memory_cues").select("embedding_large, large_claimed_at").eq("memory_id", f.a);
+    assert.equal(error, null, error?.message);
+    assert.deepEqual(data, [{ embedding_large: null, large_claimed_at: null }], "nothing saved, and the claim let go");
+    // The other four are still active: the next run gives them their vectors, and never the archived cue.
+    const again = await runReembed(admin(), new Controlled(RECALL_DIM), { maxUsd: 1, owner: f.u.id });
+    assert.equal(again.saved, 4);
+    assert.equal(await missingLarge(f.u), 1);
+  });
+}
 
 test("the larger matcher refuses while an active cue has no larger vector, so the server matches on the 384-number vectors", async () => {
   const f = await fixture("fifteen");

@@ -36,13 +36,31 @@ export interface RecallEmbedder {
   embedMany(texts: string[], lane: EmbeddingLane, opts?: EmbedOptions): Promise<number[][]>;
 }
 
-/** A spend limit for one call. `reserve` is asked before every request that
- *  could be billed (a retry too) for the most it could cost; false means
- *  stop, and the call throws BudgetExceeded without sending anything more. */
-export interface EmbedOptions { reserve?: (tokens: number) => boolean }
+/** Options for one call.
+ *  - `reserve` is asked before every request that could be billed (a retry
+ *    too) for the most it could cost; false means stop, and the call throws
+ *    BudgetExceeded without sending anything more.
+ *  - `beforeRetry` is asked before a batch is sent a second time, with where
+ *    that batch starts in `texts` and how many it holds. Cue callers use it to
+ *    read the cues again, so a cue whose memory was archived, sent back to
+ *    review or edited after the first attempt is never sent again; false (or
+ *    an error) leaves the batch for later, and the call throws RetryDeferred.
+ *  - `onAttempt` hears every request sent, successful or not, with what the
+ *    API confirmed, the same numbers the usage sink gets. */
+export interface EmbedOptions {
+  reserve?: (tokens: number) => boolean;
+  beforeRetry?: (start: number, count: number) => Promise<boolean> | boolean;
+  onAttempt?: (u: EmbeddingUsage) => void;
+}
 
 export class BudgetExceeded extends Error {
   constructor() { super("the spend cap was reached; nothing more was sent"); this.name = "BudgetExceeded"; }
+}
+
+/** A failed batch whose cues changed before its retry: nothing more was sent,
+ *  and the cues wait for the next sweep or run. */
+export class RetryDeferred extends Error {
+  constructor() { super("a batch's cues changed before its retry; left for the next sweep"); this.name = "RetryDeferred"; }
 }
 
 /** The most tokens a text can be billed as: its UTF-8 bytes, plus one. The
@@ -140,18 +158,35 @@ export class OpenAILargeEmbedder implements RecallEmbedder {
 
   async embedMany(texts: string[], lane: EmbeddingLane, opts: EmbedOptions = {}): Promise<number[][]> {
     const out: number[][] = [];
-    for (let k = 0; k < texts.length; k += OPENAI_BATCH) out.push(...await this.batch(texts.slice(k, k + OPENAI_BATCH), lane, opts));
+    for (let k = 0; k < texts.length; k += OPENAI_BATCH) out.push(...await this.batch(texts.slice(k, k + OPENAI_BATCH), k, lane, opts));
     return out;
   }
 
-  private async batch(texts: string[], lane: EmbeddingLane, opts: EmbedOptions): Promise<number[][]> {
+  /** Every request sent is counted once, as it ends: a call, the input tokens
+   *  the API confirmed (0 when it failed or gave no count) and whether it
+   *  failed. What is reserved against a cap is the caller's, never counted here. */
+  private report(lane: EmbeddingLane, opts: EmbedOptions, u: EmbeddingUsage) {
+    this.onUsage(lane, u);
+    opts.onAttempt?.(u);
+  }
+
+  private async batch(texts: string[], start: number, lane: EmbeddingLane, opts: EmbedOptions): Promise<number[][]> {
     if (!texts.length) return [];
     // A lost answer may still have been billed, so every attempt reserves the
     // batch's whole bound before it is sent.
     const bound = texts.reduce((a, t) => a + tokenBound(t), 0);
     let status = 0;
     for (let attempt = 0; attempt < 2; attempt++) {
-      if (attempt) await new Promise(r => setTimeout(r, this.retryDelayMs));
+      if (attempt) {
+        await new Promise(r => setTimeout(r, this.retryDelayMs));
+        // The texts may have stopped being sendable while the first attempt
+        // ran: ask before sending them again.
+        let again = true;
+        if (opts.beforeRetry) {
+          try { again = await opts.beforeRetry(start, texts.length); } catch { again = false; }
+        }
+        if (!again) throw new RetryDeferred();
+      }
       if (opts.reserve && !opts.reserve(bound)) throw new BudgetExceeded();
       let r: Response;
       try {
@@ -163,8 +198,8 @@ export class OpenAILargeEmbedder implements RecallEmbedder {
         });
       } catch (err) {
         status = 0;
+        this.report(lane, opts, usage(0, true));
         if (attempt === 0) continue;
-        this.onUsage(lane, usage(0, true));
         throw new Error(`embedding API unreachable (${(err as Error)?.name === "TimeoutError" ? "timed out" : "network error"})`);
       }
       status = r.status;
@@ -172,17 +207,17 @@ export class OpenAILargeEmbedder implements RecallEmbedder {
         const data: any = await r.json().catch(() => null);
         const tokens = Number(data?.usage?.prompt_tokens ?? data?.usage?.total_tokens ?? 0);
         const vectors = orderedVectors(data, texts.length);
-        this.onUsage(lane, usage(Number.isFinite(tokens) ? tokens : 0, !vectors));
+        this.report(lane, opts, usage(Number.isFinite(tokens) && tokens >= 0 ? tokens : 0, !vectors));
         if (!vectors) throw new Error("unexpected embedding API response");
         return vectors;
       }
       await r.body?.cancel().catch(() => {});
+      this.report(lane, opts, usage(0, true));
       // Busy or failing on OpenAI's side: one more try. Anything else (a bad
       // key, a refused input) will not change on a retry.
       if (attempt === 0 && (status === 429 || status >= 500)) continue;
       break;
     }
-    this.onUsage(lane, usage(0, true));
     throw new Error(`embedding API error ${status}`);
   }
 }
