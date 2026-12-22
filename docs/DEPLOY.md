@@ -146,9 +146,12 @@ Manager and reaches the server and the re-embed as an environment variable; it i
 plain config or logs. Use a key for this alone (here `openai-recall-key`), apart from any used
 for experiments, so its usage, rotation and spending alerts stay separate.
 
-1. **Migration first:** `npx --yes supabase db push` applies `20270109000000_recall_large`. It
-   only adds, and gives `admin_count` an optional third argument; the running server keeps working
-   exactly as before.
+1. **Migration first:** `npx --yes supabase db push` applies `20270109000000_recall_large` and
+   `20270110000000_recall_large_halfvec`. They only add (and convert the larger vectors to half
+   precision with an index), and give `admin_count` an optional third argument; the running server
+   keeps working exactly as before. The second needs pgvector 0.8 or later: in the SQL editor,
+   `select extversion from pg_extension where extname = 'vector';`, and if it is older,
+   `alter extension vector update;` first (the migration stops with that advice otherwise).
 2. **Key as a secret** (once): `read -rs K && printf %s "$K" | gcloud secrets create
    openai-recall-key --data-file=- && unset K`, and let the server's service account read it
    (`roles/secretmanager.secretAccessor` on that secret).
@@ -185,10 +188,20 @@ totals. Check that the recall migration is applied and the server can read
 figures until pricing is defined for it. A successful read with no usage
 returns `embeddings_available: 1` and zeroes for all four lanes.
 
+**Turning it back on after the Dec 21 timeout** (the larger vectors are already filled): apply
+`20270110000000_recall_large_halfvec` as in step 1, then `gcloud run services update <service>
+--update-env-vars RECALL_EMBEDDER=openai-large`. Measure a cold sweep before relying on it: once
+the new revision serves, make the first sweep from an app and read its time in the logs
+(`gcloud logging read 'resource.labels.service_name="<service>" AND textPayload:"match cues"'`
+should show no timeout). Then `npm run check:deploy`, and `npm run reembed:large` should report 0
+cues without a larger vector.
+
 **To go back to MiniLM recall:** `gcloud run services update <service> --update-env-vars
 RECALL_EMBEDDER=off` (or `--remove-env-vars RECALL_EMBEDDER`). Recall is on the 384-number vectors
 again at once; nothing needs re-embedding. To also remove the larger vectors, the claims and the embedding usage counts, run
-`supabase/rollback/20270109000000_recall_large_down.sql` afterwards (it says how).
+`supabase/rollback/20270110000000_recall_large_halfvec_down.sql` and then
+`supabase/rollback/20270109000000_recall_large_down.sql` afterwards, in that order (each says
+how). The first alone puts back full-precision vectors without the index.
 
 ## 4. Check it
 

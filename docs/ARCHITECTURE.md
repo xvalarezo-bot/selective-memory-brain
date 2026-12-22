@@ -71,8 +71,9 @@ database is the same either way; switching providers needs the cues re-embedded 
 import). `hash` is an offline word-overlap stand-in used by the tests.
 
 **The larger recall space.** With `RECALL_EMBEDDER=openai-large`, recall matches in a second space:
-OpenAI text-embedding-3-large at its full 3,072 numbers, kept in `memory_cues.embedding_large`
-beside the 384-number vector every cue still gets. Only recall (sweep and search) uses it; dreams,
+OpenAI text-embedding-3-large at its full 3,072 numbers, kept at half precision
+(`halfvec(3072)`, 6 KB a cue) in `memory_cues.embedding_large` beside the 384-number vector every
+cue still gets. Only recall (sweep and search) uses it; dreams,
 imports and every write stay on the 384-number vectors, so turning the larger space off returns
 recall to them at once, with nothing to re-embed.
 
@@ -84,6 +85,19 @@ recall to them at once, with nothing to re-embed.
   rule comes from the Dec 2026 offline benchmark (sealed SMB50 v2 and v3 sets, 25 off-topic
   questions): top 2 + floor was the only rule whose floor carried over between the sets (0.41 and
   0.38), at about one false wake per question or fewer and no off-topic wakes.
+- **Fast matching** uses a pgvector 0.8+ HNSW index on `halfvec(3072)`. The first search asks for
+  200 cues or eight per requested result, whichever is larger. Only the owner's active memories
+  qualify. HNSW is approximate, so its nearest cues can differ from a full scan.
+- **Distinct results.** Repeated writes or imports can give one memory hundreds of cues. If a
+  full shortlist covers too few memories for the sweep's top set or the recall page, the matcher
+  doubles the cue budget once. If it still lacks enough distinct memories, or the index returns
+  fewer cues than expected, the matcher computes exact distances and keeps the best cue per
+  active memory before limiting the results. This fallback can read every active vector.
+- **Word matches.** Exact phrase hits retain their meaning scores outside the shortlist. In
+  deliberate recall, the matcher also scores all cues of active memories sharing a distinctive
+  query term (present in at most 10% of the account's active memories). A partial word match
+  must still meet the similarity floor before the word bonus applies. The default sweep keeps
+  its top-two rule.
 - **Notice first:** with `openai-large`, `RECALL_OPENAI_FROM` is required: a full UTC time that is a
   real date, read by one strict check (`noticeTime`) in the server and the re-embed alike. Before
   it no text goes to OpenAI and recall stays on the 384-number vectors; the web app shows the
