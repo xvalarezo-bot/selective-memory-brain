@@ -158,6 +158,16 @@ test("admin telemetry is offered only when the app passes it, and to no other co
   }
 });
 
+test("admin telemetry doesn't depend on sharing or on write access", async () => {
+  for (const cfg of [{ canWrite: true, sharing: false, admin: true }, { canWrite: false, sharing: false, admin: true }, { canWrite: false, sharing: true, admin: true }]) {
+    const client = await connect(cfg);
+    try {
+      const has = (await client.listTools()).tools.some(t => t.name === "brain_admin_telemetry");
+      assert.equal(has, true, JSON.stringify(cfg));
+    } finally { await client.close(); }
+  }
+});
+
 test("app sends and accepts stay behind an explicit user_confirmed: true", async () => {
   const client = await connect(CONFIGS.write_sharing_admin);
   try {
