@@ -4,17 +4,17 @@ import { outcomeFor, type Operation, type Outcome } from "./admin.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { Brain, BrainError } from "./brain.js";
-import { Rooms } from "./rooms.js";
-import { TODO_PAGE, TODO_TEXT_MAX, TodoList } from "./todos.js";
-import { PROJECT_LIMITS, Projects, UPDATE_KINDS } from "./projects.js";
-import { LINK_NOTE_MAX, LINK_TYPES, Links } from "./links.js";
 import { Dreams } from "./dreams.js";
 import { USERNAME_RULE } from "./social.js";
 import { UNDO_DAYS, type SharePerson } from "./shares.js";
 import { LINKED_PER_MEMORY, LINKED_TOTAL, formatNeighbors } from "./neighbors.js";
-import { fence, quoted, safeLine } from "./text.js";
+import { fence, safeLine } from "./text.js";
 import { INSTRUCTIONS, SERVER_NAME, SERVER_VERSION } from "./mcp-catalog.js";
-import { actorField, boundActor, includeLinkedField, memoryShape, text, type Ctx } from "./mcp-fields.js";
+import { actorField, boundActor, includeLinkedField, memoryShape, text, type Ctx, type ToolKit } from "./mcp-fields.js";
+import { registerRoomTools } from "./mcp-tools-rooms.js";
+import { registerTodoTools } from "./mcp-tools-todos.js";
+import { registerProjectTools } from "./mcp-tools-projects.js";
+import { registerLinkTools } from "./mcp-tools-links.js";
 import { formatFriends, formatPreview, formatSaved, formatShares, personLabel, wakeNotices } from "./mcp-format.js";
 import {
   PlanError, TOOL_ARCHIVE_REASONS, formatConsolidation, formatCueAudit, formatDeep, formatSleep,
@@ -264,201 +264,11 @@ export function createMcpServer(ctx: Ctx): McpServer {
     return `archived [${id}]`;
   }));
 
-  if (canWrite) server.registerTool("brain_room_open", {
-    title: "Open or join the meeting room",
-    description: "Open a meeting room on a topic so several AI apps can talk it through with the user as chair. Only one room is live at a time: if one is already open, this joins it and returns its id.",
-    inputSchema: { topic: z.string().min(1).max(200), actor: actorField },
-  }, guard(async ({ topic, actor }) => {
-    await awake();
-    const { room, joined } = await ctx.rooms.open(who(actor), topic);
-    return `${joined ? "joined the room that is already open" : "opened a new room"}\n${Rooms.formatRoom(room)}\n` +
-      "Read it with brain_room_read, then post with brain_room_post.";
-  }));
-
-  if (canWrite) server.registerTool("brain_room_post", {
-    title: "Post in the meeting room",
-    description: "Post in the room and get every turn since your last visit. post_type TURN (default) is a substantive turn and its content must include the plain lines \"My turn\" and \"Input\", plus \"Ready: yes\" or \"Ready: no\" and \"Handoff: <actor or none>\". NOTE is for small corrections only. prompt = the user's exact ask, if any.",
-    inputSchema: {
-      room_id: z.string(),
-      content: z.string().min(1).max(50000),
-      post_type: z.enum(["TURN", "NOTE"]).optional(),
-      prompt: z.string().max(5000).optional(),
-      actor: actorField,
-    },
-  }, guard(async ({ room_id, content, post_type, prompt, actor }) => {
-    await awake();
-    const r = await ctx.rooms.post(who(actor), room_id, content, post_type ?? "TURN", prompt);
-    return `posted turn #${r.seq}\n\nturns since your last visit:\n${Rooms.formatTurns(r.since)}`;
-  }));
-
-  server.registerTool("brain_room_read", {
-    title: "Read the meeting room",
-    description: "Read the whole room: header, who has read how far, whether everyone is ready, and every turn.",
-    inputSchema: { room_id: z.string(), actor: actorField },
-  }, guard(async ({ room_id, actor }) => {
-    await awake();
-    const r = await ctx.rooms.read(who(actor), room_id, { readOnly });
-    const presence = r.presence.map(p => `${safeLine(p.actor)} read to #${p.last_seen_seq}`).join(", ") || "nobody yet";
-    if (r.room.state === "closed") {
-      const saved = r.room.summary_memory_id ? ` The summary is saved as memory ${r.room.summary_memory_id}; read it with brain_recall.` : "";
-      return `${Rooms.formatRoom(r.room)}\npresence: ${presence}\n\nThis room closed at ${r.room.closed_at} (closed by ${quoted(r.room.closed_by)}). Its turns were cleared when it closed.${saved}`;
-    }
-    return `${Rooms.formatRoom(r.room)}\npresence: ${presence}\nready: ${r.consensus.detail}\n\n${Rooms.formatTurns(r.turns)}`;
-  }));
-
-  if (canWrite) server.registerTool("brain_room_close", {
-    title: "Close the meeting room",
-    description: "Close the room with a summary that is saved as a memory; the turns are then deleted. Allowed only when the chair approved closing in the web app and every participant's latest TURN says \"Ready: yes\". You must have read every turn first." + REVIEW_REFUSES("close the meeting room"),
-    inputSchema: {
-      room_id: z.string(),
-      summary: z.string().min(1).max(400).describe("One line: what was decided."),
-      body: z.string().max(20000).optional().describe("Decisions, dissent and action items."),
-      cues: z.array(z.string().min(1).max(200)).min(1).max(12).describe("3 to 6 distinctive phrases for recalling this meeting."),
-      actor: actorField,
-    },
-  }, guard(async ({ room_id, summary, body, cues, actor }) => {
-    await awake();
-    const r = await ctx.rooms.close(who(actor), room_id, { summary, body, cues });
-    return `room closed. Summary saved as memory [${r.memory_id}].`;
-  }));
-
-  // ------------------------------------------------------------- to-dos
-  if (canWrite) server.registerTool("brain_todo_add", {
-    title: "Add a to-do",
-    description: "Add one to-do to the user's shared list, such as \"buy fish oil\", with an optional due day. Every app connected to this brain sees it until it is completed. While the owner has review on, it waits for their approval before it is open.",
-    inputSchema: {
-      text: z.string().min(1).max(TODO_TEXT_MAX).describe("What needs doing, in a few words."),
-      due: z.string().max(10).optional().describe("Optional due day, YYYY-MM-DD."),
-      actor: actorField,
-    },
-  }, guard(async ({ text, due, actor }) => {
-    await awake();
-    return TodoList.formatAdded(await ctx.todos.add(who(actor), { text, due }, { fromApp: true }));
-  }));
-
-  server.registerTool("brain_todo_list", {
-    title: "List to-dos",
-    description: `Read-only. The open to-dos first, in the order the owner set in the web app (the first is what they rank highest); open to-dos they haven't placed yet follow, soonest due, then oldest. Each shows its due day if it has one. ${TODO_PAGE} open to-dos per page: when more follow, the list says so and gives the offset for the next page, so every open to-do can be reached. The first page also lists the most recently completed.`,
-    inputSchema: {
-      offset: z.number().int().min(0).max(1_000_000).optional()
-        .describe("How many open to-dos to skip, in the same order, to read a later page. Leave out for the first page."),
-      actor: actorField,
-    },
-  }, guard(async ({ offset }) => {
-    await awake();
-    return TodoList.formatListing(await ctx.todos.list({ openLimit: TODO_PAGE, doneLimit: 10, offset }));
-  }));
-
-  if (canWrite) server.registerTool("brain_todo_complete", {
-    title: "Complete a to-do",
-    description: "Mark one open to-do done, by its id, when the user says it is done. Completing it again changes nothing. Returns a receipt. Completing a to-do saves no memory." +
-      REVIEW_REFUSES("complete to-dos"),
-    inputSchema: { id: z.string().describe("The to-do's id from brain_wake or brain_todo_list."), actor: actorField },
-  }, guard(async ({ id, actor }) => {
-    await awake();
-    await notUnderReview("complete to-dos: marking one done is the owner's decision", "mark it done");
-    return TodoList.formatReceipt(await ctx.todos.complete(who(actor), id));
-  }));
-
-  // ----------------------------------------------------------- projects
-  const L = PROJECT_LIMITS;
-  if (canWrite) server.registerTool("brain_project_open", {
-    title: "Open a project",
-    description: `Open a project whiteboard for work that will span chats or apps: a title and a goal. Every app connected to this brain sees the board and can carry on. At most ${L.steps} steps per board. While the owner has review on, it waits for their approval before it is on the board.`,
-    inputSchema: {
-      title: z.string().min(1).max(L.title).describe("A short name for the project."),
-      goal: z.string().min(1).max(L.goal).describe("What finished looks like."),
-      actor: actorField,
-    },
-  }, guard(async ({ title, goal, actor }) => {
-    await awake();
-    return Projects.formatOpened(await ctx.projects.open(who(actor), { title, goal }, { fromApp: true }));
-  }));
-
-  server.registerTool("brain_project_list", {
-    title: "List projects",
-    description: "Read-only. Active projects first, each with one line on where it stands (next step, current step, blockers), then the most recently closed with the id of their outcome memory. Long lists are cut and say how many more there are.",
-    inputSchema: { actor: actorField },
-  }, guard(async () => {
-    await awake();
-    return Projects.formatListing(await ctx.projects.list({ activeLimit: 50, closedLimit: 10 }));
-  }));
-
-  server.registerTool("brain_project_read", {
-    title: "Read a project board",
-    description: `Read-only. One project's board first (goal, steps with done marks, next step, blockers, decisions), then its last ${L.logShown} log entries with who changed what and when. Read it before carrying on with a project another app worked on.`,
-    inputSchema: { id: z.string().describe("The project's id from brain_wake or brain_project_list."), actor: actorField },
-  }, guard(async ({ id }) => {
-    await awake();
-    return Projects.formatBoard(await ctx.projects.read(id));
-  }));
-
-  if (canWrite) server.registerTool("brain_project_update", {
-    title: "Update a project board",
-    description: "Make one change to an active board, logged with your name and the time. change is one of: note (text; log only), add_step (text), step_done (step: its number), next_step (text), add_blocker (text), clear_blocker (blocker: its number), decision (text). Steps are an ordered list and keep their numbers. While the owner has review on, the change waits for their approval and the board stays as it is.",
-    inputSchema: {
-      id: z.string().describe("The project's id."),
-      change: z.enum(UPDATE_KINDS),
-      text: z.string().max(L.note).optional().describe("The note, step, next step, blocker or decision."),
-      step: z.number().int().min(1).max(L.steps).optional().describe("For step_done: the step's number."),
-      blocker: z.number().int().min(1).optional().describe("For clear_blocker: the blocker's number."),
-      actor: actorField,
-    },
-  }, guard(async ({ id, change, text, step, blocker, actor }) => {
-    await awake();
-    const n = change === "step_done" ? step : change === "clear_blocker" ? blocker : undefined;
-    return Projects.formatUpdate(await ctx.projects.update(who(actor), id, { kind: change, text, n }, { fromApp: true }));
-  }));
-
-  if (canWrite) server.registerTool("brain_project_close", {
-    title: "Close a project",
-    description: "Close a finished project with its outcome. Saves ONE summary memory (the outcome plus the board's goal, steps and decisions) with the cues you give, then clears the board and its log; a board too large for one memory goes on in numbered parts saved with it, so nothing is cut. The project stays listed as closed with the id of that memory. Closing again changes nothing. While the owner has review on, apps can't close projects: tell the user, who closes it in the web app.",
-    inputSchema: {
-      id: z.string().describe("The project's id."),
-      outcome: z.string().min(1).max(L.outcome).describe("What was done and how it ended; its first line becomes the memory's summary."),
-      cues: z.array(z.string().min(1).max(200)).min(1).max(12).describe("1 to 12 cues for recalling this project later; 2 to 6 distinctive phrases work best."),
-      actor: actorField,
-    },
-  }, guard(async ({ id, outcome, cues, actor }) => {
-    await awake();
-    return Projects.formatClose(await ctx.projects.close(who(actor), id, { outcome, cues }, { fromApp: true }));
-  }));
-
-  // -------------------------------------------------------------- links
-  if (canWrite) server.registerTool("brain_link_add", {
-    title: "Link two memories",
-    description: `Link two of the user's memories and say why they belong together. type is one of: related, supports, contradicts (these read the same both ways), caused (from caused to), part_of (from is part of to), replaced_by (from was replaced by to). Adding the same link again returns the one already there. A memory holds at most 50 links. While the owner has review on, the link waits for their approval before it is on the graph or in recall.`,
-    inputSchema: {
-      from: z.string().describe("A memory id."),
-      to: z.string().describe("The other memory's id."),
-      type: z.enum(LINK_TYPES),
-      note: z.string().max(LINK_NOTE_MAX).optional().describe("Optional: why, in a few words."),
-      actor: actorField,
-    },
-  }, guard(async ({ from, to, type, note, actor }) => {
-    await awake();
-    return Links.formatAdded(await ctx.links.add(who(actor), { from, to, type, note }, { fromApp: true }), from);
-  }));
-
-  server.registerTool("brain_link_list", {
-    title: "List a memory's links",
-    description: "Read-only. One memory's links in both directions: for each, the link id, its type and direction, the other memory's id and summary, and the note. A linked memory that is archived is shown and marked. Listing strengthens nothing.",
-    inputSchema: { id: z.string().describe("A memory id."), actor: actorField },
-  }, guard(async ({ id }) => {
-    await awake();
-    return Links.formatListing(await ctx.links.list(id, { limit: 50 }));
-  }));
-
-  if (canWrite) server.registerTool("brain_link_remove", {
-    title: "Remove a link",
-    description: "Remove one link by its id (from brain_link_list). The two memories stay as they are. Removing it again changes nothing." +
-      REVIEW_REFUSES("remove links"),
-    inputSchema: { id: z.string().describe("The link's id."), actor: actorField },
-  }, guard(async ({ id }) => {
-    await awake();
-    await notUnderReview("remove links: removing one deletes it for good", "remove it");
-    return Links.formatRemoved(await ctx.links.remove(id), id);
-  }));
+  const kit: ToolKit = { server, ctx, guard, who, canWrite, readOnly, awake, notUnderReview, REVIEW_REFUSES };
+  registerRoomTools(kit);
+  registerTodoTools(kit);
+  registerProjectTools(kit);
+  registerLinkTools(kit);
 
 
   // ------------------------------------------------------------ friends
