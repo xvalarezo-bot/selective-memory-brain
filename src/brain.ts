@@ -949,15 +949,20 @@ export class Brain {
       }
       result.merged.push({ id: step.id, summary: step.summary, sources: m.ids, staged: step.staged });
     }
-    // Review may have come on since this consolidation started: then no
-    // contradiction archives a memory without the owner. What is done stays
-    // done; the same plan, sent again once review is off, finishes it.
-    if (plan.contradictions.some((_, j) => !progress.refuted.includes(j)) && (await this.settings()).review_writes)
-      throw new BrainError("review is on, so a contradiction can't archive a memory without the owner's approval. " +
-        "What was already merged stays merged; the owner can archive the wrong memory in the web app.", 409);
     for (const [j, c] of plan.contradictions.entries()) {
       if (!progress.refuted.includes(j)) {
-        await this.supersede([c.drop_id], c.keep_id, "REFUTED");
+        // Each refutation checks Pause and Review in its own transaction, under
+        // a lock on the settings: once the owner pauses memory or turns review
+        // on, even part-way through, no contradiction archives a memory. What
+        // is done stays done; the same plan, sent again once memory is resumed
+        // and review is off, finishes the rest.
+        const { data: refuted, error: rErr } = await this.db.rpc("memory_refute", { p_owner: this.ownerId, p_keep: c.keep_id, p_drop: c.drop_id });
+        fail("refute memory", rErr);
+        if (refuted === "paused") throw pausedError();
+        if (refuted === "review")
+          throw new BrainError("review is on, so a contradiction can't archive a memory without the owner's approval. " +
+            "What was already done stays done; the owner can archive the wrong memory in the web app.", 409);
+        if (refuted !== "refuted") throw new BrainError("refuting a memory returned an unexpected answer", 502);
         progress.refuted.push(j);
         await save();
       }

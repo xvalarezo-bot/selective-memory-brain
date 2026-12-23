@@ -18,6 +18,10 @@
 -- the pause before calling this; checking again under the same lock is harmless.
 --
 -- The rest of the function is as in 20270103000000_memory_write_batch.
+--
+-- It also adds, at the end, project_abandon_close (a failed project close
+-- is given back only while it still holds its claim) and memory_refute (a
+-- consolidation's contradiction checks Pause and Review under the same lock).
 
 drop function public.memory_write_batch(uuid, integer, text, jsonb);
 
@@ -162,3 +166,61 @@ end;
 $$;
 revoke execute on function public.memory_write_batch(uuid, integer, text, jsonb, boolean) from public, anon, authenticated;
 grant execute on function public.memory_write_batch(uuid, integer, text, jsonb, boolean) to service_role;
+
+-- Give back a project close that could not save its summary, in one
+-- transaction, and only while that close still holds its claim (the
+-- project is still closing under the same closing_at). Then the summary
+-- parts it saved itself (p_parts) are deleted and the board is active
+-- again, as it was. If the claim was lost meanwhile (it lapsed, and another
+-- close resumed it, perhaps reusing those parts, and maybe finished),
+-- nothing is deleted or changed: the close that holds it now answers for
+-- them. Returns 'abandoned' or 'lost'.
+create function public.project_abandon_close(p_owner uuid, p_id uuid, p_closing_at timestamptz, p_parts uuid[])
+returns text
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+begin
+  perform 1 from public.projects
+   where owner_id = p_owner and id = p_id and status = 'closing' and closing_at = p_closing_at
+   for update;
+  if not found then return 'lost'; end if;
+  if cardinality(coalesce(p_parts, '{}')) > 0 then
+    delete from public.memories where owner_id = p_owner and id = any(p_parts);
+  end if;
+  update public.projects set status = 'active', closing_at = null, closing_outcome = null, closing_cues = null, closed_by = null
+   where owner_id = p_owner and id = p_id;
+  return 'abandoned';
+end;
+$$;
+revoke execute on function public.project_abandon_close(uuid, uuid, timestamptz, uuid[]) from public, anon, authenticated;
+grant execute on function public.project_abandon_close(uuid, uuid, timestamptz, uuid[]) to service_role;
+
+-- Refute one memory for a consolidation: archive p_drop as REFUTED by
+-- p_keep, in one transaction that first locks the owner's settings row for
+-- share, as memory_write_batch does. While memory is paused it answers
+-- 'paused', and while the owner has review on it answers 'review' (no app
+-- may archive a memory without the owner then); nothing changes in either
+-- case. Otherwise 'refuted' (also when p_drop was no longer active).
+create function public.memory_refute(p_owner uuid, p_keep uuid, p_drop uuid)
+returns text
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+declare
+  v_paused boolean;
+  v_review boolean;
+begin
+  insert into public.brain_settings (owner_id) values (p_owner) on conflict (owner_id) do nothing;
+  select paused, review_writes into v_paused, v_review from public.brain_settings where owner_id = p_owner for share;
+  if coalesce(v_paused, false) then return 'paused'; end if;
+  if coalesce(v_review, true) then return 'review'; end if;
+  update public.memories set status = 'archived', archive_reason = 'REFUTED', archived_at = now(), superseded_by = p_keep
+   where owner_id = p_owner and status = 'active' and id = p_drop;
+  return 'refuted';
+end;
+$$;
+revoke execute on function public.memory_refute(uuid, uuid, uuid) from public, anon, authenticated;
+grant execute on function public.memory_refute(uuid, uuid, uuid) to service_role;

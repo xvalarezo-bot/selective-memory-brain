@@ -257,3 +257,71 @@ test("a contradiction is not applied once Review came on during the consolidatio
   assert.equal(done.merged.length, 1, "the merge made before is not made again");
   assert.deepEqual(await reasons(drop.id), [["archived", "REFUTED"]]);
 });
+
+// ---------------------------------------------------------------- re-review (84e3186)
+
+test("a project close whose claim lapsed, taken over and finished by another close, deletes nothing when it then fails", async () => {
+  const u = await signUp();
+  const p = await projectWithBoard(u, true);
+  const outcome = "Synthetic: fixed the roof. " + "o".repeat(1900);
+  const normal = new Projects(db, u.id, new Brain(db, u.id, createEmbedder("hash"), opts), { maxActive: 0 });
+  // While app A embeds its first part (the second embedding: its later parts
+  // are already saved), its claim lapses, app B resumes the close, reusing
+  // those parts, and finishes it; then the owner turns review on.
+  const takeOver = async () => {
+    const { error } = await admin.from("projects").update({ closing_at: new Date(Date.now() - 5 * 60_000).toISOString() }).eq("id", p.id);
+    assert.equal(error, null);
+    const b = await normal.close("Claude", p.id, { outcome, cues: ["synthetic shed"] }, { fromApp: true });
+    assert.equal(b.already_closed, false);
+    await setSettings(u.id, { review_writes: true });
+  };
+  const a = new Projects(db, u.id, new Brain(db, u.id, embedderThat(takeOver, 2), opts), { maxActive: 0 });
+  const receipt = await a.close("Claude", p.id, { outcome, cues: ["synthetic shed"] }, { fromApp: true });
+  assert.equal(receipt.already_closed, true, "A reports the close B finished");
+  const after = await boardOf(p.id);
+  assert.equal(after.status, "closed");
+  assert.ok(after.outcome_memory_id);
+  // Every part the surviving summary points to is still there.
+  const { data: first } = await admin.from("memories").select("body").eq("id", after.outcome_memory_id).single();
+  const pointed = [...String((first as any).body).matchAll(/\(memory ([0-9a-f-]{36})\)/g)].map(m => m[1]);
+  assert.ok(pointed.length >= 1, "the summary names its later parts");
+  const { data: parts } = await admin.from("memories").select("id, status").in("id", pointed);
+  assert.deepEqual((parts ?? []).map(r => r.status).sort(), pointed.map(() => "active"), "none of them was deleted");
+});
+
+for (const setting of ["review_writes", "paused"] as const) {
+  test(`a consolidation's second contradiction is not applied once the owner turns ${setting === "paused" ? "Pause" : "Review"} on after the first, and the plan finishes later`, async () => {
+    const u = await signUp();
+    const brain = new Brain(db, u.id, createEmbedder("hash"), opts);
+    const [k1, d1, k2, d2] = await brain.write("owner", [
+      { summary: "Synthetic: the train leaves at ten", cues: ["synthetic train"] },
+      { summary: "Synthetic: the train leaves at nine", cues: ["synthetic train time"] },
+      { summary: "Synthetic: the shop shuts at six", cues: ["synthetic shop"] },
+      { summary: "Synthetic: the shop shuts at five", cues: ["synthetic shop hours"] },
+    ]);
+    const { cycle_id } = await brain.sleep("Claude", new Date(), { consolidate: true });
+    const plan = parseConsolidationPlan({ cycle_id, merges: [], contradictions: [{ keep_id: k1.id, drop_id: d1.id }, { keep_id: k2.id, drop_id: d2.id }] });
+    // The owner acts right after the first refutation is saved.
+    let refutes = 0;
+    const watched = {
+      from: (t: string) => admin.from(t),
+      rpc: async (name: string, args: unknown) => {
+        const r = await admin.rpc(name, args as any);
+        if (name === "memory_refute" && ++refutes === 1) await setSettings(u.id, { [setting]: true });
+        return r;
+      },
+    };
+    const status = setting === "paused" ? 423 : 409;
+    await assert.rejects(new Brain(watched as any, u.id, createEmbedder("hash"), opts).consolidate("Claude", plan),
+      (e: unknown) => e instanceof BrainError && e.status === status);
+    assert.deepEqual(await reasons(d1.id, d2.id), [["archived", "REFUTED"], ["active", null]]);
+    const { data: cyc } = await admin.from("sleep_cycles").select("consolidation, progress").eq("id", cycle_id).single();
+    assert.equal((cyc as any).consolidation, "processing");
+    assert.deepEqual((cyc as any).progress.refuted, [0], "the first refutation is kept as done");
+    // Once the owner turns it off again, the same plan finishes the rest.
+    await setSettings(u.id, { [setting]: false });
+    const done = await brain.consolidate("Claude", plan);
+    assert.equal(done.refuted.length, 2);
+    assert.deepEqual(await reasons(d1.id, d2.id), [["archived", "REFUTED"], ["archived", "REFUTED"]]);
+  });
+}

@@ -479,6 +479,8 @@ export class Projects {
 
     const outcome = board.closing_outcome ?? "";
     let memoryId: string;
+    // Summary parts this close saved itself: if it fails, they come out again.
+    let made: string[] = [];
     try {
       // A board can hold more than one memory's body, so the summary may take
       // several memories; the first is the outcome, and says where the rest are.
@@ -494,25 +496,26 @@ export class Projects {
       const rest = bodies.length > 1 ? await this.brain.write(board.closed_by ?? actor,
         bodies.slice(1).map((body, i) => memory(closingPartSummary(board.title, i + 2, bodies.length), body)),
         { fromApp: opts.fromApp, distinct: true, refuseIfStaged: opts.fromApp }) : [];
+      // Parts already here from an earlier attempt of this same close stay
+      // for the next one; only the ones this attempt made would come out.
+      made = rest.filter(r => !r.merged).map(r => r.id);
       const first = closingBodies(board, outcome, rest.map(r => ({ id: r.id, summary: r.summary })))[0];
-      let saved;
-      try {
-        [saved] = await this.brain.write(board.closed_by ?? actor,
-          [memory(`Project "${board.title}" closed: ${outcome.split("\n")[0]}`, first)], { fromApp: opts.fromApp, distinct: true, refuseIfStaged: opts.fromApp });
-      } catch (err) {
-        // The outcome could not be saved (the brain may be full), so the
-        // later parts this close just made would describe a close that
-        // never happened: they come out again. Parts already here from an
-        // earlier attempt of this same close stay for the next one.
-        const made = rest.filter(r => !r.merged).map(r => r.id);
-        if (made.length) await this.db.from("memories").delete().eq("owner_id", this.ownerId).in("id", made);
-        throw err;
-      }
+      const [saved] = await this.brain.write(board.closed_by ?? actor,
+        [memory(`Project "${board.title}" closed: ${outcome.split("\n")[0]}`, first)], { fromApp: opts.fromApp, distinct: true, refuseIfStaged: opts.fromApp });
       memoryId = saved.id;
     } catch (err) {
-      // The summary could not be saved: put the board back as it was.
-      await this.db.from("projects").update({ status: "active", closing_at: null, closing_outcome: null, closing_cues: null, closed_by: null })
-        .eq("owner_id", this.ownerId).eq("id", id).eq("status", "closing").eq("closing_at", board.closing_at!);
+      // The summary could not be saved (the brain may be full, or Review came
+      // on while it was saving): the later parts this close made would
+      // describe a close that never happened, so they come out again, and the
+      // board is put back as it was. Both happen in one transaction, and only
+      // while this close still holds its claim: if its claim lapsed and
+      // another close took it over (reusing those parts, and perhaps
+      // finishing), nothing is deleted, and that close answers for the project.
+      const { data: gaveBack, error: backErr } = await this.db.rpc("project_abandon_close", {
+        p_owner: this.ownerId, p_id: id, p_closing_at: board.closing_at, p_parts: made,
+      });
+      if (backErr) console.error(`give back project close: ${backErr.message}`);
+      if (gaveBack === "lost") return this.afterLostClaim(id);
       // Review came on while the summary was saving: nothing of this close
       // stays, and the board and its log are as they were.
       throw err instanceof ReviewCameOn ? reviewRefusesProjectClose() : err;

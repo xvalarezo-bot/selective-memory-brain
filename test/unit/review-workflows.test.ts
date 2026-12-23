@@ -87,7 +87,7 @@ test("an app's meeting close is refused when Review comes on while the summary s
 
 // ---------------------------------------------------------------- project
 
-function projectRig(settings: object[], writeAnswers: unknown[], big: boolean) {
+function projectRig(settings: object[], writeAnswers: unknown[], big: boolean, abandon: string = "abandoned") {
   const at = T;
   const board = {
     id: U(2), title: "Synthetic shed repair", goal: "Synthetic: " + (big ? "g".repeat(980) : "a dry shed"), status: "active",
@@ -97,20 +97,33 @@ function projectRig(settings: object[], writeAnswers: unknown[], big: boolean) {
     created_at: at, updated_at: at, closed_at: null, closing_at: null, closing_outcome: null, closing_cues: null,
   };
   const closing = { ...board, status: "closing", closing_at: at, closing_outcome: "Synthetic: fixed the roof. " + (big ? "o".repeat(1900) : ""), closing_cues: ["synthetic shed"], closed_by: "Claude" };
-  const r = rig(settings, q => q.table === "projects" ? (q.ops.some(o => o[0] === "update" && (o[1] as any).status === "closing") ? [closing] : [board]) : [],
-    { memory_write_batch: writeAnswers, project_finish_close: [true] });
+  // After a lost claim, another close finished the project.
+  const closed = { ...board, status: "closed", closed_by: "Other app", closed_at: at, outcome_memory_id: U(12), steps: [], decisions: [] };
+  let gaveBack = false;
+  const r = rig(settings, q => q.table === "projects"
+    ? (q.ops.some(o => o[0] === "update" && (o[1] as any).status === "closing") ? [closing] : gaveBack && abandon === "lost" ? [closed] : [board]) : [],
+    { memory_write_batch: writeAnswers, project_finish_close: [true], project_abandon_close: [abandon] });
+  const rpc = r.db.rpc;
+  r.db.rpc = async (name: string, args: unknown) => { if (name === "project_abandon_close") gaveBack = true; return rpc(name, args); };
   const projects = new Projects(r.db as any, OWNER, r.brain, { maxActive: 0 });
   return { r, projects, board, outcome: closing.closing_outcome };
 }
 
-const restored = (queries: Query[]) => queries.some(q => q.table === "projects" && q.ops.some(o => o[0] === "update" && (o[1] as any).status === "active" && (o[1] as any).closing_at === null));
+/** The close was given back through project_abandon_close, under its own claim, and nothing was deleted any other way. */
+function gaveBack(r: ReturnType<typeof rig>, parts: string[]) {
+  const back = r.rpcs.filter(([n]) => n === "project_abandon_close");
+  assert.equal(back.length, 1);
+  assert.deepEqual(back[0][1], { p_owner: OWNER, p_id: U(2), p_closing_at: T, p_parts: parts });
+  assert.ok(!r.queries.some(q => q.table === "memories" && q.ops.some(o => o[0] === "delete")), "parts come out only in that transaction");
+  assert.ok(!r.queries.some(q => q.table === "projects" && q.ops.some(o => o[0] === "update" && (o[1] as any).status === "active")), "the board goes back only in that transaction");
+}
 
 test("an app's project close is refused when Review comes on while the summary saves, and the board is put back", async () => {
   const { r, projects, outcome } = projectRig([off, off, on], [retry, savedAs(U(9))], false);
   await assert.rejects(projects.close("Claude", U(2), { outcome, cues: ["synthetic shed"] }, { fromApp: true }),
     (e: unknown) => e instanceof BrainError && e.status === 409 && /apps can't close projects/.test(e.message));
   assert.ok(!r.rpcs.some(([n]) => n === "project_finish_close"), "the board and log were not cleared");
-  assert.ok(restored(r.queries), "the board is back to active");
+  gaveBack(r, []);
 });
 
 test("an app's several-part project close is refused when Review comes on during its last part, and the parts it saved come out", async () => {
@@ -119,17 +132,23 @@ test("an app's several-part project close is refused when Review comes on during
   await assert.rejects(projects.close("Claude", U(2), { outcome, cues: ["synthetic shed"] }, { fromApp: true }),
     (e: unknown) => e instanceof BrainError && e.status === 409 && /apps can't close projects/.test(e.message));
   assert.ok(!r.rpcs.some(([n]) => n === "project_finish_close"));
-  const removed = r.queries.find(q => q.table === "memories" && q.ops.some(o => o[0] === "delete"));
-  assert.ok(removed && has(removed, "eq", "owner_id", OWNER), "the later parts were deleted, scoped to the owner");
   const parts = writes(r.rpcs)[0].p_ops.length;
   assert.ok(parts >= 1, "the later parts were saved first");
-  assert.deepEqual(removed!.ops.find(o => o[0] === "in")?.[2], [U(10), U(11)].slice(0, parts));
-  assert.ok(restored(r.queries));
+  gaveBack(r, [U(10), U(11)].slice(0, parts));
+});
+
+test("a project close whose claim lapsed and was taken over deletes nothing when it fails, and reports the close that finished", async () => {
+  const { r, projects, outcome } = projectRig([off, off, off, on], [savedAs(U(10), U(11)), retry, savedAs(U(9))], true, "lost");
+  const receipt = await projects.close("Claude", U(2), { outcome, cues: ["synthetic shed"] }, { fromApp: true });
+  assert.equal(receipt.already_closed, true);
+  assert.equal(receipt.memory_id, U(12), "the other close's summary");
+  const parts = writes(r.rpcs)[0].p_ops.length;
+  gaveBack(r, [U(10), U(11)].slice(0, parts));
 });
 
 // ---------------------------------------------------------------- consolidation
 
-function consolidationRig(settings: object[]) {
+function consolidationRig(settings: object[], refute: unknown[] = ["refuted"]) {
   const [a, b] = [U(3), U(4)];
   const mem = (id: string, evidence: number) => ({ id, type: "semantic", claim_kind: null, strength: 0.5, salience: 0.5, valence: 0, fire_count: 1, evidence_count: evidence, last_fired_at: null });
   const r = rig(settings, q => {
@@ -138,7 +157,7 @@ function consolidationRig(settings: object[]) {
     if (q.table === "memories" && q.ops.some(o => o[0] === "in" && o[1] === "id"))
       return (q.ops.find(o => o[0] === "in" && o[1] === "id")![2] as string[]).map(id => mem(id, id === a ? 3 : id === b ? 4 : 1));
     return [];
-  }, { memory_write_batch: [retry, savedAs(U(9))] });
+  }, { memory_write_batch: [retry, savedAs(U(9))], memory_refute: refute });
   const plan = parseConsolidationPlan({ cycle_id: U(5), merges: [{ ids: [a, b], summary: "Synthetic: the ferns are watered on Mondays", cues: ["synthetic ferns", "synthetic Monday chores"] }], contradictions: [] });
   return { r, plan, a, b };
 }
@@ -166,10 +185,18 @@ test("consolidation: Review switched off while the merge saves saves it active a
   assert.equal(updates[1].archive_reason, "MERGED");
 });
 
-test("consolidation: a contradiction is refused once Review came on during the consolidation, after the merges", async () => {
-  const { r, a, b } = consolidationRig([off, off, off, on, on]);
-  const plan = parseConsolidationPlan({ cycle_id: U(5), merges: [{ ids: [a, b], summary: "Synthetic: the ferns are watered on Mondays", cues: ["synthetic ferns", "synthetic Monday chores"] }],
-    contradictions: [{ keep_id: U(6), drop_id: U(7) }] });
-  await assert.rejects(r.brain.consolidate("Claude", plan), (e: unknown) => e instanceof BrainError && /review is on/.test(e.message));
-  assert.ok(!r.queries.some(q => q.table === "memories" && q.ops.some(o => o[0] === "update" && (o[1] as any).archive_reason === "REFUTED")), "nothing was refuted");
+test("consolidation: each contradiction is refuted through memory_refute, which refuses once Review or Pause came on, keeping what is done", async () => {
+  for (const [answer, check] of [["review", (e: unknown) => e instanceof BrainError && e.status === 409 && /review is on/.test(e.message)],
+    ["paused", (e: unknown) => e instanceof BrainError && e.status === 423]] as const) {
+    const { r, a, b } = consolidationRig([off], ["refuted", answer]);
+    const plan = parseConsolidationPlan({ cycle_id: U(5), merges: [{ ids: [a, b], summary: "Synthetic: the ferns are watered on Mondays", cues: ["synthetic ferns", "synthetic Monday chores"] }],
+      contradictions: [{ keep_id: U(6), drop_id: U(7) }, { keep_id: U(8), drop_id: U(10) }] });
+    await assert.rejects(r.brain.consolidate("Claude", plan), check, answer);
+    assert.deepEqual(r.rpcs.filter(([n]) => n === "memory_refute").map(([, x]) => x), [
+      { p_owner: OWNER, p_keep: U(6), p_drop: U(7) }, { p_owner: OWNER, p_keep: U(8), p_drop: U(10) }]);
+    assert.ok(!r.queries.some(q => q.table === "memories" && q.ops.some(o => o[0] === "update" && (o[1] as any).archive_reason === "REFUTED")),
+      "no refutation outside memory_refute");
+    const progress = r.queries.filter(q => q.table === "sleep_cycles" && q.ops.some(o => o[0] === "update" && (o[1] as any).progress)).at(-1)!;
+    assert.deepEqual((progress.ops.find(o => o[0] === "update")![1] as any).progress.refuted, [0], `${answer}: the first refutation is kept as done`);
+  }
 });
