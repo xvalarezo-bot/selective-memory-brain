@@ -955,16 +955,20 @@ export class Brain {
         // a lock on the settings: once the owner pauses memory or turns review
         // on, even part-way through, no contradiction archives a memory. What
         // is done stays done; the same plan, sent again once memory is resumed
-        // and review is off, finishes the rest.
-        const { data: refuted, error: rErr } = await this.db.rpc("memory_refute", { p_owner: this.ownerId, p_keep: c.keep_id, p_drop: c.drop_id });
+        // and review is off, finishes the rest. The same transaction records
+        // the step in the cycle's progress, so a refutation whose answer was
+        // lost is already recorded when the plan is sent again.
+        const { data: refuted, error: rErr } = await this.db.rpc("memory_refute", {
+          p_owner: this.ownerId, p_keep: c.keep_id, p_drop: c.drop_id, p_cycle: plan.cycle_id, p_index: j,
+        });
         fail("refute memory", rErr);
         if (refuted === "paused") throw pausedError();
         if (refuted === "review")
           throw new BrainError("review is on, so a contradiction can't archive a memory without the owner's approval. " +
             "What was already done stays done; the owner can archive the wrong memory in the web app.", 409);
+        if (refuted === "lost") throw new BrainError("that sleep cycle is no longer being consolidated; run brain_sleep for a new one", 409);
         if (refuted !== "refuted") throw new BrainError("refuting a memory returned an unexpected answer", 502);
         progress.refuted.push(j);
-        await save();
       }
       result.refuted.push(c);
     }
