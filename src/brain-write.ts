@@ -1,0 +1,274 @@
+// The write path: Brain.write, its input checks, the write plan and the
+// numbering of distinct summaries. Moved out of brain.ts unchanged (split
+// PR 7): Brain keeps write as a one-line delegate, so every caller (the MCP
+// tools, the web app, restore, consolidation) goes through it as before.
+//
+// Every query here filters by this.ownerId itself, as in brain.ts.
+
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Embedder } from "./embeddings.js";
+import { toPgVector } from "./embeddings.js";
+import type { BrainOptions } from "./brain.js";
+import { clampUnit, cueProblem, normalizeText, oneLine } from "./text.js";
+import { CLAIM_KINDS, clampSigned } from "./maintenance.js";
+import {
+  BrainError, MAX_CUES, cleanCues, fail, isUuid, pausedError,
+  type BrainSettings, type MemoryInput, type MemoryType, type SavedMemory,
+} from "./brain-core.js";
+import { ChunkStored, ClaimLost, type ChunkReceipt } from "./brain-restore.js";
+
+export interface WriteOptions {
+  /** Written by an AI app (not by the owner in the web app or an import): held
+   *  for review when the owner has review_writes on. */
+  fromApp?: boolean;
+  /** Why the memories in supersedes go, once a staged memory is approved. */
+  stagedReason?: "SUPERSEDED" | "MERGED";
+  /** Overrides who approved what this call writes. By default the owner's own
+   *  writes are owner-approved and an app's are not; an import says false and
+   *  restores the file's own flag afterwards. */
+  ownerApproved?: boolean;
+  /** Merge only into a memory with the same summary AND the same body: that
+   *  is the same save made again (after a crash, or a retry), so it is handed
+   *  back as it is, with no new evidence. A memory with the same summary but
+   *  other text is never touched; this one is saved beside it. Closing
+   *  summaries use it, so a project or meeting with a similar name can't
+   *  overwrite an earlier one's outcome. */
+  distinct?: boolean;
+  /** A chunk of a restore piece: the write and its receipt are saved in one
+   *  transaction (import_chunk_write), and only while the piece's claim holds.
+   *  `map` turns what each written memory became into the chunk's receipt. */
+  chunk?: ChunkReceipt;
+}
+
+/** What the write path needs from Brain: the account's settings. */
+export interface WriteHost {
+  settings: () => Promise<BrainSettings>;
+}
+
+export class BrainWrite {
+  constructor(
+    private db: SupabaseClient,
+    readonly ownerId: string,
+    private embedder: Embedder,
+    private opts: BrainOptions,
+    private host: WriteHost,
+  ) {}
+
+  private settings() { return this.host.settings(); }
+
+  async write(actor: string, inputs: MemoryInput[], opts: WriteOptions = {}): Promise<SavedMemory[]> {
+    if (!inputs.length) throw new BrainError("memories must hold at least one memory");
+    if (inputs.length > 100) throw new BrainError("write at most 100 memories per call");
+    const settings = await this.settings();
+    if (settings.paused)
+      throw pausedError();
+    // With review on, what an AI app writes waits as staged: it can't wake, it
+    // changes no active memory, and the memories it replaces stay until approval.
+    const reviewStaging = !!opts.fromApp && settings.review_writes;
+    // The owner's own writes are approved; an app's wait for the owner before
+    // a procedural one can become a standing rule.
+    const ownerWrite = opts.ownerApproved ?? !opts.fromApp;
+    const items = inputs.map(raw => this.checkInput(raw));
+    // The whole write is saved in one transaction under the account's memory
+    // lock, or not at all. Only memories it adds count against the cap: a
+    // repeat that merges needs no new slot. If a competing save changed what
+    // the plan rests on, the write is planned again from what is there now.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const plan = await this.planWrite(items, { reviewStaging, ownerWrite, distinct: !!opts.distinct, stagedReason: opts.stagedReason });
+      let saved: { id: string; merged: boolean; superseded: string[] }[] = [];
+      // A repeat of an earlier memory of this same write merged into it.
+      const isRepeat = (r: (typeof plan.results)[number]) =>
+        !!plan.ops[r.op!] && r.fixed === undefined && plan.results.findIndex(x => x.op === r.op) !== plan.results.indexOf(r);
+      if (plan.ops.length) {
+        const base = { p_owner: this.ownerId, p_max: this.opts.maxMemories ?? 0, p_actor: actor, p_ops: plan.ops };
+        const c = opts.chunk;
+        const { data, error } = c
+          ? await this.db.rpc("import_chunk_write", { ...base, p_run: c.run, p_piece: c.piece, p_chunk: c.chunk, p_claim: c.claim,
+              p_map: c.map(plan.results.map(r => r.op === undefined ? { id: r.fixed!.id } : { op: r.op, repeat: isRepeat(r) })) })
+          : await this.db.rpc("memory_write_batch", base);
+        fail("save memories", error);
+        const outcome = (data as { outcome?: string } | null)?.outcome;
+        if (outcome === "lost") throw new ClaimLost();
+        if (outcome === "paused") throw pausedError();
+        if (outcome === "stored") throw new ChunkStored();
+        if (outcome === "retry") continue;
+        if (outcome === "full")
+          throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories, so nothing in this write was saved; archive some first`, 403);
+        if (outcome !== "saved") throw new BrainError("saving memories returned an unexpected answer", 502);
+        saved = (data as { results: typeof saved }).results;
+      }
+      return plan.results.map(r => {
+        if (r.op === undefined) return r.fixed!;
+        const s = saved[r.op];
+        const held = r.heldBeside ?? (r.heldBesideRef !== undefined ? saved[r.heldBesideRef].id : undefined);
+        const repeat = isRepeat(r);
+        return { id: s.id, summary: r.summary, merged: s.merged || repeat, superseded: repeat ? [] : s.superseded ?? [], staged: r.staged,
+          ...(held ? { held_beside: held } : {}) };
+      });
+    }
+    throw new BrainError("other saves kept changing these memories, so nothing was saved; try again", 409);
+  }
+
+  /** One memory of a write, checked before anything is read or saved. */
+  private checkInput(raw: MemoryInput) {
+    // One line: a newline in a summary could pass for a heading of the
+    // server's own output in every other app's sweep.
+    const summary = oneLine(raw.summary);
+    if (!summary) throw new BrainError("every memory needs a summary");
+    if (cueProblem(summary)) throw new BrainError(`memory "${summary.slice(0, 60)}": the summary is always a cue too, and it is only common words; say what the memory is about`);
+    if (summary.length > 500) throw new BrainError("summary is longer than 500 characters; put detail in body");
+    const body = raw.body?.trim() || null;
+    if (body && body.length > 20000) throw new BrainError("body is longer than 20000 characters");
+    const type: MemoryType = raw.type ?? "semantic";
+    if (!["episodic", "semantic", "procedural"].includes(type)) throw new BrainError(`unknown type ${type}`);
+    const cueTexts = cleanCues(raw.cues ?? []);
+    if (!cueTexts.length) throw new BrainError(`memory "${summary.slice(0, 60)}" needs at least one cue`);
+    if (cueTexts.length > MAX_CUES) throw new BrainError(`at most ${MAX_CUES} cues per memory`);
+    if (cueTexts.some(c => c.length > 200)) throw new BrainError("each cue must be 200 characters or fewer");
+    const remindAt = parseTime(raw.remind_at, "remind_at");
+    const remindUntil = parseTime(raw.remind_until, "remind_until");
+    if (remindUntil && !remindAt) throw new BrainError("remind_until needs remind_at");
+    const salience = clampUnit(raw.salience, 0.5);
+    const valence = raw.valence === undefined || raw.valence === null ? null : clampSigned(raw.valence);
+    const claimKind = raw.claim_kind ?? null;
+    if (claimKind !== null && !CLAIM_KINDS.includes(claimKind)) throw new BrainError(`claim_kind must be one of ${CLAIM_KINDS.join(", ")}`);
+    const supersedes = [...new Set((raw.supersedes ?? []).map(v => String(v).trim()).filter(Boolean))];
+    if (supersedes.length > 20) throw new BrainError("a memory can supersede at most 20 others");
+    if (supersedes.some(v => !isUuid(v))) throw new BrainError("supersedes takes memory ids");
+    return { summary, body, type, cueTexts, remindAt, remindUntil, salience, valence, claimKind, supersedes };
+  }
+
+  /** Works out what a write does, memory by memory, as the old one-at-a-time
+   *  loop did: a later memory of the same write sees the earlier ones. Reads
+   *  only; memory_write_batch saves the plan. */
+  private async planWrite(items: ReturnType<BrainWrite["checkInput"]>[],
+    o: { reviewStaging: boolean; ownerWrite: boolean; distinct: boolean; stagedReason?: "SUPERSEDED" | "MERGED" }) {
+    type Planned = { status: "active" | "staged"; norm: string; body: string | null; approved: boolean; cues: Set<string> };
+    type Row = { id: string; body: string | null; owner_approved: boolean; ref?: number };
+    const ops: Record<string, unknown>[] = [];
+    const planned: Planned[] = []; // one per insert op, by op index (merges leave a hole)
+    const archivedHere = new Set<string>();
+    const results: { op?: number; fixed?: SavedMemory; summary: string; staged: boolean; heldBeside?: string; heldBesideRef?: number }[] = [];
+    const fresh: { op: Record<string, unknown>; text: string; auto: boolean }[] = [];
+
+    const findSame = async (status: "active" | "staged", norm: string, body: string | null): Promise<Row | null> => {
+      // An earlier memory of this write that will be saved under this summary.
+      for (let k = 0; k < planned.length; k++) {
+        const p = planned[k];
+        if (p && p.status === status && p.norm === norm && (!o.distinct || p.body === body))
+          return { id: "", body: p.body, owner_approved: p.approved, ref: k };
+      }
+      const { data, error } = await this.db.from("memories")
+        .select("id, body, owner_approved").eq("owner_id", this.ownerId)
+        .eq("status", status).eq("summary_norm", norm).limit(o.distinct ? 50 : 1);
+      fail("look for duplicate", error);
+      // A distinct save is the same as another only when its body is the same too.
+      const row = (data ?? []).find(r => !archivedHere.has(r.id as string) && (!o.distinct || (r.body ?? null) === body));
+      return row ? { id: row.id as string, body: row.body ?? null, owner_approved: !!row.owner_approved } : null;
+    };
+
+    for (const it of items) {
+      let summary = it.summary;
+      // A distinct save never merges into other text, and an active summary
+      // is unique, so one that another memory already uses gets a number:
+      // "… (2)", "… (3)". The same save made again lands on the same number.
+      if (o.distinct) summary = await this.distinctSummary(summary, it.body,
+        planned.filter(Boolean).map(p => ({ norm: p.norm, body: p.body })));
+      const norm = normalizeText(summary);
+      let staging = o.reviewStaging;
+      let approved = o.ownerWrite;
+      let existing = await findSame(staging ? "staged" : "active", norm, it.body);
+      // The owner writing the same summary as an app's memory they never
+      // approved must not approve that memory's unseen text and importance.
+      // Theirs waits in Review beside it, where they choose.
+      let heldBeside: string | undefined;
+      let heldBesideRef: number | undefined;
+      if (o.ownerWrite && !staging && existing && !existing.owner_approved) {
+        if (existing.ref === undefined) heldBeside = existing.id; else heldBesideRef = existing.ref;
+        staging = true;
+        approved = false;
+        existing = await findSame("staged", norm, it.body);
+      }
+      // The same save made again: it is already here, exactly as it was saved.
+      if (o.distinct && existing) {
+        if (existing.ref === undefined)
+          results.push({ fixed: { id: existing.id, summary, merged: true, superseded: [], staged: staging, ...(heldBeside ? { held_beside: heldBeside } : {}) }, summary, staged: staging });
+        else results.push({ op: existing.ref, summary, staged: staging, heldBeside, heldBesideRef });
+        continue;
+      }
+      // Only add cues the memory does not have yet. The summary itself is
+      // always a cue too, so recall works by meaning even when the
+      // hand-picked cues miss the words a future chat uses.
+      let have: Set<string>;
+      if (existing?.ref !== undefined) have = planned[existing.ref].cues;
+      else if (existing) {
+        const { data: haveRows, error: haveErr } = await this.db.from("memory_cues")
+          .select("cue_norm").eq("owner_id", this.ownerId).eq("memory_id", existing.id).eq("kind", "semantic");
+        fail("read cues", haveErr);
+        have = new Set((haveRows ?? []).map(r => r.cue_norm as string));
+      } else have = new Set();
+      const op: Record<string, unknown> = {
+        summary, summary_norm: norm, body: it.body, type: it.type, approved, salience: it.salience,
+        strength: 0.4 + 0.4 * it.salience, valence: it.valence, claim_kind: it.claimKind,
+        staging, supersedes: it.supersedes,
+        staged_reason: staging && it.supersedes.length ? o.stagedReason ?? "SUPERSEDED" : null,
+        cues: [] as Record<string, unknown>[],
+      };
+      if (!have.has(norm)) { fresh.push({ op, text: summary.slice(0, 200), auto: true }); have.add(norm); }
+      for (const c of it.cueTexts) {
+        const n = normalizeText(c);
+        if (!have.has(n)) { fresh.push({ op, text: c, auto: false }); have.add(n); }
+      }
+      if (it.remindAt) (op.cues as Record<string, unknown>[]).push({
+        kind: "temporal", cue_text: `reminder at ${it.remindAt}`, cue_norm: "",
+        fires_after: it.remindAt, fires_until: it.remindUntil, auto: false, embedding: null,
+      });
+      const index = ops.length;
+      if (existing) Object.assign(op, { op: "merge", status: staging ? "staged" : "active",
+        ...(existing.ref !== undefined ? { ref: existing.ref } : { target: existing.id }) });
+      else {
+        Object.assign(op, { op: "insert", status: staging ? "staged" : "active" });
+        planned[index] = { status: staging ? "staged" : "active", norm, body: it.body, approved, cues: have };
+      }
+      ops.push(op);
+      if (!staging) for (const s of it.supersedes) archivedHere.add(s);
+      // A memory held beside one this write adds gets that one's id once saved.
+      results.push({ op: index, summary, staged: staging, heldBeside, heldBesideRef });
+    }
+
+    // Cues are embedded before anything is saved, all in one call, so a
+    // failing embedder leaves nothing saved.
+    const vectors = fresh.length ? await this.embedder.embedMany(fresh.map(f => f.text)) : [];
+    if (vectors.length !== fresh.length) throw new BrainError("embedding returned the wrong number of vectors", 502);
+    fresh.forEach((f, i) => (f.op.cues as Record<string, unknown>[]).unshift({
+      kind: "semantic", auto: f.auto, cue_text: f.text, cue_norm: normalizeText(f.text), embedding: toPgVector(vectors[i]),
+    }));
+    return { ops, results };
+  }
+
+  /** The summary a distinct save uses: the first of "summary", "summary (2)",
+   *  "summary (3)"… that no active or staged memory uses, or that one already
+   *  holding exactly this body (the same save made again). */
+  private async distinctSummary(summary: string, body: string | null,
+    inWrite: { norm: string; body: string | null }[] = []): Promise<string> {
+    for (let k = 1; k <= 100; k++) {
+      const tag = k === 1 ? "" : ` (${k})`;
+      const candidate = k === 1 ? summary : `${summary.slice(0, 500 - tag.length).trimEnd()}${tag}`;
+      const norm = normalizeText(candidate);
+      const { data, error } = await this.db.from("memories").select("body").eq("owner_id", this.ownerId)
+        .in("status", ["active", "staged"]).eq("summary_norm", norm).limit(50);
+      fail("look for duplicate", error);
+      // Earlier memories of the same write count as already here.
+      const rows = [...(data ?? []), ...inWrite.filter(p => p.norm === norm)];
+      if (!rows.length || rows.some(r => (r.body ?? null) === body)) return candidate;
+    }
+    throw new BrainError("too many memories already have this summary; give it a more specific one", 409);
+  }
+}
+
+function parseTime(v: string | null | undefined, name: string): string | null {
+  if (v === undefined || v === null || v === "") return null;
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) throw new BrainError(`${name} must be an ISO date-time such as 2027-01-31T09:00:00Z`);
+  return d.toISOString();
+}
