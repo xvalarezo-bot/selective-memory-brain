@@ -148,7 +148,7 @@ test("a project close whose claim lapsed and was taken over deletes nothing when
 
 // ---------------------------------------------------------------- consolidation
 
-function consolidationRig(settings: object[], refute: unknown[] = ["refuted"]) {
+function consolidationRig(settings: object[], refute: unknown[] = ["refuted"], mergeProgress: unknown[] = ["saved"]) {
   const [a, b] = [U(3), U(4)];
   const mem = (id: string, evidence: number) => ({ id, type: "semantic", claim_kind: null, strength: 0.5, salience: 0.5, valence: 0, fire_count: 1, evidence_count: evidence, last_fired_at: null });
   const r = rig(settings, q => {
@@ -157,7 +157,7 @@ function consolidationRig(settings: object[], refute: unknown[] = ["refuted"]) {
     if (q.table === "memories" && q.ops.some(o => o[0] === "in" && o[1] === "id"))
       return (q.ops.find(o => o[0] === "in" && o[1] === "id")![2] as string[]).map(id => mem(id, id === a ? 3 : id === b ? 4 : 1));
     return [];
-  }, { memory_write_batch: [retry, savedAs(U(9))], memory_refute: refute });
+  }, { memory_write_batch: [retry, savedAs(U(9))], memory_refute: refute, consolidate_merge_progress: mergeProgress });
   const plan = parseConsolidationPlan({ cycle_id: U(5), merges: [{ ids: [a, b], summary: "Synthetic: the ferns are watered on Mondays", cues: ["synthetic ferns", "synthetic Monday chores"] }], contradictions: [] });
   return { r, plan, a, b };
 }
@@ -222,4 +222,22 @@ test("consolidation: the same plan sent again after a refutation's answer was lo
   assert.deepEqual(r.rpcs.filter(([n]) => n === "memory_refute").map(([, x]) => x.p_index), [1], "only the step not yet recorded is sent");
   const read = r.queries.find(q => q.table === "memories" && q.ops.some(o => o[0] === "in" && o[1] === "id"))!;
   assert.ok(!(read.ops.find(o => o[0] === "in")![2] as string[]).includes(drop1), "the archived memory of the recorded step is not checked again");
+});
+
+test("consolidation: a merge's step is recorded by its place alone, never by writing back the whole progress", async () => {
+  // Another app may have refuted a memory of the same plan since this app read
+  // the cycle; writing back this app's older copy would erase that record.
+  const { r, plan } = consolidationRig([off, off, off, off]);
+  await r.brain.consolidate("Claude", plan);
+  assert.deepEqual(r.rpcs.filter(([n]) => n === "consolidate_merge_progress").map(([, x]) => [x.p_cycle, x.p_index, x.p_step.id, x.p_step.done]),
+    [[U(5), 0, U(9), false], [U(5), 0, U(9), true]]);
+  const progressWrites = r.queries.filter(q => q.table === "sleep_cycles" && q.ops.some(o => o[0] === "update" && "progress" in (o[1] as any)));
+  assert.equal(progressWrites.length, 1, "only the claim sets progress, while the cycle is still pending");
+  assert.ok(progressWrites[0].ops.some(o => o[0] === "eq" && o[1] === "consolidation" && o[2] === "pending"));
+});
+
+test("consolidation: a merge's step for a cycle no longer being consolidated stops the plan", async () => {
+  const { r, plan } = consolidationRig([off, off, off, off], ["refuted"], ["lost"]);
+  await assert.rejects(r.brain.consolidate("Claude", plan), (e: unknown) => e instanceof BrainError && e.status === 409 && /no longer being consolidated/.test(e.message));
+  assert.ok(!r.queries.some(q => q.table === "memories" && q.ops.some(o => o[0] === "update")), "nothing is folded");
 });

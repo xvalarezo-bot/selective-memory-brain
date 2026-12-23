@@ -917,10 +917,16 @@ export class Brain {
       fail("claim sleep cycle", claimErr);
       if (!claimed?.length) throw new BrainError("another app started consolidating that sleep cycle just now; send the same plan again to finish it");
     }
-    const save = async () => {
-      const { error } = await this.db.from("sleep_cycles").update({ progress })
-        .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "processing");
+    // Record one merge's step. The database sets only that merge's entry, so
+    // another app working on the same plan never loses a step it recorded
+    // since this app read the cycle (20270113000000).
+    const save = async (i: number) => {
+      const { data: saved, error } = await this.db.rpc("consolidate_merge_progress", {
+        p_owner: this.ownerId, p_cycle: plan.cycle_id, p_index: i, p_step: { ...progress.merges[i] },
+      });
       fail("record consolidation progress", error);
+      if (saved === "lost") throw new BrainError("that sleep cycle is no longer being consolidated; run brain_sleep for a new one", 409);
+      if (saved !== "saved") throw new BrainError("recording consolidation progress returned an unexpected answer", 502);
     };
 
     const result: ConsolidationResult = { merged: [], refuted: [] };
@@ -940,12 +946,12 @@ export class Brain {
           supersedes: m.ids,
         }], { fromApp: true, stagedReason: "MERGED", supersedesOnlyIfStaged: true });
         step = progress.merges[i] = { id: saved.id, summary: saved.summary, staged: saved.staged, done: false };
-        await save();
+        await save(i);
       }
       if (!step.done) {
         if (!step.staged) await this.foldSources(step.id, m.ids);
         step.done = true;
-        await save();
+        await save(i);
       }
       result.merged.push({ id: step.id, summary: step.summary, sources: m.ids, staged: step.staged });
     }
