@@ -12,6 +12,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { BrainError, isUuid, type Brain } from "./brain.js";
+import { ReviewCameOn } from "./brain-write.js";
 import { PROJECT_FENCE, quoteBody, safeLine } from "./text.js";
 
 /** Text limits, also enforced by the database. */
@@ -446,9 +447,7 @@ export class Projects {
     const current = await this.get(id);
     if (!current || current.status === "staged") throw new BrainError("no project with that id", 404);
     if (current.status === "closed") return this.alreadyClosed(current);
-    if (opts.fromApp && settings.review_writes)
-      throw new BrainError("the owner has review on, so apps can't close projects: the closing summary would be a memory they haven't approved. " +
-        "Tell the user the project is ready to close; they close it in the web app with the outcome.", 409);
+    if (opts.fromApp && settings.review_writes) throw reviewRefusesProjectClose();
 
     let board: Project;
     if (current.status === "closing") {
@@ -494,12 +493,12 @@ export class Projects {
       // by the summary and id it was actually saved with.
       const rest = bodies.length > 1 ? await this.brain.write(board.closed_by ?? actor,
         bodies.slice(1).map((body, i) => memory(closingPartSummary(board.title, i + 2, bodies.length), body)),
-        { fromApp: opts.fromApp, distinct: true }) : [];
+        { fromApp: opts.fromApp, distinct: true, refuseIfStaged: opts.fromApp }) : [];
       const first = closingBodies(board, outcome, rest.map(r => ({ id: r.id, summary: r.summary })))[0];
       let saved;
       try {
         [saved] = await this.brain.write(board.closed_by ?? actor,
-          [memory(`Project "${board.title}" closed: ${outcome.split("\n")[0]}`, first)], { fromApp: opts.fromApp, distinct: true });
+          [memory(`Project "${board.title}" closed: ${outcome.split("\n")[0]}`, first)], { fromApp: opts.fromApp, distinct: true, refuseIfStaged: opts.fromApp });
       } catch (err) {
         // The outcome could not be saved (the brain may be full), so the
         // later parts this close just made would describe a close that
@@ -514,7 +513,9 @@ export class Projects {
       // The summary could not be saved: put the board back as it was.
       await this.db.from("projects").update({ status: "active", closing_at: null, closing_outcome: null, closing_cues: null, closed_by: null })
         .eq("owner_id", this.ownerId).eq("id", id).eq("status", "closing").eq("closing_at", board.closing_at!);
-      throw err;
+      // Review came on while the summary was saving: nothing of this close
+      // stays, and the board and its log are as they were.
+      throw err instanceof ReviewCameOn ? reviewRefusesProjectClose() : err;
     }
 
     // Record the memory, clear the board and delete the log, all at once.
@@ -722,6 +723,12 @@ export class Projects {
       ? `already closed [${r.project.id}] ${safeLine(r.project.title)}: closed ${r.project.closed_at} by ${safeLine(r.project.closed_by)}; nothing changed.${saved}`
       : `closed [${r.project.id}] ${safeLine(r.project.title)}.${saved} The board and its log were cleared.`;
   }
+}
+
+/** Why an app can't close a project while the owner has review on. */
+function reviewRefusesProjectClose() {
+  return new BrainError("the owner has review on, so apps can't close projects: the closing summary would be a memory they haven't approved. " +
+    "Tell the user the project is ready to close; they close it in the web app with the outcome.", 409);
 }
 
 /** One line on a change, for receipts and the log; its text is one safe line. */

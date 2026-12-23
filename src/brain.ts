@@ -929,13 +929,16 @@ export class Brain {
       if (!step) {
         const sources = m.ids.map(id => rows.get(id));
         // With review on, the merged memory waits for the owner and its sources
-        // stay active until it is approved.
+        // stay active until it is approved, which folds them into it. Saved
+        // active, it is folded below. Which of the two happens is decided as
+        // the write saves, with Review as it is then, not as it was when this
+        // consolidation started (supersedesOnlyIfStaged).
         const [saved] = await this.write(actor, [{
           summary: m.summary, body: m.body, type: "semantic", cues: m.cues,
           salience: Math.max(...sources.map(r => Number(r.salience))),
           valence: mergedValence(sources.map(r => Number(r.valence))),
-          supersedes: staging ? m.ids : undefined,
-        }], { fromApp: true, stagedReason: "MERGED" });
+          supersedes: m.ids,
+        }], { fromApp: true, stagedReason: "MERGED", supersedesOnlyIfStaged: true });
         step = progress.merges[i] = { id: saved.id, summary: saved.summary, staged: saved.staged, done: false };
         await save();
       }
@@ -946,6 +949,12 @@ export class Brain {
       }
       result.merged.push({ id: step.id, summary: step.summary, sources: m.ids, staged: step.staged });
     }
+    // Review may have come on since this consolidation started: then no
+    // contradiction archives a memory without the owner. What is done stays
+    // done; the same plan, sent again once review is off, finishes it.
+    if (plan.contradictions.some((_, j) => !progress.refuted.includes(j)) && (await this.settings()).review_writes)
+      throw new BrainError("review is on, so a contradiction can't archive a memory without the owner's approval. " +
+        "What was already merged stays merged; the owner can archive the wrong memory in the web app.", 409);
     for (const [j, c] of plan.contradictions.entries()) {
       if (!progress.refuted.includes(j)) {
         await this.supersede([c.drop_id], c.keep_id, "REFUTED");

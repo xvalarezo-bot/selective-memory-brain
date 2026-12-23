@@ -21,6 +21,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Brain, BrainError, type MemoryInput } from "../../src/brain.js";
 import { ChunkStored, ClaimLost } from "../../src/brain-restore.js";
+import { ReviewCameOn } from "../../src/brain-write.js";
 
 const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "brain-write.json");
 const UPDATE = process.env.UPDATE_FIXTURES === "1";
@@ -159,6 +160,25 @@ const CASES: Case[] = [
   { name: "paused found when the settings are read again after a retry", world: {
     settingsSeq: [{ paused: false, review_writes: false }, { paused: true, review_writes: false }],
     rpc: [{ data: { outcome: "retry" } }] }, inputs: [tea], opts: { fromApp: true } },
+  { name: "a close that needs its summary active is refused when Review came on while it embedded, with nothing saved", world: {
+    settingsSeq: [{ paused: false, review_writes: false }, { paused: false, review_writes: true }],
+    rpc: [{ data: { outcome: "retry" } }] }, inputs: [tea], opts: { fromApp: true, distinct: true, refuseIfStaged: true } },
+  { name: "a close that needs its summary active is refused at once with Review on", world: { settings: { paused: false, review_writes: true } },
+    inputs: [tea], opts: { fromApp: true, distinct: true, refuseIfStaged: true } },
+  { name: "the owner's own close is never refused for Review", world: { settings: { paused: false, review_writes: true }, rpc: [saved({ id: M(1) })] },
+    inputs: [tea], opts: { distinct: true, refuseIfStaged: true } },
+  { name: "a merge saved active replaces nothing itself; its sources are left to the caller", world: { rpc: [saved({ id: M(1) })] },
+    inputs: [{ ...tea, supersedes: [M(7), M(8)] }], opts: { fromApp: true, stagedReason: "MERGED", supersedesOnlyIfStaged: true } },
+  { name: "a merge saved staged carries its sources for approval, as MERGED", world: { settings: { paused: false, review_writes: true }, rpc: [saved({ id: M(1) })] },
+    inputs: [{ ...tea, supersedes: [M(7), M(8)] }], opts: { fromApp: true, stagedReason: "MERGED", supersedesOnlyIfStaged: true } },
+  { name: "a merge planned active, saved staged when Review came on: the sources come back", world: {
+    settingsSeq: [{ paused: false, review_writes: false }, { paused: false, review_writes: true }],
+    rpc: [{ data: { outcome: "retry" } }, saved({ id: M(1) })] },
+    inputs: [{ ...tea, supersedes: [M(7), M(8)] }], opts: { fromApp: true, stagedReason: "MERGED", supersedesOnlyIfStaged: true } },
+  { name: "a merge planned staged, saved active when Review went off: the sources are dropped", world: {
+    settingsSeq: [{ paused: false, review_writes: true }, { paused: false, review_writes: false }],
+    rpc: [{ data: { outcome: "retry" } }, saved({ id: M(1) })] },
+    inputs: [{ ...tea, supersedes: [M(7), M(8)] }], opts: { fromApp: true, stagedReason: "MERGED", supersedesOnlyIfStaged: true } },
   { name: "a restore chunk saves through import_chunk_write with its receipt map", world: { maxMemories: 10, rpc: [saved({ id: M(1) }, { id: M(1), merged: true })] },
     inputs: [tea, tea], opts: { chunk, ownerApproved: false }, actor: "import" },
   { name: "a retry from the save plans the write again", world: { rpc: [{ data: { outcome: "retry" } }, saved({ id: M(1) })] }, inputs: [tea] },
@@ -288,4 +308,28 @@ test("a distinct save numbers past (2)", async () => {
   ], rpc: [saved({ id: M(1) })] });
   const [m] = await r.brain.write("Claude", [{ ...tea, body: "mine" }], { distinct: true });
   assert.equal(m.summary, "Likes green tea (4)");
+});
+
+test("a write that must stay active is refused with ReviewCameOn, before any save, when an app's write would be staged", async () => {
+  const on = rig({ settings: { paused: false, review_writes: true } });
+  await assert.rejects(on.brain.write("Claude", [tea], { fromApp: true, refuseIfStaged: true }), (e: unknown) => e instanceof ReviewCameOn && (e as BrainError).status === 409);
+  assert.deepEqual(on.rpcs, []);
+  assert.deepEqual(on.embeds, []);
+  const midway = rig({ settingsSeq: [{ paused: false, review_writes: false }, { paused: false, review_writes: true }], rpc: [{ data: { outcome: "retry" } }] });
+  await assert.rejects(midway.brain.write("Claude", [tea], { fromApp: true, refuseIfStaged: true }), (e: unknown) => e instanceof ReviewCameOn);
+  assert.equal(midway.rpcs.length, 1, "only the save that answered retry, which saved nothing");
+});
+
+test("a merge's sources go with it only when it is saved staged, whichever way Review went while it saved", async () => {
+  const sources = [M(7), M(8)];
+  const opts = { fromApp: true, stagedReason: "MERGED" as const, supersedesOnlyIfStaged: true };
+  const plans = async (settingsSeq: World["settingsSeq"]) => {
+    const r = rig({ settingsSeq, rpc: [{ data: { outcome: "retry" } }, saved({ id: M(1) })] });
+    await r.brain.write("Claude", [{ ...tea, supersedes: sources }], opts);
+    return r.rpcs.map(([, a]) => { const op = (a as any).p_ops[0]; return [op.status, op.supersedes, op.staged_reason]; });
+  };
+  assert.deepEqual(await plans([{ paused: false, review_writes: false }, { paused: false, review_writes: true }]),
+    [["active", [], null], ["staged", sources, "MERGED"]]);
+  assert.deepEqual(await plans([{ paused: false, review_writes: true }, { paused: false, review_writes: false }]),
+    [["staged", sources, "MERGED"], ["active", [], null]]);
 });
