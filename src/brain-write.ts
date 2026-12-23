@@ -38,6 +38,11 @@ export interface WriteOptions {
    *  transaction (import_chunk_write), and only while the piece's claim holds.
    *  `map` turns what each written memory became into the chunk's receipt. */
   chunk?: ChunkReceipt;
+  /** A consolidation's merge: the merged memory, the folding of its sources
+   *  and the cycle's record of the step are saved in one transaction
+   *  (consolidate_merge), once for each place in the plan. If that place is
+   *  already recorded, nothing is saved and write returns []. */
+  merge?: MergeReceipt;
   /** The caller goes on to act as if what it saves is active (an app closing
    *  a meeting or a project deletes the turns, or clears the board, right
    *  after). An app's write that would wait for review instead, because the
@@ -51,6 +56,23 @@ export interface WriteOptions {
    *  attempt, from the settings the save checks, so Review switched either way
    *  while the write is saving never leaves a merge with the wrong targets. */
   supersedesOnlyIfStaged?: boolean;
+}
+
+/** One merge of a consolidation as the sleep cycle records it. `sources` are
+ *  the memories it really took in, or for a staged one those that approving
+ *  it folds; a step an earlier server recorded has none listed. */
+export interface MergeStep { id: string; summary: string; staged: boolean; done: boolean; sources?: string[] }
+
+/** Which merge a write is, and where its step goes. */
+export interface MergeReceipt {
+  cycle: string; index: number; sources: string[];
+  /** Called with the step as it is recorded, by this write or an earlier one. */
+  recorded: (step: MergeStep) => void;
+}
+
+/** The sleep cycle a consolidation step belongs to was finished meanwhile. */
+export function cycleLost() {
+  return new BrainError("that sleep cycle is no longer being consolidated; run brain_sleep for a new one", 409);
 }
 
 /** An app's write that the caller needs active would wait for the owner's
@@ -111,16 +133,19 @@ export class BrainWrite {
         !!plan.ops[r.op!] && r.fixed === undefined && plan.results.findIndex(x => x.op === r.op) !== plan.results.indexOf(r);
       if (plan.ops.length) {
         const base = { p_owner: this.ownerId, p_max: this.opts.maxMemories ?? 0, p_actor: actor, p_ops: plan.ops };
-        const c = opts.chunk;
+        const c = opts.chunk, m = opts.merge;
         const { data, error } = c
           ? await this.db.rpc("import_chunk_write", { ...base, p_run: c.run, p_piece: c.piece, p_chunk: c.chunk, p_claim: c.claim,
               p_map: c.map(plan.results.map(r => r.op === undefined ? { id: r.fixed!.id } : { op: r.op, repeat: isRepeat(r) })) })
-          : await this.db.rpc("memory_write_batch", { ...base, p_app_review: opts.fromApp ? settings.review_writes : null });
+          : await this.db.rpc(m ? "consolidate_merge" : "memory_write_batch", { ...base, p_app_review: opts.fromApp ? settings.review_writes : null,
+              ...(m ? { p_cycle: m.cycle, p_index: m.index, p_sources: m.sources } : {}) });
         fail("save memories", error);
         const outcome = (data as { outcome?: string } | null)?.outcome;
-        if (outcome === "lost") throw new ClaimLost();
+        if (outcome === "lost") throw m ? cycleLost() : new ClaimLost();
         if (outcome === "paused") throw pausedError();
         if (outcome === "stored") throw new ChunkStored();
+        if (m && (outcome === "saved" || outcome === "recorded")) m.recorded((data as { step: MergeStep }).step);
+        if (m && outcome === "recorded") return [];
         if (outcome === "retry") continue;
         if (outcome === "full")
           throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories, so nothing in this write was saved; archive some first`, 403);
