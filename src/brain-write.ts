@@ -59,12 +59,9 @@ export class BrainWrite {
   async write(actor: string, inputs: MemoryInput[], opts: WriteOptions = {}): Promise<SavedMemory[]> {
     if (!inputs.length) throw new BrainError("memories must hold at least one memory");
     if (inputs.length > 100) throw new BrainError("write at most 100 memories per call");
-    const settings = await this.settings();
+    let settings = await this.settings();
     if (settings.paused)
       throw pausedError();
-    // With review on, what an AI app writes waits as staged: it can't wake, it
-    // changes no active memory, and the memories it replaces stay until approval.
-    const reviewStaging = !!opts.fromApp && settings.review_writes;
     // The owner's own writes are approved; an app's wait for the owner before
     // a procedural one can become a standing rule.
     const ownerWrite = opts.ownerApproved ?? !opts.fromApp;
@@ -73,7 +70,17 @@ export class BrainWrite {
     // lock, or not at all. Only memories it adds count against the cap: a
     // repeat that merges needs no new slot. If a competing save changed what
     // the plan rests on, the write is planned again from what is there now.
+    // The save checks Pause and Review again under its own lock: if the owner
+    // switched Review while the cues were embedded, it answers retry, and the
+    // write is planned again with the settings as they are now.
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) {
+        settings = await this.settings();
+        if (settings.paused) throw pausedError();
+      }
+      // With review on, what an AI app writes waits as staged: it can't wake, it
+      // changes no active memory, and the memories it replaces stay until approval.
+      const reviewStaging = !!opts.fromApp && settings.review_writes;
       const plan = await this.planWrite(items, { reviewStaging, ownerWrite, distinct: !!opts.distinct, stagedReason: opts.stagedReason });
       let saved: { id: string; merged: boolean; superseded: string[] }[] = [];
       // A repeat of an earlier memory of this same write merged into it.
@@ -85,7 +92,7 @@ export class BrainWrite {
         const { data, error } = c
           ? await this.db.rpc("import_chunk_write", { ...base, p_run: c.run, p_piece: c.piece, p_chunk: c.chunk, p_claim: c.claim,
               p_map: c.map(plan.results.map(r => r.op === undefined ? { id: r.fixed!.id } : { op: r.op, repeat: isRepeat(r) })) })
-          : await this.db.rpc("memory_write_batch", base);
+          : await this.db.rpc("memory_write_batch", { ...base, p_app_review: opts.fromApp ? settings.review_writes : null });
         fail("save memories", error);
         const outcome = (data as { outcome?: string } | null)?.outcome;
         if (outcome === "lost") throw new ClaimLost();
