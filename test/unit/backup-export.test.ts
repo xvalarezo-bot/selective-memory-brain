@@ -133,6 +133,8 @@ const FORMATS: Record<string, string[]> = {
     "public.sleep_cycles", "public.todos", "public.username_holds"],
 };
 
+FORMATS["3"] = [...FORMATS["2"], "public.admin_recall_changes"].sort();
+
 test("the backed-up table list is the one its format names", () => {
   assert.match(FORMAT, /^\d+$/, "backup/tables.txt has a format line");
   assert.ok(FORMATS[FORMAT], `format ${FORMAT} has no pinned table list in this test`);

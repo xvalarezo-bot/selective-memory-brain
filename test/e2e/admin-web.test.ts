@@ -69,3 +69,38 @@ test("admin hides private fields, offers retry and shows daily totals only for t
     assert.equal(loads, 4);
   } finally { await stopApp(); }
 });
+
+test("the owner must confirm before sending sweep data to OpenAI", async () => {
+  const writes: unknown[] = [];
+  let enabled = false;
+  fake.api = (path, init) => {
+    if (path === "/me") return json(fakeMe({ is_admin: true }));
+    if (path === "/admin/recall") {
+      if (init.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        writes.push(body);
+        enabled = body.enabled;
+      }
+      return json({ enabled, locked: false, changed_at: "2026-12-23T02:00:00Z", changed_by: "you" });
+    }
+  };
+  await startApp({ url: "https://brain.example.test/admin", session: fakeSession() });
+  try {
+    const toggle = () => byTest("admin-recall")?.querySelector("button");
+    await until("recall control", toggle);
+    let prompt = "";
+    window.confirm = question => { prompt = String(question); return false; };
+    await click(toggle());
+    assert.match(prompt, /all accounts.*Sweep messages.*leave this server.*OpenAI/);
+    assert.deepEqual(writes, []);
+    window.confirm = () => true;
+    await click(toggle());
+    await until("on", () => toggle()?.textContent === "Turn off");
+    assert.match(byTest("admin-recall")!.textContent!, /Last changed by you/);
+    window.confirm = () => false;
+    await click(toggle());
+    await until("off", () => toggle()?.textContent === "Turn on");
+    assert.deepEqual(writes, [{ enabled: true, confirmed: true }, { enabled: false, confirmed: false }]);
+    assert.ok(!document.body.innerHTML.includes(EMAIL));
+  } finally { await stopApp(); }
+});

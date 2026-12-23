@@ -5,7 +5,7 @@ import { createClient } from "@supabase/supabase-js";
 import { createApp } from "../../src/app.js";
 import { adminOwnerId } from "../../src/config.js";
 import { AdminCounters } from "../../src/admin-counters.js";
-import { adminOverview, outcomeFor, telemetry } from "../../src/admin.js";
+import { adminOverview, outcomeFor, recallSetting, telemetry } from "../../src/admin.js";
 import { testConfig } from "./helpers.js";
 
 const owner = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -306,4 +306,18 @@ test("web counters flush on their own and a slow metric write cannot delay a web
   assert.equal((await missing()).status, 404);
   release();
   assert.ok(await app.flushCounters());
+});
+
+test("only a successful empty recall history uses the server default", async () => {
+  for (const [response, expected] of [
+    [[], true],
+    [[{ enabled: false, changed_at: "2026-12-23T01:02:03.456789+00:00", changed_by: owner }], false],
+    [[{ enabled: "false" }], undefined],
+    [null, undefined],
+  ] as const) {
+    const db = createClient("https://db.invalid", "synthetic", { global: {
+      fetch: async () => response ? Response.json(response) : Response.json({ message: secret }, { status: 403 }),
+    } });
+    assert.equal((await recallSetting(db))?.enabled, expected);
+  }
 });

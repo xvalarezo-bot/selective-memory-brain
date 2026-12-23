@@ -7,7 +7,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
-import { startServer, signUp, admin, web, type Harness, type User } from "./harness.js";
+import { startServer, signUp, admin, web, mcp, personalToken, type Harness, type User } from "./harness.js";
 import { createApp } from "../../src/app.js";
 import { Brain, type BrainOptions } from "../../src/brain.js";
 import { EMBEDDING_DIM, OpenAILargeEmbedder, RECALL_DIM, toPgVector, type Embedder, type RecallEmbedder } from "../../src/embeddings.js";
@@ -555,4 +555,73 @@ test("the server says which space recall uses", async () => {
   const body: any = await res.json();
   assert.equal(body.recall_embeddings, "hash-large");
   assert.equal(body.embeddings, "hash");
+});
+
+test("only the owner can switch recall across accounts, requests and restarts", async t => {
+  const owner = await signUp(), user = await signUp();
+  const paid = new Controlled(RECALL_DIM), local = new Controlled(EMBEDDING_DIM);
+  const path = "/admin/recall";
+  const start = async (env = true) => {
+    const cfg = { ...h.cfg, adminOwnerId: owner.id, recall: env
+      ? { provider: "openai-large" as const, floor: 0.4, top: 2, startsAt: 0 } : null };
+    const server = createApp({ cfg, recallEmbedder: paid, embedder: local }).listen(0, "127.0.0.1");
+    await new Promise(r => server.once("listening", r));
+    const base = "http://127.0.0.1:" + (server.address() as { port: number }).port;
+    const stop = () => new Promise<void>(r => server.close(() => r()));
+    t.after(() => { if (server.listening) return stop(); });
+    return { cfg, base, stop };
+  };
+  const first = await start();
+  assert.equal((await web(first, owner, path)).body.enabled, true);
+  assert.equal((await web(h, owner, path, { body: { enabled: false } })).status, 403);
+  assert.equal((await web(first, user, path)).status, 403);
+  assert.equal((await web(first, user, path, { body: { enabled: false, owner_id: owner.id } })).status, 403);
+  assert.equal((await web(first, owner, path, { body: { enabled: "false" } })).status, 400);
+  for (const jwt of [user.jwt, owner.jwt]) {
+    const browser = createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, {
+      auth: { persistSession: false }, global: { headers: { Authorization: "Bearer " + jwt } },
+    });
+    assert.ok((await browser.from("admin_recall_changes").select("*")).error);
+    assert.ok((await browser.rpc("admin_set_recall", { p_actor: owner.id, p_enabled: false })).error);
+  }
+  await remember(user, [{ summary: "Synthetic tea", cue: "tea ceremony", sim: 0.9 }]);
+  const off = await Promise.all([1, 2].map(() => web(first, owner, path, { body: { enabled: false, changed_by: user.id } })));
+  for (const r of off) {
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body, { enabled: false, locked: false, changed_by: "you", changed_at: r.body.changed_at });
+    assert.ok(Number.isFinite(Date.parse(r.body.changed_at)));
+  }
+  await first.stop();
+  const next = await start();
+  assert.deepEqual((await web(next, owner, path)).body, off[0].body);
+  assert.equal((await web(next, owner, path, { body: { enabled: true } })).status, 400);
+  const client = await mcp(next, (await personalToken(next, user, "read")).token);
+  t.after(() => client.close());
+  async function query() {
+    assert.equal((await client.call("brain_sweep", { message: "q: tea ceremony" })).isError, false);
+    assert.equal((await client.call("brain_recall", { query: "q: tea" })).isError, false);
+    assert.equal((await web(next, user, "/search?q=tea")).status, 200);
+    assert.equal((await web(next, user, "/sweep", { body: { message: "q: tea" } })).status, 200);
+  }
+  await query();
+  assert.equal(local.calls, 4);
+  assert.equal(paid.calls, 0);
+  assert.equal(await missingLarge(user), 1);
+  const on = await web(next, owner, path, { body: { enabled: true, confirmed: true } });
+  assert.equal(on.body.enabled, true);
+  await query();
+  assert.equal(paid.calls, 5, "four queries plus the missing cue");
+  assert.equal(await missingLarge(user), 0);
+
+  const killed = await start(false);
+  const status = (await web(killed, owner, path)).body;
+  assert.equal(status.enabled, false);
+  assert.equal(status.locked, true);
+  assert.equal((await web(killed, owner, path, { body: { enabled: true, confirmed: true } })).status, 409);
+  assert.equal((await web(killed, user, "/search?q=tea")).status, 200);
+  assert.equal(paid.calls, 5);
+  const audit = await admin().from("admin_recall_changes").select("enabled,changed_at")
+    .eq("changed_by", owner.id).order("revision");
+  assert.ifError(audit.error);
+  assert.deepEqual(audit.data, [off[0].body, on.body].map(({ enabled, changed_at }) => ({ enabled, changed_at })));
 });

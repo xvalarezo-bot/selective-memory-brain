@@ -11,7 +11,7 @@
 # folder from a commit that has its format (docs/BACKUP.md, "Pick the backup").
 # reader-role.sql lets the backup login read these tables.
 
-format 2
+format 3
 
 auth.users                   backup
 auth.identities              backup
@@ -25,6 +25,7 @@ public.rooms                 backup
 public.room_turns            backup
 
 public.access_tokens         backup
+public.admin_recall_changes  backup
 public.blocks                backup
 public.brain_maintenance     backup
 public.brain_settings        backup
