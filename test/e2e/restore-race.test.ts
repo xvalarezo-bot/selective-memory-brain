@@ -9,6 +9,7 @@
 // and says so. Synthetic data only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { signUp, startServer, web } from "./harness.js";
 
@@ -86,4 +87,26 @@ test("an edit that asks for the status a memory already has never writes it: arc
     await write("Synthetic pottery glaze notes");
     assert.equal((await web(h, u, "/memories?status=active&limit=50")).body.total, 2, "the account is at its cap, not past it");
   } finally { await h.stop(); }
+});
+
+test("opposite recall flips serialize before reading the setting and never block ordinary reads", { skip }, async () => {
+  const actor = randomUUID();
+  const history = `select enabled from public.admin_recall_changes where changed_by = '${actor}' order by revision`;
+  sql("select public.admin_set_recall(true, gen_random_uuid())");
+  const first = new Session(), second = new Session();
+  try {
+    first.send(`begin; select pg_backend_pid(); select public.admin_set_recall(false, '${actor}'); select 'held';`);
+    const pid = (await first.until("held")).split("\n").find(line => /^\d+$/.test(line))!;
+    // Without serialization, the second writer sees the old "on" and drops its request as a no-op.
+    second.send(`select public.admin_set_recall(true, '${actor}'); select 'done';`);
+    await blockedBy(pid, 5000);
+    assert.equal(sql(`set statement_timeout = '2s'; ${history}`), "");
+    first.send("commit; select 'committed';");
+    await first.until("committed");
+    await second.until("done");
+    assert.equal(sql(history), "f\nt");
+  } finally {
+    await first.close();
+    await second.close();
+  }
 });

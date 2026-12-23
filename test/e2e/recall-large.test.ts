@@ -7,7 +7,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
-import { startServer, signUp, admin, web, mcp, personalToken, type Harness, type User } from "./harness.js";
+import { startServer, signUp, freshSignIn, admin, web, mcp, personalToken, type Harness, type User } from "./harness.js";
 import { createApp } from "../../src/app.js";
 import { Brain, type BrainOptions } from "../../src/brain.js";
 import { EMBEDDING_DIM, OpenAILargeEmbedder, RECALL_DIM, toPgVector, type Embedder, type RecallEmbedder } from "../../src/embeddings.js";
@@ -562,7 +562,7 @@ test("only the owner can switch recall across accounts, requests and restarts", 
   const paid = new Controlled(RECALL_DIM), local = new Controlled(EMBEDDING_DIM);
   const path = "/admin/recall";
   const start = async (env = true) => {
-    const cfg = { ...h.cfg, adminOwnerId: owner.id, recall: env
+    const cfg = { ...h.cfg, adminOwnerId: owner.id, reauthWindowMs: 3000, recall: env
       ? { provider: "openai-large" as const, floor: 0.4, top: 2, startsAt: 0 } : null };
     const server = createApp({ cfg, recallEmbedder: paid, embedder: local }).listen(0, "127.0.0.1");
     await new Promise(r => server.once("listening", r));
@@ -585,7 +585,13 @@ test("only the owner can switch recall across accounts, requests and restarts", 
     assert.ok((await browser.rpc("admin_set_recall", { p_actor: owner.id, p_enabled: false })).error);
   }
   await remember(user, [{ summary: "Synthetic tea", cue: "tea ceremony", sim: 0.9 }]);
-  const off = await Promise.all([1, 2].map(() => web(first, owner, path, { body: { enabled: false, changed_by: user.id } })));
+  const health = async (server: Harness) => (await fetch(server.base + "/health")).json();
+  const before = await health(first);
+  assert.equal(before.recall_ready, true);
+  await new Promise(r => setTimeout(r, 4000)); // Let both sign-ins age out.
+  const off = await Promise.all([1, 2].map(() => web(first, owner, path, {
+    body: { enabled: false, changed_by: user.id }, reauth: "none",
+  })));
   for (const r of off) {
     assert.equal(r.status, 200);
     assert.deepEqual(r.body, { enabled: false, locked: false, changed_by: "you", changed_at: r.body.changed_at });
@@ -593,6 +599,16 @@ test("only the owner can switch recall across accounts, requests and restarts", 
   }
   await first.stop();
   const next = await start();
+  assert.deepEqual(await health(next), before, "public health reveals neither the switch nor its audit history");
+  const body = { enabled: true, confirmed: true };
+  const other = await web(next, user, path, { body, reauth: "none" });
+  assert.equal(other.status, 403);
+  assert.deepEqual(other.body, { error: "forbidden" });
+  for (const headers of [undefined, { "X-Reauth": await freshSignIn(user) }]) {
+    const refused = await web(next, owner, path, { body, headers, reauth: "none" });
+    assert.equal(refused.status, 403);
+    assert.equal(refused.body.code, "reauth_required");
+  }
   assert.deepEqual((await web(next, owner, path)).body, off[0].body);
   assert.equal((await web(next, owner, path, { body: { enabled: true } })).status, 400);
   const client = await mcp(next, (await personalToken(next, user, "read")).token);

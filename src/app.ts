@@ -150,8 +150,18 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
 
   // /health is the path to use. Cloud Run's front end keeps paths ending in "z" for itself and
   // answers /healthz with its own 404, so /healthz stays only for hosts already set up with it.
-  app.get(["/health", "/healthz"], (_req, res) => {
-    res.json({ ok: true, version: SERVER_VERSION, embeddings: embedder.name, recall_embeddings: recallEmbedder?.name ?? "off" });
+  // Public liveness stays up during fallback. Only readiness is public, never
+  // the owner's switch position. Coalesce public probes, never sweep reads.
+  let probe: { until: number; ready: Promise<boolean> } | undefined;
+  app.get(["/health", "/healthz"], async (_req, res) => {
+    if (!probe || Date.now() >= probe.until) {
+      probe = { until: Date.now() + 5000, ready: recallSetting(db).then(row => row !== null) };
+    }
+    const ready = await probe.ready;
+    res.set("Cache-Control", "no-store").json({
+      ok: true, version: SERVER_VERSION, embeddings: embedder.name, recall_ready: ready,
+      recall_embeddings: ready ? recallEmbedder?.name ?? "off" : "off",
+    });
   });
 
   // Runtime settings for the browser: only public values.
@@ -292,9 +302,18 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
 
   // Separate from aggregate reports and MCP. Neither the actor nor the
   // environment override can be supplied by the browser.
-  api.route("/admin/recall").get(recallControl).post(recallControl);
+  api.route("/admin/recall")
+    .all((req: Authed, res, next) => {
+      if (!isAdmin(req.ownerId)) return void res.status(403).json({ error: "forbidden" });
+      next();
+    })
+    .get(recallControl)
+    .post((req, res, next) => {
+      // A stale session can still stop sending text immediately.
+      if (req.body?.enabled === true) return reauth(req, res, next);
+      next();
+    }, recallControl);
   async function recallControl(req: Authed, res: Response) {
-    if (!isAdmin(req.ownerId)) return res.status(403).json({ error: "forbidden" });
     const locked = !cfg.recall || Date.now() < cfg.recall.startsAt;
     if (req.method === "POST") {
       const enabled = req.body?.enabled;
@@ -305,7 +324,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
       if (error) return res.status(503).json({ error: "recall setting unavailable" });
     }
     const setting = await recallSetting(db);
-    if (!setting) return res.status(503).json({ error: "recall setting unavailable" });
+    if (!setting) return res.status(503).json({ error: "recall setting unavailable", code: "recall_degraded" });
     res.json({
       enabled: !locked && setting.enabled, locked, changed_at: setting.changed_at,
       changed_by: setting.changed_by ? (setting.changed_by === req.ownerId ? "you" : "previous_owner") : null,

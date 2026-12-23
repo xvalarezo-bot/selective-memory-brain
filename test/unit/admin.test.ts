@@ -321,3 +321,40 @@ test("only a successful empty recall history uses the server default", async () 
     assert.equal((await recallSetting(db))?.enabled, expected);
   }
 });
+
+test("missing recall migration fails readiness and alerts the owner while queries stay local", async t => {
+  let paid = 0, reads = 0;
+  const db = createClient("https://db.invalid", "synthetic", { global: {
+    fetch: async url => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith("/auth/v1/user")) return Response.json({ id: owner });
+      if (path.endsWith("/disclaimer_acceptances")) return Response.json([{ id: 1 }]);
+      if (path.endsWith("/admin_recall_changes")) {
+        reads++;
+        return Response.json({ message: secret }, { status: 404 });
+      }
+      return Response.json([]);
+    },
+  } });
+  const cfg = testConfig({ adminOwnerId: owner, recall: { provider: "openai-large", startsAt: 0, floor: 0.4, top: 2 } });
+  const recallEmbedder = { name: "openai:text-embedding-3-large", dims: 3072, async embedMany() { paid++; return []; } };
+  const server = createApp({ cfg, db, recallEmbedder }).listen(0, "127.0.0.1");
+  t.after(() => { server.close(); });
+  await new Promise(r => server.once("listening", r));
+  const base = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+  const probes = await Promise.all(["/health", "/healthz"].map(path => fetch(base + path).then(r => r.json())));
+  for (const probe of probes) {
+    assert.equal(probe.ok, true);
+    assert.equal(probe.recall_ready, false);
+    assert.equal(probe.recall_embeddings, "off");
+    assert.ok(!JSON.stringify(probe).includes(secret));
+  }
+  assert.equal(reads, 1);
+  const headers = { authorization: "Bearer synthetic" };
+  const status = await fetch(base + "/api/admin/recall", { headers });
+  assert.equal(status.status, 503);
+  assert.deepEqual(await status.json(), { error: "recall setting unavailable", code: "recall_degraded" });
+  assert.equal((await fetch(base + "/api/search?q=tea", { headers })).status, 200);
+  assert.equal(reads, 3, "admin and recall requests bypass the health cache");
+  assert.equal(paid, 0);
+});
