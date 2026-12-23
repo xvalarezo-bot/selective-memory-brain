@@ -77,3 +77,38 @@ test("pageAll stops at the first short page and names its context when a page fa
   assert.deepEqual(await pageAll(async () => ({ data: null, error: null }), "read y"), []);
   await assert.rejects(pageAll(async () => ({ data: null, error: { message: "boom" } }), "read z"), { message: "read z: boom" });
 });
+
+/** A table of `total` numbered rows, read in pages as PostgREST serves them:
+ *  rows from..to inclusive. */
+const table = (total: number) => {
+  const ranges: [number, number][] = [];
+  const page = async (from: number, to: number) => {
+    ranges.push([from, to]);
+    return { data: Array.from({ length: Math.max(0, Math.min(to, total - 1) - from + 1) }, (_, i) => from + i), error: null };
+  };
+  return { page, ranges };
+};
+
+test("pageAll returns every row exactly once, in order, across pages", async () => {
+  for (const total of [0, 1, PAGE_SIZE - 1, PAGE_SIZE, PAGE_SIZE + 1, 2 * PAGE_SIZE, 2 * PAGE_SIZE + 7]) {
+    const t = table(total);
+    const rows = await pageAll(t.page, "read t");
+    assert.deepEqual(rows, Array.from({ length: total }, (_, i) => i), `total ${total}`);
+    // Each page asks for the next PAGE_SIZE rows, with no gap and no overlap.
+    assert.deepEqual(t.ranges, Array.from({ length: Math.floor(total / PAGE_SIZE) + 1 }, (_, i) => [i * PAGE_SIZE, (i + 1) * PAGE_SIZE - 1]), `total ${total}`);
+  }
+});
+
+test("a failure on a later page fails the whole read, with no partial rows", async () => {
+  for (const failAt of [1, 2]) {
+    const pages: number[] = [];
+    const read = pageAll(async (from) => {
+      const n = from / PAGE_SIZE;
+      pages.push(n);
+      if (n === failAt) return { data: [99], error: { message: `page ${n} down` } };
+      return { data: Array(PAGE_SIZE).fill(n), error: null };
+    }, "read memories");
+    await assert.rejects(read, { message: `read memories: page ${failAt} down` });
+    assert.deepEqual(pages, Array.from({ length: failAt + 1 }, (_, i) => i));
+  }
+});
