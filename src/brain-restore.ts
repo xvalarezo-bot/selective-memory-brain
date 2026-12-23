@@ -74,6 +74,9 @@ export class BrainRestore {
     if (list.length > 10 * limit) throw new BrainError(`import at most ${limit} memories at a time`);
     const importable = list.filter(m => !m?.status || m.status === "active").length;
     if (importable > limit) throw new BrainError(`import at most ${limit} memories at a time`);
+    // Links and rejected dreams are checked here too, before anything is
+    // saved: a file over a limit is refused whole, never cut short in silence.
+    checkImportLists(data);
     const parsed = this.parseImport(list);
     const { imported, merged, newId } = await this.saveImport(parsed, (done, total, why) =>
       `the import stopped after ${done} of ${total} memories (${why}). The ones saved stay; importing the same file again finishes it without saving any twice.`);
@@ -541,7 +544,7 @@ export class BrainRestore {
     const raw: any[] = Array.isArray((data as any)?.memory_links) ? (data as any).memory_links : [];
     const links: { from: string; to: string; type: string; note: string | null }[] = [];
     let skipped = 0;
-    for (const l of raw.slice(0, 20000)) {
+    for (const l of raw) {
       if (l?.status && l.status !== "active") { skipped++; continue; }
       const from = newId.get(String(l?.from_id)), to = newId.get(String(l?.to_id));
       const type = String(l?.type ?? "");
@@ -575,7 +578,7 @@ export class BrainRestore {
     const raw: any[] = Array.isArray((data as any)?.dream_proposals) ? (data as any).dream_proposals : [];
     const rows: { a_id: string; b_id: string; kind: "duplicate" | "related"; score: number }[] = [];
     const seen = new Set<string>();
-    for (const d of raw.slice(0, 20000)) {
+    for (const d of raw) {
       if (d?.status !== "rejected") continue;
       const x = newId.get(String(d?.a_id)), y = newId.get(String(d?.b_id));
       if (!x || !y || x === y) continue;
@@ -717,6 +720,32 @@ const MAX_IMPORTED_REMINDERS = 1000;
  *  takes MAX_CUES; a memory said again gathers more, and an export holds them
  *  all, so the import adds the rest the way a repeat would, without evidence. */
 const MAX_IMPORTED_CUES = 500;
+
+/** Links, and rejected dream proposals, one direct import may restore (each).
+ *  An export also holds links that were removed and dreams still waiting or
+ *  approved, which are not restored; up to ten times as many of those are let
+ *  through, as for archived memories. A bigger file is restored in pieces. */
+export const MAX_IMPORTED_LINKS = 20000;
+
+/** Refuse a direct import whose links or dream proposals are not a list, or
+ *  are more than it restores. It runs before anything is saved, so a refused
+ *  file leaves no memory, link or dream behind. */
+function checkImportLists(data: unknown) {
+  const lists = [
+    { key: "memory_links", what: "links", counts: (l: any) => !l?.status || l.status === "active" },
+    { key: "dream_proposals", what: "rejected dream proposals", counts: (d: any) => d?.status === "rejected" },
+  ] as const;
+  if (Array.isArray(data)) return;
+  for (const { key, what, counts } of lists) {
+    const raw = (data as any)?.[key];
+    if (raw == null) continue;
+    if (!Array.isArray(raw)) throw new BrainError(`${key} must be a list`);
+    const restored = raw.filter(counts).length;
+    if (raw.length > 10 * MAX_IMPORTED_LINKS || restored > MAX_IMPORTED_LINKS)
+      throw new BrainError(`${key} holds ${restored > MAX_IMPORTED_LINKS ? `${restored} ${what}` : `${raw.length} entries`}; one import takes at most ${MAX_IMPORTED_LINKS} ${what}`
+        + ` (and ${10 * MAX_IMPORTED_LINKS} entries in all), so nothing was saved. Restore a file this big in pieces, with /api/import/runs.`, 413);
+  }
+}
 
 /** One piece of a restore in pieces: at most this many bytes as JSON, and at
  *  most this much work, so each piece saves well within a request's time. */
