@@ -917,10 +917,16 @@ export class Brain {
       fail("claim sleep cycle", claimErr);
       if (!claimed?.length) throw new BrainError("another app started consolidating that sleep cycle just now; send the same plan again to finish it");
     }
-    const save = async () => {
-      const { error } = await this.db.from("sleep_cycles").update({ progress })
-        .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "processing");
+    // Record one merge's step. The database sets only that merge's entry, so
+    // another app working on the same plan never loses a step it recorded
+    // since this app read the cycle (20270113000000).
+    const save = async (i: number) => {
+      const { data: saved, error } = await this.db.rpc("consolidate_merge_progress", {
+        p_owner: this.ownerId, p_cycle: plan.cycle_id, p_index: i, p_step: { ...progress.merges[i] },
+      });
       fail("record consolidation progress", error);
+      if (saved === "lost") throw new BrainError("that sleep cycle is no longer being consolidated; run brain_sleep for a new one", 409);
+      if (saved !== "saved") throw new BrainError("recording consolidation progress returned an unexpected answer", 502);
     };
 
     const result: ConsolidationResult = { merged: [], refuted: [] };
@@ -940,12 +946,12 @@ export class Brain {
           supersedes: m.ids,
         }], { fromApp: true, stagedReason: "MERGED", supersedesOnlyIfStaged: true });
         step = progress.merges[i] = { id: saved.id, summary: saved.summary, staged: saved.staged, done: false };
-        await save();
+        await save(i);
       }
       if (!step.done) {
         if (!step.staged) await this.foldSources(step.id, m.ids);
         step.done = true;
-        await save();
+        await save(i);
       }
       result.merged.push({ id: step.id, summary: step.summary, sources: m.ids, staged: step.staged });
     }
@@ -955,16 +961,20 @@ export class Brain {
         // a lock on the settings: once the owner pauses memory or turns review
         // on, even part-way through, no contradiction archives a memory. What
         // is done stays done; the same plan, sent again once memory is resumed
-        // and review is off, finishes the rest.
-        const { data: refuted, error: rErr } = await this.db.rpc("memory_refute", { p_owner: this.ownerId, p_keep: c.keep_id, p_drop: c.drop_id });
+        // and review is off, finishes the rest. The same transaction records
+        // the step in the cycle's progress, so a refutation whose answer was
+        // lost is already recorded when the plan is sent again.
+        const { data: refuted, error: rErr } = await this.db.rpc("memory_refute", {
+          p_owner: this.ownerId, p_keep: c.keep_id, p_drop: c.drop_id, p_cycle: plan.cycle_id, p_index: j,
+        });
         fail("refute memory", rErr);
         if (refuted === "paused") throw pausedError();
         if (refuted === "review")
           throw new BrainError("review is on, so a contradiction can't archive a memory without the owner's approval. " +
             "What was already done stays done; the owner can archive the wrong memory in the web app.", 409);
+        if (refuted === "lost") throw new BrainError("that sleep cycle is no longer being consolidated; run brain_sleep for a new one", 409);
         if (refuted !== "refuted") throw new BrainError("refuting a memory returned an unexpected answer", 502);
         progress.refuted.push(j);
-        await save();
       }
       result.refuted.push(c);
     }
