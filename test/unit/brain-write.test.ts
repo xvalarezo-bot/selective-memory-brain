@@ -1,8 +1,11 @@
 // Characterization test for split PR 7: the write path (write, its input
 // checks, the write plan and distinct summaries) as on main 221a26c, so
-// moving it out of src/brain.ts can show it changed nothing. A fake database
-// answers each read from fixed rows and records every query and every rpc;
-// a fake embedder records what it was asked to embed. For each case the
+// moving it out of src/brain.ts can show it changed nothing. Since then it
+// also pins the Pause and Review recheck in the save (migration
+// 20270112000000): the Review setting an app write was planned under goes to
+// the save, and a retry reads the settings again before planning anew.
+// A fake database answers each read from fixed rows and records every query
+// and every rpc; a fake embedder records what it was asked to embed. For each case the
 // fixture fixtures/brain-write.json keeps the queries, the rpc calls with
 // their full write plan, the texts embedded, and the answer or the refusal.
 //
@@ -18,6 +21,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Brain, BrainError, type MemoryInput } from "../../src/brain.js";
 import { ChunkStored, ClaimLost } from "../../src/brain-restore.js";
+import { ReviewCameOn } from "../../src/brain-write.js";
 
 const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "brain-write.json");
 const UPDATE = process.env.UPDATE_FIXTURES === "1";
@@ -29,6 +33,8 @@ type Op = [string, ...unknown[]];
 interface Query { table: string; ops: Op[] }
 interface World {
   settings?: { paused: boolean; review_writes: boolean } | null;
+  /** Settings for each read in turn, in place of `settings`; the last repeats. */
+  settingsSeq?: { paused: boolean; review_writes: boolean }[];
   /** Rows a memories read returns, by status and summary_norm. */
   memories?: { status: string; norm: string; id: string; body: string | null; owner_approved: boolean }[];
   /** Semantic cue norms each memory already has. */
@@ -46,7 +52,9 @@ function rig(w: World) {
   const queries: Query[] = [];
   const rpcs: unknown[][] = [];
   const embeds: string[][] = [];
+  let settingsReads = 0;
   const answer = (q: Query): unknown => {
+    if (q.table === "brain_settings" && w.settingsSeq) return [{ ...w.settingsSeq[Math.min(settingsReads++, w.settingsSeq.length - 1)], onboarded: true }];
     if (q.table === "brain_settings") return w.settings === undefined ? [{ paused: false, onboarded: true, review_writes: false }] : w.settings ? [{ ...w.settings, onboarded: true }] : [];
     if (q.table === "memories") {
       const norm = arg(q, "eq", "summary_norm");
@@ -139,12 +147,45 @@ const CASES: Case[] = [
     inputs: [{ ...tea, body: "mine" }], opts: { distinct: true } },
   { name: "two distinct saves with the same summary and other bodies in one write", world: { rpc: [saved({ id: M(1) }, { id: M(2) })] },
     inputs: [{ ...tea, body: "one" }, { ...tea, body: "two" }], opts: { distinct: true } },
+  { name: "a distinct save beside (1) and (2) with other text takes (3)", world: {
+    memories: [{ status: "active", norm: "likes green tea", id: M(5), body: "other", owner_approved: true },
+      { status: "staged", norm: "likes green tea 2", id: M(6), body: "another", owner_approved: false }], rpc: [saved({ id: M(1) })] },
+    inputs: [{ ...tea, body: "mine" }], opts: { distinct: true } },
+  { name: "review switched on while the cues were embedded: the save says retry, and the write is planned again as staged", world: {
+    settingsSeq: [{ paused: false, review_writes: false }, { paused: false, review_writes: true }],
+    rpc: [{ data: { outcome: "retry" } }, saved({ id: M(1) })] }, inputs: [{ ...tea, supersedes: [M(7)] }], opts: { fromApp: true } },
+  { name: "review switched off while the cues were embedded: the write is planned again as active", world: {
+    settingsSeq: [{ paused: false, review_writes: true }, { paused: false, review_writes: false }],
+    rpc: [{ data: { outcome: "retry" } }, saved({ id: M(1), superseded: [M(7)] })] }, inputs: [{ ...tea, supersedes: [M(7)] }], opts: { fromApp: true } },
+  { name: "paused found when the settings are read again after a retry", world: {
+    settingsSeq: [{ paused: false, review_writes: false }, { paused: true, review_writes: false }],
+    rpc: [{ data: { outcome: "retry" } }] }, inputs: [tea], opts: { fromApp: true } },
+  { name: "a close that needs its summary active is refused when Review came on while it embedded, with nothing saved", world: {
+    settingsSeq: [{ paused: false, review_writes: false }, { paused: false, review_writes: true }],
+    rpc: [{ data: { outcome: "retry" } }] }, inputs: [tea], opts: { fromApp: true, distinct: true, refuseIfStaged: true } },
+  { name: "a close that needs its summary active is refused at once with Review on", world: { settings: { paused: false, review_writes: true } },
+    inputs: [tea], opts: { fromApp: true, distinct: true, refuseIfStaged: true } },
+  { name: "the owner's own close is never refused for Review", world: { settings: { paused: false, review_writes: true }, rpc: [saved({ id: M(1) })] },
+    inputs: [tea], opts: { distinct: true, refuseIfStaged: true } },
+  { name: "a merge saved active replaces nothing itself; its sources are left to the caller", world: { rpc: [saved({ id: M(1) })] },
+    inputs: [{ ...tea, supersedes: [M(7), M(8)] }], opts: { fromApp: true, stagedReason: "MERGED", supersedesOnlyIfStaged: true } },
+  { name: "a merge saved staged carries its sources for approval, as MERGED", world: { settings: { paused: false, review_writes: true }, rpc: [saved({ id: M(1) })] },
+    inputs: [{ ...tea, supersedes: [M(7), M(8)] }], opts: { fromApp: true, stagedReason: "MERGED", supersedesOnlyIfStaged: true } },
+  { name: "a merge planned active, saved staged when Review came on: the sources come back", world: {
+    settingsSeq: [{ paused: false, review_writes: false }, { paused: false, review_writes: true }],
+    rpc: [{ data: { outcome: "retry" } }, saved({ id: M(1) })] },
+    inputs: [{ ...tea, supersedes: [M(7), M(8)] }], opts: { fromApp: true, stagedReason: "MERGED", supersedesOnlyIfStaged: true } },
+  { name: "a merge planned staged, saved active when Review went off: the sources are dropped", world: {
+    settingsSeq: [{ paused: false, review_writes: true }, { paused: false, review_writes: false }],
+    rpc: [{ data: { outcome: "retry" } }, saved({ id: M(1) })] },
+    inputs: [{ ...tea, supersedes: [M(7), M(8)] }], opts: { fromApp: true, stagedReason: "MERGED", supersedesOnlyIfStaged: true } },
   { name: "a restore chunk saves through import_chunk_write with its receipt map", world: { maxMemories: 10, rpc: [saved({ id: M(1) }, { id: M(1), merged: true })] },
     inputs: [tea, tea], opts: { chunk, ownerApproved: false }, actor: "import" },
   { name: "a retry from the save plans the write again", world: { rpc: [{ data: { outcome: "retry" } }, saved({ id: M(1) })] }, inputs: [tea] },
   { name: "the cap refuses the whole write", world: { maxMemories: 3, rpc: [{ data: { outcome: "full" } }] }, inputs: [tea] },
   { name: "paused between the check and the save", world: { rpc: [{ data: { outcome: "paused" } }] }, inputs: [tea] },
   { name: "three retries in a row give up", world: { rpc: [{ data: { outcome: "retry" } }] }, inputs: [tea] },
+  { name: "a restore chunk while paused saves nothing", world: { rpc: [{ data: { outcome: "paused" } }] }, inputs: [tea], opts: { chunk, ownerApproved: false }, actor: "import" },
   { name: "a lost restore claim", world: { rpc: [{ data: { outcome: "lost" } }] }, inputs: [tea], opts: { chunk } },
   { name: "a chunk already stored", world: { rpc: [{ data: { outcome: "stored" } }] }, inputs: [tea], opts: { chunk } },
   { name: "an answer the server doesn't know", world: { rpc: [{ data: { outcome: "maybe" } }] }, inputs: [tea] },
@@ -228,4 +269,67 @@ test("what the save answers becomes the same refusal or error as today", async (
 test("a paused brain refuses before checking the input", async () => {
   const r = rig({ settings: { paused: true, review_writes: false } });
   await assert.rejects(r.brain.write("Claude", [{ summary: "", cues: [] }]), (e: BrainError) => e.status === 423);
+});
+
+test("the save gets the Review setting an app's write was planned under, and the owner's and restore's get none", async () => {
+  const sent = async (world: World, opts?: Case["opts"]) => {
+    const r = rig({ rpc: [saved({ id: M(1) })], ...world });
+    await r.brain.write("Claude", [tea], opts);
+    return r.rpcs[0] as [string, Record<string, unknown>];
+  };
+  const off = { paused: false, review_writes: false }, on = { paused: false, review_writes: true };
+  assert.equal((await sent({ settings: off }, { fromApp: true }))[1].p_app_review, false);
+  assert.equal((await sent({ settings: on }, { fromApp: true }))[1].p_app_review, true);
+  assert.equal((await sent({ settings: on }))[1].p_app_review, null);
+  assert.equal((await sent({ settings: off }, { ownerApproved: false }))[1].p_app_review, null);
+  const [name, args] = await sent({ settings: on }, { chunk, fromApp: false });
+  assert.equal(name, "import_chunk_write");
+  assert.ok(!("p_app_review" in args), "import_chunk_write takes no p_app_review");
+});
+
+test("a write that Review was switched on for while it embedded is saved staged and replaces nothing yet", async () => {
+  const r = rig({ settingsSeq: [{ paused: false, review_writes: false }, { paused: false, review_writes: true }],
+    rpc: [{ data: { outcome: "retry" } }, saved({ id: M(1) })] });
+  const [m] = await r.brain.write("Claude", [{ ...tea, supersedes: [M(7)] }], { fromApp: true });
+  assert.equal(m.staged, true);
+  assert.deepEqual(m.superseded, []);
+  const second = (r.rpcs[1][1] as any).p_ops[0];
+  assert.equal(second.status, "staged");
+  assert.equal(second.staging, true);
+  assert.equal(second.staged_reason, "SUPERSEDED");
+  assert.equal((r.rpcs[1][1] as any).p_app_review, true);
+});
+
+test("a distinct save numbers past (2)", async () => {
+  const r = rig({ memories: [
+    { status: "active", norm: "likes green tea", id: M(5), body: "other", owner_approved: true },
+    { status: "staged", norm: "likes green tea 2", id: M(6), body: "another", owner_approved: false },
+    { status: "active", norm: "likes green tea 3", id: M(8), body: "a third", owner_approved: true },
+  ], rpc: [saved({ id: M(1) })] });
+  const [m] = await r.brain.write("Claude", [{ ...tea, body: "mine" }], { distinct: true });
+  assert.equal(m.summary, "Likes green tea (4)");
+});
+
+test("a write that must stay active is refused with ReviewCameOn, before any save, when an app's write would be staged", async () => {
+  const on = rig({ settings: { paused: false, review_writes: true } });
+  await assert.rejects(on.brain.write("Claude", [tea], { fromApp: true, refuseIfStaged: true }), (e: unknown) => e instanceof ReviewCameOn && (e as BrainError).status === 409);
+  assert.deepEqual(on.rpcs, []);
+  assert.deepEqual(on.embeds, []);
+  const midway = rig({ settingsSeq: [{ paused: false, review_writes: false }, { paused: false, review_writes: true }], rpc: [{ data: { outcome: "retry" } }] });
+  await assert.rejects(midway.brain.write("Claude", [tea], { fromApp: true, refuseIfStaged: true }), (e: unknown) => e instanceof ReviewCameOn);
+  assert.equal(midway.rpcs.length, 1, "only the save that answered retry, which saved nothing");
+});
+
+test("a merge's sources go with it only when it is saved staged, whichever way Review went while it saved", async () => {
+  const sources = [M(7), M(8)];
+  const opts = { fromApp: true, stagedReason: "MERGED" as const, supersedesOnlyIfStaged: true };
+  const plans = async (settingsSeq: World["settingsSeq"]) => {
+    const r = rig({ settingsSeq, rpc: [{ data: { outcome: "retry" } }, saved({ id: M(1) })] });
+    await r.brain.write("Claude", [{ ...tea, supersedes: sources }], opts);
+    return r.rpcs.map(([, a]) => { const op = (a as any).p_ops[0]; return [op.status, op.supersedes, op.staged_reason]; });
+  };
+  assert.deepEqual(await plans([{ paused: false, review_writes: false }, { paused: false, review_writes: true }]),
+    [["active", [], null], ["staged", sources, "MERGED"]]);
+  assert.deepEqual(await plans([{ paused: false, review_writes: true }, { paused: false, review_writes: false }]),
+    [["staged", sources, "MERGED"], ["active", [], null]]);
 });

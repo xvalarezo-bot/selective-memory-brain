@@ -38,6 +38,27 @@ export interface WriteOptions {
    *  transaction (import_chunk_write), and only while the piece's claim holds.
    *  `map` turns what each written memory became into the chunk's receipt. */
   chunk?: ChunkReceipt;
+  /** The caller goes on to act as if what it saves is active (an app closing
+   *  a meeting or a project deletes the turns, or clears the board, right
+   *  after). An app's write that would wait for review instead, because the
+   *  owner has Review on or switched it on while the cues were embedded, is
+   *  refused with ReviewCameOn and nothing of it is saved. */
+  refuseIfStaged?: boolean;
+  /** The supersedes of each memory apply only if it ends up staged: saved
+   *  active, it replaces nothing and the caller deals with its sources itself.
+   *  Consolidation uses it: a staged merge carries its sources for approval
+   *  to fold; an active one is folded at once by consolidate. Decided per
+   *  attempt, from the settings the save checks, so Review switched either way
+   *  while the write is saving never leaves a merge with the wrong targets. */
+  supersedesOnlyIfStaged?: boolean;
+}
+
+/** An app's write that the caller needs active would wait for the owner's
+ *  review: nothing was saved. Callers say why in their own words. */
+export class ReviewCameOn extends BrainError {
+  constructor() {
+    super("the owner has review on, so this would wait for their approval; nothing was saved. Tell the user; they can finish it in the web app.", 409);
+  }
 }
 
 /** What the write path needs from Brain: the account's settings. */
@@ -59,12 +80,9 @@ export class BrainWrite {
   async write(actor: string, inputs: MemoryInput[], opts: WriteOptions = {}): Promise<SavedMemory[]> {
     if (!inputs.length) throw new BrainError("memories must hold at least one memory");
     if (inputs.length > 100) throw new BrainError("write at most 100 memories per call");
-    const settings = await this.settings();
+    let settings = await this.settings();
     if (settings.paused)
       throw pausedError();
-    // With review on, what an AI app writes waits as staged: it can't wake, it
-    // changes no active memory, and the memories it replaces stay until approval.
-    const reviewStaging = !!opts.fromApp && settings.review_writes;
     // The owner's own writes are approved; an app's wait for the owner before
     // a procedural one can become a standing rule.
     const ownerWrite = opts.ownerApproved ?? !opts.fromApp;
@@ -73,8 +91,20 @@ export class BrainWrite {
     // lock, or not at all. Only memories it adds count against the cap: a
     // repeat that merges needs no new slot. If a competing save changed what
     // the plan rests on, the write is planned again from what is there now.
+    // The save checks Pause and Review again under its own lock: if the owner
+    // switched Review while the cues were embedded, it answers retry, and the
+    // write is planned again with the settings as they are now.
     for (let attempt = 0; attempt < 3; attempt++) {
-      const plan = await this.planWrite(items, { reviewStaging, ownerWrite, distinct: !!opts.distinct, stagedReason: opts.stagedReason });
+      if (attempt) {
+        settings = await this.settings();
+        if (settings.paused) throw pausedError();
+      }
+      // With review on, what an AI app writes waits as staged: it can't wake, it
+      // changes no active memory, and the memories it replaces stay until approval.
+      const reviewStaging = !!opts.fromApp && settings.review_writes;
+      if (reviewStaging && opts.refuseIfStaged) throw new ReviewCameOn();
+      const plan = await this.planWrite(items, { reviewStaging, ownerWrite, distinct: !!opts.distinct, stagedReason: opts.stagedReason,
+        supersedesOnlyIfStaged: !!opts.supersedesOnlyIfStaged });
       let saved: { id: string; merged: boolean; superseded: string[] }[] = [];
       // A repeat of an earlier memory of this same write merged into it.
       const isRepeat = (r: (typeof plan.results)[number]) =>
@@ -85,7 +115,7 @@ export class BrainWrite {
         const { data, error } = c
           ? await this.db.rpc("import_chunk_write", { ...base, p_run: c.run, p_piece: c.piece, p_chunk: c.chunk, p_claim: c.claim,
               p_map: c.map(plan.results.map(r => r.op === undefined ? { id: r.fixed!.id } : { op: r.op, repeat: isRepeat(r) })) })
-          : await this.db.rpc("memory_write_batch", base);
+          : await this.db.rpc("memory_write_batch", { ...base, p_app_review: opts.fromApp ? settings.review_writes : null });
         fail("save memories", error);
         const outcome = (data as { outcome?: string } | null)?.outcome;
         if (outcome === "lost") throw new ClaimLost();
@@ -142,7 +172,7 @@ export class BrainWrite {
    *  loop did: a later memory of the same write sees the earlier ones. Reads
    *  only; memory_write_batch saves the plan. */
   private async planWrite(items: ReturnType<BrainWrite["checkInput"]>[],
-    o: { reviewStaging: boolean; ownerWrite: boolean; distinct: boolean; stagedReason?: "SUPERSEDED" | "MERGED" }) {
+    o: { reviewStaging: boolean; ownerWrite: boolean; distinct: boolean; stagedReason?: "SUPERSEDED" | "MERGED"; supersedesOnlyIfStaged?: boolean }) {
     type Planned = { status: "active" | "staged"; norm: string; body: string | null; approved: boolean; cues: Set<string> };
     type Row = { id: string; body: string | null; owner_approved: boolean; ref?: number };
     const ops: Record<string, unknown>[] = [];
@@ -207,11 +237,13 @@ export class BrainWrite {
         fail("read cues", haveErr);
         have = new Set((haveRows ?? []).map(r => r.cue_norm as string));
       } else have = new Set();
+      // What this memory replaces, as this attempt saves it (see supersedesOnlyIfStaged).
+      const supersedes = o.supersedesOnlyIfStaged && !staging ? [] : it.supersedes;
       const op: Record<string, unknown> = {
         summary, summary_norm: norm, body: it.body, type: it.type, approved, salience: it.salience,
         strength: 0.4 + 0.4 * it.salience, valence: it.valence, claim_kind: it.claimKind,
-        staging, supersedes: it.supersedes,
-        staged_reason: staging && it.supersedes.length ? o.stagedReason ?? "SUPERSEDED" : null,
+        staging, supersedes,
+        staged_reason: staging && supersedes.length ? o.stagedReason ?? "SUPERSEDED" : null,
         cues: [] as Record<string, unknown>[],
       };
       if (!have.has(norm)) { fresh.push({ op, text: summary.slice(0, 200), auto: true }); have.add(norm); }
@@ -231,7 +263,7 @@ export class BrainWrite {
         planned[index] = { status: staging ? "staged" : "active", norm, body: it.body, approved, cues: have };
       }
       ops.push(op);
-      if (!staging) for (const s of it.supersedes) archivedHere.add(s);
+      if (!staging) for (const s of supersedes) archivedHere.add(s);
       // A memory held beside one this write adds gets that one's id once saved.
       results.push({ op: index, summary, staged: staging, heldBeside, heldBesideRef });
     }

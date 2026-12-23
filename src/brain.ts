@@ -929,13 +929,16 @@ export class Brain {
       if (!step) {
         const sources = m.ids.map(id => rows.get(id));
         // With review on, the merged memory waits for the owner and its sources
-        // stay active until it is approved.
+        // stay active until it is approved, which folds them into it. Saved
+        // active, it is folded below. Which of the two happens is decided as
+        // the write saves, with Review as it is then, not as it was when this
+        // consolidation started (supersedesOnlyIfStaged).
         const [saved] = await this.write(actor, [{
           summary: m.summary, body: m.body, type: "semantic", cues: m.cues,
           salience: Math.max(...sources.map(r => Number(r.salience))),
           valence: mergedValence(sources.map(r => Number(r.valence))),
-          supersedes: staging ? m.ids : undefined,
-        }], { fromApp: true, stagedReason: "MERGED" });
+          supersedes: m.ids,
+        }], { fromApp: true, stagedReason: "MERGED", supersedesOnlyIfStaged: true });
         step = progress.merges[i] = { id: saved.id, summary: saved.summary, staged: saved.staged, done: false };
         await save();
       }
@@ -948,7 +951,18 @@ export class Brain {
     }
     for (const [j, c] of plan.contradictions.entries()) {
       if (!progress.refuted.includes(j)) {
-        await this.supersede([c.drop_id], c.keep_id, "REFUTED");
+        // Each refutation checks Pause and Review in its own transaction, under
+        // a lock on the settings: once the owner pauses memory or turns review
+        // on, even part-way through, no contradiction archives a memory. What
+        // is done stays done; the same plan, sent again once memory is resumed
+        // and review is off, finishes the rest.
+        const { data: refuted, error: rErr } = await this.db.rpc("memory_refute", { p_owner: this.ownerId, p_keep: c.keep_id, p_drop: c.drop_id });
+        fail("refute memory", rErr);
+        if (refuted === "paused") throw pausedError();
+        if (refuted === "review")
+          throw new BrainError("review is on, so a contradiction can't archive a memory without the owner's approval. " +
+            "What was already done stays done; the owner can archive the wrong memory in the web app.", 409);
+        if (refuted !== "refuted") throw new BrainError("refuting a memory returned an unexpected answer", 502);
         progress.refuted.push(j);
         await save();
       }
