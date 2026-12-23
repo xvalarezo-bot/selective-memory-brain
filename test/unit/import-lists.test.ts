@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Brain, BrainError } from "../../src/brain.js";
-import { MAX_IMPORTED_LINKS } from "../../src/brain-restore.js";
+import { BrainRestore, MAX_IMPORTED_LINKS } from "../../src/brain-restore.js";
 
 const SENTINEL = "reached the database past the input checks";
 
@@ -56,7 +56,7 @@ test("links and dreams that are not restored count only against the larger limit
   // not restored, so they don't count against the limit, up to ten times it.
   const fine = {
     memories,
-    memory_links: [...many(MAX_IMPORTED_LINKS, () => link()), ...many(1000, () => link("removed"))],
+    memory_links: [...many(MAX_IMPORTED_LINKS, () => link()), ...many(1000, () => link("staged"))],
     dream_proposals: [...many(MAX_IMPORTED_LINKS, () => dream("rejected")), ...many(1000, () => dream("waiting")), ...many(1000, () => dream("approved"))],
   };
   const { b, calls } = brain();
@@ -79,8 +79,47 @@ test("links or dreams that are not a list are refused, not ignored", async () =>
     assert.deepEqual(calls, []);
   }
   // Left out, or null, they are simply absent; a bare list of memories has neither.
+  // (A restore piece is stricter: there null is refused as not a list.)
   for (const data of [{ memories }, { memories, memory_links: null, dream_proposals: null }, memories]) {
     const { b } = brain();
     assert.ok((await refusal(b.importMemories(data))).message.includes(SENTINEL));
   }
+});
+
+/** A restore whose memories "save" as n1 and n2, with a fake database that
+ *  records each link and rejected dream the import goes on to save. */
+function saving() {
+  const links: { p_from: string; p_to: string; p_type: string }[] = [];
+  const dreams: { a_id: string; b_id: string; status: string }[] = [];
+  const db = {
+    rpc: async (name: string, args: any) => {
+      assert.equal(name, "memory_link_add");
+      links.push(args);
+      return { data: { outcome: "created" }, error: null };
+    },
+    from: (table: string) => {
+      assert.equal(table, "dream_proposals");
+      return { upsert: (rows: any[]) => ({ select: async () => { dreams.push(...rows); return { data: rows.map((_, i) => ({ id: i })), error: null }; } }) };
+    },
+  };
+  const r = new BrainRestore(db as any, "owner-1", {} as any, { semanticThreshold: 0.45, sweepLimit: 5 } as any, {} as any);
+  // Saving the memories themselves is covered by the end-to-end restore tests.
+  (r as any).saveImport = async () => ({ imported: 2, merged: 0, newId: new Map([["m1", "n1"], ["m2", "n2"]]) });
+  return { r, links, dreams };
+}
+
+test("a link or rejected dream past the 20000th entry of a file still reaches saving", async () => {
+  // Before this fix the import kept only the first 20000 entries of each list,
+  // so the one entry here that is restored, at position 20001, was dropped.
+  const { r, links, dreams } = saving();
+  const answer = await r.importMemories({
+    memories,
+    memory_links: [...many(MAX_IMPORTED_LINKS, () => link("staged")), { from_id: "m2", to_id: "m1", type: "caused" }],
+    dream_proposals: [...many(MAX_IMPORTED_LINKS, () => dream("approved")), { a_id: "m2", b_id: "m1", kind: "duplicate", score: 0.9, status: "rejected" }],
+  });
+  assert.deepEqual(links.map(l => [l.p_from, l.p_to, l.p_type]), [["n2", "n1", "caused"]]);
+  assert.deepEqual(dreams.map(d => [d.a_id, d.b_id, d.status]), [["n1", "n2", "rejected"]]);
+  assert.equal(answer.links, 1);
+  assert.equal(answer.links_skipped, MAX_IMPORTED_LINKS);
+  assert.equal(answer.dream_rejections, 1);
 });
