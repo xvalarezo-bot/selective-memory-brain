@@ -1,0 +1,3313 @@
+[
+  {
+    "name": "a plain write of two memories, one with a reminder and every field",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "dentist on the 9th"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            },
+            {
+              "summary": "Dentist on the 9th",
+              "summary_norm": "dentist on the 9th",
+              "body": "Dr. Ruiz",
+              "type": "episodic",
+              "approved": true,
+              "salience": 0.9,
+              "strength": 0.76,
+              "valence": -0.4,
+              "claim_kind": "TODO",
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "teeth",
+                  "cue_norm": "teeth",
+                  "embedding": "[6.000000,5.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "dentist",
+                  "cue_norm": "dentist",
+                  "embedding": "[5.000000,7.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Dentist on the 9th",
+                  "cue_norm": "dentist on the 9th",
+                  "embedding": "[4.000000,18.000000]"
+                },
+                {
+                  "kind": "temporal",
+                  "cue_text": "reminder at 2027-01-09T09:00:00.000Z",
+                  "cue_norm": "",
+                  "fires_after": "2027-01-09T09:00:00.000Z",
+                  "fires_until": "2027-01-09T18:00:00.000Z",
+                  "auto": false,
+                  "embedding": null
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha",
+        "Dentist on the 9th",
+        "dentist",
+        "teeth"
+      ]
+    ],
+    "result": [
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "Likes green tea",
+        "merged": false,
+        "superseded": [],
+        "staged": false
+      },
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a52",
+        "summary": "Dentist on the 9th",
+        "merged": false,
+        "superseded": [],
+        "staged": false
+      }
+    ]
+  },
+  {
+    "name": "a repeat of an active memory merges into it and adds only the new cues",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      },
+      {
+        "table": "memory_cues",
+        "ops": [
+          [
+            "select",
+            "cue_norm"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "memory_id",
+            "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a55"
+          ],
+          [
+            "eq",
+            "kind",
+            "semantic"
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[1.000000,6.000000]"
+                }
+              ],
+              "op": "merge",
+              "status": "active",
+              "target": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a55"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "sencha"
+      ]
+    ],
+    "result": [
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a55",
+        "summary": "Likes green tea",
+        "merged": true,
+        "superseded": [],
+        "staged": false
+      }
+    ]
+  },
+  {
+    "name": "the same summary twice in one write merges the second into the first",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            },
+            {
+              "summary": "likes GREEN tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "matcha",
+                  "cue_norm": "matcha",
+                  "embedding": "[4.000000,6.000000]"
+                }
+              ],
+              "op": "merge",
+              "status": "active",
+              "ref": 0
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha",
+        "matcha"
+      ]
+    ],
+    "result": [
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "Likes green tea",
+        "merged": false,
+        "superseded": [],
+        "staged": false
+      },
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "likes GREEN tea",
+        "merged": true,
+        "superseded": [],
+        "staged": false
+      }
+    ]
+  },
+  {
+    "name": "with review on, an app's write is staged, and what it replaces waits",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "staged"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": false,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": true,
+              "supersedes": [
+                "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a57",
+                "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a58"
+              ],
+              "staged_reason": "SUPERSEDED",
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "staged"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "result": [
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "Likes green tea",
+        "merged": false,
+        "superseded": [],
+        "staged": true
+      }
+    ]
+  },
+  {
+    "name": "with review on, the owner's own write is active and approved, and what it replaces has no staged reason",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [
+                "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a57"
+              ],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "result": [
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "Likes green tea",
+        "merged": false,
+        "superseded": [
+          "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a57"
+        ],
+        "staged": false
+      }
+    ]
+  },
+  {
+    "name": "a staged merge says MERGED when asked",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "staged"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": false,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": true,
+              "supersedes": [
+                "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a57"
+              ],
+              "staged_reason": "MERGED",
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "staged"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "result": [
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "Likes green tea",
+        "merged": false,
+        "superseded": [],
+        "staged": true
+      }
+    ]
+  },
+  {
+    "name": "with review off, an app's write is active but not owner-approved",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": false,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "result": [
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "Likes green tea",
+        "merged": false,
+        "superseded": [],
+        "staged": false
+      }
+    ]
+  },
+  {
+    "name": "the owner writing over an app memory they never approved is held beside it",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "staged"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": false,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": true,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "staged"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "result": [
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "Likes green tea",
+        "merged": false,
+        "superseded": [],
+        "staged": true,
+        "held_beside": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a56"
+      }
+    ]
+  },
+  {
+    "name": "the owner saving the same summary twice over an unapproved app memory: both held beside it, the second merged into the first",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "staged"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": false,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": true,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "staged"
+            },
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": false,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": true,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "oolong",
+                  "cue_norm": "oolong",
+                  "embedding": "[4.000000,6.000000]"
+                }
+              ],
+              "op": "merge",
+              "status": "staged",
+              "ref": 0
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha",
+        "oolong"
+      ]
+    ],
+    "result": [
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "Likes green tea",
+        "merged": false,
+        "superseded": [],
+        "staged": true,
+        "held_beside": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a56"
+      },
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "Likes green tea",
+        "merged": true,
+        "superseded": [],
+        "staged": true,
+        "held_beside": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a56"
+      }
+    ]
+  },
+  {
+    "name": "a distinct save beside other text takes the next number",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "body"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "in",
+            "status",
+            [
+              "active",
+              "staged"
+            ]
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            50
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "body"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "in",
+            "status",
+            [
+              "active",
+              "staged"
+            ]
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea 2"
+          ],
+          [
+            "limit",
+            50
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea 2"
+          ],
+          [
+            "limit",
+            50
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea (2)",
+              "summary_norm": "likes green tea 2",
+              "body": "mine",
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea (2)",
+                  "cue_norm": "likes green tea 2",
+                  "embedding": "[1.000000,19.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea (2)",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "result": [
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "Likes green tea (2)",
+        "merged": false,
+        "superseded": [],
+        "staged": false
+      }
+    ]
+  },
+  {
+    "name": "a distinct save made again is handed back as it is, with no save",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "body"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "in",
+            "status",
+            [
+              "active",
+              "staged"
+            ]
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            50
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            50
+          ]
+        ]
+      }
+    ],
+    "rpcs": [],
+    "embeds": [],
+    "result": [
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a55",
+        "summary": "Likes green tea",
+        "merged": true,
+        "superseded": [],
+        "staged": false
+      }
+    ]
+  },
+  {
+    "name": "two distinct saves with the same summary and other bodies in one write",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "body"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "in",
+            "status",
+            [
+              "active",
+              "staged"
+            ]
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            50
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            50
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "body"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "in",
+            "status",
+            [
+              "active",
+              "staged"
+            ]
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            50
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "body"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "in",
+            "status",
+            [
+              "active",
+              "staged"
+            ]
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea 2"
+          ],
+          [
+            "limit",
+            50
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea 2"
+          ],
+          [
+            "limit",
+            50
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": "one",
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            },
+            {
+              "summary": "Likes green tea (2)",
+              "summary_norm": "likes green tea 2",
+              "body": "two",
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[6.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[5.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea (2)",
+                  "cue_norm": "likes green tea 2",
+                  "embedding": "[4.000000,19.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha",
+        "Likes green tea (2)",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "result": [
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "Likes green tea",
+        "merged": false,
+        "superseded": [],
+        "staged": false
+      },
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a52",
+        "summary": "Likes green tea (2)",
+        "merged": false,
+        "superseded": [],
+        "staged": false
+      }
+    ]
+  },
+  {
+    "name": "a restore chunk saves through import_chunk_write with its receipt map",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "import_chunk_write",
+        {
+          "p_owner": "owner-1",
+          "p_max": 10,
+          "p_actor": "import",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": false,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            },
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": false,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [],
+              "op": "merge",
+              "status": "active",
+              "ref": 0
+            }
+          ],
+          "p_run": "run-1",
+          "p_piece": 2,
+          "p_chunk": 3,
+          "p_claim": "claim-1",
+          "p_map": [
+            {
+              "op": 0,
+              "repeat": false
+            },
+            {
+              "op": 1,
+              "repeat": false
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "result": [
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "Likes green tea",
+        "merged": false,
+        "superseded": [],
+        "staged": false
+      },
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "Likes green tea",
+        "merged": true,
+        "superseded": [],
+        "staged": false
+      }
+    ]
+  },
+  {
+    "name": "a retry from the save plans the write again",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ]
+        }
+      ],
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ],
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "result": [
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "Likes green tea",
+        "merged": false,
+        "superseded": [],
+        "staged": false
+      }
+    ]
+  },
+  {
+    "name": "the cap refuses the whole write",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 3,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "error": {
+      "kind": "BrainError",
+      "message": "this brain holds at most 3 active memories, so nothing in this write was saved; archive some first",
+      "status": 403
+    }
+  },
+  {
+    "name": "paused between the check and the save",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "error": {
+      "kind": "BrainError",
+      "message": "memory is paused by its owner, so nothing was saved. They can resume it in the web app.",
+      "status": 423
+    }
+  },
+  {
+    "name": "three retries in a row give up",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ]
+        }
+      ],
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ]
+        }
+      ],
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ],
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ],
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "error": {
+      "kind": "BrainError",
+      "message": "other saves kept changing these memories, so nothing was saved; try again",
+      "status": 409
+    }
+  },
+  {
+    "name": "a lost restore claim",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "import_chunk_write",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ],
+          "p_run": "run-1",
+          "p_piece": 2,
+          "p_chunk": 3,
+          "p_claim": "claim-1",
+          "p_map": [
+            {
+              "op": 0,
+              "repeat": false
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "error": {
+      "kind": "ClaimLost",
+      "message": "",
+      "status": null
+    }
+  },
+  {
+    "name": "a chunk already stored",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "import_chunk_write",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ],
+          "p_run": "run-1",
+          "p_piece": 2,
+          "p_chunk": 3,
+          "p_claim": "claim-1",
+          "p_map": [
+            {
+              "op": 0,
+              "repeat": false
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "error": {
+      "kind": "ChunkStored",
+      "message": "part of this piece was saved by another try; send it again",
+      "status": null
+    }
+  },
+  {
+    "name": "an answer the server doesn't know",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "error": {
+      "kind": "BrainError",
+      "message": "saving memories returned an unexpected answer",
+      "status": 502
+    }
+  },
+  {
+    "name": "a database error from the save",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": true,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": false,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "active"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "error": {
+      "kind": "Error",
+      "message": "save memories: boom",
+      "status": null
+    }
+  },
+  {
+    "name": "the embedder returning too few vectors saves nothing",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "active"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "error": {
+      "kind": "BrainError",
+      "message": "embedding returned the wrong number of vectors",
+      "status": 502
+    }
+  },
+  {
+    "name": "a new account with no settings row has review on",
+    "queries": [
+      {
+        "table": "brain_settings",
+        "ops": [
+          [
+            "select",
+            "paused, onboarded, review_writes"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ]
+        ]
+      },
+      {
+        "table": "memories",
+        "ops": [
+          [
+            "select",
+            "id, body, owner_approved"
+          ],
+          [
+            "eq",
+            "owner_id",
+            "owner-1"
+          ],
+          [
+            "eq",
+            "status",
+            "staged"
+          ],
+          [
+            "eq",
+            "summary_norm",
+            "likes green tea"
+          ],
+          [
+            "limit",
+            1
+          ]
+        ]
+      }
+    ],
+    "rpcs": [
+      [
+        "memory_write_batch",
+        {
+          "p_owner": "owner-1",
+          "p_max": 0,
+          "p_actor": "Claude",
+          "p_ops": [
+            {
+              "summary": "Likes green tea",
+              "summary_norm": "likes green tea",
+              "body": null,
+              "type": "semantic",
+              "approved": false,
+              "salience": 0.5,
+              "strength": 0.6000000000000001,
+              "valence": null,
+              "claim_kind": null,
+              "staging": true,
+              "supersedes": [],
+              "staged_reason": null,
+              "cues": [
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "sencha",
+                  "cue_norm": "sencha",
+                  "embedding": "[3.000000,6.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": false,
+                  "cue_text": "green tea",
+                  "cue_norm": "green tea",
+                  "embedding": "[2.000000,9.000000]"
+                },
+                {
+                  "kind": "semantic",
+                  "auto": true,
+                  "cue_text": "Likes green tea",
+                  "cue_norm": "likes green tea",
+                  "embedding": "[1.000000,15.000000]"
+                }
+              ],
+              "op": "insert",
+              "status": "staged"
+            }
+          ]
+        }
+      ]
+    ],
+    "embeds": [
+      [
+        "Likes green tea",
+        "green tea",
+        "sencha"
+      ]
+    ],
+    "result": [
+      {
+        "id": "0e6f8a1c-2b3d-4e5f-8a9b-0c1d2e3f4a51",
+        "summary": "Likes green tea",
+        "merged": false,
+        "superseded": [],
+        "staged": true
+      }
+    ]
+  }
+]
