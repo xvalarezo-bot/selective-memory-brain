@@ -11,7 +11,7 @@ import { PROJECT_FENCE, TODO_FENCE, clampUnit, cueProblem, effectiveStrength, fe
 import {
   mergedValence, normalizePrefix,
   type ArchiveReason, type ClaimKind, type ConsolidationPlan, type ConsolidationResult,
-  type DecayResult, type SleepResult,
+  type DecayResult, type MissedRefutation, type SleepResult,
 } from "./maintenance.js";
 import { capNeighbors, formatNeighbors, linkedNeighbors, type LinkedNeighbor } from "./neighbors.js";
 import { wakeOrder } from "./todo-order.js";
@@ -83,6 +83,9 @@ interface QueryVector { vec: number[] | null; large: boolean; error: string | nu
 interface CycleProgress {
   merges: Record<number, { id: string; summary: string; staged: boolean; done: boolean }>;
   refuted: number[];
+  /** Contradictions in `refuted` that archived nothing, by their index: one of
+   *  the two memories was no longer active by then (20270115000000). */
+  missed?: Record<number, MissedRefutation["gone"]>;
 }
 
 /** JSON with object keys sorted, so a plan reads the same after a trip
@@ -976,7 +979,20 @@ export class Brain {
         if (refuted !== "refuted") throw new BrainError("refuting a memory returned an unexpected answer", 502);
         progress.refuted.push(j);
       }
-      result.refuted.push(c);
+    }
+    // What the refutations did, from the cycle's own record and not from the
+    // plan: the owner may have archived or deleted one of the memories after
+    // they were checked above, and then nothing was archived. The record also
+    // covers the steps an earlier try, or another app, applied.
+    if (plan.contradictions.length) {
+      const { data: applied, error: aErr } = await this.db.from("sleep_cycles").select("progress")
+        .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).maybeSingle();
+      fail("read consolidation progress", aErr);
+      const missed = (applied?.progress as Partial<CycleProgress> | undefined)?.missed ?? {};
+      for (const [j, c] of plan.contradictions.entries()) {
+        if (missed[j]) (result.not_refuted ??= []).push({ ...c, gone: missed[j] });
+        else result.refuted.push(c);
+      }
     }
     const { error: doneErr } = await this.db.from("sleep_cycles")
       .update({ consolidation: "done", consolidated_at: new Date().toISOString(), merged: result.merged.length, refuted: result.refuted.length })

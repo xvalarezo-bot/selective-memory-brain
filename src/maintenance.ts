@@ -42,8 +42,15 @@ export interface ConsolidationPlan {
 
 export interface ConsolidationResult {
   merged: { id: string; summary: string; sources: string[]; staged?: boolean }[];
+  /** The contradictions that were applied: drop_id was archived. */
   refuted: { drop_id: string; keep_id: string }[];
+  /** The ones that changed nothing. */
+  not_refuted?: MissedRefutation[];
 }
+
+/** A contradiction not applied because one of its memories was archived or
+ *  deleted after the plan was checked: `gone` says which. */
+export interface MissedRefutation { drop_id: string; keep_id: string; gone: "drop" | "keep" }
 
 export interface CueAudit {
   active: number;
@@ -200,12 +207,16 @@ export function formatSleep(s: SleepResult): string {
 }
 
 export function formatConsolidation(r: ConsolidationResult): string {
-  if (!r.merged.length && !r.refuted.length) return "consolidated: nothing to merge or resolve. The sleep cycle is done.";
-  const lines = [`consolidated: ${r.merged.length} merge(s), ${r.refuted.length} contradiction(s) resolved. The sleep cycle is done.`];
+  const missed = r.not_refuted ?? [];
+  if (!r.merged.length && !r.refuted.length && !missed.length) return "consolidated: nothing to merge or resolve. The sleep cycle is done.";
+  const lines = [`consolidated: ${r.merged.length} merge(s), ${r.refuted.length} contradiction(s) resolved${missed.length ? `, ${missed.length} not applied` : ""}. The sleep cycle is done.`];
   for (const m of r.merged) lines.push(m.staged
     ? `- staged a merge of ${m.sources.length} as [${m.id}] ${safeLine(m.summary)}: it waits for the owner's review, and the ${m.sources.length} stay active until then`
     : `- merged ${m.sources.length} into [${m.id}] ${safeLine(m.summary)}`);
   for (const c of r.refuted) lines.push(`- archived [${c.drop_id}], kept [${c.keep_id}]`);
+  for (const c of missed) lines.push(c.gone === "drop"
+    ? `- not applied: [${c.drop_id}] was archived or deleted before this step, so nothing changed`
+    : `- not applied: [${c.keep_id}], the one to keep, was archived or deleted before this step, so [${c.drop_id}] was left active`);
   return lines.join("\n");
 }
 
