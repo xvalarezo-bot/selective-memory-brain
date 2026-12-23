@@ -2,7 +2,7 @@
 
 import onHeaders from "on-headers";
 import { AdminCounters } from "./admin-counters.js";
-import { adminOverview, outcomeFor, telemetry } from "./admin.js";
+import { adminOverview, outcomeFor, recallSetting, telemetry } from "./admin.js";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import express from "express";
@@ -71,8 +71,14 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   // policy"): shown in the web app from deploy until 30 days after the start.
   const recallNotice = () => cfg.recall?.provider === "openai-large" && Date.now() < cfg.recall.startsAt + 30 * 86_400_000
     ? { provider: "openai", from: new Date(cfg.recall.startsAt).toISOString() } : null;
-  const opts = { semanticThreshold: cfg.semanticThreshold, sweepLimit: cfg.sweepLimit, maxMemories: cfg.maxMemories, recall };
+  const opts = { semanticThreshold: cfg.semanticThreshold, sweepLimit: cfg.sweepLimit, maxMemories: cfg.maxMemories };
   const brainFor = (ownerId: string) => new Brain(db, ownerId, embedder, opts);
+  // Resolve once for this request, before either query embedding or cue
+  // backfill. Other operations never receive the paid embedder.
+  const recallBrain = async (ownerId: string) => {
+    if (!recall || Date.now() < recall.startsAt || !(await recallSetting(db))?.enabled) return brainFor(ownerId);
+    return new Brain(db, ownerId, embedder, { ...opts, recall });
+  };
   const roomsFor = (ownerId: string, brain = brainFor(ownerId)) => new Rooms(db, ownerId, brain);
   const todosFor = (ownerId: string, brain = brainFor(ownerId)) => new TodoList(db, ownerId, brain, { maxOpen: cfg.maxOpenTodos });
   const projectsFor = (ownerId: string, brain = brainFor(ownerId)) => new Projects(db, ownerId, brain, { maxActive: cfg.maxActiveProjects });
@@ -144,8 +150,18 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
 
   // /health is the path to use. Cloud Run's front end keeps paths ending in "z" for itself and
   // answers /healthz with its own 404, so /healthz stays only for hosts already set up with it.
-  app.get(["/health", "/healthz"], (_req, res) => {
-    res.json({ ok: true, version: SERVER_VERSION, embeddings: embedder.name, recall_embeddings: recallEmbedder?.name ?? "off" });
+  // Public liveness stays up during fallback. Only readiness is public, never
+  // the owner's switch position. Coalesce public probes, never sweep reads.
+  let probe: { until: number; ready: Promise<boolean> } | undefined;
+  app.get(["/health", "/healthz"], async (_req, res) => {
+    if (!probe || Date.now() >= probe.until) {
+      probe = { until: Date.now() + 5000, ready: recallSetting(db).then(row => row !== null) };
+    }
+    const ready = await probe.ready;
+    res.set("Cache-Control", "no-store").json({
+      ok: true, version: SERVER_VERSION, embeddings: embedder.name, recall_ready: ready,
+      recall_embeddings: ready ? recallEmbedder?.name ?? "off" : "off",
+    });
   });
 
   // Runtime settings for the browser: only public values.
@@ -205,7 +221,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     // An app's own name is only trusted when its addresses back it up.
     const client = caller.clientId ? await getClient(db, caller.clientId).catch(() => null) : null;
     const unverifiedName = client ? (() => { const c = checkClientName(client.client_name, client.redirect_uris); return !!c.reserved && !c.verified; })() : false;
-    const brain = brainFor(caller.ownerId);
+    const brain = calls.brain_sweep || calls.brain_recall ? await recallBrain(caller.ownerId) : brainFor(caller.ownerId);
     const server = createMcpServer({
       recordCall: counters?.record,
       // The authenticated token's owner is the only source of identity. The
@@ -283,6 +299,37 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     if (!data) return void res.status(503).json({ error: "metrics unavailable" });
     res.json(data);
   }));
+
+  // Separate from aggregate reports and MCP. Neither the actor nor the
+  // environment override can be supplied by the browser.
+  api.route("/admin/recall")
+    .all((req: Authed, res, next) => {
+      if (!isAdmin(req.ownerId)) return void res.status(403).json({ error: "forbidden" });
+      next();
+    })
+    .get(recallControl)
+    .post((req, res, next) => {
+      // A stale session can still stop sending text immediately.
+      if (req.body?.enabled === true) return reauth(req, res, next);
+      next();
+    }, recallControl);
+  async function recallControl(req: Authed, res: Response) {
+    const locked = !cfg.recall || Date.now() < cfg.recall.startsAt;
+    if (req.method === "POST") {
+      const enabled = req.body?.enabled;
+      if (typeof enabled !== "boolean" || (enabled && req.body?.confirmed !== true))
+        return res.status(400).json({ error: "invalid recall setting" });
+      if (locked) return res.status(409).json({ error: "recall disabled by server" });
+      const { error } = await db.rpc("admin_set_recall", { p_enabled: enabled, p_actor: req.ownerId });
+      if (error) return res.status(503).json({ error: "recall setting unavailable" });
+    }
+    const setting = await recallSetting(db);
+    if (!setting) return res.status(503).json({ error: "recall setting unavailable", code: "recall_degraded" });
+    res.json({
+      enabled: !locked && setting.enabled, locked, changed_at: setting.changed_at,
+      changed_by: setting.changed_by ? (setting.changed_by === req.ownerId ? "you" : "previous_owner") : null,
+    });
+  }
 
   api.get("/me", h(async (req, res) => {
     const brain = brainFor(req.ownerId!);
@@ -618,10 +665,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
 
   api.post("/sweep", limitWith(sweepLimit, ownerKey), h(async (req, res) => {
     const message = String(req.body?.message ?? "");
-    res.json(await brainFor(req.ownerId!).sweep(message, null, new Date(), { dryRun: true }));
+    const brain = await recallBrain(req.ownerId!);
+    res.json(await brain.sweep(message, null, new Date(), { dryRun: true }));
   }));
   api.get("/search", h(async (req, res) => {
-    res.json({ hits: await brainFor(req.ownerId!).search(String(req.query.q ?? "")) });
+    const brain = await recallBrain(req.ownerId!);
+    res.json({ hits: await brain.search(String(req.query.q ?? "")) });
   }));
   api.post("/import", limitWith(importLimit, ownerKey), h(async (req, res) => {
     res.json(await brainFor(req.ownerId!).importMemories(req.body, { maxLinks: cfg.maxLinks }));

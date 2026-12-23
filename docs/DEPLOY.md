@@ -152,6 +152,8 @@ for experiments, so its usage, rotation and spending alerts stay separate.
    keeps working exactly as before. The second needs pgvector 0.8 or later: in the SQL editor,
    `select extversion from pg_extension where extname = 'vector';`, and if it is older,
    `alter extension vector update;` first (the migration stops with that advice otherwise).
+   Apply `20270111000000_admin_recall` before deploying the admin switch. It adds the
+   switch history and leaves the current provider unchanged until the first flip.
 2. **Key as a secret** (once): `read -rs K && printf %s "$K" | gcloud secrets create
    openai-recall-key --data-file=- && unset K`, and let the server's service account read it
    (`roles/secretmanager.secretAccessor` on that secret).
@@ -160,8 +162,12 @@ for experiments, so its usage, rotation and spending alerts stay separate.
    --update-env-vars RECALL_EMBEDDER=openai-large,RECALL_OPENAI_FROM=<UTC time>` (written in full,
    such as `2027-01-05T15:00:00Z`; `EMBED_PROVIDER` must stay `local`). From now on the
    web app shows the notice and the updated privacy policy; recall stays on the 384-number vectors
-   and nothing is sent until that time. `/health` shows
-   `"recall_embeddings":"openai:text-embedding-3-large"`.
+   and nothing is sent until that time.
+   `check:deploy` requires `recall_ready: true` on `/health`. This public check
+   reports database readiness and configured provider only. If the setting cannot be read,
+   recall uses MiniLM and the check fails. Readiness can take five seconds to refresh.
+   Check the effective switch position in Admin. Enabling requires a recent owner sign-in
+   and confirmation. Disabling takes effect on the next request without another sign-in.
 4. **After the start,** fill existing cues from a machine that may read the keys:
    ```bash
    export SUPABASE_URL=… SUPABASE_SERVICE_ROLE_KEY="$(gcloud secrets versions access latest --secret=<service-role-secret>)"

@@ -1,28 +1,72 @@
 import { useEffect, useState } from "react";
 import type { AdminOverview } from "../../../src/admin";
-import { api } from "../api";
+import { api, ApiError } from "../api";
+import { useReauth } from "../reauth";
 import { useT } from "../i18n";
 import { ErrorNote, Loading } from "../ui";
 
+type RecallState = {
+  enabled: boolean; locked: boolean; changed_at: string | null; changed_by: "you" | "previous_owner" | null;
+};
+
 export function AdminPage() {
   const { t } = useT();
+  const reauth = useReauth();
+  const [recall, setRecall] = useState<RecallState | "error" | "degraded" | null>(null);
+  const recallError = (e: unknown) => setRecall(e instanceof ApiError && e.code === "recall_degraded" ? "degraded" : "error");
+  const [saving, setSaving] = useState(false);
   const [revision, refresh] = useState(0);
   const [state, setState] = useState<AdminOverview | "error" | null>(null);
   useEffect(() => {
     let current = true;
     setState(null);
+    setRecall(null);
+    api<RecallState>("/admin/recall").then(
+      data => { if (current) setRecall(data); },
+      err => { if (current) recallError(err); },
+    );
     api<AdminOverview>("/admin").then(
       data => { if (current) setState(data); },
       () => { if (current) setState("error"); },
     );
     return () => { current = false; };
   }, [revision]);
+  const a = t.admin;
+  async function flip(enabled: boolean) {
+    if (enabled && !window.confirm(a.confirmRecall)) return;
+    setSaving(true);
+    try {
+      const body = { enabled, confirmed: enabled };
+      const result = enabled
+        ? await reauth.run(step => api<RecallState>("/admin/recall", { ...step, body }))
+        : await api<RecallState>("/admin/recall", { body });
+      if (result) setRecall(result);
+    } catch (err) { recallError(err); }
+    finally { setSaving(false); }
+  }
   const reload = () => refresh(n => n + 1);
   return <section className="admin" data-testid="admin-page">
     <header className="page-head">
       <div><h1>{t.admin.title}</h1><p className="muted">{t.admin.lead}</p></div>
-      <button className="btn" disabled={!state} onClick={reload}>{t.status.refresh}</button>
+      <button className="btn" disabled={!state || saving} onClick={reload}>{t.status.refresh}</button>
     </header>
+    <section className="card stack" data-testid="admin-recall">
+      <h2>OpenAI · text-embedding-3-large</h2>
+      {!recall ? <Loading /> : typeof recall === "string"
+        ? <p className="notice warn" role="alert">{recall === "degraded" ? a.recallDegraded : a.recallFailed}</p> : <>
+        <div className="admin-embedding-head">
+          <strong role="status">{recall.enabled ? a.recallOn : a.recallOff}</strong>
+          <button className="btn" disabled={saving || recall.locked} onClick={() => flip(!recall.enabled)}>
+            {recall.enabled ? a.turnOff : a.turnOn}
+          </button>
+        </div>
+        {recall.locked && <p className="notice warn">{a.recallLocked}</p>}
+        <p className="muted small">{recall.changed_at
+          ? <>{recall.changed_by === "you" ? a.changedByYou : a.changedByOwner} · <time dateTime={recall.changed_at}>{new Date(recall.changed_at).toLocaleString()}</time></>
+          : a.recallDefault}</p>
+      </>}
+      {reauth.prompt}
+    </section>
     {!state ? <Loading /> : state === "error" ? <ErrorNote error={t.admin.failed} onRetry={reload} />
       : <Totals data={state} />}
   </section>;

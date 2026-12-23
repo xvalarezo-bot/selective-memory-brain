@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { act } from "react";
 import assert from "node:assert/strict";
 import { fake, fakeMe, fakeSession, json, startApp, stopApp, until, click, byTest, EMAIL } from "./fake-app.js";
 
@@ -67,5 +68,65 @@ test("admin hides private fields, offers retry and shows daily totals only for t
     assert.equal(document.querySelector('a[href="/admin"]'), null);
     assert.equal(byTest("admin-page"), null);
     assert.equal(loads, 4);
+  } finally { await stopApp(); }
+});
+
+test("the owner must confirm before sending sweep data to OpenAI", async () => {
+  const writes: unknown[] = [];
+  const fresh = fakeSession({ sid: "temporary", n: 2 });
+  fake.refresh = () => json(fresh);
+  let enabled = false;
+  fake.api = (path, init) => {
+    if (path === "/me") return json(fakeMe({ is_admin: true }));
+    if (path === "/admin/recall") {
+      if (init.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        if (body.enabled && new Headers(init.headers).get("X-Reauth") !== fresh.access_token)
+          return json({ error: "Sign in again", code: "reauth_required" }, 403);
+        writes.push(body);
+        enabled = body.enabled;
+      }
+      return json({ enabled, locked: false, changed_at: "2026-12-23T02:00:00Z", changed_by: "you" });
+    }
+  };
+  await startApp({ url: "https://brain.example.test/admin", session: fakeSession() });
+  try {
+    const toggle = () => byTest("admin-recall")?.querySelector("button");
+    await until("recall control", toggle);
+    let prompt = "";
+    window.confirm = question => { prompt = String(question); return false; };
+    await click(toggle());
+    assert.match(prompt, /all accounts.*Sweep messages.*leave this server.*OpenAI/);
+    assert.deepEqual(writes, []);
+    window.confirm = () => true;
+    await click(toggle());
+    const box = await until("password", () => byTest("reauth-password"));
+    assert.deepEqual(writes, []);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(box, "synthetic");
+      box.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    await click(byTest("reauth-confirm"));
+    await until("on", () => toggle()?.textContent === "Turn off");
+    assert.match(byTest("admin-recall")!.textContent!, /Last changed by you/);
+    window.confirm = () => false;
+    await click(toggle());
+    await until("off", () => toggle()?.textContent === "Turn on");
+    assert.deepEqual(writes, [{ enabled: true, confirmed: true }, { enabled: false, confirmed: false }]);
+    assert.ok(!document.body.innerHTML.includes(EMAIL));
+  } finally { await stopApp(); }
+});
+
+test("an unreadable switch warns the owner about local fallback without exposing database errors", async () => {
+  fake.api = path => {
+    if (path === "/me") return json(fakeMe({ is_admin: true }));
+    if (path === "/admin/recall") return json({ error: EMAIL, code: "recall_degraded" }, 503);
+  };
+  await startApp({ url: "https://brain.example.test/admin", session: fakeSession() });
+  try {
+    const alert = await until("fallback notice", () => byTest("admin-recall")?.querySelector('[role="alert"]'));
+    assert.match(alert.textContent!, /MiniLM.*20270111000000/);
+    assert.ok(!alert.textContent!.includes(EMAIL));
+    assert.equal(byTest("admin-recall")?.querySelector("button"), null);
   } finally { await stopApp(); }
 });

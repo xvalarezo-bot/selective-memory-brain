@@ -24,6 +24,22 @@ const emptyLane = () => ({ calls: 0, input_tokens: 0, failures: 0, estimated_cos
 type Embeddings = Record<EmbeddingLane, ReturnType<typeof emptyLane>>;
 export type AdminOverview = z.infer<typeof overview> & { counters_pending: boolean; embeddings: Embeddings | null };
 
+const recallChanges = z.array(z.object({
+  enabled: z.boolean(), changed_by: z.uuid(), changed_at: z.iso.datetime({ offset: true }),
+})).max(1);
+
+// Only a successful empty read means the environment default. Never reuse
+// a previous "on" across requests or fall back to it on a database error.
+export async function recallSetting(db: SupabaseClient) {
+  try {
+    const { data, error } = await db.from("admin_recall_changes")
+      .select("enabled,changed_by,changed_at").order("revision", { ascending: false })
+      .limit(1).abortSignal(AbortSignal.timeout(2000));
+    if (error) return null;
+    return recallChanges.parse(data)[0] ?? { enabled: true, changed_by: null, changed_at: null };
+  } catch { return null; }
+}
+
 // Read only aggregate measures. Anchor both ends to the database's UTC calendar
 // from admin_overview. Page in primary-key order even if PostgREST caps results.
 async function embeddingTotals(db: SupabaseClient, days: AdminOverview["days"],
