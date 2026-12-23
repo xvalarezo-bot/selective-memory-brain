@@ -83,7 +83,11 @@ test("timeline lists active memories in the window, oldest first, with the full 
   assert.ok(has(q, "eq", "status", "active"));
   assert.ok(has(q, "gte", "created_at", "2026-12-07T00:00:00.000Z"));
   assert.ok(has(q, "lte", "created_at", "2026-12-13T00:00:00.000Z"));
-  assert.ok(has(q, "order", "created_at") && has(q, "limit", 3));
+  assert.ok(has(q, "limit", 3));
+  // Oldest first, with the id breaking ties between memories saved in the
+  // same instant, so pages never repeat or skip one.
+  assert.deepEqual(q.ops.filter(o => o[0] === "order"),
+    [["order", "created_at", { ascending: true }], ["order", "id", { ascending: true }]]);
   assertOwnerScoped(log);
 });
 

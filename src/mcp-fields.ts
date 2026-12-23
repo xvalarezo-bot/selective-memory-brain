@@ -3,6 +3,7 @@
 // to its connection. Moved out of mcp.ts unchanged (split PR 2).
 
 import { z } from "zod";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Operation, Outcome, telemetry } from "./admin.js";
 import type { Brain } from "./brain.js";
 import type { Rooms } from "./rooms.js";
@@ -56,6 +57,25 @@ export const memoryShape = z.object({
 
 export function text(t: string, isError = false) {
   return { content: [{ type: "text" as const, text: t }], ...(isError ? { isError: true } : {}) };
+}
+
+/** createMcpServer's guard: runs a handler, turns its text or error into a
+ *  tool result, and counts the call under `operation`. */
+export type Guard = <A>(fn: (args: A) => Promise<string>, operation?: Operation | null) => (args: A) => Promise<ReturnType<typeof text>>;
+
+/** What createMcpServer hands the tool groups that live in their own files
+ *  (split PR 6): the server to register on and the helpers those tools
+ *  share, each the same one the rest of the tools use. */
+export interface ToolKit {
+  server: McpServer;
+  ctx: Ctx;
+  guard: Guard;
+  who: (actor?: string) => string;
+  canWrite: boolean;
+  readOnly: boolean;
+  awake: () => Promise<void>;
+  notUnderReview: (cant: string, doIt: string) => Promise<void>;
+  REVIEW_REFUSES: (what: string) => string;
 }
 
 /** Names an app may not take, because they mean the account owner. */
