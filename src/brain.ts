@@ -18,65 +18,19 @@ import { LINK_TYPES, LINKS_PER_MEMORY, SYMMETRIC_LINK_TYPES, capNeighbors, forma
 import { wakeOrder } from "./todo-order.js";
 import { openTodoIndex, openTodosById, savedTodoOrder } from "./todo-index.js";
 import { DEFAULT_MAX_MEMORIES } from "./config.js";
+import {
+  BrainError, CUE_COLUMNS, MAX_CUES, MEMORY_COLUMNS, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, cleanCues, dedupe, fail, isUuid, pageAll, pausedError,
+  type BrainSettings, type Memory, type MemoryInput, type MemoryType, type RecallHit, type Reminder, type ReviewDuplicate,
+  type SavedMemory, type WakeProject, type WakeResult, type WakeTodo,
+} from "./brain-core.js";
+export {
+  BrainError, PAGE_SIZE, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, isUuid, pageAll,
+  type BrainSettings, type Memory, type MemoryInput, type MemoryType, type RecallHit, type Reminder, type ReviewDuplicate,
+  type SavedMemory, type WakeProject, type WakeResult, type WakeTodo,
+} from "./brain-core.js";
 
 const LINK_TYPE_SET: ReadonlySet<string> = new Set(LINK_TYPES);
 const SYMMETRIC: ReadonlySet<string> = SYMMETRIC_LINK_TYPES;
-
-
-export type MemoryType = "episodic" | "semantic" | "procedural";
-
-export interface MemoryInput {
-  summary: string;
-  body?: string | null;
-  type?: MemoryType;
-  cues: string[];
-  salience?: number;
-  remind_at?: string | null;     // ISO time: also fire once, after this time
-  remind_until?: string | null;  // optional end of that reminder window
-  valence?: number;              // -1..1; painful lessons (<= -0.5) never fade below a floor
-  claim_kind?: ClaimKind | null; // FACT, INFERENCE, DECISION, SPECULATION, TODO or ERROR
-  supersedes?: string[];         // ids of memories this one corrects: they are archived
-}
-
-export interface Memory {
-  id: string;
-  actor: string;
-  /** The owner wrote it in the web app, approved it in Review, or marked it as
-   *  a standing rule. Only such procedural memories are standing rules at wake. */
-  owner_approved: boolean;
-  type: MemoryType;
-  summary: string;
-  body: string | null;
-  salience: number;
-  strength: number;
-  fire_count: number;
-  status: "active" | "archived" | "staged";
-  created_at: string;
-  updated_at: string;
-  last_fired_at: string | null;
-  valence: number;
-  claim_kind: ClaimKind | null;
-  evidence_count: number;
-  archive_reason: ArchiveReason | null;
-  archived_at: string | null;
-  superseded_by: string | null;
-  staged_supersedes: string[];
-  staged_reason: "SUPERSEDED" | "MERGED" | null;
-  cues?: { id: string; kind: "semantic" | "temporal"; cue_text: string; auto: boolean; fires_after: string | null; fires_until: string | null; fired_at: string | null }[];
-}
-
-export interface RecallHit {
-  id: string;
-  summary: string;
-  type: MemoryType;
-  actor: string;
-  matched_cue: string;
-  match: "exact" | "semantic";
-  similarity: number | null;
-  score: number;
-}
-
-export interface Reminder { id: string; summary: string; cue: string }
 
 export interface BrainOptions {
   semanticThreshold: number;
@@ -120,27 +74,6 @@ export const BACKFILL_PER_SWEEP = 50;
 /** A query vector and the space it belongs to. */
 interface QueryVector { vec: number[] | null; large: boolean; error: string | null }
 
-export interface BrainSettings {
-  paused: boolean;
-  onboarded: boolean;
-  /** What AI apps write waits for the owner's approval before it can wake. */
-  review_writes: boolean;
-}
-
-export interface SavedMemory {
-  id: string; summary: string; merged: boolean; superseded: string[]; staged: boolean;
-  /** Set when the owner wrote the same summary as an app's memory they never
-   *  approved: theirs waits in Review beside that one instead of folding in. */
-  held_beside?: string;
-}
-
-/** An active memory an app wrote that the owner never approved, with the same
- *  summary as a memory waiting in Review. Shown beside it there. */
-export interface ReviewDuplicate {
-  staged_id: string;
-  memory: { id: string; actor: string; type: MemoryType; summary: string; body: string | null; salience: number; created_at: string };
-}
-
 export interface WriteOptions {
   /** Written by an AI app (not by the owner in the web app or an import): held
    *  for review when the owner has review_writes on. */
@@ -179,44 +112,6 @@ class ClaimLost extends Error {}
  *  piece is sent again, and that try reads the receipt. */
 class ChunkStored extends Error { constructor() { super("part of this piece was saved by another try; send it again"); } }
 
-export interface WakeResult {
-  /** null while memory is paused: no session is recorded. */
-  session_id: string | null;
-  now: string;
-  last_session: { at: string; actor: string; gap_seconds: number } | null;
-  /** null while memory is paused. */
-  memory_count: number | null;
-  standing_rules: { id: string; summary: string }[];
-  reminders: Reminder[];
-  /** Open to-dos: overdue and due-soon first (soonest due), then the owner's
-   *  saved order, then the rest soonest due, then oldest; and how many more
-   *  are open. Empty while paused. */
-  todos: { items: WakeTodo[]; more: number };
-  /** Active projects, most recently changed first, and how many more are active. Empty while paused. */
-  projects: { items: WakeProject[]; more: number };
-  /** Dream proposals waiting for the owner's review. 0 while paused. */
-  dreams_pending: number;
-  paused: boolean;
-}
-
-export interface WakeTodo { id: string; text: string; due_on: string | null }
-/** How many open to-dos brain_wake shows. */
-export const WAKE_TODO_LIMIT = 10;
-
-export interface WakeProject { id: string; title: string; next_step: string | null }
-/** How many active projects brain_wake shows. */
-export const WAKE_PROJECT_LIMIT = 10;
-
-export class BrainError extends Error {
-  constructor(message: string, readonly status = 400) { super(message); this.name = "BrainError"; }
-}
-
-const pausedError = () => new BrainError("memory is paused by its owner, so nothing was saved. They can resume it in the web app.", 423);
-
-const MEMORY_COLUMNS = "id, actor, owner_approved, type, summary, body, salience, strength, fire_count, status, created_at, updated_at, last_fired_at, " +
-  "valence, claim_kind, evidence_count, archive_reason, archived_at, superseded_by" + ", staged_supersedes, staged_reason";
-const MAX_CUES = 12;
-
 /** How far a consolidation plan got: each merge by its index in the plan, and
  *  the indexes of contradictions already applied. */
 interface CycleProgress {
@@ -231,30 +126,6 @@ function canonicalJson(v: unknown): string {
   if (v && typeof v === "object") return `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canonicalJson((v as any)[k])}`).join(",")}}`;
   return JSON.stringify(v ?? null);
 }
-const CUE_COLUMNS = "id, kind, cue_text, auto, fires_after, fires_until, fired_at";
-
-/** PostgREST returns at most max_rows (1000 by default) rows per request, and
- *  cuts the rest off silently. Read every page so nothing is lost. The query
- *  must have a stable order. */
-export const PAGE_SIZE = 1000;
-export async function pageAll<T>(
-  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
-  context: string,
-): Promise<T[]> {
-  const all: T[] = [];
-  for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await page(from, from + PAGE_SIZE - 1);
-    fail(context, error);
-    const rows = data ?? [];
-    all.push(...rows);
-    if (rows.length < PAGE_SIZE) return all;
-  }
-}
-
-function fail(context: string, error: { message: string } | null): asserts error is null {
-  if (error) throw new Error(`${context}: ${error.message}`);
-}
-
 export class Brain {
   constructor(
     private db: SupabaseClient,
@@ -2182,28 +2053,6 @@ export class Brain {
     if (m.body) lines.push("", ...quoteBody(m.body));
     return fence(lines).join("\n");
   }
-}
-
-export function isUuid(v: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
-}
-
-function dedupe(items: string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const i of items) { const k = normalizeText(i); if (k && !seen.has(k)) { seen.add(k); out.push(i); } }
-  return out;
-}
-
-/** Cues as stored: one line each, without repeats, and never only common
- *  words, which would wake the memory on almost every message. */
-function cleanCues(raw: unknown[], where = ""): string[] {
-  const cues = dedupe(raw.map(c => oneLine(c)).filter(Boolean));
-  for (const c of cues) {
-    const problem = cueProblem(c);
-    if (problem) throw new BrainError(where + problem);
-  }
-  return cues;
 }
 
 function parseTime(v: string | null | undefined, name: string): string | null {
