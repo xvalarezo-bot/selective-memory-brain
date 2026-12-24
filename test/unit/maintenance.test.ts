@@ -54,6 +54,15 @@ test("upkeep text: staged merges, paused status, empty timeline, first version",
   const cons = formatConsolidation({ merged: [{ id: id(9), summary: "Likes tea", sources: [id(1), id(2)], staged: true }], refuted: [] } as any);
   assert.match(cons, /staged a merge of 2 .* waits for the owner's review/);
   assert.match(formatConsolidation({ merged: [], refuted: [] } as any), /nothing to merge/);
+  // A contradiction that changed nothing is never reported as resolved.
+  assert.equal(formatConsolidation({ merged: [], refuted: [{ keep_id: id(1), drop_id: id(2) }], not_refuted: [
+    { keep_id: id(3), drop_id: id(4), gone: "drop" }, { keep_id: id(5), drop_id: id(6), gone: "keep" }] }), [
+    "consolidated: 0 merge(s), 1 contradiction(s) resolved, 2 not applied. The sleep cycle is done.",
+    `- archived [${id(2)}], kept [${id(1)}]`,
+    `- not applied: [${id(4)}] was archived or deleted before this step, so nothing changed`,
+    `- not applied: [${id(5)}], the one to keep, was archived or deleted before this step, so [${id(6)}] was left active`,
+  ].join("\n"));
+  assert.match(formatConsolidation({ merged: [], refuted: [], not_refuted: [{ keep_id: id(3), drop_id: id(4), gone: "drop" }] }), /0 contradiction\(s\) resolved, 1 not applied/);
 
   const paused = formatStatus({ paused: true, now: "t" } as StatusReport);
   assert.match(paused, /PAUSED/);

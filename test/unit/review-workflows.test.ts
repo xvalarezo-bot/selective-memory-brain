@@ -277,3 +277,23 @@ test("consolidation: a merge for a cycle no longer being consolidated stops the 
   await assert.rejects(r.brain.consolidate("Claude", plan), (e: unknown) => e instanceof BrainError && e.status === 409 && /no longer being consolidated/.test(e.message));
   onlyThroughMerge(r);
 });
+
+test("consolidation: the receipt and the counts come from what the cycle recorded, not from the plan", async () => {
+  // The second contradiction's memory was archived by the owner after the
+  // plan was checked: memory_refute settled that step without archiving.
+  const pairs = [{ keep_id: U(6), drop_id: U(7) }, { keep_id: U(8), drop_id: U(10) }];
+  const plan = parseConsolidationPlan({ cycle_id: U(5), merges: [], contradictions: pairs });
+  let settled = 0;
+  const r = rig([off], q => {
+    if (q.table === "sleep_cycles") return [{ id: U(5), consolidation: "pending", plan: null, progress: settled < 2 ? {} : { merges: {}, refuted: [0, 1], missed: { 1: "drop" } } }];
+    if (q.table === "memories") return [U(6), U(7), U(8), U(10)].map(id => ({ id, claim_kind: null }));
+    return [];
+  }, { memory_refute: ["refuted"] });
+  const rpc = r.db.rpc;
+  r.db.rpc = async (name: string, args: unknown) => { if (name === "memory_refute") settled++; return rpc(name, args); };
+  const res = await r.brain.consolidate("Claude", plan);
+  assert.deepEqual(res.refuted, [pairs[0]]);
+  assert.deepEqual(res.not_refuted, [{ ...pairs[1], gone: "drop" }]);
+  const closing = r.queries.filter(q => q.table === "sleep_cycles").flatMap(q => q.ops).find(o => o[0] === "update" && (o[1] as any).consolidation === "done")!;
+  assert.equal((closing[1] as any).refuted, 1);
+});
