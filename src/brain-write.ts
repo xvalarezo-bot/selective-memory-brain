@@ -112,7 +112,7 @@ export class BrainWrite {
     // The owner's own writes are approved; an app's wait for the owner before
     // a procedural one can become a standing rule.
     const ownerWrite = opts.ownerApproved ?? !opts.fromApp;
-    const items = inputs.map(raw => this.checkInput(raw));
+    const items = inputs.map(raw => BrainWrite.checkInput(raw));
     // The whole write is saved in one transaction under the account's memory
     // lock, or not at all. Only memories it adds count against the cap: a
     // repeat that merges needs no new slot. If a competing save changed what
@@ -169,8 +169,10 @@ export class BrainWrite {
     throw new BrainError("other saves kept changing these memories, so nothing was saved; try again", 409);
   }
 
-  /** One memory of a write, checked before anything is read or saved. */
-  private checkInput(raw: MemoryInput) {
+  /** One memory of a write, checked before anything is read or saved. It
+   *  depends on the input alone, so consolidate asks it about every merge
+   *  before a plan starts. */
+  static checkInput(raw: MemoryInput) {
     // One line: a newline in a summary could pass for a heading of the
     // server's own output in every other app's sweep.
     const summary = oneLine(raw.summary);
@@ -201,7 +203,7 @@ export class BrainWrite {
   /** Works out what a write does, memory by memory, as the old one-at-a-time
    *  loop did: a later memory of the same write sees the earlier ones. Reads
    *  only; memory_write_batch saves the plan. */
-  private async planWrite(items: ReturnType<BrainWrite["checkInput"]>[],
+  private async planWrite(items: ReturnType<typeof BrainWrite.checkInput>[],
     o: { reviewStaging: boolean; ownerWrite: boolean; distinct: boolean; stagedReason?: "SUPERSEDED" | "MERGED"; supersedesOnlyIfStaged?: boolean }) {
     type Planned = { status: "active" | "staged"; norm: string; body: string | null; approved: boolean; cues: Set<string> };
     type Row = { id: string; body: string | null; owner_approved: boolean; ref?: number };

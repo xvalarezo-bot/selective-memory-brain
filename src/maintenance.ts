@@ -46,7 +46,7 @@ export interface ConsolidationResult {
   refuted: { drop_id: string; keep_id: string }[];
   /** The ones that changed nothing. */
   not_refuted?: MissedRefutation[];
-  /** The merges that could no longer be made whole, so nothing was merged. */
+  /** The merges that could not be made, so nothing was merged. */
   not_merged?: MissedMerge[];
 }
 
@@ -58,7 +58,12 @@ export interface MissedRefutation { drop_id: string; keep_id: string; gone: "dro
  *  after the plan was checked (`gone`), or became a DECISION or ERROR
  *  (`locked`). A merge is made from all of its memories or not at all. */
 export interface UnmergedStep { gone: string[]; locked: string[] }
-export interface MissedMerge extends UnmergedStep { summary: string; sources: string[] }
+export interface MissedMerge extends UnmergedStep {
+  summary: string; sources: string[];
+  /** Set when the merge's own summary or cues are why: no memory may be saved
+   *  with them. Only a plan started before those were checked first has one. */
+  problem?: string;
+}
 
 /** Whether a memory of this kind is kept out of merges. */
 export const keptOutOfMerges = (kind: unknown) => kind === "DECISION" || kind === "ERROR";
@@ -228,6 +233,10 @@ export function formatConsolidation(r: ConsolidationResult): string {
     : `- merged ${m.sources.length} into [${m.id}] ${safeLine(m.summary)}`);
   for (const m of unmerged) {
     const ids = (list: string[]) => list.map(id => `[${id}]`).join(", ");
+    if (m.problem) {
+      lines.push(`- not merged: ${safeLine(m.summary)}: it can't be saved as written (${safeLine(m.problem)}), so nothing was saved and ${ids(m.sources)} stayed as they were. To merge them, run brain_sleep and send that merge corrected in the new cycle`);
+      continue;
+    }
     const why = [
       ...(m.gone.length ? [`${ids(m.gone)} ${m.gone.length === 1 ? "was" : "were"} archived or deleted before this step`] : []),
       ...(m.locked.length ? [`${ids(m.locked)} became a DECISION or ERROR, which merges leave out`] : []),
