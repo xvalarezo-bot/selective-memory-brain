@@ -297,3 +297,41 @@ test("consolidation: the receipt and the counts come from what the cycle recorde
   const closing = r.queries.filter(q => q.table === "sleep_cycles").flatMap(q => q.ops).find(o => o[0] === "update" && (o[1] as any).consolidation === "done")!;
   assert.equal((closing[1] as any).refuted, 1);
 });
+
+test("consolidation: a memory missing when an interrupted plan is sent again settles its merge without preparing one, and the plan goes on", async () => {
+  const [a, b, keep, drop] = [U(3), U(4), U(6), U(7)];
+  const plan = parseConsolidationPlan({ cycle_id: U(5), merges: [{ ids: [a, b], summary: "Synthetic: the ferns are watered on Mondays", cues: ["synthetic ferns", "synthetic Monday chores"] }],
+    contradictions: [{ keep_id: keep, drop_id: drop }] });
+  const run = (consolidation: string, merge: unknown) => {
+    const saved = consolidation === "pending" ? { plan: null, progress: {} } : { plan: { merges: plan.merges, contradictions: plan.contradictions }, progress: { merges: {}, refuted: [] } };
+    const r = rig([off], q => {
+      if (q.table === "sleep_cycles") return q.ops.some(o => o[0] === "update") ? [{ id: U(5) }] : [{ id: U(5), consolidation, ...saved }];
+      if (q.table === "memories") return [b, keep, drop].map(id => ({ id, claim_kind: null })); // a was archived
+      return [];
+    }, { consolidate_merge: [merge], memory_refute: ["refuted"] });
+    return { r, done: r.brain.consolidate("Claude", plan) };
+  };
+  const unmerged = { gone: [a], locked: [] };
+  const { r, done } = run("processing", { outcome: "missed", unmerged });
+  const res = await done;
+  assert.deepEqual([res.merged, res.refuted.length], [[], 1]);
+  assert.deepEqual(res.not_merged, [{ summary: plan.merges[0].summary, sources: [a, b], ...unmerged }]);
+  assert.deepEqual(merges(r.rpcs).map(c => [c.p_ops, c.p_whole, c.p_sources]), [[null, true, [a, b]]], "the database decides, under its locks");
+  onlyThroughMerge(r);
+  const closing = r.queries.filter(q => q.table === "sleep_cycles").flatMap(q => q.ops).find(o => o[0] === "update" && (o[1] as any).consolidation === "done")!;
+  assert.deepEqual([(closing[1] as any).merged, (closing[1] as any).refuted], [0, 1]);
+  // Restored since it was read: nothing is settled, and the plan is asked for again.
+  await assert.rejects(run("processing", { outcome: "retry" }).done, (e: unknown) => e instanceof BrainError && e.status === 409 && /send the same plan again/.test(e.message));
+  // The same plan, new: refused before anything changes.
+  const fresh = run("pending", null);
+  await assert.rejects(fresh.done, (e: unknown) => e instanceof BrainError && e.status === 400 && /is not an active memory/.test(e.message));
+  assert.deepEqual(fresh.r.rpcs, []);
+});
+
+test("consolidation: every merge asks for all of its sources or nothing, and one that went meanwhile is reported", async () => {
+  const { r, plan, a, b } = consolidationRig([off], [{ outcome: "missed", unmerged: { gone: [U(4)], locked: [] } }]);
+  const res = await r.brain.consolidate("Claude", plan);
+  assert.deepEqual([res.merged, res.not_merged], [[], [{ summary: plan.merges[0].summary, sources: [a, b], gone: [b], locked: [] }]]);
+  assert.deepEqual(merges(r.rpcs).map(c => [c.p_ops.length, c.p_whole]), [[1, true]]);
+  onlyThroughMerge(r);
+});

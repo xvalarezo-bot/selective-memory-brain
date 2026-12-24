@@ -46,11 +46,22 @@ export interface ConsolidationResult {
   refuted: { drop_id: string; keep_id: string }[];
   /** The ones that changed nothing. */
   not_refuted?: MissedRefutation[];
+  /** The merges that could no longer be made whole, so nothing was merged. */
+  not_merged?: MissedMerge[];
 }
 
 /** A contradiction not applied because one of its memories was archived or
  *  deleted after the plan was checked: `gone` says which. */
 export interface MissedRefutation { drop_id: string; keep_id: string; gone: "drop" | "keep" }
+
+/** Why a merge was not made: some of its memories were archived or deleted
+ *  after the plan was checked (`gone`), or became a DECISION or ERROR
+ *  (`locked`). A merge is made from all of its memories or not at all. */
+export interface UnmergedStep { gone: string[]; locked: string[] }
+export interface MissedMerge extends UnmergedStep { summary: string; sources: string[] }
+
+/** Whether a memory of this kind is kept out of merges. */
+export const keptOutOfMerges = (kind: unknown) => kind === "DECISION" || kind === "ERROR";
 
 export interface CueAudit {
   active: number;
@@ -208,11 +219,22 @@ export function formatSleep(s: SleepResult): string {
 
 export function formatConsolidation(r: ConsolidationResult): string {
   const missed = r.not_refuted ?? [];
-  if (!r.merged.length && !r.refuted.length && !missed.length) return "consolidated: nothing to merge or resolve. The sleep cycle is done.";
-  const lines = [`consolidated: ${r.merged.length} merge(s), ${r.refuted.length} contradiction(s) resolved${missed.length ? `, ${missed.length} not applied` : ""}. The sleep cycle is done.`];
+  const unmerged = r.not_merged ?? [];
+  const notApplied = missed.length + unmerged.length;
+  if (!r.merged.length && !r.refuted.length && !notApplied) return "consolidated: nothing to merge or resolve. The sleep cycle is done.";
+  const lines = [`consolidated: ${r.merged.length} merge(s), ${r.refuted.length} contradiction(s) resolved${notApplied ? `, ${notApplied} not applied` : ""}. The sleep cycle is done.`];
   for (const m of r.merged) lines.push(m.staged
     ? `- staged a merge of ${m.sources.length} as [${m.id}] ${safeLine(m.summary)}: it waits for the owner's review, and the ${m.sources.length} stay active until then`
     : `- merged ${m.sources.length} into [${m.id}] ${safeLine(m.summary)}`);
+  for (const m of unmerged) {
+    const ids = (list: string[]) => list.map(id => `[${id}]`).join(", ");
+    const why = [
+      ...(m.gone.length ? [`${ids(m.gone)} ${m.gone.length === 1 ? "was" : "were"} archived or deleted before this step`] : []),
+      ...(m.locked.length ? [`${ids(m.locked)} became a DECISION or ERROR, which merges leave out`] : []),
+    ].join(", and ");
+    const left = m.sources.filter(id => !m.gone.includes(id));
+    lines.push(`- not merged: ${safeLine(m.summary)}: ${why}, so nothing was saved${left.length ? ` and ${ids(left)} stayed as ${left.length === 1 ? "it was" : "they were"}` : ""}`);
+  }
   for (const c of r.refuted) lines.push(`- archived [${c.drop_id}], kept [${c.keep_id}]`);
   for (const c of missed) lines.push(c.gone === "drop"
     ? `- not applied: [${c.drop_id}] was archived or deleted before this step, so nothing changed`
