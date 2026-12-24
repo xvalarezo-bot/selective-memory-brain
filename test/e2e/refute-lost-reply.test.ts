@@ -73,13 +73,13 @@ test("a refutation for a cycle that is no longer being consolidated changes noth
 });
 
 // Two apps send the same plan at once (one merge, two contradictions): app A
-// saves the merge but hasn't recorded it yet; app B resumes the plan, records
-// the merge and the first refutation, and then the owner turns Pause or
-// Review on. When app A records its merge, the refutation app B recorded must
-// survive: the server used to write its whole, older copy of the progress
-// back, erasing it, and the plan sent again then answered 400.
+// saves the merge and stalls; app B resumes the plan, makes the first
+// refutation, and then the owner turns Pause or Review on. When app A goes on,
+// the refutation app B recorded must survive: the server used to write its
+// whole, older copy of the progress back, erasing it, and the plan sent again
+// then answered 400. (The merge records its step itself since 20270114000000.)
 for (const setting of ["paused", "review_writes"] as const) {
-  test(`overlapping apps: an older app's merge record keeps the refutation another app recorded (${setting === "paused" ? "Pause" : "Review"} came on)`, async () => {
+  test(`overlapping apps: an older app's merge keeps the refutation another app recorded (${setting === "paused" ? "Pause" : "Review"} came on)`, async () => {
     const u = await signUp();
     const brain = new Brain(db, u.id, createEmbedder("hash"), opts);
     const [m1, m2, k1, d1, k2, d2] = await brain.write("owner", [
@@ -100,7 +100,7 @@ for (const setting of ["paused", "review_writes"] as const) {
     };
     assert.equal((await admin.from("brain_settings").upsert({ owner_id: u.id, paused: false, review_writes: false }, { onConflict: "owner_id" })).error, null);
 
-    // App A: its merge saves, then it stalls before recording the step.
+    // App A: its merge saves, then it stalls before it hears so.
     let reached!: () => void, release!: () => void;
     const atGate = new Promise<void>(r => { reached = r; });
     const gate = new Promise<void>(r => { release = r; });
@@ -109,7 +109,7 @@ for (const setting of ["paused", "review_writes"] as const) {
       from: (t: string) => admin.from(t),
       rpc: async (name: string, args: unknown) => {
         const r = await admin.rpc(name, args as any);
-        if (name === "memory_write_batch" && !gated) { gated = true; reached(); await gate; }
+        if (name === "consolidate_merge" && !gated) { gated = true; reached(); await gate; }
         return r;
       },
     };
@@ -130,7 +130,7 @@ for (const setting of ["paused", "review_writes"] as const) {
       (e: any) => (setting === "paused" ? e.status === 423 : e.status === 409));
     assert.deepEqual((await reasons(d1.id))[0], ["archived", "REFUTED"]);
 
-    // App A goes on: it records its merge, then stops at the setting.
+    // App A goes on, then stops at the setting.
     release();
     assert.ok((await runA) instanceof Error, "app A stops at the setting too");
     const { data: mid } = await admin.from("sleep_cycles").select("progress").eq("id", cycle_id).single();

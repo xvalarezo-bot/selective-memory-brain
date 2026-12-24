@@ -23,7 +23,7 @@ import {
 } from "./brain-core.js";
 import { BrainRestore } from "./brain-restore.js";
 import { BrainReports } from "./brain-reports.js";
-import { BrainWrite } from "./brain-write.js";
+import { BrainWrite, cycleLost, type MergeStep } from "./brain-write.js";
 export type { WriteHost, WriteOptions } from "./brain-write.js";
 export {
   RESTORE_PIECE_BYTES, RESTORE_PIECE_CUES, RESTORE_PIECE_LINKS, RESTORE_PIECE_MEMORIES,
@@ -81,7 +81,7 @@ interface QueryVector { vec: number[] | null; large: boolean; error: string | nu
 /** How far a consolidation plan got: each merge by its index in the plan, and
  *  the indexes of contradictions already applied. */
 interface CycleProgress {
-  merges: Record<number, { id: string; summary: string; staged: boolean; done: boolean }>;
+  merges: Record<number, MergeStep>;
   refuted: number[];
   /** Contradictions in `refuted` that archived nothing, by their index: one of
    *  the two memories was no longer active by then (20270115000000). */
@@ -920,43 +920,31 @@ export class Brain {
       fail("claim sleep cycle", claimErr);
       if (!claimed?.length) throw new BrainError("another app started consolidating that sleep cycle just now; send the same plan again to finish it");
     }
-    // Record one merge's step. The database sets only that merge's entry, so
-    // another app working on the same plan never loses a step it recorded
-    // since this app read the cycle (20270113000000).
-    const save = async (i: number) => {
-      const { data: saved, error } = await this.db.rpc("consolidate_merge_progress", {
-        p_owner: this.ownerId, p_cycle: plan.cycle_id, p_index: i, p_step: { ...progress.merges[i] },
-      });
-      fail("record consolidation progress", error);
-      if (saved === "lost") throw new BrainError("that sleep cycle is no longer being consolidated; run brain_sleep for a new one", 409);
-      if (saved !== "saved") throw new BrainError("recording consolidation progress returned an unexpected answer", 502);
-    };
-
     const result: ConsolidationResult = { merged: [], refuted: [] };
     for (const [i, m] of plan.merges.entries()) {
-      let step = progress.merges[i];
-      if (!step) {
+      if (!progress.merges[i]) {
         const sources = m.ids.map(id => rows.get(id));
-        // With review on, the merged memory waits for the owner and its sources
-        // stay active until it is approved, which folds them into it. Saved
-        // active, it is folded below. Which of the two happens is decided as
-        // the write saves, with Review as it is then, not as it was when this
+        // The merged memory, the folding of its sources and this step's record
+        // are saved in one transaction, once: a plan sent again after a lost
+        // answer, or by two apps at the same time, never counts any evidence
+        // twice (20270114000000). With review on, the merged memory waits for
+        // the owner and its sources stay active until it is approved, which
+        // folds them into it. Which of the two happens is decided as the write
+        // saves, with Review as it is then, not as it was when this
         // consolidation started (supersedesOnlyIfStaged).
-        const [saved] = await this.write(actor, [{
+        await this.write(actor, [{
           summary: m.summary, body: m.body, type: "semantic", cues: m.cues,
           salience: Math.max(...sources.map(r => Number(r.salience))),
           valence: mergedValence(sources.map(r => Number(r.valence))),
           supersedes: m.ids,
-        }], { fromApp: true, stagedReason: "MERGED", supersedesOnlyIfStaged: true });
-        step = progress.merges[i] = { id: saved.id, summary: saved.summary, staged: saved.staged, done: false };
-        await save(i);
+        }], { fromApp: true, stagedReason: "MERGED", supersedesOnlyIfStaged: true,
+          merge: { cycle: plan.cycle_id, index: i, sources: m.ids, recorded: step => { progress.merges[i] = step; } } });
+      } else if (!progress.merges[i].done) {
+        // An earlier server saved this merge but may not have folded its sources.
+        progress.merges[i] = await this.finishMerge(actor, plan.cycle_id, i, m.ids);
       }
-      if (!step.done) {
-        if (!step.staged) await this.foldSources(step.id, m.ids);
-        step.done = true;
-        await save(i);
-      }
-      result.merged.push({ id: step.id, summary: step.summary, sources: m.ids, staged: step.staged });
+      const step = progress.merges[i];
+      result.merged.push({ id: step.id, summary: step.summary, sources: step.sources ?? m.ids, staged: step.staged });
     }
     for (const [j, c] of plan.contradictions.entries()) {
       if (!progress.refuted.includes(j)) {
@@ -975,7 +963,7 @@ export class Brain {
         if (refuted === "review")
           throw new BrainError("review is on, so a contradiction can't archive a memory without the owner's approval. " +
             "What was already done stays done; the owner can archive the wrong memory in the web app.", 409);
-        if (refuted === "lost") throw new BrainError("that sleep cycle is no longer being consolidated; run brain_sleep for a new one", 409);
+        if (refuted === "lost") throw cycleLost();
         if (refuted !== "refuted") throw new BrainError("refuting a memory returned an unexpected answer", 502);
         progress.refuted.push(j);
       }
@@ -999,6 +987,20 @@ export class Brain {
       .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "processing");
     fail("close sleep cycle", doneErr);
     return result;
+  }
+
+  /** Finish a merge whose step is recorded but not done: fold what is left of
+   *  its sources and record it, in one transaction. */
+  private async finishMerge(actor: string, cycle: string, index: number, sources: string[]): Promise<MergeStep> {
+    const { data, error } = await this.db.rpc("consolidate_merge", {
+      p_owner: this.ownerId, p_max: 0, p_actor: actor, p_ops: null, p_app_review: null, p_cycle: cycle, p_index: index, p_sources: sources,
+    });
+    fail("finish merge", error);
+    const r = data as { outcome?: string; step?: MergeStep } | null;
+    if (r?.outcome === "paused") throw pausedError();
+    if (r?.outcome === "lost") throw cycleLost();
+    if (r?.outcome !== "recorded" || !r.step) throw new BrainError("finishing a merge returned an unexpected answer", 502);
+    return r.step;
   }
 
   // ------------------------------------------------------------- reports
