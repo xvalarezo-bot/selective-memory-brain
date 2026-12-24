@@ -340,12 +340,12 @@ test("consolidation: how every merge is written is checked before the cycle is c
   const bad = { ids: [U(6), U(7)], summary: "Synthetic: the bins go out on Thursdays", cues: ["synthetic bins", "synthetic Thursday chores", "the and of it"] };
   const good = { ids: [U(3), U(4)], summary: "Synthetic: the ferns are watered on Mondays", cues: ["synthetic ferns", "synthetic Monday chores"] };
   const plan = parseConsolidationPlan({ cycle_id: U(5), merges: [good, bad], contradictions: [] });
-  // New: nothing is claimed, saved or even read from the memories.
+  // New: nothing is claimed or saved.
   const fresh = consolidationRig([off], [mergeSaved(false)]).r;
   await assert.rejects(fresh.brain.consolidate("Claude", plan),
     (e: unknown) => e instanceof BrainError && e.status === 400 && /^merge 2: cue "the and of it" is only common words/.test(e.message));
   assert.deepEqual(fresh.rpcs, []);
-  assert.ok(!fresh.queries.some(q => q.table === "memories" || q.ops.some(o => o[0] === "update")));
+  assert.ok(!fresh.queries.some(q => q.ops.some(o => o[0] === "update")));
   // Stuck: the first merge is recorded, the second was refused after the claim.
   const { r } = consolidationRig([off], [], ["refuted"], { consolidation: "processing", plan: { merges: plan.merges, contradictions: [] }, progress: { merges: { 0: step(false) }, refuted: [] } });
   const res = await r.brain.consolidate("Claude", plan);

@@ -921,10 +921,6 @@ export class Brain {
         (problemsIn((cycle.plan as ConsolidationPlan).merges).size
           ? ". A merge in it that can't be saved as written is then left out, and you can send it corrected in a new cycle" : ""));
     const problems = problemsIn(plan.merges);
-    // Checked before the cycle is claimed: once claimed it takes no other
-    // plan, so one of these could never be corrected.
-    if (!resuming) for (const [i, problem] of problems)
-      throw new BrainError(`merge ${i + 1}: ${problem}. Nothing was changed; correct it and send the plan again`);
 
     // Check every step that hasn't started before anything changes. A step
     // that already started may have archived some of its own sources.
@@ -948,6 +944,10 @@ export class Brain {
       }
     }
     if (!resuming) {
+      // Before the claim: a claimed cycle takes no other plan, so one of these
+      // could never be corrected.
+      for (const [i, problem] of problems)
+        throw new BrainError(`merge ${i + 1}: ${problem}. Nothing was changed; correct it and send the plan again`);
       const { data: claimed, error: claimErr } = await this.db.from("sleep_cycles")
         .update({ consolidation: "processing", plan: body, progress })
         .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "pending").select("id");
