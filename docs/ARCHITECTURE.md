@@ -170,7 +170,9 @@ calls a tool or you press a button.
   and corrections are never merged. A merge keeps the strongest feeling and the sum of evidence.
   The cycle is claimed as `processing` with the plan saved, and each step is recorded as it's
   applied; if a call fails part-way, sending the same plan again finishes the rest without
-  repeating a step, and only then is the cycle marked done with its counts.
+  repeating a step, and only then is the cycle marked done with its counts. A merge saves the
+  merged memory, folds its sources and records its step in one transaction (`consolidate_merge`),
+  so a lost answer or two apps sending the same plan never count evidence twice.
 - **Checkpoints.** `brain_checkpoint` saves memories that may name older ones they correct
   (`supersedes`); those are archived and linked, and `brain_recall_deep` shows the chain.
 - **Staged review.** Review is on for new accounts. With review on, what an AI app writes (including a merge or a room's summary)
