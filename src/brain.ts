@@ -11,7 +11,7 @@ import { PROJECT_FENCE, TODO_FENCE, clampUnit, cueProblem, effectiveStrength, fe
 import {
   keptOutOfMerges, mergedValence, normalizePrefix,
   type ArchiveReason, type ClaimKind, type ConsolidationPlan, type ConsolidationResult,
-  type DecayResult, type MissedRefutation, type SleepResult, type UnmergedStep,
+  type DecayResult, type MissedMerge, type MissedRefutation, type SleepResult, type UnmergedStep,
 } from "./maintenance.js";
 import { capNeighbors, formatNeighbors, linkedNeighbors, type LinkedNeighbor } from "./neighbors.js";
 import { wakeOrder } from "./todo-order.js";
@@ -89,6 +89,18 @@ interface CycleProgress {
   /** Merges settled without being made, by their index: some of their memories
    *  could no longer be merged by then (20270116000000). */
   unmerged: Record<number, UnmergedStep>;
+}
+
+/** The memory a merge is saved as, apart from what it takes from its sources. */
+const mergedMemory = (m: ConsolidationPlan["merges"][number]) =>
+  ({ summary: m.summary, body: m.body, type: "semantic" as const, cues: m.cues, supersedes: m.ids });
+
+/** Why a merge can't be saved as it is written, by the checks every write
+ *  makes, or null. It depends on the plan alone, so a plan sent again gets
+ *  the same answer and nothing about it needs recording. */
+function mergeProblem(m: ConsolidationPlan["merges"][number]): string | null {
+  try { BrainWrite.checkInput(mergedMemory(m)); return null; }
+  catch (err) { if (err instanceof BrainError) return err.message; throw err; }
 }
 
 /** JSON with object keys sorted, so a plan reads the same after a trip
@@ -876,9 +888,11 @@ export class Brain {
    *  it is applied, so after a failure the same plan can be sent again and it
    *  finishes the steps that are left without repeating any. Only then is the
    *  cycle marked done, with its counts. A new plan is refused if any of its
-   *  memories can't be used; one that already started is never refused for
-   *  that, since the owner may have archived a memory meanwhile: the step is
-   *  settled as not applied, changes nothing, and the receipt says why. */
+   *  memories can't be used, or if any of its merges couldn't be saved as it is
+   *  written; one that already started is never refused for that, since the
+   *  owner may have archived a memory meanwhile, and an earlier server started
+   *  plans without checking how their merges were written: the step is settled
+   *  as not applied, changes nothing, and the receipt says why. */
   async consolidate(actor: string, plan: ConsolidationPlan): Promise<ConsolidationResult> {
     await this.assertNotPaused();
     const staging = (await this.settings()).review_writes;
@@ -895,10 +909,18 @@ export class Brain {
     if (cycle.consolidation === "done") throw new BrainError("that sleep cycle was already consolidated; run brain_sleep for a new one");
     if (cycle.consolidation === "skipped") throw new BrainError("that sleep cycle was run from the web app without merging; run brain_sleep for a new one");
     const resuming = cycle.consolidation === "processing";
-    if (resuming && canonicalJson(cycle.plan) !== canonicalJson(body))
-      throw new BrainError("that sleep cycle is part-way through a different plan; send that same plan again to finish it");
     const stored = (resuming ? cycle.progress : {}) as Partial<CycleProgress>;
     const progress: CycleProgress = { merges: stored.merges ?? {}, refuted: stored.refuted ?? [], unmerged: stored.unmerged ?? {} };
+    // The merges that haven't started and can never be saved as they are written.
+    const problemsIn = (merges: ConsolidationPlan["merges"]) => new Map(merges.flatMap((m, i) => {
+      const problem = progress.merges[i] || progress.unmerged[i] ? null : mergeProblem(m);
+      return problem ? [[i, problem] as const] : [];
+    }));
+    if (resuming && canonicalJson(cycle.plan) !== canonicalJson(body))
+      throw new BrainError("that sleep cycle is part-way through a different plan; send that same plan again to finish it" +
+        (problemsIn((cycle.plan as ConsolidationPlan).merges).size
+          ? ". A merge in it that can't be saved as written is then left out, and you can send it corrected in a new cycle" : ""));
+    const problems = problemsIn(plan.merges);
 
     // Check every step that hasn't started before anything changes. A step
     // that already started may have archived some of its own sources.
@@ -922,6 +944,10 @@ export class Brain {
       }
     }
     if (!resuming) {
+      // Before the claim: a claimed cycle takes no other plan, so one of these
+      // could never be corrected.
+      for (const [i, problem] of problems)
+        throw new BrainError(`merge ${i + 1}: ${problem}. Nothing was changed; correct it and send the plan again`);
       const { data: claimed, error: claimErr } = await this.db.from("sleep_cycles")
         .update({ consolidation: "processing", plan: body, progress })
         .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "pending").select("id");
@@ -929,11 +955,20 @@ export class Brain {
       if (!claimed?.length) throw new BrainError("another app started consolidating that sleep cycle just now; send the same plan again to finish it");
     }
     const result: ConsolidationResult = { merged: [], refuted: [] };
+    const leftOut = new Map<number, MissedMerge>();
     for (const [i, m] of plan.merges.entries()) {
       const sources = m.ids.map(id => rows.get(id));
       if (progress.unmerged[i]) {
         // An earlier try, or another app, found it could not be made.
       } else if (!progress.merges[i] && sources.every(r => r && !keptOutOfMerges(r.claim_kind))) {
+        const problem = problems.get(i);
+        if (problem) {
+          // Only in a plan an earlier server started. Writing it would be
+          // refused every time, and the cycle would never finish.
+          leftOut.set(i, { summary: m.summary, sources: m.ids, gone: [], locked: [], problem });
+          (result.not_merged ??= []).push(leftOut.get(i)!);
+          continue;
+        }
         // The merged memory, the folding of its sources and this step's record
         // are saved in one transaction, once: a plan sent again after a lost
         // answer, or by two apps at the same time, never counts any evidence
@@ -945,10 +980,9 @@ export class Brain {
         // checks its sources again: if the owner archived one meanwhile,
         // nothing is saved (20270116000000).
         await this.write(actor, [{
-          summary: m.summary, body: m.body, type: "semantic", cues: m.cues,
+          ...mergedMemory(m),
           salience: Math.max(...sources.map(r => Number(r.salience))),
           valence: mergedValence(sources.map(r => Number(r.valence))),
-          supersedes: m.ids,
         }], { fromApp: true, stagedReason: "MERGED", supersedesOnlyIfStaged: true,
           merge: { cycle: plan.cycle_id, index: i, sources: m.ids, recorded: step => { progress.merges[i] = step; }, missed: step => { progress.unmerged[i] = step; } } });
       } else if (!progress.merges[i]?.done) {
@@ -999,10 +1033,30 @@ export class Brain {
         else result.refuted.push(c);
       }
     }
-    const { error: doneErr } = await this.db.from("sleep_cycles")
+    const { data: closed, error: doneErr } = await this.db.from("sleep_cycles")
       .update({ consolidation: "done", consolidated_at: new Date().toISOString(), merged: result.merged.length, refuted: result.refuted.length })
-      .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "processing");
+      .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "processing").select("progress");
     fail("close sleep cycle", doneErr);
+    // A merge left out for its wording may have been settled by another app
+    // since, because the owner archived one of its memories: what the cycle
+    // recorded is what every receipt says. Its record is final only once the
+    // cycle is closed, so it is the one the closing gives back, or, if another
+    // app closed it first, the one read now.
+    if (leftOut.size) {
+      let final = closed?.[0]?.progress as Partial<CycleProgress> | undefined;
+      if (!closed?.length) {
+        const { data: seen, error: sErr } = await this.db.from("sleep_cycles").select("progress")
+          .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).maybeSingle();
+        fail("read consolidation progress", sErr);
+        final = seen?.progress as Partial<CycleProgress> | undefined;
+      }
+      for (const [i, missed] of leftOut) {
+        const recorded = final?.unmerged?.[i];
+        if (!recorded) continue;
+        delete missed.problem;
+        Object.assign(missed, recorded);
+      }
+    }
     return result;
   }
 

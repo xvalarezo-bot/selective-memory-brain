@@ -335,3 +335,23 @@ test("consolidation: every merge asks for all of its sources or nothing, and one
   assert.deepEqual(merges(r.rpcs).map(c => [c.p_ops.length, c.p_whole]), [[1, true]]);
   onlyThroughMerge(r);
 });
+
+test("consolidation: how every merge is written is checked before the cycle is claimed, and a cycle an earlier server left stuck on one goes past it", async () => {
+  const bad = { ids: [U(6), U(7)], summary: "Synthetic: the bins go out on Thursdays", cues: ["synthetic bins", "synthetic Thursday chores", "the and of it"] };
+  const good = { ids: [U(3), U(4)], summary: "Synthetic: the ferns are watered on Mondays", cues: ["synthetic ferns", "synthetic Monday chores"] };
+  const plan = parseConsolidationPlan({ cycle_id: U(5), merges: [good, bad], contradictions: [] });
+  // New: nothing is claimed or saved.
+  const fresh = consolidationRig([off], [mergeSaved(false)]).r;
+  await assert.rejects(fresh.brain.consolidate("Claude", plan),
+    (e: unknown) => e instanceof BrainError && e.status === 400 && /^merge 2: cue "the and of it" is only common words/.test(e.message));
+  assert.deepEqual(fresh.rpcs, []);
+  assert.ok(!fresh.queries.some(q => q.ops.some(o => o[0] === "update")));
+  // Stuck: the first merge is recorded, the second was refused after the claim.
+  const { r } = consolidationRig([off], [], ["refuted"], { consolidation: "processing", plan: { merges: plan.merges, contradictions: [] }, progress: { merges: { 0: step(false) }, refuted: [] } });
+  const res = await r.brain.consolidate("Claude", plan);
+  assert.deepEqual([res.merged.map(m => m.id), res.not_merged!.map(m => [m.sources, m.gone, m.locked])], [[U(9)], [[[U(6), U(7)], [], []]]]);
+  assert.match(res.not_merged![0].problem!, /only common words/);
+  assert.deepEqual(r.rpcs, [], "the first merge is not sent again and the second is never sent");
+  const closing = r.queries.filter(q => q.table === "sleep_cycles").flatMap(q => q.ops).find(o => o[0] === "update")!;
+  assert.deepEqual([(closing[1] as any).consolidation, (closing[1] as any).merged], ["done", 1]);
+});
