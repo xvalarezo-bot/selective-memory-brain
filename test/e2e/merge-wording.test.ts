@@ -200,6 +200,53 @@ test("two apps send a stuck plan at the same time: each step happens once and th
   assert.deepEqual([c.consolidation, c.merged, c.refuted, c.progress.refuted], ["done", 1, 2, [0, 1]]);
 });
 
+/** A connection that waits, right before it closes the cycle, until released. */
+function heldAtClose() {
+  let reached!: () => void, release!: () => void;
+  const atClose = new Promise<void>(r => { reached = r; });
+  const gate = new Promise<void>(r => { release = r; });
+  const hold = (q: any): any => new Proxy(q, { get: (t, name: string) => name === "then"
+    ? (ok: any, bad: any) => { reached(); return gate.then(() => t).then(ok, bad); }
+    : (...x: unknown[]) => hold(t[name](...x)) });
+  return {
+    atClose, release,
+    from: (t: string) => {
+      const q: any = admin.from(t);
+      return t !== "sleep_cycles" ? q : new Proxy(q, { get: (_q, name: string) => (...x: any[]) =>
+        name === "update" && x[0].consolidation === "done" ? hold(q.update(...x)) : q[name](...x) });
+    },
+    rpc: (name: string, args: any) => admin.rpc(name, args),
+  };
+}
+
+for (const contradictions of [0, 2]) for (const first of ["the app that recorded it", "the app that skipped it"]) {
+  test(`two apps recover a stuck cycle with ${contradictions} contradictions, and the owner archives a memory after one skipped the merge: with ${first} closing first, both receipts name the archived memory`, async () => {
+    const s = await setUp();
+    const full = s.plan(s.cycle_id, { summary: "the and of it" });
+    const plan = { ...full, contradictions: full.contradictions.slice(0, contradictions) };
+    await stick(s, plan);
+    // App A skips the merge for its wording, and stops right before it closes the cycle.
+    const a = heldAtClose(), b = heldAtClose();
+    const runA = brainOn(a, s.u.id).consolidate("Claude", plan);
+    await a.atClose;
+    // Only then is the memory archived, and app B records that.
+    await s.brain.archive(s.b1);
+    const runB = brainOn(b, s.u.id).consolidate("Other app", plan);
+    await b.atClose;
+    assert.deepEqual((await cycle(s.cycle_id)).progress.unmerged, { 1: { gone: [s.b1], locked: [] } });
+    const order = first === "the app that skipped it" ? [[a, runA], [b, runB]] as const : [[b, runB], [a, runA]] as const;
+    for (const [conn, run] of order) { conn.release(); await run; }
+    const [ra, rb] = [await runA, await runB];
+    assert.deepEqual(ra, rb);
+    assert.equal(formatConsolidation(ra), formatConsolidation(rb));
+    assert.deepEqual(ra.not_merged, [{ summary: "the and of it", sources: [s.b1, s.b2], gone: [s.b1], locked: [] }]);
+    assert.ok(formatConsolidation(ra).includes(`[${s.b1}] was archived or deleted before this step, so nothing was saved and [${s.b2}] stayed as it was`));
+    assert.deepEqual(await named(s.u.id, FERNS), [["active", 8]]);
+    const c = await cycle(s.cycle_id);
+    assert.deepEqual([c.consolidation, c.merged, c.refuted], ["done", 1, contradictions]);
+  });
+}
+
 test("the owner archived a memory of the stuck merge: that is recorded and reported, and the plan finishes", async () => {
   const s = await setUp();
   const plan = s.plan(s.cycle_id, { summary: "the and of it" });

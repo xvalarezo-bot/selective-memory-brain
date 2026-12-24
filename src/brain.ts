@@ -11,7 +11,7 @@ import { PROJECT_FENCE, TODO_FENCE, clampUnit, cueProblem, effectiveStrength, fe
 import {
   keptOutOfMerges, mergedValence, normalizePrefix,
   type ArchiveReason, type ClaimKind, type ConsolidationPlan, type ConsolidationResult,
-  type DecayResult, type MissedRefutation, type SleepResult, type UnmergedStep,
+  type DecayResult, type MissedMerge, type MissedRefutation, type SleepResult, type UnmergedStep,
 } from "./maintenance.js";
 import { capNeighbors, formatNeighbors, linkedNeighbors, type LinkedNeighbor } from "./neighbors.js";
 import { wakeOrder } from "./todo-order.js";
@@ -955,6 +955,7 @@ export class Brain {
       if (!claimed?.length) throw new BrainError("another app started consolidating that sleep cycle just now; send the same plan again to finish it");
     }
     const result: ConsolidationResult = { merged: [], refuted: [] };
+    const leftOut = new Map<number, MissedMerge>();
     for (const [i, m] of plan.merges.entries()) {
       const sources = m.ids.map(id => rows.get(id));
       if (progress.unmerged[i]) {
@@ -964,7 +965,8 @@ export class Brain {
         if (problem) {
           // Only in a plan an earlier server started. Writing it would be
           // refused every time, and the cycle would never finish.
-          (result.not_merged ??= []).push({ summary: m.summary, sources: m.ids, gone: [], locked: [], problem });
+          leftOut.set(i, { summary: m.summary, sources: m.ids, gone: [], locked: [], problem });
+          (result.not_merged ??= []).push(leftOut.get(i)!);
           continue;
         }
         // The merged memory, the folding of its sources and this step's record
@@ -1031,10 +1033,30 @@ export class Brain {
         else result.refuted.push(c);
       }
     }
-    const { error: doneErr } = await this.db.from("sleep_cycles")
+    const { data: closed, error: doneErr } = await this.db.from("sleep_cycles")
       .update({ consolidation: "done", consolidated_at: new Date().toISOString(), merged: result.merged.length, refuted: result.refuted.length })
-      .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "processing");
+      .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).eq("consolidation", "processing").select("progress");
     fail("close sleep cycle", doneErr);
+    // A merge left out for its wording may have been settled by another app
+    // since, because the owner archived one of its memories: what the cycle
+    // recorded is what every receipt says. Its record is final only once the
+    // cycle is closed, so it is the one the closing gives back, or, if another
+    // app closed it first, the one read now.
+    if (leftOut.size) {
+      let final = closed?.[0]?.progress as Partial<CycleProgress> | undefined;
+      if (!closed?.length) {
+        const { data: seen, error: sErr } = await this.db.from("sleep_cycles").select("progress")
+          .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).maybeSingle();
+        fail("read consolidation progress", sErr);
+        final = seen?.progress as Partial<CycleProgress> | undefined;
+      }
+      for (const [i, missed] of leftOut) {
+        const recorded = final?.unmerged?.[i];
+        if (!recorded) continue;
+        delete missed.problem;
+        Object.assign(missed, recorded);
+      }
+    }
     return result;
   }
 
