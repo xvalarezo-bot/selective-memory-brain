@@ -10,7 +10,7 @@ import type { Embedder } from "./embeddings.js";
 import { toPgVector } from "./embeddings.js";
 import type { BrainOptions } from "./brain.js";
 import { clampUnit, cueProblem, normalizeText, oneLine } from "./text.js";
-import { CLAIM_KINDS, clampSigned } from "./maintenance.js";
+import { CLAIM_KINDS, clampSigned, type UnmergedStep } from "./maintenance.js";
 import {
   BrainError, MAX_CUES, cleanCues, fail, isUuid, pausedError,
   type BrainSettings, type MemoryInput, type MemoryType, type SavedMemory,
@@ -41,7 +41,8 @@ export interface WriteOptions {
   /** A consolidation's merge: the merged memory, the folding of its sources
    *  and the cycle's record of the step are saved in one transaction
    *  (consolidate_merge), once for each place in the plan. If that place is
-   *  already recorded, nothing is saved and write returns []. */
+   *  already recorded, or one of the sources can no longer be merged, nothing
+   *  is saved and write returns []. */
   merge?: MergeReceipt;
   /** The caller goes on to act as if what it saves is active (an app closing
    *  a meeting or a project deletes the turns, or clears the board, right
@@ -68,6 +69,9 @@ export interface MergeReceipt {
   cycle: string; index: number; sources: string[];
   /** Called with the step as it is recorded, by this write or an earlier one. */
   recorded: (step: MergeStep) => void;
+  /** Called instead when the merge can no longer be made from all of its
+   *  sources: nothing was saved, and the cycle records it as not made. */
+  missed: (step: UnmergedStep) => void;
 }
 
 /** The sleep cycle a consolidation step belongs to was finished meanwhile. */
@@ -138,7 +142,7 @@ export class BrainWrite {
           ? await this.db.rpc("import_chunk_write", { ...base, p_run: c.run, p_piece: c.piece, p_chunk: c.chunk, p_claim: c.claim,
               p_map: c.map(plan.results.map(r => r.op === undefined ? { id: r.fixed!.id } : { op: r.op, repeat: isRepeat(r) })) })
           : await this.db.rpc(m ? "consolidate_merge" : "memory_write_batch", { ...base, p_app_review: opts.fromApp ? settings.review_writes : null,
-              ...(m ? { p_cycle: m.cycle, p_index: m.index, p_sources: m.sources } : {}) });
+              ...(m ? { p_cycle: m.cycle, p_index: m.index, p_sources: m.sources, p_whole: true } : {}) });
         fail("save memories", error);
         const outcome = (data as { outcome?: string } | null)?.outcome;
         if (outcome === "lost") throw m ? cycleLost() : new ClaimLost();
@@ -146,6 +150,7 @@ export class BrainWrite {
         if (outcome === "stored") throw new ChunkStored();
         if (m && (outcome === "saved" || outcome === "recorded")) m.recorded((data as { step: MergeStep }).step);
         if (m && outcome === "recorded") return [];
+        if (m && outcome === "missed") { m.missed((data as { unmerged: UnmergedStep }).unmerged); return []; }
         if (outcome === "retry") continue;
         if (outcome === "full")
           throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories, so nothing in this write was saved; archive some first`, 403);

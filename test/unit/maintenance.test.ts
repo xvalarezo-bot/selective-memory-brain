@@ -63,6 +63,16 @@ test("upkeep text: staged merges, paused status, empty timeline, first version",
     `- not applied: [${id(5)}], the one to keep, was archived or deleted before this step, so [${id(6)}] was left active`,
   ].join("\n"));
   assert.match(formatConsolidation({ merged: [], refuted: [], not_refuted: [{ keep_id: id(3), drop_id: id(4), gone: "drop" }] }), /0 contradiction\(s\) resolved, 1 not applied/);
+  // A merge that could no longer be made whole is never reported as made, and says why.
+  assert.equal(formatConsolidation({ merged: [], refuted: [], not_merged: [
+    { summary: "Likes tea", sources: [id(1), id(2), id(3)], gone: [id(1)], locked: [] },
+    { summary: "Likes figs", sources: [id(4), id(5)], gone: [id(4), id(5)], locked: [] },
+    { summary: "Likes\nplums", sources: [id(6), id(7)], gone: [id(6)], locked: [id(7)] }] }), [
+    "consolidated: 0 merge(s), 0 contradiction(s) resolved, 3 not applied. The sleep cycle is done.",
+    `- not merged: Likes tea: [${id(1)}] was archived or deleted before this step, so nothing was saved and [${id(2)}], [${id(3)}] stayed as they were`,
+    `- not merged: Likes figs: [${id(4)}], [${id(5)}] were archived or deleted before this step, so nothing was saved`,
+    `- not merged: Likes plums: [${id(6)}] was archived or deleted before this step, and [${id(7)}] became a DECISION or ERROR, which merges leave out, so nothing was saved and [${id(7)}] stayed as it was`,
+  ].join("\n"));
 
   const paused = formatStatus({ paused: true, now: "t" } as StatusReport);
   assert.match(paused, /PAUSED/);

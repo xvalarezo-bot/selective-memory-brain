@@ -168,8 +168,9 @@ calls a tool or you press a button.
 - **Sleep and consolidation.** `brain_sleep` runs decay and returns recent memories. The AI app
   sends back merges and contradictions once per cycle with `brain_consolidate_commit`. Decisions
   and corrections are never merged. A merge keeps the strongest feeling and the sum of evidence.
-  A contradiction whose memories you archived or deleted meanwhile changes nothing, and the
-  receipt says so.
+  A new plan is refused if it names a memory that isn't active. Once a plan has started, a step
+  whose memories you archived or deleted meanwhile changes nothing, the receipt says so, and the
+  other steps go on. A merge is made from all of its memories or not at all.
   The cycle is claimed as `processing` with the plan saved, and each step is recorded as it's
   applied; if a call fails part-way, sending the same plan again finishes the rest without
   repeating a step, and only then is the cycle marked done with its counts. A merge saves the
