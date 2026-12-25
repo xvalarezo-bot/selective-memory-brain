@@ -309,7 +309,7 @@ const en = {
     deleteConfirm: "Delete this memory for good? This cannot be undone.",
     restore: "Restore",
     restoreLabel: (summary: string) => `Restore ${summary}`,
-    changed: "This memory was changed somewhere else after this page loaded, so nothing was done to it. This is what it says now. Read it, then decide again.",
+    changed: "This memory was changed, archived or restored somewhere else after this page loaded, so nothing was done to it. This is what it says now. Read it, then decide again.",
     tabsLabel: "Which memories",
     newest: "Newest first",
     madeAt: (iso: string) => `Made ${new Date(iso).toLocaleString("en")}`,
@@ -317,6 +317,7 @@ const en = {
     noMatchTitle: "No memory matches",
     noMatchBody: "Try another word, or one of the cues you gave the memory.",
     you: "You",
+    activeNow: "Active now",
     reasons: {
       FORGOTTEN: "Archived by hand",
       RETIRED: "Retired",
@@ -1407,7 +1408,7 @@ const es: Strings = {
     deleteConfirm: "¿Eliminar este recuerdo para siempre? No se puede deshacer.",
     restore: "Restaurar",
     restoreLabel: summary => `Restaurar ${summary}`,
-    changed: "Este recuerdo se cambió en otro lugar después de cargar esta página, así que no se le hizo nada. Esto es lo que dice ahora. Léelo y decide de nuevo.",
+    changed: "Este recuerdo se cambió, se archivó o se restauró en otro lugar después de cargar esta página, así que no se le hizo nada. Esto es lo que dice ahora. Léelo y decide de nuevo.",
     tabsLabel: "Qué recuerdos",
     newest: "Más nuevos primero",
     madeAt: iso => `Creado ${new Date(iso).toLocaleString("es")}`,
@@ -1415,6 +1416,7 @@ const es: Strings = {
     noMatchTitle: "Ningún recuerdo coincide",
     noMatchBody: "Prueba otra palabra, o una de las pistas que le diste al recuerdo.",
     you: "Tú",
+    activeNow: "Activo ahora",
     reasons: {
       FORGOTTEN: "Archivado a mano",
       RETIRED: "Retirado",

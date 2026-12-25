@@ -706,12 +706,14 @@ export class Brain {
 
   async remove(id: string, seen?: Seen): Promise<boolean> { return this.erase(id, "delete memory", seen); }
 
-  /** Deletes a memory for good, only the version that was seen when that is said. */
+  /** Deletes a memory for good, only as it was seen when that is said: the
+   *  version and the status, which the version doesn't count. One restored or
+   *  archived meanwhile stays. One statement, so nothing fits in between. */
   private async erase(id: string, what: string, seen?: Seen, staged = false): Promise<boolean> {
     if (!isUuid(id)) return false;
     let q = this.db.from("memories").delete().eq("owner_id", this.ownerId).eq("id", id);
     if (staged) q = q.eq("status", "staged");
-    if (seen) q = q.eq("version", seen.version);
+    if (seen) q = q.eq("version", seen.version).eq("status", seen.status);
     const { data, error } = await q.select("id");
     fail(what, error);
     if (data?.length) return true;
