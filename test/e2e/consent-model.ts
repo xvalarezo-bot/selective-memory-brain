@@ -8,10 +8,11 @@ export class ConsentModel {
   rows = new Map<string, Kept>();
   log: Kept[] = [];
   constructor(readonly version: string) {}
-  answer(owner: string, b: { agree: boolean; source: string; lang: string | null }) {
+  /** `at` is the server's time when the answer gets to be saved: after the one it was given, it isn't. */
+  answer(owner: string, b: { agree: boolean; source: string; lang: string | null; by?: number }, at = 0) {
     const had = this.rows.get(owner)?.state;
     const state: State = b.agree ? "agreed" : had === "agreed" || had === "withdrawn" ? "withdrawn" : "declined";
-    if (state !== had) { const k = { owner, state, version: this.version, source: b.source, lang: b.lang }; this.rows.set(owner, k); this.log.push(k); }
+    if (state !== had && !(b.by! <= at)) { const k = { owner, state, version: this.version, source: b.source, lang: b.lang }; this.rows.set(owner, k); this.log.push(k); }
     return this.view(owner);
   }
   /** What /me and the answer itself say. */

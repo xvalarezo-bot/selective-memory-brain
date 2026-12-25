@@ -27,6 +27,7 @@ fake.api = async (path, init) => {
     const id = meAs ?? who!.sub;
     return json(fakeMe({ id, email: id === USER_ID ? EMAIL : OTHER_EMAIL, openai: view(held[id]) }));
   }
+  if (path === "/openai-consent/by") return json({ by: 1 });
   if (path !== "/openai-consent") return;
   const body = JSON.parse(String(init.body));
   const instead = await arriving?.(authOf(init));

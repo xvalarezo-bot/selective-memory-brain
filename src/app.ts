@@ -11,7 +11,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { LEGAL_DOCS, legalLang, legalPage, legalTheme, type LegalDoc } from "./legal.js";
 import { AcceptCache, DISCLAIMER_REQUIRED, DISCLAIMER_VERSION, acceptProblem, acceptStatus, recordAccept, type DisclaimerLang, type DisclaimerScreen } from "./disclaimer.js";
-import { OPENAI_CONSENT_VERSION, answerProblem, clearOpenAIVectors, consentReadable, consentStatus, recordAnswer, type ConsentSource } from "./openai-consent.js";
+import { OPENAI_CONSENT_VERSION, answerBy, answerProblem, clearOpenAIVectors, consentReadable, consentStatus, recordAnswer, type ConsentSource } from "./openai-consent.js";
 import { DEFAULT_RATE_LIMITS, type AppConfig } from "./config.js";
 import { createEmbedder, createRecallEmbedder, type Embedder, type RecallEmbedder } from "./embeddings.js";
 import { Brain, BrainError } from "./brain.js";
@@ -439,6 +439,8 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   // signed-in person: no app token reaches this router. A no counts from the
   // next request on, and then the vectors OpenAI made are removed; if that
   // stops part way they stay unused, and the same no sent again carries on.
+  // The time an answer has to arrive by comes first (ANSWER_MS).
+  api.get("/openai-consent/by", (_req, res) => { res.json({ by: answerBy() }); });
   api.post("/openai-consent", h(async (req, res) => {
     const b = req.body ?? {};
     const problem = answerProblem(b);
@@ -446,7 +448,8 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     // The page names the account that was asked. If the request came signed in
     // as another one, it is nobody's answer: nothing is written.
     if (b.account !== req.ownerId) return void res.status(409).json({ error: "this answer was given for another account, so it was not saved", code: "account_changed" });
-    await recordAnswer(db, req.ownerId!, { agree: b.agree, source: b.source as ConsentSource, lang: b.lang });
+    if (!await recordAnswer(db, req.ownerId!, { agree: b.agree, source: b.source as ConsentSource, lang: b.lang, by: b.by }))
+      return void res.status(409).json({ error: "this answer arrived too late, so it was not saved", code: "answer_late" });
     if (!b.agree) await clearOpenAIVectors(db, req.ownerId!, 8_000);
     res.json(await consentStatus(db, req.ownerId!));
   }));

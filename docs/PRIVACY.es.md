@@ -29,9 +29,9 @@ no coincidieran, escríbenos y lo corregimos.
   Los contadores no incluyen identificadores de cuenta, correos, nombres de apps,
   mensajes ni texto de los recuerdos. Cada actualización correcta de los contadores
   elimina los totales anteriores a los últimos 30 días UTC.
-- Si borras un recuerdo o toda tu cuenta en la app, desaparece en ese mismo momento. Durante la
-  beta la base de datos no tiene copias de seguridad automáticas, así que no queda ninguna copia
-  anterior en una copia de seguridad.
+- Si borras un recuerdo o toda tu cuenta en la app, desaparece en ese mismo momento. Hacemos
+  una copia de seguridad de la base de datos cada noche y guardamos cada una 35 días, así que puede
+  quedar una copia en ellas hasta entonces.
 - Debes tener al menos 13 años para usar Selective Memory.
 
 ## Qué se guarda
@@ -129,10 +129,10 @@ condiciones y tu configuración en ellas.
 - **Tu cuenta y tus recuerdos**: hasta que los borres, o borres tu cuenta. Los recuerdos que
   archivas se conservan hasta que los borres.
 - **Borrado**: cuando borras un recuerdo o tu cuenta en la app, desaparece en ese mismo momento.
-- **Copias de seguridad**: ninguna. La beta funciona con el plan gratuito de Supabase, que no hace
-  copias de seguridad automáticas de la base de datos. Eso significa que algo borrado no queda en
-  ninguna copia, y también que no podemos recuperar datos perdidos en una falla: Exportar en la app
-  es la forma de guardar tu propia copia.
+- **Copias de seguridad**: hacemos una copia de la base de datos cada noche y guardamos cada una 35
+  días. Lo que borras queda en las copias hechas antes hasta que se eliminan. Solo las usamos para
+  reconstruir el servicio después de una falla, así que no podemos recuperarte un solo elemento:
+  Exportar en la app es la forma de guardar tu propia copia.
 - **Registros de la base de datos y del inicio de sesión** (en Supabase): 1 día.
 - **Registros del servidor** (en Google Cloud): hasta 30 días.
 - **Turnos de las salas de reunión**: hasta que la sala se cierra.
@@ -154,7 +154,7 @@ para que la app funcione; ninguno te rastrea y ninguno se comparte con nadie.
 | `sb-<project>-auth-token-code-verifier` | Almacenamiento local | Una comprobación de un solo uso mientras se usa un enlace de inicio de sesión | Hasta que termina ese inicio de sesión |
 | `sb-<project>-auth-token-flow-<id>-code-verifier` | Almacenamiento local | La misma comprobación, para un inicio de sesión concreto | Hasta que termina ese inicio de sesión |
 | `pending-disclaimer-accept` | Almacenamiento de sesión | El aviso de beta que aceptaste en el formulario de inicio de sesión, hasta que se registra | Hasta que se envía, o se cierra la pestaña |
-| `openai-answers` | Almacenamiento de sesión | Una respuesta sobre OpenAI que va en camino o falló: el identificador de tu cuenta, si estabas deteniendo el envío, hasta cuándo podría guardarse y por qué falló | Hasta que se guarda, o pulsas Entendido en el aviso, o se cierra la pestaña |
+| `openai-answers` | Almacenamiento de sesión | Una respuesta sobre OpenAI que va en camino o falló: el identificador de tu cuenta, si estabas deteniendo el envío, si aún podría guardarse y por qué falló | Hasta que se guarda, o pulsas Entendido en el aviso, o se cierra la pestaña |
 
 ## Tus derechos
 

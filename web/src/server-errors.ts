@@ -105,6 +105,7 @@ const ES: Rule[] = [
   [/^import at most (\d+) memories at a time/i, m => `Importa como máximo ${m[1]} recuerdos a la vez.`],
   [/^this piece was sent before with other content/i, () => "Esta parte ya se envió con otro contenido. Empieza la restauración de nuevo desde el archivo."],
   [/^no restore with that id/i, () => "Esa restauración ya no existe; puede que haya vencido. Empiézala de nuevo."],
+  [/^this answer arrived too late/i, () => "Esta respuesta llegó demasiado tarde, así que no se guardó."],
   [/^(internal error|server_error)$/i, () => "El servidor tuvo un problema. No se cambió nada. Inténtalo de nuevo."],
   [/^invalid JSON$/i, () => "El servidor no pudo leer lo que se envió. Recarga la página e inténtalo de nuevo."],
   [/^request failed \((\d+)\)$/i, m => `El servidor no aceptó la solicitud (${m[1]}). Inténtalo de nuevo.`],

@@ -2,8 +2,9 @@
 // and asks before every request. No network; the API is a stand-in.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { consentClock } from "../../web/src/openai-state.js";
 import { ConsentMissing, OPENAI_BATCH, OpenAILargeEmbedder, RECALL_DIM } from "../../src/embeddings.js";
-import { OPENAI_CONSENT_VERSION, answerProblem } from "../../src/openai-consent.js";
+import { OPENAI_CONSENT_VERSION, ANSWER_MS, answerBy, answerProblem } from "../../src/openai-consent.js";
 import { loadConfig, migrationEmbedProvider } from "../../src/config.js";
 import { STRINGS } from "../../web/src/i18n.js";
 
@@ -39,10 +40,11 @@ test("it is asked again before every batch and before a retry", async () => {
 });
 
 test("a yes must be to the current wording; a no is always taken", () => {
-  const ok = { account: "a", agree: true, version: OPENAI_CONSENT_VERSION, source: "notice", lang: "en" };
+  const ok = { account: "a", agree: true, version: OPENAI_CONSENT_VERSION, source: "notice", lang: "en", by: answerBy() };
   assert.equal(answerProblem(ok), null);
   assert.equal(answerProblem({ ...ok, agree: false, version: "older" }), null);
-  for (const bad of [{ version: "older" }, { agree: 1 }, { agree: undefined }, { source: "carried_over" }, { source: "signup" }, { lang: "fr" }, { account: undefined }, { account: "" }]) assert.ok(answerProblem({ ...ok, ...bad }), JSON.stringify(bad));
+  for (const bad of [{ version: "older" }, { agree: 1 }, { agree: undefined }, { source: "carried_over" }, { source: "signup" }, { lang: "fr" }, { account: undefined }, { account: "" },
+    { by: undefined }, { by: "soon" }, { by: Infinity }, { by: -9e15 }, { by: answerBy() + 60_000 }]) assert.ok(answerProblem({ ...ok, ...bad }), JSON.stringify(bad));
 });
 
 test("the server and the importer refuse the embedder that would send every account's text", t => {
@@ -59,4 +61,10 @@ test("the wording names what is sent, that it is optional and where to change it
     for (const re of res) assert.match(STRINGS[lang].openai.what, re);
   assert.match(STRINGS.en.openai.otherwise, /none of this goes to OpenAI.*everything else works the same.*Privacy & data/);
   assert.match(STRINGS.en.openai.title, /optional/);
+});
+
+test("the page waits out the time the server gives an answer, and gives up on the request within it", () => {
+  assert.ok(consentClock.answerMs <= ANSWER_MS);
+  // 4 seconds is the most the database waits for a lock once it has checked the time; the rest is for the clocks.
+  assert.ok(consentClock.settleMs >= ANSWER_MS + 4000 + 2000);
 });

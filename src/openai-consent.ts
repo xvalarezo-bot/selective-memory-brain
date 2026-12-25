@@ -33,10 +33,15 @@ export interface OpenAIConsent {
 
 const READ_MS = 2000;
 /** Saving an answer is given up after this long, and the database waits for a
- *  lock less long than that (openai_consent_set). The web app counts on both: an
- *  answer it got no reply to is saved well within 10 seconds, or never
- *  (consentClock in web/src/openai-state.ts). */
+ *  lock less long than that (openai_consent_set). */
 const RECORD_MS = 5000;
+/** An answer counts only until this long after the web app asked to give one.
+ *  The server names that moment, the app sends it back with the answer, and the
+ *  database refuses the answer after it, wherever it was held up. So once the
+ *  time is over the app can read how things are, and nothing older changes it
+ *  (consentClock in web/src/openai-state.ts). */
+export const ANSWER_MS = 20_000;
+export const answerBy = () => Date.now() + ANSWER_MS;
 
 /** Whether every one of these accounts has agreed, read now. Anything but a
  *  clear yes for each of them is a no. Never cached: a withdrawal counts from
@@ -91,21 +96,26 @@ export async function consentStatus(db: SupabaseClient, ownerId: string): Promis
 }
 
 /** Why an answer can't be recorded, or null when it can. */
-export function answerProblem(b: { account?: unknown; agree?: unknown; version?: unknown; source?: unknown; lang?: unknown }): string | null {
+export function answerProblem(b: { account?: unknown; agree?: unknown; version?: unknown; source?: unknown; lang?: unknown; by?: unknown }): string | null {
   if (typeof b.account !== "string" || !b.account) return "send account: the id of the account that was asked";
   if (typeof b.agree !== "boolean") return "send agree: true or false";
   // A no is taken whatever wording it was given to; a yes only to the current one.
   if (b.agree && b.version !== OPENAI_CONSENT_VERSION) return `agree to the current wording, version ${OPENAI_CONSENT_VERSION}`;
   if (typeof b.source !== "string" || !(CONSENT_SOURCES as readonly string[]).includes(b.source)) return `source must be one of ${CONSENT_SOURCES.join(", ")}`;
   if (b.lang !== "en" && b.lang !== "es") return "lang must be en or es";
+  // A little over, for two servers' clocks; no app can give itself more time.
+  if (typeof b.by !== "number" || !Number.isInteger(b.by) || b.by <= 0 || b.by > answerBy() + 2000) return "send by: the time the server gave for this answer";
   return null;
 }
 
-export async function recordAnswer(db: SupabaseClient, ownerId: string, a: { agree: boolean; source: ConsentSource; lang: "en" | "es" }): Promise<void> {
+/** Saves one answer. False if it came after its time, which the database checks as it saves: then nothing was saved. */
+export async function recordAnswer(db: SupabaseClient, ownerId: string, a: { agree: boolean; source: ConsentSource; lang: "en" | "es"; by: number }): Promise<boolean> {
   const { error } = await db.rpc("openai_consent_set", {
-    p_owner: ownerId, p_agree: a.agree, p_version: OPENAI_CONSENT_VERSION, p_source: a.source, p_lang: a.lang,
+    p_owner: ownerId, p_agree: a.agree, p_version: OPENAI_CONSENT_VERSION, p_source: a.source, p_lang: a.lang, p_by: new Date(a.by).toISOString(),
   }).abortSignal(AbortSignal.timeout(RECORD_MS));
+  if (error?.code === "SMBLA") return false;
   if (error) throw new Error(`record the answer about OpenAI: ${error.message}`);
+  return true;
 }
 
 /** Removes the vectors OpenAI made for an account that has not agreed, a

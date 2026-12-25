@@ -53,16 +53,18 @@ revoke all on public.openai_consent, public.openai_consent_log from public, anon
 grant select on public.openai_consent, public.openai_consent_log to service_role;
 
 -- Records the owner's own answer, given in the web app. The same answer to the
--- same wording again changes nothing. It never waits long for its lock: the web
--- app counts on an answer being saved soon or not at all (src/openai-consent.ts).
-create function public.openai_consent_set(p_owner uuid, p_agree boolean, p_version text, p_source text, p_lang text)
+-- same wording again changes nothing. One that gets this far after p_by, the
+-- time the server gave it, is refused (SMBLA), however long it was on its way:
+-- by then the web app may have said how things are without it. It never waits
+-- long for its lock either (src/openai-consent.ts).
+create function public.openai_consent_set(p_owner uuid, p_agree boolean, p_version text, p_source text, p_lang text, p_by timestamptz)
 returns text language plpgsql security definer set search_path = '' set lock_timeout = '4s' as $$
 declare
   had public.openai_consent%rowtype;
   v_state text;
 begin
-  if p_owner is null or p_agree is null or p_source is null or p_source not in ('notice', 'settings') then
-    raise exception 'an owner, an answer and where it was given are required';
+  if p_owner is null or p_agree is null or p_by is null or p_source is null or p_source not in ('notice', 'settings') then
+    raise exception 'an owner, an answer, where it was given and by when it counts are required';
   end if;
   -- One answer at a time for an account, its first one included.
   perform pg_advisory_xact_lock(hashtextextended('openai_consent:' || p_owner::text, 0));
@@ -71,6 +73,7 @@ begin
                   when had.state in ('agreed', 'withdrawn') then 'withdrawn'
                   else 'declined' end;
   if had.state = v_state and had.version = p_version then return v_state; end if;
+  if clock_timestamp() >= p_by then raise exception 'this answer came too late' using errcode = 'SMBLA'; end if;
   insert into public.openai_consent as c (owner_id, state, version, source, lang, decided_at, clearing)
     values (p_owner, v_state, p_version, p_source, p_lang, now(), not p_agree)
   on conflict (owner_id) do update set
@@ -131,10 +134,10 @@ begin
 end;
 $$;
 
-revoke execute on function public.openai_consent_set(uuid, boolean, text, text, text) from public, anon, authenticated;
+revoke execute on function public.openai_consent_set(uuid, boolean, text, text, text, timestamptz) from public, anon, authenticated;
 revoke execute on function public.openai_consent_carry_over(uuid, text) from public, anon, authenticated;
 revoke execute on function public.openai_consent_clear(uuid, integer) from public, anon, authenticated;
-grant execute on function public.openai_consent_set(uuid, boolean, text, text, text) to service_role;
+grant execute on function public.openai_consent_set(uuid, boolean, text, text, text, timestamptz) to service_role;
 grant execute on function public.openai_consent_carry_over(uuid, text) to service_role;
 grant execute on function public.openai_consent_clear(uuid, integer) to service_role;
 

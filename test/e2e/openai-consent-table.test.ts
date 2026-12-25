@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { createApp } from "../../src/app.js";
 import { OpenAILargeEmbedder } from "../../src/embeddings.js";
 import { ConsentModel } from "./consent-model.js";
-import { OPENAI_CONSENT_VERSION as V, mayUseOpenAI } from "../../src/openai-consent.js";
+import { OPENAI_CONSENT_VERSION as V, answerBy, mayUseOpenAI } from "../../src/openai-consent.js";
 
 const dbUrl = process.env.LOCAL_DB_URL ?? "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
 const psql = (q: string) => execFileSync("psql", [dbUrl, "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1", "-c", q], { encoding: "utf8" }).trim();
@@ -32,7 +32,7 @@ before(async () => {
 after(async () => { await stop(); });
 
 type Held = "none" | "agreed" | "declined" | "withdrawn";
-const set = async (u: User, agree: boolean) => assert.equal((await web(h, u, "/openai-consent", { body: { account: u.id, agree, version: V, source: "settings", lang: "en" } })).status, 200);
+const set = async (u: User, agree: boolean) => assert.equal((await web(h, u, "/openai-consent", { body: { account: u.id, agree, version: V, source: "settings", lang: "en", by: answerBy() } })).status, 200);
 /** Everything kept about the account's answers. */
 const kept = async (u: User) => {
   const [now, log] = await Promise.all([admin().from("openai_consent").select("*").eq("owner_id", u.id), admin().from("openai_consent_log").select("*").eq("owner_id", u.id).order("decided_at").order("id")]);
@@ -59,7 +59,7 @@ for (const held of ["none", "agreed", "declined", "withdrawn"] as Held[])
     const bad: string[] = [];
     for (const a of ANSWERS) for (const [how, account, status] of WRONG) {
       cells++;
-      const r = await web(h, me, "/openai-consent", { body: { account: account(), agree: a.agree, version: V, source: a.source, lang: "en" } });
+      const r = await web(h, me, "/openai-consent", { body: { account: account(), agree: a.agree, version: V, source: a.source, lang: "en", by: answerBy() } });
       if (r.status !== status || (status === 409) !== (r.body.code === "account_changed")) bad.push(`${a.name}, account ${how}: ${r.status} ${r.body.code}`);
       if (typeof r.body.error !== "string" || "state" in r.body) bad.push(`${a.name}, account ${how}: the refusal reads like an answer`);
       try { assert.deepEqual([await kept(me), await kept(other)], before); } catch { bad.push(`${a.name}, account ${how}: something was written`); }
@@ -68,7 +68,7 @@ for (const held of ["none", "agreed", "declined", "withdrawn"] as Held[])
     for (const a of ANSWERS) {
       cells++;
       const had = await kept(me), was = had.now[0]?.state as Held | undefined;
-      const r = await web(h, me, "/openai-consent", { body: { account: me.id, agree: a.agree, version: V, source: a.source, lang: "en" } });
+      const r = await web(h, me, "/openai-consent", { body: { account: me.id, agree: a.agree, version: V, source: a.source, lang: "en", by: answerBy() } });
       assert.equal(r.status, 200, a.name);
       const want = a.agree ? "agreed" : was === "agreed" || was === "withdrawn" ? "withdrawn" : "declined";
       // Exactly one answer is kept, and the record gains exactly this one, or nothing when nothing changed.
@@ -92,7 +92,7 @@ test("no sign-in, a broken or ended one, or an app's token never answers, howeve
   assert.ifError((await admin().auth.admin.signOut(ended.jwt, "global")).error);
   for (const jwt of ["", "not-a-token", `${u.jwt.slice(0, -6)}AAAAAA`, token, ended.jwt]) for (const a of ANSWERS) {
     cells++;
-    const r = await web(h, { ...u, jwt }, "/openai-consent", { body: { account: jwt === ended.jwt ? ended.id : u.id, agree: a.agree, version: V, source: a.source, lang: "en" } });
+    const r = await web(h, { ...u, jwt }, "/openai-consent", { body: { account: jwt === ended.jwt ? ended.id : u.id, agree: a.agree, version: V, source: a.source, lang: "en", by: answerBy() } });
     assert.equal(r.status, 401, a.name);
     assert.equal(r.body.state, undefined, a.name);
   }
@@ -118,7 +118,7 @@ for (const held of ["none", "agreed", "declined", "withdrawn"] as Held[]) for (c
           try { assert.deepEqual(is, want); } catch { say(`${when}, ${what}: ${JSON.stringify(is)}`); }
       };
       const answer = async (agree: boolean, source: "notice" | "settings") => {
-        const r = await web(h, u, "/openai-consent", { body: { account: u.id, agree, version: V, source, lang: "en" } });
+        const r = await web(h, u, "/openai-consent", { body: { account: u.id, agree, version: V, source, lang: "en", by: answerBy() } });
         const want = model.answer(u.id, { agree, source, lang: "en" });
         try { assert.deepEqual([r.status, r.body], [200, want]); } catch { say(`answered ${r.status} ${JSON.stringify(r.body)}`); }
       };

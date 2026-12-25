@@ -24,8 +24,8 @@ cued, and easy to take with you or delete.
   lets us retry updates without counting them twice. Counters contain no account
   identifiers, email addresses, app names, messages or memory text. Each successful counter
   update removes totals outside the most recent 30 UTC days.
-- Delete a memory or your whole account in the app and it is gone at once. During the beta the
-  database has no automatic backups, so no older copy of it is kept in a backup.
+- Delete a memory or your whole account in the app and it is gone at once. The database
+  is backed up every night and each backup is kept for 35 days, so a copy can stay in one until then.
 - You must be at least 13 years old to use Selective Memory.
 
 ## What is stored
@@ -117,9 +117,10 @@ let them read; whether they train on it is set by their own terms and your setti
 - **Your account and memories**: until you delete them, or your account. Memories you archive
   stay until you delete them.
 - **Deleting**: when you delete a memory or your account in the app, it is gone at once.
-- **Backups**: none. The beta runs on Supabase's free plan, which makes no automatic backups of
-  the database. That means a deleted item is not kept in any copy, and it also means data lost
-  in a failure can't be restored by us: Export in the app is the way to keep your own copy.
+- **Backups**: we back up the database every night and keep each backup for 35 days. Something you
+  delete stays in the backups made before that until they are deleted. We use them only to rebuild
+  the service after a failure, so we can't bring back a single item for you: Export in the app is
+  the way to keep your own copy.
 - **Database and sign-in logs** (at Supabase): 1 day.
 - **Server logs** (at Google Cloud): up to 30 days.
 - **Meeting room turns**: until the room closes.
@@ -141,7 +142,7 @@ works; none of them tracks you, and none is shared with anyone.
 | `sb-<project>-auth-token-code-verifier` | Local storage | A one-time check while a sign-in link is used | Until that sign-in finishes |
 | `sb-<project>-auth-token-flow-<id>-code-verifier` | Local storage | The same check, for one sign-in flow | Until that sign-in finishes |
 | `pending-disclaimer-accept` | Session storage | The beta notice you accepted on the sign-in form, until it is recorded | Until it is sent, or the tab closes |
-| `openai-answers` | Session storage | An answer about OpenAI that is on its way or failed: your account's id, whether you were stopping, until when it might still be saved, and why it failed | Until it is saved, or you press OK on the note about it, or the tab closes |
+| `openai-answers` | Session storage | An answer about OpenAI that is on its way or failed: your account's id, whether you were stopping, whether it might still be saved, and why it failed | Until it is saved, or you press OK on the note about it, or the tab closes |
 
 ## Your rights
 

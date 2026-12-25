@@ -43,7 +43,7 @@ end;
 $$;
 revoke execute on function public.brain_cue_large_set(uuid, jsonb) from public, anon, authenticated;
 grant execute on function public.brain_cue_large_set(uuid, jsonb) to service_role;
-drop function if exists public.openai_consent_set(uuid, boolean, text, text, text);
+drop function if exists public.openai_consent_set(uuid, boolean, text, text, text, timestamptz);
 drop function if exists public.openai_consent_carry_over(uuid, text);
 drop function if exists public.openai_consent_clear(uuid, integer);
 drop table if exists public.openai_consent;

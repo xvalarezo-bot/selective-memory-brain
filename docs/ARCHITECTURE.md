@@ -123,11 +123,15 @@ recall to them at once, with nothing to re-embed.
     only while both are still in place, retries included, and names the account in it; the server
     refuses one that came signed in as another account (409, `account_changed`). An answer stopped
     this way is saved for nobody.
-  - `openai-state.ts` alone decides what the page may say. A slower, older read of `/me` never
-    replaces something newer. While an answer is on its way, or its outcome isn't known, the page says
-    neither on nor off, until a read that started once the server must be done with it (it gives up
-    saving after 5 seconds; the page allows 10). A failed answer is told over every screen, one note
-    per account, until it is acknowledged or a later answer is saved, in this tab, reloads included.
+  - `openai-state.ts` alone decides what the page may say: on or off only from what the server said
+    after the last thing that may have changed it. A slower, older read of `/me` never replaces
+    something newer. While an answer is on its way, after its outcome was lost, after someone comes
+    back to the tab, and after a read that failed, the page says neither on nor off.
+  - An answer counts for 20 seconds (`ANSWER_MS`). The page asks for the time it has to arrive by
+    (`GET /api/openai-consent/by`), sends it back with the answer and gives up on the whole request
+    within it; `openai_consent_set` refuses the answer after it, wherever it was held up. After a
+    lost reply the page reads again once 26 seconds have passed, when nothing older can be saved.
+  - A failed answer is told over every screen, one note per account, until it is acknowledged or a later answer is saved, in this tab, reloads included.
   - A no locks nothing. It counts from the next request on, and `openai_consent_clear` then empties
     the account's larger vectors a batch at a time. Agreeing again fills them again.
   - People told before this existed are carried over by hand, one account at a time

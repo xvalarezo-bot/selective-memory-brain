@@ -32,7 +32,7 @@ import { SharedPage } from "./pages/Shared";
 import { clearInvite, pendingInvite } from "./invite";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
 import { AnswerNotSaved, OpenAIQuestion, useConsent, type AnswerAs } from "./openai";
-import { readConsentWith, readFinished, readStarted, startConsent } from "./openai-state";
+import { cameBack, readConsentWith, readFailed, readFinished, readStarted, startConsent } from "./openai-state";
 
 type NavKey = "memories" | "todos" | "projects" | "friends" | "shared" | "review" | "status" | "recall" | "rooms" | "connect" | "privacy" | "admin";
 type Group = "brain" | "workspace" | "settings";
@@ -184,13 +184,15 @@ function Shell() {
   const refreshMe = useCallback(async (opts?: { rethrow?: boolean }) => {
     const asked = uid.current;
     await accepting.current;
+    const read = readStarted(asked);
     try {
-      const ticket = countRead(), read = readStarted();
+      const ticket = countRead();
       const fresh = await api<Me>("/me");
       // About whoever it was read as, and never over anything newer (openai-state.ts).
       readFinished(read, fresh.id, fresh.openai);
       if (asked && asked === uid.current) { setMeOf({ uid: asked, me: fresh }); setMeError(null); countReadDone(fresh.memory_count, ticket); }
     } catch (e: any) {
+      readFailed(read);
       // A screen already showing keeps its counts; only a first load that fails says so, with a way out.
       if (asked === uid.current) setMeError(e?.message ?? t.failed);
       if (opts?.rethrow === true) throw e;
@@ -219,7 +221,7 @@ function Shell() {
     const again = () => { if (uid.current) void refreshMe(); };
     readConsentWith(again);
     // Back to this tab: the answer may have changed in another one, or on another device.
-    const seen = () => { if (document.visibilityState === "visible") again(); };
+    const seen = () => { if (document.visibilityState === "visible" && uid.current) { cameBack(uid.current); again(); } };
     document.addEventListener("visibilitychange", seen);
     return () => { readConsentWith(() => {}); document.removeEventListener("visibilitychange", seen); };
   }, [refreshMe]);

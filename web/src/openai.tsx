@@ -11,7 +11,7 @@ import { useSyncExternalStore } from "react";
 import { ApiError, api, openaiConsentVersion, type Dispatch, type OpenAIAnswer } from "./api";
 import { DisclaimerText } from "./disclaimer";
 import { useT } from "./i18n";
-import { acknowledge, answerStarted, checkConsent, consentOf, consentVersion, noticesNow, subscribeConsent, type HowItFailed, type Notice } from "./openai-state";
+import { acknowledge, answerStarted, checkConsent, consentClock, consentOf, consentVersion, noticesNow, subscribeConsent, type HowItFailed, type Notice, type Stopping } from "./openai-state";
 
 /** The account and sign-in session a screen is showing. `live` says whether the
  *  app still shows them; moving to another screen doesn't stop an answer. */
@@ -25,13 +25,20 @@ function howItFailed(e: unknown): HowItFailed {
   return e.kind === "http" && e.status >= 400 && e.status < 500 ? "refused" : "lost";
 }
 
-/** Sends one answer for the account in `as`, or nothing at all. Whatever comes
- *  of it goes to openai-state.ts, wherever the page is by then. */
-async function sendAnswer(as: AnswerAs, body: { agree: boolean; version: string; source: "notice" | "settings"; lang: string }, stopping = false): Promise<boolean> {
+/** Sends one answer for the account in `as`, or nothing at all. The server says
+ *  first by when it has to arrive, and refuses it after that. Whatever comes of
+ *  it goes to openai-state.ts, wherever the page is by then. */
+async function sendAnswer(as: AnswerAs, body: { agree: boolean; version: string; source: "notice" | "settings"; lang: string }, stopping: Stopping): Promise<boolean> {
   const account = as.as.userId;
   const answer = answerStarted(account, stopping);
-  try { answer.saved(await api<OpenAIAnswer>("/openai-consent", { ...as, body: { ...body, account } })); return true; }
-  catch (e) { answer.failed(howItFailed(e), e instanceof ApiError ? e.message : null); return false; }
+  const failed = (how: HowItFailed, e: unknown) => { answer.failed(how, e instanceof ApiError ? e.message : null); return false; };
+  let by: number;
+  try { by = (await api<{ by: number }>("/openai-consent/by", { ...as, withinMs: consentClock.answerMs })).by; }
+  // Whatever went wrong, no answer has gone out yet.
+  catch (e) { return failed(howItFailed(e) === "switched" ? "switched" : "refused", e); }
+  answer.sent();
+  try { answer.saved(await api<OpenAIAnswer>("/openai-consent", { ...as, body: { ...body, account, by }, withinMs: consentClock.answerMs })); return true; }
+  catch (e) { return failed(howItFailed(e), e); }
 }
 
 /** Failed answers, over every screen, the sign-in form included: the account on
@@ -43,8 +50,9 @@ export function AnswerNotSaved() {
   const notices = noticesNow();
   if (!notices.length) return null;
   const say = (n: Notice) => {
-    if (n.how === "switched") return n.stopping ? t.openai.notStopped : t.openai.notSaved;
-    if (n.how === "refused") return n.stopping ? t.openai.refusedStop(n.reason ?? "") : t.openai.refused(n.reason ?? "");
+    // That it stayed on is said only of sending the page knew was on.
+    if (n.how === "switched") return n.stopping === "on" ? t.openai.notStopped : n.stopping ? t.openai.notStoppedUnsure : t.openai.notSaved;
+    if (n.how === "refused") return (n.stopping === "on" ? t.openai.refusedStop : n.stopping ? t.openai.refusedStopUnsure : t.openai.refused)(n.reason ?? "");
     return n.stopping ? t.openai.notSureStop(n.reason ?? "") : t.openai.notSure(n.reason ?? "");
   };
   return <div className="deletion-check answers">
@@ -77,7 +85,7 @@ function useAnswer(source: "notice" | "settings", { as, onChange }: Asking) {
   const view = useConsent(as.as.userId);
   async function answer(agree: boolean) {
     // Stopping, or possibly: what the person wants to hear about if it fails.
-    const stopping = !agree && !!view && (view.unsure || view.openai.allowed);
+    const stopping = agree || !view ? false : view.unsure ? "unknown" : view.openai.allowed ? "on" : false;
     if (await sendAnswer(as, { agree, version: openaiConsentVersion, source, lang }, stopping)) await onChange();
   }
   return { view, answer };

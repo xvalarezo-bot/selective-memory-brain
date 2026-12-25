@@ -6,11 +6,12 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { request as httpRequest } from "node:http";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { admin, agreeToOpenAI, freshSignIn, idsIn, mcp, personalToken, signUp, startServer, web, type Harness, type User } from "./harness.js";
 import { createApp } from "../../src/app.js";
 import { OpenAILargeEmbedder, RECALL_DIM, toPgVector } from "../../src/embeddings.js";
-import { OPENAI_CONSENT_VERSION, clearOpenAIVectors, consentStatus, mayUseOpenAI, recordAnswer } from "../../src/openai-consent.js";
+import { ANSWER_MS, OPENAI_CONSENT_VERSION, answerBy, clearOpenAIVectors, consentStatus, mayUseOpenAI, recordAnswer } from "../../src/openai-consent.js";
 import { carryOver, clearWithoutYes, listAccounts, maskEmail } from "../../src/openai-carry-over.js";
 import { planReembed, runReembed } from "../../src/reembed.js";
 
@@ -59,7 +60,7 @@ const vectors = async (u: User) => {
   return count ?? 0;
 };
 const answer = (u: User, agree: boolean, over: Record<string, unknown> = {}, on = s) =>
-  web(on, u, "/openai-consent", { body: { account: u.id, agree, version: OPENAI_CONSENT_VERSION, source: "settings", lang: "en", ...over } });
+  web(on, u, "/openai-consent", { body: { account: u.id, agree, version: OPENAI_CONSENT_VERSION, source: "settings", lang: "en", by: answerBy(), ...over } });
 const remember = async (u: User, summary: string, cues: string[], on = s) => {
   const r = await web(on, u, "/memories", { body: { summary, cues, type: "semantic" } });
   assert.equal(r.status, 201, JSON.stringify(r.body));
@@ -256,11 +257,11 @@ test("the database refuses OpenAI's vectors for an account without a yes, whoeve
   assert.equal(await save(), 1);
 });
 
-test("an answer the database is slow to take is saved within 5 seconds or never: the page counts on it", async () => {
+test("an answer the database is slow to take is saved within 5 seconds or never", async () => {
   const u = await signUp();
   // A database that never answers at all, meanwhile.
   const silent = createClient(h.cfg.supabaseUrl, h.cfg.supabaseServiceKey, { auth: { persistSession: false }, global: { fetch: ((_: unknown, init?: RequestInit) => new Promise((_ok, no) => { init?.signal?.addEventListener("abort", () => no(init.signal!.reason)); })) as unknown as typeof fetch } });
-  const never = assert.rejects(Promise.race([recordAnswer(silent, u.id, { agree: true, source: "settings", lang: "en" }), new Promise((_, no) => setTimeout(() => no(new Error("still waiting")), 5_500))]), (e: Error) => !/still waiting/.test(e.message));
+  const never = assert.rejects(Promise.race([recordAnswer(silent, u.id, { agree: true, source: "settings", lang: "en", by: answerBy() }), new Promise((_, no) => setTimeout(() => no(new Error("still waiting")), 5_500))]), (e: Error) => !/still waiting/.test(e.message));
   // Another answer of the same account holds the lock for longer than that.
   const busy = spawn("psql", [dbUrl, "-X", "-q", "-c", `begin; select pg_advisory_xact_lock(hashtextextended('openai_consent:${u.id}', 0)); select pg_sleep(6); commit`], { stdio: "ignore" });
   const done = new Promise(r => busy.once("exit", r));
@@ -272,6 +273,36 @@ test("an answer the database is slow to take is saved within 5 seconds or never:
   await new Promise(r => setTimeout(r, 300));
   assert.deepEqual([psql(`select count(*) from public.openai_consent_log where owner_id = '${u.id}'`), await mayUseOpenAI(admin(), u.id)], ["0", false], "and saved nothing later");
   await never;
+});
+
+test("an answer that comes after its time is refused wherever it was held up, yes or no, and changes nothing", async () => {
+  const at = Date.now(), given = (await web(s, await signUp(), "/openai-consent/by")).body.by;
+  assert.ok(given >= at + ANSWER_MS && given <= Date.now() + ANSWER_MS, "the server says by when");
+  const kept = (u: User) => psql(`select coalesce((select state from public.openai_consent where owner_id = '${u.id}'), 'none') || ' ' || (select count(*) from public.openai_consent_log where owner_id = '${u.id}')`);
+  /** The whole request leaves in time; its body ends only once the time is over. */
+  const slowBody = (u: User, body: object, ms: number) => new Promise<{ status: number; body: any }>((ok, no) => {
+    const text = JSON.stringify(body), r = httpRequest(`${s.base}/api/openai-consent`, { method: "POST", headers: { Authorization: `Bearer ${u.jwt}`, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(text) } }, res => {
+      let got = ""; res.on("data", x => { got += x; }); res.on("end", () => ok({ status: res.statusCode!, body: JSON.parse(got) }));
+    });
+    r.on("error", no); r.write(text.slice(0, 20)); setTimeout(() => r.end(text.slice(20)), ms);
+  });
+  for (const held of ["none", "agreed", "declined"]) for (const agree of [true, false]) {
+    if ((held === "agreed") === agree && held !== "none") continue;
+    const u = await signUp(), name = `${held}, then ${agree ? "yes" : "no"}`;
+    if (held !== "none") await answer(u, held === "agreed");
+    const before = kept(u), body = (by: number) => ({ account: u.id, agree, version: OPENAI_CONSENT_VERSION, source: "settings", lang: "en", by });
+    const late = (r: { status: number; body: any }, how: string) => assert.deepEqual([r.status, r.body.code, kept(u)], [409, "answer_late", before], `${name}: ${how}`);
+    late(await answer(u, agree, { by: Date.now() - 1 }), "sent too late");
+    late(await slowBody(u, body(Date.now() + 150), 250), "held up while it was sent");
+    // In time at the server, and then held up in the database behind another answer.
+    const lock = spawn("psql", [dbUrl, "-X", "-q", "-c", `begin; select pg_advisory_xact_lock(hashtextextended('openai_consent:${u.id}', 0)); select pg_sleep(1.2); commit`], { stdio: "ignore" });
+    while (psql(`select count(*) from pg_stat_activity where query like '%${u.id}%pg_sleep(1.2)%' and query not like '%pg_stat_activity%' and wait_event = 'PgSleep'`) === "0") await new Promise(r => setTimeout(r, 20));
+    late(await answer(u, agree, { by: Date.now() + 400 }), "held up in the database");
+    await new Promise(r => (lock.exitCode === null ? lock.once("exit", r) : r(0)));
+    // The same answer, in time, is saved.
+    assert.equal((await answer(u, agree)).status, 200, name);
+    assert.notEqual(kept(u), before);
+  }
 });
 
 test("only the signed-in owner can answer: not an app, not a browser key, not a file", async () => {
@@ -287,7 +318,7 @@ test("only the signed-in owner can answer: not an app, not a browser key, not a 
     // Not even the server's own key writes them past the functions.
     assert.ok((await admin().from(t).insert({ owner_id: u.id, state: "agreed", version: OPENAI_CONSENT_VERSION, source: "settings" })).error, t);
   }
-  assert.ok((await browser.rpc("openai_consent_set", { p_owner: u.id, p_agree: true, p_version: OPENAI_CONSENT_VERSION, p_source: "settings", p_lang: "en" })).error);
+  assert.ok((await browser.rpc("openai_consent_set", { p_owner: u.id, p_agree: true, p_version: OPENAI_CONSENT_VERSION, p_source: "settings", p_lang: "en", p_by: new Date(answerBy()).toISOString() })).error);
   assert.ok((await browser.rpc("openai_consent_carry_over", { p_owner: u.id, p_version: OPENAI_CONSENT_VERSION })).error);
   assert.ok((await browser.rpc("openai_consent_clear", { p_owner: u.id })).error);
   assert.equal((await consentStatus(admin(), u.id)).state, "none");
@@ -416,7 +447,7 @@ test("a large account's vectors go a batch at a time, and a removal that stops p
   await agreeToOpenAI(u.id);
   assert.equal(await clearOpenAIVectors(admin(), u.id), true);
   assert.equal(await vectors(u), 1200, "never while the account agrees");
-  psql(`select public.openai_consent_set('${u.id}', false, '${OPENAI_CONSENT_VERSION}', 'settings', 'en'); select public.openai_consent_clear('${u.id}', 500)`);
+  psql(`select public.openai_consent_set('${u.id}', false, '${OPENAI_CONSENT_VERSION}', 'settings', 'en', now() + interval '20 seconds'); select public.openai_consent_clear('${u.id}', 500)`);
   assert.equal(await vectors(u), 700);
   assert.equal((await web(s, u, "/me")).body.openai.clearing, true, "the app can say some are left");
   assert.equal((await answer(u, false)).body.clearing, false);
