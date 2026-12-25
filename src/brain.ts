@@ -103,6 +103,13 @@ function mergeProblem(m: ConsolidationPlan["merges"][number]): string | null {
   catch (err) { if (err instanceof BrainError) return err.message; throw err; }
 }
 
+const REVIEW_REFUSES = "review is on, so a contradiction can't archive a memory without the owner's approval. ";
+/** Refused in a cycle that already started: it takes no other plan, so the
+ *  app is never told to change the one it sent. */
+const REVIEW_REFUSES_STARTED = REVIEW_REFUSES + "This sleep cycle already started with this plan and takes no other, so don't change it: what is done stays done, " +
+  "and the same plan finishes the rest if the owner turns review off. To go on without that, run brain_sleep for a new cycle and leave contradictions out; " +
+  "the owner can archive the wrong memory in the web app.";
+
 /** JSON with object keys sorted, so a plan reads the same after a trip
  *  through jsonb (which reorders keys). */
 function canonicalJson(v: unknown): string {
@@ -896,11 +903,6 @@ export class Brain {
   async consolidate(actor: string, plan: ConsolidationPlan): Promise<ConsolidationResult> {
     await this.assertNotPaused();
     const staging = (await this.settings()).review_writes;
-    // With review on, nothing an AI decides may archive a memory without the
-    // owner: merges wait as staged memories, and contradictions are refused.
-    if (staging && plan.contradictions.length)
-      throw new BrainError("review is on, so a contradiction can't archive a memory without the owner's approval. " +
-        "Send the plan again without contradictions (merges wait for the owner's review); the owner can archive the wrong memory in the web app.");
     const body = { merges: plan.merges, contradictions: plan.contradictions };
     const { data: cycle, error: cErr } = await this.db.from("sleep_cycles").select("id, consolidation, plan, progress")
       .eq("owner_id", this.ownerId).eq("id", plan.cycle_id).maybeSingle();
@@ -919,7 +921,16 @@ export class Brain {
     if (resuming && canonicalJson(cycle.plan) !== canonicalJson(body))
       throw new BrainError("that sleep cycle is part-way through a different plan; send that same plan again to finish it" +
         (problemsIn((cycle.plan as ConsolidationPlan).merges).size
-          ? ". A merge in it that can't be saved as written is then left out, and you can send it corrected in a new cycle" : ""));
+          ? ". A merge in it that can't be saved as written is then left out, and you can send it corrected in a new cycle" : "") +
+        (staging && (cycle.plan as ConsolidationPlan).contradictions.length
+          ? ". It has contradictions, so that works only once the owner turns review off; until then, run brain_sleep for a new cycle" : ""));
+    // With review on, nothing an AI decides may archive a memory without the
+    // owner: merges wait as staged memories, and contradictions are refused,
+    // before anything changes. Only a plan that hasn't started can be sent
+    // again without them.
+    if (staging && plan.contradictions.length)
+      throw new BrainError(resuming ? REVIEW_REFUSES_STARTED : REVIEW_REFUSES +
+        "Send the plan again without contradictions (merges wait for the owner's review); the owner can archive the wrong memory in the web app.");
     const problems = problemsIn(plan.merges);
 
     // Check every step that hasn't started before anything changes. A step
@@ -1012,8 +1023,7 @@ export class Brain {
         fail("refute memory", rErr);
         if (refuted === "paused") throw pausedError();
         if (refuted === "review")
-          throw new BrainError("review is on, so a contradiction can't archive a memory without the owner's approval. " +
-            "What was already done stays done; the owner can archive the wrong memory in the web app.", 409);
+          throw new BrainError(REVIEW_REFUSES_STARTED, 409);
         if (refuted === "lost") throw cycleLost();
         if (refuted !== "refuted") throw new BrainError("refuting a memory returned an unexpected answer", 502);
         progress.refuted.push(j);
