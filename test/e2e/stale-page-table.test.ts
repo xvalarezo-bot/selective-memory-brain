@@ -9,7 +9,8 @@
 // out from the page, the history and the state the decision met, without
 // asking the server: either the refusal (its status, its code and the memory
 // it names, and nothing changed), or every memory of the account, column by
-// column, the ones the decision has nothing to do with included. harm() then
+// column, its version too, the ones the decision has nothing to do with
+// included, and what the caller is told. harm() then
 // looks at the same cell without them: what the page didn't show isn't
 // deleted, overwritten or brought to life, and no standing rule reaches a new
 // chat unless the owner saw it. The decisions that go through although the
@@ -120,8 +121,8 @@ const put = (o: string, t: Row, set: object, cues: string[] | null = null) =>
 const approveSql = (o: string, id: string, ids: string[]) => `select memory_approve('${o}', '${id}', (select jsonb_agg(jsonb_build_object('id', id, 'version', version, 'status', status)) from memories where id in (${ids.map(q).join(", ")})),
   (select summary_norm from memories where id = '${id}'), true, 12)`;
 const says = (s: State, t: Row, status: string) => Object.values(s).find(r => r.status === status && normalizeText(r.summary) === normalizeText(t.summary));
-const another = (o: string, t: Row, status: string, approved: boolean) =>
-  `select memory_write_batch('${o}', 0, 'Synthetic', ${op({ op: "insert", status, staging: status === "staged", approved, summary: t.summary, summary_norm: normalizeText(t.summary), body: "a duplicate's words" })}, null)`;
+const another = (o: string, t: Row, status: string, approved: boolean, onto?: Row) =>
+  `select memory_write_batch('${o}', 0, 'Synthetic', ${op({ ...(onto ? { op: "merge", target: onto.id } : { op: "insert" }), status, staging: status === "staged", approved, summary: t.summary, summary_norm: normalizeText(t.summary), body: "a duplicate's words" })}, null)`;
 const twin = (s: State, t: Row, status: string) => Object.values(s).find(r => r.id !== t.id && r.status === status && normalizeText(r.summary) === normalizeText(t.summary));
 const CHANGES: Record<string, Change> = {
   "restore": { needs: "an archived memory, and no live one saying the same", sql: (o, t, s) => t.status === "archived" && !twin(s, t, "active") ? `select memory_restore_capped('${o}', '${t.id}', 0, null)` : null },
@@ -150,9 +151,13 @@ const CHANGES: Record<string, Change> = {
   "edit type": { needs: "a memory", sql: (o, t) => put(o, t, { type: t.type === "procedural" ? "semantic" : "procedural" }) },
   "clear details": { needs: "a memory with details", sql: (o, t) => t.body === null ? null : put(o, t, { body: null }) },
   "edit importance": { needs: "a memory", sql: (o, t) => put(o, t, { salience: t.salience === 0.95 ? 0.2 : 0.95 }) },
-  // New ones with the summary this memory has: an app's, which waits in Review where a live one already says it, and the owner's own.
+  // The summary this memory has, again. An app's is new, and waits in Review where a live one already says it. What the owner types
+  // is new where nothing live says it, is added to a live one they approved, and waits in Review beside a live one they didn't.
   "an app saves the same summary": { needs: "a summary not both live and waiting already", sql: (o, t, s) => { const at = !says(s, t, "active") ? "active" : !says(s, t, "staged") ? "staged" : null; return at && another(o, t, at, false); } },
-  "the owner types the same summary": { needs: "a summary no live memory has", sql: (o, t, s) => says(s, t, "active") ? null : another(o, t, "active", true) },
+  "the owner types the same summary": { needs: "a memory", sql: (o, t, s) => {
+    const live = says(s, t, "active"), beside = says(s, t, "staged");
+    return !live ? another(o, t, "active", true) : live.approved ? another(o, t, "active", true, live) : another(o, t, "staged", false, beside);
+  } },
 };
 const STATUS_CHANGES = ["restore", "archive", "merge", "supersede", "refute", "sleep merge", "app forgets it", "approve", "delete", "its successor is deleted", "an app saves the same summary", "the owner types the same summary"];
 
@@ -214,14 +219,21 @@ function then(at: At, next: State): { at: At; wrong: string[] } {
   return { at: { s: next, moved }, wrong };
 }
 interface Refusal { status: number; code: string | null; about: string[] }
-type Outcome = { no: Refusal } | { yes: State; added?: Omit<Row, "id" | "version"> };
+/** What the caller is told: the memory it was about, as it is now; what a new one became (`id` null: a memory of its own); how many were
+ *  decided; or just that it was done. */
+type Answer = { memory: string } | { id: string | null; merged: boolean; staged: boolean; beside: string | null } | { count: number } | { done: true };
+type Outcome = { no: Refusal } | { yes: State; told: Answer; added?: Omit<Row, "id"> };
 const no = (status: number, code: string | null = null, ...about: string[]): Outcome => ({ no: { status, code, about } });
 const changed = (...ids: string[]) => no(409, "memory_changed", ...ids);
 const gone = no(404), toArchive = { status: "archived" as const, since: true };
 const round = (n: number) => Math.round(n * 1000) / 1000;
 const stronger = (r: Row) => round(Math.min(1, r.strength + 0.1 * (1 - r.strength)));
-/** The account without a memory: one it replaced no longer names it. */
-const without = (s: State, id: string): State => Object.fromEntries(Object.values(s).filter(r => r.id !== id).map(r => [r.id, r.successor === id ? { ...r, successor: null } : r]));
+/** The account without a memory: one it replaced no longer names it, which is a change of its place in the archive. */
+const without = (s: State, id: string): State => Object.fromEntries(Object.values(s).filter(r => r.id !== id).map(r => [r.id, r.successor === id ? { ...r, successor: null, version: r.version + 1 } : r]));
+/** How far the version goes: one for each statement that changes what the memory says. That is its row, once, and its cues, once for
+ *  those taken out by hand, once for the one made from its summary and once for those put in. Nothing else moves it. */
+const row = (r: Row) => JSON.stringify([r.summary, r.body, r.type, r.salience, r.approved]);
+const moves = (a: Row, b: Row, ...cues: boolean[]) => ({ ...b, version: a.version + [row(a) !== row(b), ...cues].filter(Boolean).length });
 /** An edit or a rule change, over a memory that was merged or replaced meanwhile: refused with the one in use now. */
 function replacedBy(page: State, s: State, x: string): Outcome | null {
   if (page[x].status === "archived" || s[x].status !== "archived" || !REPLACED.includes(s[x].reason!)) return null;
@@ -236,12 +248,12 @@ const editing = (change: (r: Row) => Partial<Row>): Rule => ({ page, at: { s, mo
   if (!s[x]) return gone;
   const instead = replacedBy(page, s, x) ?? (moved.has(x) ? changed(x) : null);
   if (instead) return instead;
-  const now = { ...s[x], ...change(s[x]) };
-  return { yes: { ...s, [x]: { ...now, autos: [now.summary] } } };
+  const b = s[x], now = { ...b, ...change(b) }, fresh = b.autos.length === 1 && normalizeText(b.autos[0]) === normalizeText(now.summary);
+  return { yes: { ...s, [x]: moves(b, { ...now, autos: [now.summary] }, b.cues.length > 0, !fresh && b.autos.length > 0, true) }, told: { memory: x } };
 };
 const ruling = (approved: boolean): Rule => ({ page, first, at: { s, moved }, i: { x } }) =>
-  !s[x] ? gone : first.moved.has(x) ? changed(x) : first.s[x].approved === approved ? { yes: s }
-    : replacedBy(page, s, x) ?? (moved.has(x) ? changed(x) : { yes: { ...s, [x]: { ...s[x], approved } } });
+  !s[x] ? gone : first.moved.has(x) ? changed(x) : first.s[x].approved === approved ? { yes: s, told: { memory: x } }
+    : replacedBy(page, s, x) ?? (moved.has(x) ? changed(x) : { yes: { ...s, [x]: moves(s[x], { ...s[x], approved }) }, told: { memory: x } });
 const approving = (replace: boolean): Rule => ({ page, first, at: { s, moved }, i: { x } }) => {
   if (s[x]?.status !== "staged") return first.s[x]?.status === "staged" ? no(409) : gone;
   if (moved.has(x)) return changed(x);
@@ -254,17 +266,18 @@ const approving = (replace: boolean): Rule => ({ page, first, at: { s, moved }, 
   let next = { ...s }, to = x;
   if (dup?.approved) {
     to = dup.id;
-    next[to] = { ...dup, body: dup.body ?? m.body, strength: stronger(dup), evidence: dup.evidence + m.evidence, cues: [...new Set([...dup.cues, ...m.cues])].sort() };
+    const carried = m.cues.filter(c => !dup.cues.includes(c));
+    next[to] = moves(dup, { ...dup, body: dup.body ?? m.body, strength: stronger(dup), evidence: dup.evidence + m.evidence, cues: [...dup.cues, ...carried].sort() }, ...carried.map(() => true));
     next = without(next, x);
   } else {
     if (dup) next[dup.id] = { ...dup, ...toArchive, reason: "SUPERSEDED", successor: x };
-    next[x] = { ...m, status: "active", approved: true, replaces: [], replacing: null };
+    next[x] = moves(m, { ...m, status: "active", approved: true, replaces: [], replacing: null });
   }
   const sources = m.replaces.map(id => next[id]).filter(r => r?.status === "active" && r.id !== to);
   if (sources.length && m.replacing === "MERGED") next[to] = { ...next[to], strength: Math.max(next[to].strength, ...sources.map(r => r.strength)),
     fires: sources.reduce((n, r) => n + r.fires, next[to].fires), evidence: sources.reduce((n, r) => n + r.evidence, next[to].evidence) };
   for (const r of sources) next[r.id] = { ...r, ...toArchive, reason: m.replacing === "MERGED" ? "MERGED" : "SUPERSEDED", successor: to };
-  return { yes: next };
+  return { yes: next, told: { memory: to } };
 };
 const selection = (approve: boolean, ids: (i: Ids) => string[]): Rule => ({ at: { s, moved }, i }) => {
   const m = s[i.x];
@@ -273,25 +286,26 @@ const selection = (approve: boolean, ids: (i: Ids) => string[]): Rule => ({ at: 
   // One that replaces others, or that another memory says too, is decided on its own.
   if (m.replacing || m.replaces.length || twin(s, m, "active") || twin(s, m, "staged")) return no(409);
   let next = { ...s };
-  for (const id of ids(i)) next = approve ? { ...next, [id]: { ...next[id], status: "active", approved: true } } : without(next, id);
-  return { yes: next };
+  for (const id of ids(i)) next = approve ? { ...next, [id]: moves(next[id], { ...next[id], status: "active", approved: true }) } : without(next, id);
+  return { yes: next, told: { count: ids(i).length } };
 };
 /** A new memory typed by the owner; `shown` says which versions they had in front of them. */
 const typing = (body: string | null, shown: boolean): Rule => ({ first, at: { s, moved }, i }) => {
   const find = (a: State, status: string) => Object.values(a).find(r => r.status === status && normalizeText(r.summary) === normalizeText(i.summary));
-  const fresh = (status: "active" | "staged", approved: boolean): Outcome => ({ yes: s, added: { status, approved, reason: null, successor: null, since: false, summary: i.summary, body, type: "procedural",
+  // An app's own that the owner never approved, there when the save looked: theirs waits in Review beside it, even if that one changed since.
+  const live = find(first.s, "active"), now = find(s, "active"), beside = live && !live.approved ? live.id : now && !now.approved ? now.id : null;
+  const fresh = (status: "active" | "staged", approved: boolean): Outcome => ({ yes: s, told: { id: null, merged: false, staged: status === "staged", beside }, added: { version: 2, status, approved, reason: null, successor: null, since: false, summary: i.summary, body, type: "procedural",
     salience: 0.95, valence: 0, claim: null, evidence: 1, strength: 0.78, fires: 0, cues: ["typed"], autos: [i.summary], replaces: [], replacing: null } });
   const onto = (r: Row, approved: boolean, moved: Set<string>): Outcome => {
     const seen = shown && r.id === i.x;
     if (seen ? moved.has(r.id) : (body && r.body && r.body !== body) || (r.type === "procedural" && r.salience < 0.95)) return no(409, "memory_exists", r.id);
-    return { yes: { ...s, [r.id]: { ...r, body: body ?? r.body, approved: r.approved || approved, salience: Math.max(r.salience, 0.95), strength: stronger(r), evidence: r.evidence + 1,
-      cues: [...new Set([...r.cues, "typed"])].sort(), autos: r.autos.length || r.cues.includes(i.summary) ? r.autos : [i.summary] } } };
+    const all = { ...r, body: body ?? r.body, approved: r.approved || approved, salience: Math.max(r.salience, 0.95), strength: stronger(r), evidence: r.evidence + 1,
+      cues: [...new Set([...r.cues, "typed"])].sort(), autos: r.autos.length || r.cues.includes(i.summary) ? r.autos : [i.summary] };
+    return { yes: { ...s, [r.id]: moves(r, all, all.cues.length + all.autos.length > r.cues.length + r.autos.length) }, told: { id: r.id, merged: true, staged: r.status === "staged", beside } };
   };
-  // An app's own that the owner never approved, there when the save looked: theirs waits in Review beside it, even if that one changed since.
-  const live = find(first.s, "active"), now = find(s, "active");
   const refused = live?.approved ? onto(live, true, first.moved) : null;
   if (refused && "no" in refused) return refused;
-  if ((live && !live.approved) || (now && !now.approved)) { const w = find(s, "staged"); return w ? onto(w, false, moved) : fresh("staged", false); }
+  if (beside) { const w = find(s, "staged"); return w ? onto(w, false, moved) : fresh("staged", false); }
   return now ? onto(now, true, moved) : fresh("active", true);
 };
 const RULES: Record<string, Rule> = {
@@ -300,20 +314,20 @@ const RULES: Record<string, Rule> = {
   "edit type": editing(r => ({ type: otherType(r) })),
   "edit importance": editing(() => ({ salience: 0.75 })),
   // Archived already, whoever did it: nothing to do.
-  "archive": ({ page, first, at: { s, moved }, i: { x } }) => first.s[x]?.status === "archived" ? { yes: s } : !s[x] ? gone
-    : replacedBy(page, s, x) ?? (moved.has(x) ? changed(x) : s[x].status === "archived" ? { yes: s } : { yes: { ...s, [x]: { ...s[x], ...toArchive, reason: "FORGOTTEN" } } }),
+  "archive": ({ page, first, at: { s, moved }, i: { x } }) => first.s[x]?.status === "archived" ? { yes: s, told: { memory: x } } : !s[x] ? gone
+    : replacedBy(page, s, x) ?? (moved.has(x) ? changed(x) : { yes: s[x].status === "archived" ? s : { ...s, [x]: { ...s[x], ...toArchive, reason: "FORGOTTEN" } }, told: { memory: x } }),
   "restore": ({ first, at: { s, moved }, i: { x } }) => {
     if (s[x]?.status !== "archived") return !first.s[x] ? gone : first.s[x].status === "archived" ? no(409) : changed(x);
     if (moved.has(x)) return changed(x);
     if (twin(s, s[x], "active")) return no(409);
-    return { yes: { ...s, [x]: { ...s[x], status: "active", reason: null, successor: null, since: false } } };
+    return { yes: { ...s, [x]: { ...s[x], status: "active", reason: null, successor: null, since: false, version: s[x].version + 1 } }, told: { memory: x } };
   },
-  "delete": ({ page, at: { s, moved }, i: { x } }) => !s[x] ? gone : moved.has(x) || s[x].status !== page[x].status ? changed(x) : { yes: without(s, x) },
+  "delete": ({ page, at: { s, moved }, i: { x } }) => !s[x] ? gone : moved.has(x) || s[x].status !== page[x].status ? changed(x) : { yes: without(s, x), told: { done: true } },
   "rule on": ruling(true),
   "rule off": ruling(false),
   "approve": approving(false),
   "approve with replace": approving(true),
-  "reject": ({ at: { s, moved }, i: { x } }) => s[x]?.status !== "staged" ? gone : moved.has(x) ? changed(x) : { yes: without(s, x) },
+  "reject": ({ at: { s, moved }, i: { x } }) => s[x]?.status !== "staged" ? gone : moved.has(x) ? changed(x) : { yes: without(s, x), told: { done: true } },
   "bulk approve": selection(true, one),
   "bulk reject": selection(false, one),
   "bulk approve several": selection(true, several),
@@ -323,13 +337,30 @@ const RULES: Record<string, Rule> = {
   "save other details over the one shown": typing("my words", true),
 };
 
-interface Cell { action: string; page: State; first: At; at: At; now: State; said: Refusal | null; i: Ids }
+/** `said` is the refusal, `gave` what came back when there was none. */
+interface Cell { action: string; page: State; first: At; at: At; now: State; said: Refusal | null; gave: unknown; i: Ids }
 /** Every way the account differs from what it must be, column by column. */
-function differs(want: Omit<Row, "id" | "version">, got: Row, what: string): string[] {
-  return (Object.keys(want) as (keyof Row)[]).filter(k => k !== "version" && (k === "strength" ? Math.abs(got.strength - want.strength) > 0.0021 : JSON.stringify(got[k]) !== JSON.stringify((want as Row)[k])))
+function differs(want: Omit<Row, "id">, got: Row, what: string): string[] {
+  return (Object.keys(want) as (keyof Row)[]).filter(k => k === "strength" ? Math.abs(got.strength - want.strength) > 0.0021 : JSON.stringify(got[k]) !== JSON.stringify((want as Row)[k]))
     .map(k => `${what}: ${k} is ${JSON.stringify(got[k])}, not ${JSON.stringify((want as Row)[k])}`);
 }
-function check({ action, page, first, at, now, said, i }: Cell): string[] {
+/** How the answer differs from what the caller has to be told. */
+function answers(told: Answer, gave: any, want: State, added: Row | undefined, name: (id: string) => string): string[] {
+  const off = (what: string, got: unknown, must: unknown) => JSON.stringify(got) === JSON.stringify(must) ? [] : [`answered ${what} ${JSON.stringify(got)}, not ${JSON.stringify(must)}`];
+  if ("done" in told) return off("with", gave, true);
+  if ("count" in told) return off("with", gave, { count: told.count });
+  if ("memory" in told) {
+    const w = want[told.memory];
+    if (gave?.id !== w.id) return [`answered with ${name(gave?.id)}, not ${name(w.id)}`];
+    return ([["version", w.version], ["status", w.status], ["summary", w.summary], ["body", w.body], ["type", w.type], ["owner_approved", w.approved], ["evidence_count", w.evidence],
+      ["archive_reason", w.reason], ["superseded_by", w.successor]] as const).flatMap(([k, must]) => off(`with ${k}`, gave[k], must));
+  }
+  if (!Array.isArray(gave) || gave.length !== 1) return [`answered with ${JSON.stringify(gave)}, not one memory`];
+  const [g] = gave, id = told.id ?? added?.id;
+  return [...(g.id === id ? [] : [`answered with ${name(g.id)}, not ${told.id ? name(told.id) : "the new memory"}`]), ...off("merged", g.merged, told.merged), ...off("staged", g.staged, told.staged),
+    ...off("held beside", g.held_beside ?? null, told.beside), ...off("superseded", g.superseded, [])];
+}
+function check({ action, page, first, at, now, said, gave, i }: Cell): string[] {
   const want = RULES[action]({ page, first, at, i }), was = at.s, wrong: string[] = [];
   const name = (id: string) => (Object.keys(i) as (keyof Ids)[]).find(k => i[k] === id) ?? "another memory";
   if ("no" in want) {
@@ -347,9 +378,8 @@ function check({ action, page, first, at, now, said, i }: Cell): string[] {
     const w = want.yes[b.id], got = now[b.id];
     if (!w || !got) { if (!w !== !got) wrong.push(`${name(b.id)} is ${got ? "still there" : "gone"}`); continue; }
     wrong.push(...differs(w, got, name(b.id)));
-    if (movedOn(b, got) ? got.version <= b.version : w === b && got.version !== b.version) wrong.push(`${name(b.id)}: version ${b.version} became ${got.version}`);
   }
-  return wrong;
+  return [...wrong, ...answers(want.told, gave, want.yes, added[0], name)];
 }
 
 // ---------------------------------------------------------------- what no cell may do, whatever RULES say
@@ -499,7 +529,8 @@ async function decide(lane: number, action: string, h: Made, when: When, run: Ru
   const meanwhile = (next: State) => { const t = then(at, next); at = t.at; wrong.push(...t.wrong); };
   if (when === "in the middle") landing[lane] = async () => meanwhile(await readState(s, o, h.last!));
   if (when === "still saving") h.pending ??= await readState(s, o, `begin; ${h.last}`);
-  const deciding = run(o, page, i, clients[lane]).then(done => done === false ? { status: 404, code: null, about: [] } : null, refusal).finally(() => { settled = true; });
+  let gave: unknown;
+  const deciding = run(o, page, i, clients[lane]).then(done => { gave = done; return done === false ? { status: 404, code: null, about: [] } : null; }, refusal).finally(() => { settled = true; });
   if (h.pending) {
     // Until the decision waits for the change, or is done without waiting.
     while (!settled && await s.run("select exists (select 1 from pg_stat_activity where wait_event_type = 'Lock' and pg_backend_pid() = any(pg_blocking_pids(pid)))") !== "t") await new Promise(r => setTimeout(r, 2));
@@ -508,21 +539,21 @@ async function decide(lane: number, action: string, h: Made, when: When, run: Ru
       // Having changed nothing, it leaves that change open for the next decision.
       const said = await deciding, now = await readState(watching[lane], o);
       if (JSON.stringify(now) !== JSON.stringify(first.s)) wrong.push(...await settle(lane, h, now));
-      return { cell: { action, page, first, at, now, said, i }, wrong, early: true };
+      return { cell: { action, page, first, at, now, said, gave, i }, wrong, early: true };
     }
     await s.run("commit");
     meanwhile(h.pending); h.pending = null;
   }
   const said = await deciding;
   assert.ok(!landing[lane], "the change landed in the middle of the save");
-  return { cell: { action, page, first, at, now: await readState(s, o), said, i }, wrong, early: false };
+  return { cell: { action, page, first, at, now: await readState(s, o), said, gave, i }, wrong, early: false };
 }
 const stepsFor = (start: Start): Step[] => Object.keys(CHANGES).flatMap(change => (["x", ...start.others] as On[]).map(on => ({ change, on })));
 const title = (p: Plan, action: string) => `${p.start.name} | ${p.steps.map(s => `${s.change}${s.on === "x" ? "" : s.on === "c" ? " (the other)" : " (the second source)"}`).join(", then ") || "nothing"}${p.when === "before" ? "" : ` (${p.when})`} | ${action}`;
-interface Tally { cells: number; refused: number; early: Map<string, number>; skipped: Map<string, number>; wrong: Map<string, string[]>; through: Map<string, number>; said: Map<string, number>; gave: Map<string, Map<string, number>> }
+interface Tally { cells: number; refused: number; early: Map<string, number>; skipped: Map<string, number>; wrong: Map<string, string[]>; differs: Set<string>; through: Map<string, number>; said: Map<string, number>; gave: Map<string, Map<string, number>> }
 const count = (m: Map<string, number>, k: string, n = 1) => m.set(k, (m.get(k) ?? 0) + n);
 async function table(plans: Plan[], instead?: (real: Run) => Run): Promise<Tally> {
-  const t: Tally = { cells: 0, refused: 0, early: new Map(), skipped: new Map(), wrong: new Map(), through: new Map(), said: new Map(), gave: new Map() };
+  const t: Tally = { cells: 0, refused: 0, early: new Map(), skipped: new Map(), wrong: new Map(), differs: new Set(), through: new Map(), said: new Map(), gave: new Map() };
   let next = 0;
   await Promise.all(owners.map(async (o, lane) => {
     while (next < plans.length) {
@@ -533,7 +564,8 @@ async function table(plans: Plan[], instead?: (real: Run) => Run): Promise<Tally
         made ??= await history(lane, p);
         if (typeof made === "string") { count(t.skipped, made, p.actions.length); break; }
         const real = ACTIONS[action].run, { cell, wrong, early } = await decide(lane, action, made, p.when, instead ? instead(real) : real);
-        const h = harm(cell), all = [...new Set([...wrong, ...check(cell), ...h.wrong])];
+        const h = harm(cell), off = check(cell), all = [...new Set([...wrong, ...off, ...h.wrong])];
+        for (const l of off) t.differs.add(l.startsWith("answered ") ? "answer" : "account");
         t.cells++;
         if (cell.said) { t.refused++; count(t.said, `${cell.said.status} ${cell.said.code ?? "without a code"}${cell.said.about.length ? ", naming the memory" : ""}`); }
         if (early) count(t.early, cell.said ? "refused for a change already there" : JSON.stringify(cell.now) === JSON.stringify(cell.at.s) ? "nothing to do" : "touches nothing the change holds");
@@ -589,13 +621,18 @@ const nothing: Wrong = () => async () => {};
 const refusing = (tell: (e: any, i: Ids) => unknown): Wrong => real => async (o, p, i, on) => { try { return await real(o, p, i, on); } catch (e) { throw await tell(e, i); } };
 const set = (of: "x" | "m" | "f1" | "f2", to: string) => (i: Ids) => `update memories set ${to} where id = '${i[of]}'`;
 const drop = (of: "x" | "m") => (i: Ids) => `delete from memories where id = '${i[of]}'`;
-const ALL = Object.keys(ACTIONS), STALE = "edit text";
-/** What goes wrong, in which actions, and what was changed in between (nothing: the page is as it is). Each has to be caught in each. */
+/** The decision as it should be, told wrong. */
+const telling = (tell: (done: any, i: Ids) => unknown): Wrong => real => async (o, p, i, on) => tell(await real(o, p, i, on), i);
+/** Every memory of this cell's account, and no other lane's. */
+const ours = (i: Ids) => `(select owner_id from memories where id = '${i.m}')`;
+const ALL = Object.keys(ACTIONS), SAVES = ALL.filter(a => a.startsWith("save ")), STALE = "edit text";
+/** What goes wrong, in which actions, and what was changed in between (nothing: the page is as it is). Each has to be caught in each,
+ *  by check() alone, and by what the account holds or the refusal says: that the answer looks wrong too doesn't count. */
 const MUTANTS: [name: string, actions: string[], wrong: Wrong, after?: string][] = [
   ["rejecting makes it a rule", ["reject", "bulk reject"], only(set("x", "status = 'active', owner_approved = true"))],
   ["a cue edit deletes another memory", ["edit cues"], also(drop("m"))],
   ["deleting deletes nothing", ["delete"], nothing],
-  ["evidence counts 999", ["approve", "approve with replace", "save the same summary"], also(i => `update memories set evidence_count = 999 where owner_id = (select owner_id from memories where id = '${i.m}') and id <> '${i.m}' and status = 'active'`)],
+  ["evidence counts 999", ["approve", "approve with replace", "save the same summary"], also(i => `update memories set evidence_count = 999 where owner_id = ${ours(i)} and id <> '${i.m}' and status = 'active'`)],
   ["nothing is saved", ALL, nothing],
   ["another memory is deleted", ALL, also(drop("m"))],
   ["another memory is put to sleep", ALL, also(set("m", "status = 'archived', archive_reason = 'FORGOTTEN', archived_at = now()"))],
@@ -609,7 +646,12 @@ const MUTANTS: [name: string, actions: string[], wrong: Wrong, after?: string][]
   ["what an approval replaced loses its successor", ["approve", "approve with replace"], also(i => `update memories set superseded_by = null where superseded_by = '${i.x}'`)],
   ["one of a selection is left waiting", ["bulk approve several"], also(set("f2", "status = 'staged', owner_approved = false"))],
   ["one of a selection is archived, not deleted", ["bulk reject", "bulk reject several"], only(set("x", "status = 'archived', archive_reason = 'FORGOTTEN', archived_at = now()"))],
-  ["a new memory loses a cue", ["save the same summary", "save other details", "save other details over the one shown"], also(() => "delete from memory_cues where cue_text = 'typed'")],
+  ["a new memory loses a cue", SAVES, also(i => `delete from memory_cues where owner_id = ${ours(i)} and cue_text = 'typed'`)],
+  ["archiving moves the version", ["archive"], also(set("x", "version = version + 1"))],
+  ["what an approval archives gets a new version", ["approve", "approve with replace"], also(i => `update memories set version = version + 1 where owner_id = ${ours(i)} and superseded_by = '${i.x}'`)],
+  ["strength alone moves the version", ["approve", "approve with replace", ...SAVES], also(i => `update memories set version = version + 1 where owner_id = ${ours(i)} and status <> 'archived' and strength <> 0.5`)],
+  ["the version goes one too far", ["edit text", "edit cues", "edit type", "edit importance", "restore", "rule on", "rule off", "bulk approve", "bulk approve several"], also(set("x", "version = version + 1"))],
+  ["a new memory starts at another version", SAVES, also(i => `update memories set version = 1 where owner_id = ${ours(i)} and id not in ('${i.m}', '${i.x}')`)],
   ["an out-of-date page goes through", ["edit text", "delete", "reject", "approve"], only(drop("x")), STALE],
   ["a refusal names another memory", ALL, refusing((e, i) => { e.memoryId = i.m; return e; }), STALE],
   ["a refusal has another code", ALL, refusing(e => { e.code = e.code === "memory_exists" ? "memory_changed" : "memory_exists"; return e; }), STALE],
@@ -617,18 +659,29 @@ const MUTANTS: [name: string, actions: string[], wrong: Wrong, after?: string][]
   ["a refusal leaves something behind", ALL, refusing(async (e, i) => { await does(set("m", "evidence_count = 2")(i)); return e; }), STALE],
   ["a page that is right is refused", ALL, () => async (_o, _p, i) => { throw new MemoryChanged(i.x); }],
 ];
+/** Decisions made as they should be and answered wrong: caught by the answer. */
+const LIES: typeof MUTANTS = [
+  ["the answer is another memory", ALL.filter(a => !/^(delete|reject|bulk|save )/.test(a)), telling((d, i) => ({ ...d, id: i.m }))],
+  ["the answer has another version", ALL.filter(a => !/^(delete|reject|bulk|save )/.test(a)), telling(d => ({ ...d, version: d.version + 1 }))],
+  ["the answer is another memory", SAVES, telling(([d], i) => [{ ...d, id: i.m }])],
+  ["merged is the wrong way round", SAVES, telling(([d]) => [{ ...d, merged: !d.merged }])],
+  ["staged is the wrong way round", SAVES, telling(([d]) => [{ ...d, staged: !d.staged }])],
+  ["the one it waits beside isn't said", SAVES, telling(([{ held_beside, ...d }]) => [held_beside ? d : { ...d, held_beside: d.id }])],
+  ["the count is one too many", ALL.filter(a => a.startsWith("bulk")), telling(d => ({ count: d.count + 1 }))],
+  ["nothing is said", ALL, telling(() => undefined)],
+];
 test("wrong decisions are caught, in every action", async () => {
   let cells = 0;
   const missed: string[] = [];
-  for (const [name, actions, wrong, change] of MUTANTS) {
+  for (const [by, list] of [["account", MUTANTS], ["answer", LIES]] as const) for (const [name, actions, wrong, change] of list) {
     for (const action of actions) {
       const plans = STARTS.flatMap(s => plansFor(s, [change ? [{ change, on: "x" }] : []], "before", [action])), t = await table(plans, wrong);
       cells += t.cells;
-      if (!t.wrong.size) missed.push(`${name}: ${action}`);
+      if (!t.differs.has(by)) missed.push(`${name}: ${action}`);
     }
   }
   assert.deepEqual(missed, []);
-  console.log(`# ${MUTANTS.length} mutants, ${MUTANTS.reduce((n, m) => n + m[1].length, 0)} with their actions, all caught (${cells} cells)`);
+  console.log(`# ${MUTANTS.length + LIES.length} mutants, ${[...MUTANTS, ...LIES].reduce((n, m) => n + m[1].length, 0)} with their actions, all caught (${cells} cells)`);
 });
 test("the versions Review sends are the ones the page was given", async () => {
   for (const start of STARTS.filter(s => s.page === "staged")) {
@@ -639,7 +692,7 @@ test("the versions Review sends are the ones the page was given", async () => {
   }
 });
 /** Cells whose history can't happen, by table. The log says what each lacks. A change that starts skipping more, or fewer, has to be looked at. */
-const SKIPPED = { one: 1736, saving: 1736, middle: 214, two: 94386, twoSaving: 85300 };
+const SKIPPED = { one: 1626, saving: 1626, middle: 199, two: 90043, twoSaving: 80957 };
 test("one change in between, or none", async () => {
   const plans = STARTS.flatMap(s => plansFor(s, [[], ...stepsFor(s).map(x => [x])], "before")), t = await table(plans);
   report("one change", plans, t, SKIPPED.one);
