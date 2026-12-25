@@ -261,15 +261,17 @@ export class BrainWrite {
       let landsOnRule = false;
       const confirmRule = o.ownerWrite && !staging ? this.opts.confirmRule : undefined;
       if ((o.seen || confirmRule) && existing?.id) {
-        const { data: t, error } = await this.db.from("memories").select("id, type, body, version")
+        const { data: t, error } = await this.db.from("memories").select("id, type, body, salience, version")
           .eq("owner_id", this.ownerId).eq("id", existing.id).maybeSingle();
         fail("read the memory with this summary", error);
         // Gone meanwhile: the save finds that out and plans again.
-        const on = (t ?? { id: existing.id, version: 0 }) as { id: string; version: number; type?: string; body?: string | null };
-        // Saying it again adds to it. Other details would replace ones the owner may not have seen.
-        if (o.seen && it.body && on.body && on.body !== it.body && !o.seen.some(s => s.id === on.id && s.version === on.version))
-          throw new MemoryChanged(on.id, "memory_exists");
+        const on = (t ?? { id: existing.id, version: 0 }) as { id: string; version: number; type?: string; body?: string | null; salience?: number };
         landsOnRule = on.type === "procedural";
+        // Saying it again adds to it. Other details would replace ones the owner may not have seen,
+        // and a rule made more important can start opening every new chat unseen.
+        if (o.seen && !o.seen.some(s => s.id === on.id && s.version === on.version)
+          && ((it.body && on.body && on.body !== it.body) || (landsOnRule && it.salience > Number(on.salience))))
+          throw new MemoryChanged(on.id, "memory_exists");
         touched.push({ id: on.id, version: on.version });
       }
       // What the owner writes is approved, so a procedural memory is a standing
