@@ -6,10 +6,13 @@
 // - A cue is claimed in the database (large_claimed_at) before it is sent, so
 //   two requests or two server instances never pay to embed the same cue. A
 //   claim lapses after CLAIM_MS, so a crashed holder delays a cue, never loses it.
+// - Every request asks first whether the cues' owners have agreed to OpenAI
+//   (embedAndSave), so no caller can forget to.
 // - Every vector is checked (3,072 finite numbers, not all zero) before it is saved.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isRecallVector, toPgVector, type EmbedOptions, type RecallEmbedder } from "./embeddings.js";
+import { mayUseOpenAI } from "./openai-consent.js";
 import type { EmbeddingLane } from "./admin-counters.js";
 
 export const CLAIM_MS = 120_000;
@@ -86,17 +89,21 @@ export async function releaseCues(db: SupabaseClient, rows: CueRow[]): Promise<v
 }
 
 /** Embeds claimed cues and saves their vectors. Returns how many were saved.
- *  Nothing is saved unless every vector is usable. A failed batch is sent
+ *  Nothing is sent unless every owner of these cues has agreed (it throws
+ *  ConsentMissing), and the database saves nothing for an owner who took it
+ *  back meanwhile. Nothing is saved unless every vector is usable. A failed batch is sent
  *  again only if its cues are all still eligible (stillEligible); otherwise
  *  the call throws RetryDeferred and the cues wait for the next sweep. */
 export async function embedAndSave(db: SupabaseClient, embedder: RecallEmbedder, rows: CueRow[], lane: EmbeddingLane,
-  opts?: EmbedOptions): Promise<number> {
+  opts?: Omit<EmbedOptions, "allowed">): Promise<number> {
   if (!rows.length) return 0;
+  const owners = [...new Set(rows.map(r => r.owner_id))];
   let vectors: number[][];
   try {
     const theirs = opts?.beforeRetry;
     vectors = await embedder.embedMany(rows.map(r => r.cue_text), lane, {
       ...opts,
+      allowed: () => mayUseOpenAI(db, owners),
       beforeRetry: async (start, count) =>
         (await stillEligible(db, rows.slice(start, start + count))) && (theirs ? await theirs(start, count) : true),
     });

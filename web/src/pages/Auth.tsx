@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { linkProblem, supabase } from "../api";
+import { linkProblem, openaiConsentVersion, supabase } from "../api";
 import type { LinkProblem } from "../auth-url";
 import { Brand, ErrorNote, LangToggle, PasswordField } from "../ui";
 import { NEW_PASSWORD_MIN, authKind, hidesAccount, noAnswer, returnUrl, signUpOutcome, suggestEmail } from "../account";
 import { MemoryGraph } from "../MemoryGraph";
 import { useT } from "../i18n";
 import { ACCESSIBILITY_PATH, DisclaimerText, PRIVACY_PATH, TERMS_PATH, legalHref, rememberSigninAccept } from "../disclaimer";
+import { OpenAIWords, forgetSignupAgree, rememberSignupAgree } from "../openai";
 
 type Mode = "signin" | "signup" | "reset";
 /** What the form says after it was sent, and the buttons that go with it. */
@@ -28,6 +29,8 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [problem, setProblem] = useState<LinkProblem | null>(null);
   const [accepted, setAccepted] = useState(false);
+  // Optional, never ticked beforehand, and kept only for the address it was ticked with.
+  const [openai, setOpenai] = useState(false);
   // The address the person said to keep although it looks mistyped.
   const [keptAsTyped, setKeptAsTyped] = useState<string | null>(null);
   const { t, lang } = useT();
@@ -62,17 +65,20 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
     setBusy(true); setError(null); setOutcome(null);
     // The accept is recorded once the session starts (the server needs to know who accepted).
     rememberSigninAccept(lang);
+    if (mode === "signup") rememberSignupAgree(typed, openai, lang);
     try {
       if (mode === "signup") {
         const { data, error } = await supabase.auth.signUp({
           email: typed, password, options: { emailRedirectTo: returnUrl(window.location.href) },
         });
         if (error) {
+          forgetSignupAgree();
           if (authKind(error) === "exists") { setOutcome({ kind: "exists", email: typed }); return; }
           throw error;
         }
         const next = signUpOutcome(data);
         // "signed-in": the app takes over as the session starts.
+        if (next === "exists") forgetSignupAgree();
         if (next !== "signed-in") setOutcome({ kind: next, email: typed });
       } else {
         const { error } = await supabase.auth.signInWithPassword({ email: typed, password });
@@ -201,6 +207,16 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
             <span>{t.beta.acceptSignin}</span>
           </label>
         </section>
+        {mode === "signup" && openaiConsentVersion && (
+          <section className="beta-note" aria-label={t.openai.title} data-testid="openai-signup">
+            <p><strong>{t.openai.title}</strong></p>
+            <OpenAIWords />
+            <label className="check">
+              <input type="checkbox" checked={openai} onChange={e => setOpenai(e.target.checked)} data-testid="openai-box" />
+              <span>{t.openai.box}</span>
+            </label>
+          </section>
+        )}
         <ErrorNote error={error} />
         {resultNote}
         <button className="btn primary" disabled={busy} type="submit">{mode === "signup" ? t.createAccount : t.signIn}</button>

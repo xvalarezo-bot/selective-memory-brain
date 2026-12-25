@@ -20,7 +20,7 @@ COPY --from=build /app/dist ./dist
 # The privacy policy, terms and accessibility statement are served from these files.
 COPY --from=build /app/docs ./docs
 # Bake the local embedding model into the image so the server starts offline.
-# Set --build-arg WARM_MODEL=0 if you use EMBED_PROVIDER=openai.
+# --build-arg WARM_MODEL=0 leaves it out; the server then downloads it when first used.
 ARG WARM_MODEL=1
 RUN if [ "$WARM_MODEL" = "1" ]; then node dist/server/warmup.js; fi
 USER node

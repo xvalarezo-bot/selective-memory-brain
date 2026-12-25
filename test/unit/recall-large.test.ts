@@ -8,6 +8,8 @@ import { HashLargeEmbedder, OpenAILargeEmbedder, OPENAI_BATCH, RECALL_DIM, RECAL
 import { tokenBound } from "../../src/reembed.js";
 import { AdminCounters, type EmbeddingLane, type EmbeddingUsage } from "../../src/admin-counters.js";
 
+/** An account that agreed. */
+const YES = { allowed: () => true };
 const KEY = "sk-test-not-a-real-key-123";
 
 test("recall stays on the 384-number vectors unless RECALL_EMBEDDER turns the larger space on", () => {
@@ -74,7 +76,7 @@ function recorder() {
 test("3-large is called the way the benchmark measured it: the model at full size, no dimensions setting", async () => {
   const { calls, fetchImpl } = fakeApi([b => vectors(b)]);
   const r = recorder();
-  const out = await new OpenAILargeEmbedder(KEY, r.sink, fetchImpl, 0).embedMany(["first", "second"], "sweep");
+  const out = await new OpenAILargeEmbedder(KEY, r.sink, fetchImpl, 0).embedMany(["first", "second"], "sweep", YES);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "https://api.openai.com/v1/embeddings");
   assert.deepEqual(Object.keys(calls[0].body).sort(), ["input", "model"]);
@@ -92,7 +94,7 @@ test("many texts go in batches, and each batch's tokens are counted", async () =
   const { calls, fetchImpl } = fakeApi([b => vectors(b)]);
   const r = recorder();
   const texts = Array.from({ length: OPENAI_BATCH * 2 + 30 }, (_, i) => `cue ${i}`);
-  const out = await new OpenAILargeEmbedder(KEY, r.sink, fetchImpl, 0).embedMany(texts, "backfill");
+  const out = await new OpenAILargeEmbedder(KEY, r.sink, fetchImpl, 0).embedMany(texts, "backfill", YES);
   assert.equal(out.length, texts.length);
   assert.deepEqual(calls.map(c => c.body.input.length), [OPENAI_BATCH, OPENAI_BATCH, 30]);
   assert.deepEqual(r.seen.map(s => [s.lane, s.u.calls, s.u.inputTokens]), [["backfill", 1, 700], ["backfill", 1, 700], ["backfill", 1, 210]]);
@@ -101,12 +103,12 @@ test("many texts go in batches, and each batch's tokens are counted", async () =
 test("a busy API gets one more try; a refused key does not, and its error names only the status", async () => {
   const busy = fakeApi([() => new Response("slow down", { status: 429 }), b => vectors(b)]);
   const r1 = recorder();
-  assert.equal((await new OpenAILargeEmbedder(KEY, r1.sink, busy.fetchImpl, 0).embedMany(["x"], "sweep")).length, 1);
+  assert.equal((await new OpenAILargeEmbedder(KEY, r1.sink, busy.fetchImpl, 0).embedMany(["x"], "sweep", YES)).length, 1);
   assert.equal(busy.calls.length, 2);
 
   const refused = fakeApi([() => new Response(`{"error":"Incorrect API key provided: ${KEY} for text: secret cue words"}`, { status: 401 })]);
   const r2 = recorder();
-  await assert.rejects(new OpenAILargeEmbedder(KEY, r2.sink, refused.fetchImpl, 0).embedMany(["secret cue words"], "sweep"), (err: Error) => {
+  await assert.rejects(new OpenAILargeEmbedder(KEY, r2.sink, refused.fetchImpl, 0).embedMany(["secret cue words"], "sweep", YES), (err: Error) => {
     assert.equal(err.message, "embedding API error 401");
     assert.ok(!err.message.includes(KEY) && !err.message.includes("secret cue words"));
     return true;
@@ -117,11 +119,11 @@ test("a busy API gets one more try; a refused key does not, and its error names 
 
 test("an answer of the wrong size or shape is refused, and a network failure is retried once", async () => {
   const short = fakeApi([b => vectors(b, 1536)]);
-  await assert.rejects(new OpenAILargeEmbedder(KEY, () => {}, short.fetchImpl, 0).embedMany(["x"], "sweep"), /unexpected embedding API response/);
+  await assert.rejects(new OpenAILargeEmbedder(KEY, () => {}, short.fetchImpl, 0).embedMany(["x"], "sweep", YES), /unexpected embedding API response/);
   let n = 0;
   const down = (async () => { n++; throw new TypeError("fetch failed"); }) as unknown as typeof fetch;
   const r = recorder();
-  await assert.rejects(new OpenAILargeEmbedder(KEY, r.sink, down, 0).embedMany(["x"], "sweep"), /unreachable \(network error\)/);
+  await assert.rejects(new OpenAILargeEmbedder(KEY, r.sink, down, 0).embedMany(["x"], "sweep", YES), /unreachable \(network error\)/);
   assert.equal(n, 2);
   assert.deepEqual(r.seen.map(s => s.u.failures), [1, 1], "each attempt is counted");
   assert.throws(() => new OpenAILargeEmbedder(""), /needs OPENAI_API_KEY/);

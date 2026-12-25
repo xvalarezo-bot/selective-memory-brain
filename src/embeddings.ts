@@ -3,6 +3,9 @@
 //  local  (default) all-MiniLM-L6-v2 running inside the server. No API key and
 //         nothing leaves the server. The ~25 MB model downloads once and is cached.
 //  openai text-embedding-3-small, shortened to 384 numbers. Needs OPENAI_API_KEY.
+//         Only for scoring the made-up cases in scripts/calibrate-*.ts: the
+//         server and the importer refuse it, because it would send every
+//         account's text whether or not its owner agreed.
 //  hash   a tiny word/letter hashing scheme with no model at all. Good for
 //         tests and offline development; it matches shared words, not meaning.
 //
@@ -33,10 +36,14 @@ export type RecallProvider = "openai-large" | "hash-large";
 export interface RecallEmbedder {
   readonly name: string;
   readonly dims: number;
-  embedMany(texts: string[], lane: EmbeddingLane, opts?: EmbedOptions): Promise<number[][]>;
+  embedMany(texts: string[], lane: EmbeddingLane, opts: EmbedOptions): Promise<number[][]>;
 }
 
 /** Options for one call.
+ *  - `allowed` is asked right before every request, a later batch and a retry
+ *    included: whether the owner of these texts has agreed to send them
+ *    (mayUseOpenAI). It can't be left out. Anything but true, or an error,
+ *    sends nothing and the call throws ConsentMissing.
  *  - `reserve` is asked before every request that could be billed (a retry
  *    too) for the most it could cost; false means stop, and the call throws
  *    BudgetExceeded without sending anything more.
@@ -48,6 +55,7 @@ export interface RecallEmbedder {
  *  - `onAttempt` hears every request sent, successful or not, with what the
  *    API confirmed, the same numbers the usage sink gets. */
 export interface EmbedOptions {
+  allowed: () => Promise<boolean> | boolean;
   reserve?: (tokens: number) => boolean;
   beforeRetry?: (start: number, count: number) => Promise<boolean> | boolean;
   onAttempt?: (u: EmbeddingUsage) => void;
@@ -55,6 +63,12 @@ export interface EmbedOptions {
 
 export class BudgetExceeded extends Error {
   constructor() { super("the spend cap was reached; nothing more was sent"); this.name = "BudgetExceeded"; }
+}
+
+/** The owner of these texts has not agreed to send them, or it couldn't be
+ *  checked. Nothing was sent. */
+export class ConsentMissing extends Error {
+  constructor() { super("the account has not agreed to OpenAI; nothing was sent"); this.name = "ConsentMissing"; }
 }
 
 /** A failed batch whose cues changed before its retry: nothing more was sent,
@@ -97,7 +111,7 @@ class LocalEmbedder implements Embedder {
       })().catch(err => {
         this.pipe = null;
         throw new Error("local embedding model is not available (" + (err?.message ?? err) +
-          "). Run `npm run warmup` once with internet access, or set EMBED_PROVIDER=openai or hash.");
+          "). Run `npm run warmup` once with internet access.");
       });
     }
     return this.pipe;
@@ -156,7 +170,7 @@ export class OpenAILargeEmbedder implements RecallEmbedder {
     if (!key) throw new Error("RECALL_EMBEDDER=openai-large needs OPENAI_API_KEY");
   }
 
-  async embedMany(texts: string[], lane: EmbeddingLane, opts: EmbedOptions = {}): Promise<number[][]> {
+  async embedMany(texts: string[], lane: EmbeddingLane, opts: EmbedOptions): Promise<number[][]> {
     const out: number[][] = [];
     for (let k = 0; k < texts.length; k += OPENAI_BATCH) out.push(...await this.batch(texts.slice(k, k + OPENAI_BATCH), k, lane, opts));
     return out;
@@ -187,6 +201,9 @@ export class OpenAILargeEmbedder implements RecallEmbedder {
         }
         if (!again) throw new RetryDeferred();
       }
+      let agreed = false;
+      try { agreed = (await opts?.allowed?.()) === true; } catch { /* no clear yes is a no */ }
+      if (!agreed) throw new ConsentMissing();
       if (opts.reserve && !opts.reserve(bound)) throw new BudgetExceeded();
       let r: Response;
       try {

@@ -66,9 +66,9 @@ This is the difference from keyword triggers: you don't have to list every wordi
 meaning counts; and from "load everything": a large memory costs nothing until something cues it.
 
 **Embedders.** `local` runs all-MiniLM-L6-v2 (384 dimensions) inside the server with
-`@huggingface/transformers`. `openai` uses text-embedding-3-small cut to 384 dimensions, so the
-database is the same either way; switching providers needs the cues re-embedded (export, then
-import). `hash` is an offline word-overlap stand-in used by the tests.
+`@huggingface/transformers`. `openai` (text-embedding-3-small cut to 384 dimensions) is only for
+scoring the made-up cases of the calibration scripts: the server and the importer refuse it, because
+it would send every account's text whether or not its owner agreed. `hash` is an offline word-overlap stand-in used by the tests.
 
 **The larger recall space.** With `RECALL_EMBEDDER=openai-large`, recall matches in a second space:
 OpenAI text-embedding-3-large at its full 3,072 numbers, kept at half precision
@@ -103,10 +103,25 @@ recall to them at once, with nothing to re-embed.
   it no text goes to OpenAI and recall stays on the 384-number vectors; the web app shows the
   advance notice (EN/ES, linking the privacy policy) from deploy until 30 days after it, as the
   policy's "Changes to this policy" promises. `npm run reembed:large -- --run` refuses before it
-  too. `EMBED_PROVIDER=openai` is refused alongside, since it would send text from the first request.
-  The notice is web-only for now: before sign-up opens beyond the current family accounts, add a
-  versioned acknowledgment (accounts stay on MiniLM until they accept; a line in `brain_wake` for
-  connected apps).
+  too.
+- **Agreement, account by account** (`openai-consent.ts`, 20270120000000): text goes to OpenAI only for
+  an account whose owner agreed to the wording shown now (`OPENAI_CONSENT_VERSION`). No row, a no, an
+  older wording, a slow or failed read all mean no, and recall runs on the 384-number vectors.
+  - The check sits at the request itself: the OpenAI client asks before every request, a later batch
+    and a retry included, and has no way to be called without it. Recall (web and `/mcp`), the
+    backfill and `reembed:large` all go through it, so an account that only uses connected apps is
+    covered like any other. Saves, edits, approvals, imports, shares and sleep make 384-number
+    vectors only, inside the server.
+  - `brain_cue_large_set` checks again as it saves, under a lock, so vectors that come back after a
+    withdrawal are dropped.
+  - The answer is given only in the web app: a box on the sign-up form (unticked, not required, kept
+    for that email only), a question in the app for whoever hasn't answered, and a card under Privacy
+    & data. No app token can give it, and an import never does. Every answer is kept in
+    `openai_consent_log`.
+  - A no locks nothing. It counts from the next request on, and `openai_consent_clear` then empties
+    the account's larger vectors a batch at a time. Agreeing again fills them again.
+  - People told before this existed are carried over by hand, one account at a time
+    (`npm run openai:carry-over`, DEPLOY.md). The migration itself agrees for nobody.
 - **Only active memories:** cues of archived memories and of memories waiting for review are never
   sent, by the server or the re-embed. Recall can't wake those memories anyway.
 - **Cues without a larger vector** (new since the last sweep, or made while the space was off)
@@ -516,7 +531,7 @@ file from the old brain (phase 2) and the cutover are not part of it.
   same three inputs again resumes the run; any changed input is refused until that run is cleaned up.
   The run also records the embedder that made its cue vectors, and a resume with another embedder is
   refused, so one run never mixes two vector spaces. The script needs `EMBED_PROVIDER` set to
-  `local` or `openai` (the server's); a typo or `hash` is refused rather than falling back. The caps
+  `local` (the server's); a typo, `openai` or `hash` is refused rather than falling back. The caps
   are read as the server reads them, whole numbers in plain digits, so a bad value (" 5 ", 1.5, 1e3)
   is refused rather than meaning "no limit" or something else.
 - **Preflight before any save.** The whole file is checked first and every problem is listed at
@@ -714,6 +729,8 @@ src/
   oauth.ts        OAuth 2.1 server: discovery, registration, authorize, token, revoke
   names.ts        app names: lookalike folding, well-known AI names checked against redirect hosts
   embeddings.ts   local / openai / hash embedders
+  openai-consent.ts     who agreed to OpenAI: the one check before text goes there
+  openai-carry-over.ts  the accounts told before the question existed (run by hand)
   text.ts         normalization and cue helpers
   warmup.ts       downloads the local model ahead of time
   migration.ts    migration importer: preflight, runs, the map, resume, cleanup (phase 1)

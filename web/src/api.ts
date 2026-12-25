@@ -5,7 +5,7 @@ import { clearInvite } from "./invite";
 import { serverError } from "./server-errors";
 
 declare global {
-  interface Window { __BRAIN_CONFIG__?: { supabaseUrl: string; supabaseAnonKey: string; publicUrl: string; disclaimerVersion?: string } }
+  interface Window { __BRAIN_CONFIG__?: { supabaseUrl: string; supabaseAnonKey: string; publicUrl: string; disclaimerVersion?: string; openaiConsentVersion?: string } }
 }
 
 const cfg = window.__BRAIN_CONFIG__;
@@ -13,6 +13,8 @@ export const configured = !!cfg?.supabaseUrl && !!cfg?.supabaseAnonKey;
 export const publicUrl = cfg?.publicUrl ?? window.location.origin;
 /** The version of the beta disclaimer the server asks people to accept now. */
 export const disclaimerVersion = cfg?.disclaimerVersion ?? "";
+/** The wording to agree to before any text goes to OpenAI; empty when this server never uses it. */
+export const openaiConsentVersion = cfg?.openaiConsentVersion ?? "";
 /** Cancels the email link check in flight (see verifyEmailLink). */
 let verifyAbort: AbortController | null = null;
 /** The auth client's fetch: the email link check gets a signal that can cancel it. */
@@ -455,11 +457,17 @@ export interface CueAudit {
 }
 export interface TimelineRow { id: string; created_at: string; type: MemoryType; summary: string }
 export interface Hit { id: string; summary: string; type: MemoryType; actor: string; matched_cue: string; match: "exact" | "semantic"; similarity: number | null; score: number }
+export interface OpenAIAnswer {
+  state: "none" | "agreed" | "declined" | "withdrawn" | "unknown"; version: string;
+  allowed: boolean; ask: boolean; clearing: boolean;
+}
 export interface Me {
   is_admin?: boolean;
   id: string; email: string | null; mcp_url: string; embeddings: string;
   /** The advance notice of recall sending text to OpenAI, while it applies. */
   recall_notice?: { provider: string; from: string };
+  /** This account's answer about OpenAI; left out when the server never uses it. */
+  openai?: OpenAIAnswer;
   settings: { paused: boolean; onboarded: boolean; review_writes: boolean }; memory_count: number; memory_limit: number | null;
   staged_count: number;
   todo_open_count: number; todo_staged_count: number;

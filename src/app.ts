@@ -11,6 +11,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { LEGAL_DOCS, legalLang, legalPage, legalTheme, type LegalDoc } from "./legal.js";
 import { AcceptCache, DISCLAIMER_REQUIRED, DISCLAIMER_VERSION, acceptProblem, acceptStatus, recordAccept, type DisclaimerLang, type DisclaimerScreen } from "./disclaimer.js";
+import { OPENAI_CONSENT_VERSION, answerProblem, clearOpenAIVectors, consentReadable, consentStatus, recordAnswer, type ConsentSource } from "./openai-consent.js";
 import { DEFAULT_RATE_LIMITS, type AppConfig } from "./config.js";
 import { createEmbedder, createRecallEmbedder, type Embedder, type RecallEmbedder } from "./embeddings.js";
 import { Brain, BrainError } from "./brain.js";
@@ -81,7 +82,9 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   const opts = { semanticThreshold: cfg.semanticThreshold, sweepLimit: cfg.sweepLimit, maxMemories: cfg.maxMemories };
   const brainFor = (ownerId: string) => new Brain(db, ownerId, embedder, opts);
   // Resolve once for this request, before either query embedding or cue
-  // backfill. Other operations never receive the paid embedder.
+  // backfill. Other operations never receive the paid embedder. Whether this
+  // account has agreed to OpenAI is the brain's own check, at each request it
+  // would send (openai-consent.ts), so it holds whoever makes the brain.
   const recallBrain = async (ownerId: string) => {
     if (!recall || Date.now() < recall.startsAt || !(await recallSetting(db))?.enabled) return brainFor(ownerId);
     return new Brain(db, ownerId, embedder, { ...opts, recall });
@@ -164,7 +167,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   let probe: { until: number; ready: Promise<boolean> } | undefined;
   app.get(["/health", "/healthz"], async (_req, res) => {
     if (!probe || Date.now() >= probe.until) {
-      probe = { until: Date.now() + 5000, ready: recallSetting(db).then(row => row !== null) };
+      probe = { until: Date.now() + 5000, ready: Promise.all([recallSetting(db), consentReadable(db)]).then(([row, consent]) => row !== null && consent) };
     }
     const ready = await probe.ready;
     res.set("Cache-Control", "no-store").json({
@@ -176,7 +179,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   // Runtime settings for the browser: only public values.
   app.get("/config.js", (_req, res) => {
     res.type("application/javascript").set("Cache-Control", "no-store").send(
-      `window.__BRAIN_CONFIG__ = ${JSON.stringify({ supabaseUrl: cfg.supabaseUrl, supabaseAnonKey: cfg.supabaseAnonKey, publicUrl: cfg.publicUrl, disclaimerVersion: DISCLAIMER_VERSION })};`);
+      `window.__BRAIN_CONFIG__ = ${JSON.stringify({ supabaseUrl: cfg.supabaseUrl, supabaseAnonKey: cfg.supabaseAnonKey, publicUrl: cfg.publicUrl, disclaimerVersion: DISCLAIMER_VERSION, ...(cfg.recall ? { openaiConsentVersion: OPENAI_CONSENT_VERSION } : {}) })};`);
   });
 
   // The privacy policy, terms and accessibility statement: public, signed in
@@ -399,10 +402,14 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     const links = linksFor(req.ownerId!, brain);
     const { count } = await db.from("memories").select("id", { count: "exact", head: true })
       .eq("owner_id", req.ownerId!).eq("status", "active");
+    // Only a server that can use OpenAI asks about it.
+    const openai = cfg.recall ? await consentStatus(db, req.ownerId!) : null;
     res.json({
       ...(isAdmin(req.ownerId) ? { is_admin: true } : {}),
       id: req.ownerId, email: req.userEmail, mcp_url: `${cfg.publicUrl}/mcp`, embeddings: embedder.name,
-      ...(recallNotice() ? { recall_notice: recallNotice() } : {}),
+      ...(openai ? { openai } : {}),
+      // Whoever hasn't agreed is asked instead: nothing of theirs is sent.
+      ...(openai?.allowed && recallNotice() ? { recall_notice: recallNotice() } : {}),
       settings: await brain.settings(), memory_count: count ?? 0, memory_limit: cfg.maxMemories || null,
       staged_count: await brain.stagedCount(),
       todo_open_count: await todos.openCount(), todo_staged_count: await todos.stagedCount(),
@@ -427,6 +434,18 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     const problem = acceptProblem(b);
     if (problem) return void res.status(400).json({ error: problem });
     res.status(201).json(await recordAccept(db, req.ownerId!, { screen: b.screen as DisclaimerScreen, lang: b.lang as DisclaimerLang }));
+  }));
+  // The owner's answer about OpenAI, or a change of it. Only here, by the
+  // signed-in person: no app token reaches this router. A no counts from the
+  // next request on, and then the vectors OpenAI made are removed; if that
+  // stops part way they stay unused, and the same no sent again carries on.
+  api.post("/openai-consent", h(async (req, res) => {
+    const b = req.body ?? {};
+    const problem = answerProblem(b);
+    if (problem) return void res.status(400).json({ error: problem });
+    await recordAnswer(db, req.ownerId!, { agree: b.agree, source: b.source as ConsentSource, lang: b.lang });
+    if (!b.agree) await clearOpenAIVectors(db, req.ownerId!, 8_000);
+    res.json(await consentStatus(db, req.ownerId!));
   }));
   api.patch("/settings", (req: Authed, res, next) => {
     if (req.body?.review_writes !== false) return next();

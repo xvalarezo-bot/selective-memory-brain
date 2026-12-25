@@ -31,6 +31,7 @@ import { FriendsPage } from "./pages/Friends";
 import { SharedPage } from "./pages/Shared";
 import { clearInvite, pendingInvite } from "./invite";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
+import { OpenAIQuestion, sendSignupAgree } from "./openai";
 
 type NavKey = "memories" | "todos" | "projects" | "friends" | "shared" | "review" | "status" | "recall" | "rooms" | "connect" | "privacy" | "admin";
 type Group = "brain" | "workspace" | "settings";
@@ -199,9 +200,10 @@ function Shell() {
   useEffect(() => {
     setMeError(null);
     if (!signedInAs) { setMeOf(null); setProfile(null); return; }
-    accepting.current = sendPendingAccept();
+    const email = session?.user.email;
+    accepting.current = sendPendingAccept().then(() => sendSignupAgree(email));
     void refreshMe();
-  }, [signedInAs, refreshMe]);
+  }, [signedInAs, refreshMe]); // eslint-disable-line react-hooks/exhaustive-deps
   // Friends and their shares arrive from outside: read the counts again on each screen change.
   const first = useRef(true);
   useEffect(() => { if (first.current) { first.current = false; return; } if (session) void refreshMe(); }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -330,6 +332,7 @@ function Shell() {
             text={t.beta.recall(new Date(me.recall_notice.from).toLocaleString(lang, { dateStyle: "long", timeStyle: "short", timeZone: "UTC" }) + " UTC",
               Date.parse(me.recall_notice.from) <= Date.now())}
             privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>}
+          {path !== "/admin" && <OpenAIQuestion me={me} onChange={() => refreshMe({ rethrow: true })} />}
           {path !== "/admin" && problem && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
           {path === "/add" && <AddFriendPage />}
           {under(path, "/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing}

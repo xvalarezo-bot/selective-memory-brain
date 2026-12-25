@@ -3,6 +3,7 @@ import { api, protectedSignIn, sameSignInId, type Dispatch, type Me, type SignIn
 import { useReauth } from "../reauth";
 import { finishDeletion } from "../goodbye";
 import { ErrorNote } from "../ui";
+import { OpenAICard } from "../openai";
 import { useT } from "../i18n";
 import { RestoreCancelled, restoreFile, type RestoreTransport } from "../restore";
 
@@ -24,6 +25,7 @@ export function PrivacyPage({ me, onChange }: { me: Me; onChange: () => void }) 
         <p className="muted">{t.privacy.lead}</p>
       </div></header>
       <PauseCard me={me} onChange={onChange} />
+      <OpenAICard me={me} onChange={onChange} />
       <DataCard onChange={onChange} />
       <DeleteCard />
     </section>

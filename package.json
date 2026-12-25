@@ -26,6 +26,7 @@
     "check:deploy": "tsx scripts/check-deploy.ts",
     "migrate": "tsx scripts/migrate.ts",
     "reembed:large": "tsx scripts/reembed-large.ts",
+    "openai:carry-over": "tsx scripts/openai-carry-over.ts",
     "convert": "tsx scripts/convert-xv-brain.ts",
     "golive": "tsx .claude/skills/golive-check/scanner/run.ts"
   },

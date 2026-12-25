@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { Brain } from "../../src/brain.js";
 import { OpenAILargeEmbedder, tokenBound } from "../../src/embeddings.js";
+import { OPENAI_CONSENT_VERSION } from "../../src/openai-consent.js";
 import { runReembed, LARGE_PRICE_PER_M } from "../../src/reembed.js";
 import type { EmbeddingLane, EmbeddingUsage } from "../../src/admin-counters.js";
 
@@ -30,6 +31,7 @@ function fixture() {
     if (name === "brain_cue_large_set") { state.saved += JSON.parse(String(init?.body)).p_rows.length; return Response.json(state.saved); }
     if (name === "brain_match_cues_large" || name === "brain_match_cues") return Response.json([]);
     if (name === "brain_sessions") return Response.json([]);
+    if (name === "openai_consent") return Response.json(u.searchParams.get("owner_id") === `gt.${owner}` ? [] : [{ owner_id: owner, state: "agreed", version: OPENAI_CONSENT_VERSION }]);
     throw new Error("unexpected request " + name);
   } } });
   return { db, state, rows };
@@ -136,6 +138,6 @@ test("usage: a lost answer is an attempt with no confirmed tokens, and an answer
 test("usage: the server's own retries count each attempt too", async () => {
   const r = recorder();
   const a = api([busy, ok(4)]);
-  await new OpenAILargeEmbedder("synthetic", r.sink, a.fetchImpl, 0).embedMany(["the user's question"], "sweep");
+  await new OpenAILargeEmbedder("synthetic", r.sink, a.fetchImpl, 0).embedMany(["the user's question"], "sweep", { allowed: () => true });
   assert.deepEqual(r.seen.map(s => [s.lane, s.u.calls, s.u.inputTokens, s.u.failures]), [["sweep", 1, 0, 1], ["sweep", 1, 4, 0]]);
 });
