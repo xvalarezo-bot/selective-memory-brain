@@ -55,7 +55,7 @@ export type ApiFailure = "http" | "timeout" | "network" | "session" | "signedOut
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly kind: ApiFailure = "http", readonly code: string | null = null,
-    /** The memory that changed meanwhile, when code is "memory_changed". */
+    /** The memory to look at, when code is "memory_changed", "memory_replaced" or "memory_exists". */
     readonly memoryId: string | null = null) { super(message); }
 }
 
@@ -416,7 +416,12 @@ export interface ReviewDuplicate {
   memory: { id: string; actor: string; type: MemoryType; summary: string; body: string | null; salience: number; created_at: string };
 }
 
+/** Which version of a memory a decision is about. */
+export interface Seen { id: string; version: number; status: "active" | "archived" | "staged" }
+
 export interface Memory {
+  /** Moves when what it says changes, cues included. */
+  version: number;
   id: string; actor: string; type: MemoryType; summary: string; body: string | null; salience: number; strength: number;
   fire_count: number; status: "active" | "archived" | "staged"; created_at: string; updated_at: string; last_fired_at: string | null; cues: Cue[];
   valence: number; claim_kind: ClaimKind | null; evidence_count: number; archive_reason: ArchiveReason | null;

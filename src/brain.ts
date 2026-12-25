@@ -17,8 +17,8 @@ import { capNeighbors, formatNeighbors, linkedNeighbors, type LinkedNeighbor } f
 import { wakeOrder } from "./todo-order.js";
 import { openTodoIndex, openTodosById, savedTodoOrder } from "./todo-index.js";
 import {
-  BrainError, CUE_COLUMNS, MAX_CUES, MEMORY_COLUMNS, MemoryChanged, ReauthRequired, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, cleanCues, fail, isUuid, pageAll, pausedError, sameWords,
-  type BrainSettings, type Memory, type MemoryType, type RecallHit, type Reminder, type ReviewDuplicate, type SeenMemory,
+  BrainError, CUE_COLUMNS, MAX_CUES, MEMORY_COLUMNS, MemoryChanged, ReauthRequired, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, checkSeen, cleanCues, fail, isUuid, pageAll, pausedError,
+  type BrainSettings, type Memory, type MemoryType, type RecallHit, type Reminder, type ReviewDuplicate, type ReviewTouches, type Seen,
   type WakeProject, type WakeResult, type WakeTodo,
 } from "./brain-core.js";
 import { BrainRestore } from "./brain-restore.js";
@@ -507,7 +507,7 @@ export class Brain {
   async get(id: string): Promise<Memory | null> {
     if (!isUuid(id)) return null;
     const { data, error } = await this.db.from("memories")
-      .select(`${MEMORY_COLUMNS}, memory_cues(${CUE_COLUMNS})`)
+      .select(`${MEMORY_COLUMNS}, version, memory_cues(${CUE_COLUMNS})`)
       .eq("owner_id", this.ownerId).eq("id", id).maybeSingle();
     fail("read memory", error);
     if (!data) return null;
@@ -561,7 +561,7 @@ export class Brain {
 
   async list(opts: { status?: "active" | "archived" | "staged"; query?: string; limit?: number; offset?: number } = {}) {
     let q = this.db.from("memories")
-      .select(`${MEMORY_COLUMNS}, memory_cues(${CUE_COLUMNS})`, { count: "exact" })
+      .select(`${MEMORY_COLUMNS}, version, memory_cues(${CUE_COLUMNS})`, { count: "exact" })
       .eq("owner_id", this.ownerId).eq("status", opts.status ?? "active");
     const words = normalizeText(opts.query ?? "").split(" ").filter(Boolean).slice(0, 6);
     if (words.length) q = q.ilike("summary_norm", `%${words.join("%")}%`);
@@ -575,10 +575,15 @@ export class Brain {
     };
   }
 
-  async update(id: string, patch: { summary?: string; body?: string | null; type?: MemoryType; salience?: number; cues?: string[]; status?: "active" | "archived"; seen?: SeenMemory }) {
+  async update(id: string, patch: { summary?: string; body?: string | null; type?: MemoryType; salience?: number; cues?: string[]; status?: "active" | "archived"; seen?: Seen }) {
     const current = await this.get(id);
     if (!current) throw new BrainError("memory not found", 404);
-    if (patch.seen && !sameWords(patch.seen, current)) throw new MemoryChanged(id);
+    // The version this change is made on: the one the person had on screen, or
+    // else the one read here. memory_edit checks it again as it saves.
+    const on = patch.seen ?? current;
+    // An archived one may have been replaced meanwhile: memory_edit says by which.
+    if (on.version > current.version || (on.version !== current.version && (current.status !== "archived" || on.status === "archived")))
+      throw new MemoryChanged(id);
     if (patch.status !== undefined && current.status === "staged")
       throw new BrainError("this memory waits for review: approve or reject it", 409);
     if (patch.status !== undefined && patch.status !== "active" && patch.status !== "archived") throw new BrainError("unknown status");
@@ -625,10 +630,11 @@ export class Brain {
       // the same per-account lock new memories take, and made only while the
       // memory is still archived. A plain update never writes active.
       const { data, error } = await this.db.rpc("memory_restore_capped", {
-        p_owner: this.ownerId, p_id: id, p_max: this.opts.maxMemories ?? 0,
+        p_owner: this.ownerId, p_id: id, p_max: this.opts.maxMemories ?? 0, p_version: on.version,
       });
       if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
       fail("restore memory", error);
+      if (data === "changed") throw new MemoryChanged(id);
       if (data === "cap") throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories; archive some first`, 403);
       if (data !== "restored") throw new BrainError("that memory changed a moment ago; reload and try again", 409);
       return (await this.get(id))!;
@@ -655,57 +661,38 @@ export class Brain {
     }
     if (status === "archived")
       Object.assign(row, { status: "archived", archive_reason: "FORGOTTEN", archived_at: new Date().toISOString() });
-    if (Object.keys(row).length) {
-      // Saved before its cues, and only over what was looked at above: an edit
-      // from another tab isn't lost, and one that became a rule meanwhile
-      // isn't changed unasked. Archiving alone changes no words, so it always goes through.
-      if (editing) await this.saveUnchanged(current, row);
-      else {
-        const { error } = await this.db.from("memories").update(row).eq("owner_id", this.ownerId).eq("id", id);
-        fail("update memory", error);
-      }
-    }
-    if (cues) {
-      const vectors = cueVectors;
-      const { error: delErr } = await this.db.from("memory_cues").delete()
-        .eq("owner_id", this.ownerId).eq("memory_id", id).eq("kind", "semantic").eq("auto", false);
-      fail("replace cues", delErr);
-      const { error: insErr } = await this.db.from("memory_cues").insert(cues.map((c, i) => ({
-        memory_id: id, owner_id: this.ownerId, kind: "semantic", cue_text: c, cue_norm: normalizeText(c),
-        embedding: toPgVector(vectors[i]),
-      })));
-      fail("save cues", insErr);
-    }
-    if (summaryCue) {
-      const { error: delErr } = await this.db.from("memory_cues").delete()
-        .eq("owner_id", this.ownerId).eq("memory_id", id).eq("auto", true);
-      fail("replace summary cue", delErr);
-      const { error: insErr } = await this.db.from("memory_cues").insert({
-        memory_id: id, owner_id: this.ownerId, kind: "semantic", auto: true, cue_text: summaryCue.text,
-        cue_norm: normalizeText(summaryCue.text), embedding: toPgVector(summaryCue.vec),
-      });
-      fail("save summary cue", insErr);
-    }
+    // The memory and its cues in one step, or neither. Archiving alone changes
+    // no words, so when nobody said which version they saw it always goes through.
+    if (Object.keys(row).length || cues) await this.save(id, editing || patch.seen ? on : null, row,
+      cues ? cues.map((c, i) => ({ cue_text: c, cue_norm: normalizeText(c), embedding: toPgVector(cueVectors[i]) })) : null,
+      summaryCue ? { cue_text: summaryCue.text, cue_norm: normalizeText(summaryCue.text), embedding: toPgVector(summaryCue.vec) } : null);
     return (await this.get(id))!;
   }
 
-  /** Saves `row` over `was` in one step, only if nobody edited or approved it
-   *  since it was read. Waking in a chat and archiving touch updated_at too, so
-   *  a memory whose words are the same is read again and tried again. */
-  private async saveUnchanged(was: Memory, row: Record<string, unknown>) {
-    let at = was.updated_at;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const { data, error } = await this.db.from("memories").update(row).eq("owner_id", this.ownerId).eq("id", was.id)
-        .eq("updated_at", at).select("id");
+  /** Writes `row` and the cues over the version `on` of a memory, in one
+   *  transaction (memory_edit), or changes nothing and says what is there now. */
+  private async save(id: string, on: { version: number; status: string } | null, row: Record<string, unknown>,
+    cues: Record<string, unknown>[] | null = null, summaryCue: Record<string, unknown> | null = null) {
+    const done = await this.decide("save memory", "memory_edit", {
+      p_owner: this.ownerId, p_id: id, p_version: on?.version ?? null, p_status: on?.status ?? null, p_set: row, p_cues: cues, p_summary_cue: summaryCue,
+    });
+    if (done.outcome === "missing") throw new BrainError("memory not found", 404);
+    if (done.outcome === "replaced") throw done.id === id ? new MemoryChanged(id) : new MemoryChanged(done.id!, "memory_replaced");
+    if (done.outcome !== "saved") throw new BrainError("saving returned an unexpected answer", 502);
+  }
+
+  /** Calls one of the functions that check every version and then do all of it
+   *  or nothing. One the database stopped to break a deadlock is sent again. */
+  private async decide(what: string, fn: string, args: Record<string, unknown>): Promise<{ outcome: string; id?: string }> {
+    for (let attempt = 0; ; attempt++) {
+      const { data, error } = await this.db.rpc(fn, args);
       if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
-      fail("update memory", error);
-      if (data?.length) return;
-      const now = await this.get(was.id);
-      if (!now) throw new BrainError("memory not found", 404);
-      if (!sameWords(was, now) || now.owner_approved !== was.owner_approved) break;
-      at = now.updated_at;
+      if (error && ["40001", "40P01"].includes(error.code) && attempt < 3) continue;
+      fail(what, error);
+      const done = data as { outcome: string; id?: string };
+      if (done?.outcome === "changed") throw new MemoryChanged(done.id!);
+      return done ?? { outcome: "" };
     }
-    throw new MemoryChanged(was.id);
   }
 
   async archive(id: string, reason: ArchiveReason = "FORGOTTEN"): Promise<boolean> {
@@ -717,12 +704,20 @@ export class Brain {
     return (data ?? []).length > 0;
   }
 
-  async remove(id: string): Promise<boolean> {
+  async remove(id: string, seen?: Seen): Promise<boolean> { return this.erase(id, "delete memory", seen); }
+
+  /** Deletes a memory for good, only the version that was seen when that is said. */
+  private async erase(id: string, what: string, seen?: Seen, staged = false): Promise<boolean> {
     if (!isUuid(id)) return false;
-    const { data, error } = await this.db.from("memories").delete()
-      .eq("owner_id", this.ownerId).eq("id", id).select("id");
-    fail("delete memory", error);
-    return (data ?? []).length > 0;
+    let q = this.db.from("memories").delete().eq("owner_id", this.ownerId).eq("id", id);
+    if (staged) q = q.eq("status", "staged");
+    if (seen) q = q.eq("version", seen.version);
+    const { data, error } = await q.select("id");
+    fail(what, error);
+    if (data?.length) return true;
+    const now = seen ? await this.get(id) : null;
+    if (now && (!staged || now.status === "staged")) throw new MemoryChanged(id);
+    return false;
   }
 
   // ------------------------------------------------------------- review
@@ -730,68 +725,48 @@ export class Brain {
    *  says the same thing, the staged one is folded into it. Then the memories
    *  it was written to replace are archived. Returns the memory now active.
    *  The database does all of it in one step (memory_approve), and only if
-   *  every memory it touches is still as it was read here: one edited since
-   *  is left alone, this one keeps waiting, and the person is told. `seen` is
-   *  the text they had on screen. */
-  async approve(id: string, opts: { replaceDuplicate?: boolean; seen?: SeenMemory } = {}): Promise<Memory> {
-    type Touched = SeenMemory & { id: string; updated_at: string; owner_approved: boolean };
-    let first: { m: Memory; touched: Touched[] } | null = null;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const m = await this.get(id);
-      if (!m || m.status !== "staged") throw new BrainError("no memory waiting for review with that id", 404);
-      if (opts.seen && !sameWords(opts.seen, m)) throw new MemoryChanged(id);
-      const norm = normalizeText(m.summary);
-      const active = () => this.db.from("memories").select("id, type, summary, body, salience, owner_approved, updated_at")
-        .eq("owner_id", this.ownerId).eq("status", "active").neq("id", id);
-      const { data: same, error: dErr } = await active().eq("summary_norm", norm).limit(1);
-      fail("look for duplicate", dErr);
-      const { data: old, error: oErr } = m.staged_supersedes.length ? await active().in("id", m.staged_supersedes) : { data: [], error: null };
-      fail("read replaced memories", oErr);
-      const dup = (same?.[0] ?? null) as Touched | null;
-      const touched = [...(dup ? [dup] : []), ...((old ?? []) as Touched[]).filter(o => o.id !== dup?.id)];
-      if (!first) first = { m, touched };
-      else {
-        // Read again because something moved: only a wake or a decay may have.
-        if (!sameWords(first.m, m)) throw new MemoryChanged(id);
-        for (const was of first.touched) {
-          const now = touched.find(o => o.id === was.id);
-          if (!now || !sameWords(was, now) || was.owner_approved !== now.owner_approved) throw new MemoryChanged(was.id);
-        }
-        const added = touched.find(o => !first!.touched.some(was => was.id === o.id));
-        if (added) throw new MemoryChanged(added.id);
-      }
-      // Approving a procedural memory makes it a standing rule, and folding one
-      // into a rule can give that rule its text.
-      if (m.type === "procedural" || (dup?.owner_approved && dup.type === "procedural")) await this.confirmRule();
-      // An app wrote the same summary earlier and the owner never approved it:
-      // folding in would approve its text and importance unseen. Review shows
-      // both; the owner replaces it with this one, or rejects this one.
-      if (dup && !dup.owner_approved && !opts.replaceDuplicate)
-        throw new BrainError("an app already saved a memory with this summary that you haven't approved. Review shows it beside this one: replace it with this one, or reject this one.", 409);
-      const { data, error } = await this.db.rpc("memory_approve", {
-        p_owner: this.ownerId, p_id: id, p_seen_at: m.updated_at, p_touched: touched.map(o => ({ id: o.id, at: o.updated_at })),
-        p_norm: norm, p_replace: opts.replaceDuplicate === true, p_max_cues: MAX_CUES,
-      });
-      if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
-      if (error && ["40001", "40P01"].includes(error.code)) continue;
-      fail("approve memory", error);
-      const done = data as { outcome: string; id?: string } | null;
-      if (done?.outcome === "approved") return (await this.get(done.id!))!;
-      if (done?.outcome === "gone") throw new BrainError("that memory was reviewed a moment ago", 409);
-      if (done?.outcome !== "changed") throw new BrainError("approving returned an unexpected answer", 502);
-    }
-    throw new MemoryChanged(id);
+   *  every memory it touches is as it was seen: the version on the person's
+   *  page when it says (`seen`), and in any case the one read here. If one
+   *  changed, nothing does, and this one keeps waiting. */
+  async approve(id: string, opts: { replaceDuplicate?: boolean; seen?: Seen[] } = {}): Promise<Memory> {
+    const m = await this.get(id);
+    if (!m || m.status !== "staged") throw new BrainError("no memory waiting for review with that id", 404);
+    const norm = normalizeText(m.summary);
+    const others = () => this.db.from("memories").select("id, version, status, type, owner_approved").eq("owner_id", this.ownerId).neq("id", id);
+    const { data: same, error: dErr } = await others().eq("status", "active").eq("summary_norm", norm).limit(1);
+    fail("look for duplicate", dErr);
+    const { data: old, error: oErr } = m.staged_supersedes.length ? await others().in("id", m.staged_supersedes) : { data: [], error: null };
+    fail("read replaced memories", oErr);
+    const dup = same?.[0];
+    const now: Seen[] = [m, ...(dup ? [dup] : []), ...(old ?? []).filter(o => o.id !== dup?.id)]
+      .map(o => ({ id: o.id as string, version: o.version as number, status: o.status as string }));
+    if (opts.seen) checkSeen(opts.seen, now);
+    // Approving a procedural memory makes it a standing rule, and folding one
+    // into a rule can give that rule its text.
+    if (m.type === "procedural" || (dup?.owner_approved && dup.type === "procedural")) await this.confirmRule();
+    const done = await this.decide("approve memory", "memory_approve", {
+      p_owner: this.ownerId, p_id: id, p_seen: now, p_norm: norm, p_replace: opts.replaceDuplicate === true, p_max_cues: MAX_CUES,
+    });
+    if (done.outcome === "gone") throw new BrainError("that memory was reviewed a moment ago", 409);
+    // An app wrote the same summary earlier and the owner never approved it:
+    // folding in would approve its text and importance unseen. Review shows
+    // both; the owner replaces it with this one, or rejects this one.
+    if (done.outcome === "unapproved")
+      throw new BrainError("an app already saved a memory with this summary that you haven't approved. Review shows it beside this one: replace it with this one, or reject this one.", 409);
+    if (done.outcome !== "approved") throw new BrainError("approving returned an unexpected answer", 502);
+    return (await this.get(done.id!))!;
   }
 
   /** Only an unapproved active match needs the replace comparison. All
    * active or staged matches require individual decisions, even off-page. */
   async reviewDuplicates() {
-    const staged = await pageAll<{ id: string; summary_norm: string }>((from, to) =>
-      this.db.from("memories").select("id, summary_norm").eq("owner_id", this.ownerId)
+    const staged = await pageAll<{ id: string; summary_norm: string; staged_supersedes: string[] }>((from, to) =>
+      this.db.from("memories").select("id, summary_norm, staged_supersedes").eq("owner_id", this.ownerId)
         .eq("status", "staged").order("id").range(from, to), "read staged memories");
     const duplicates: ReviewDuplicate[] = [];
     const individual: string[] = [];
-    if (!staged.length) return { duplicates, individual };
+    const touches: ReviewTouches = {};
+    if (!staged.length) return { duplicates, individual, touches };
     const byNorm = new Map<string, string[]>();
     for (const row of staged) {
       const ids = byNorm.get(row.summary_norm) ?? [];
@@ -800,8 +775,8 @@ export class Brain {
     }
     // Keep normalized summaries out of PostgREST URLs. Only fetch comparison
     // bodies for active matches that belong beside a staged item.
-    const active = await pageAll<{ id: string; summary_norm: string; owner_approved: boolean }>((from, to) =>
-      this.db.from("memories").select("id, summary_norm, owner_approved").eq("owner_id", this.ownerId)
+    const active = await pageAll<Seen & { summary_norm: string; owner_approved: boolean }>((from, to) =>
+      this.db.from("memories").select("id, version, status, summary_norm, owner_approved").eq("owner_id", this.ownerId)
         .eq("status", "active").order("id").range(from, to), "read active summaries");
     const matches = new Map(active.map(a => [a.summary_norm, a]));
     const comparisons: string[] = [];
@@ -810,46 +785,53 @@ export class Brain {
       if (ids.length > 1 || match) individual.push(...ids);
       if (match && !match.owner_approved) comparisons.push(match.id);
     }
+    // The versions a decision made on this page is about (approve's `seen`).
+    const replaced = new Map<string, Seen>();
+    const sources = [...new Set(staged.flatMap(m => m.staged_supersedes))];
+    for (let i = 0; i < sources.length; i += 100) {
+      const { data, error } = await this.db.from("memories").select("id, version, status").eq("owner_id", this.ownerId).in("id", sources.slice(i, i + 100));
+      fail("read replaced memories", error);
+      for (const o of (data ?? []) as Seen[]) replaced.set(o.id, o);
+    }
+    for (const m of staged) {
+      const match = matches.get(m.summary_norm);
+      const all = new Map([...(match ? [match] : []), ...m.staged_supersedes.map(v => replaced.get(v)).filter(o => !!o)].map(o => [o.id, o]));
+      if (all.size) touches[m.id] = [...all.values()].map(({ id, version, status }) => ({ id, version, status }));
+    }
     for (let i = 0; i < comparisons.length; i += 100) {
       const { data, error } = await this.db.from("memories")
-        .select("id, actor, type, summary, summary_norm, body, salience, created_at")
+        .select("id, version, status, actor, type, summary, summary_norm, body, salience, created_at")
         .eq("owner_id", this.ownerId).eq("status", "active").eq("owner_approved", false)
         .in("id", comparisons.slice(i, i + 100));
       fail("read duplicates", error);
-      for (const { summary_norm, ...memory } of data ?? []) {
-        for (const staged_id of byNorm.get(summary_norm) ?? []) duplicates.push({ staged_id, memory });
+      for (const { summary_norm, version, status, ...memory } of data ?? []) {
+        for (const staged_id of byNorm.get(summary_norm) ?? []) {
+          duplicates.push({ staged_id, memory });
+          // Shown word for word, so it is this very version that was seen.
+          touches[staged_id] = [{ id: memory.id, version, status }, ...(touches[staged_id] ?? []).filter(o => o.id !== memory.id)];
+        }
       }
     }
-    return { duplicates, individual };
+    return { duplicates, individual, touches };
   }
 
   /** The owner turns a staged memory down. It never woke, so it is deleted. */
-  async reject(id: string): Promise<boolean> {
-    if (!isUuid(id)) return false;
-    const { data, error } = await this.db.from("memories").delete()
-      .eq("owner_id", this.ownerId).eq("id", id).eq("status", "staged").select("id");
-    fail("reject memory", error);
-    return (data ?? []).length > 0;
-  }
+  async reject(id: string, seen?: Seen): Promise<boolean> { return this.erase(id, "reject memory", seen, true); }
 
   /** Dream proposals waiting for the owner (see dreams.ts). Only a count:
    *  what a dream proposes is shown to the owner alone. */
   /** The owner marks a procedural memory as a standing rule, or takes that
    *  back. Only the web app calls this; apps can never approve a rule. */
-  async setOwnerApproved(id: string, approved: boolean, seen?: SeenMemory): Promise<Memory> {
+  async setOwnerApproved(id: string, approved: boolean, seen?: Seen): Promise<Memory> {
     const m = await this.get(id);
     if (!m || m.status === "staged") throw new BrainError("memory not found", 404);
+    if (seen && seen.version !== m.version) throw new MemoryChanged(id);
     if (m.owner_approved === approved) return m;
-    if (approved) {
-      if (seen && !sameWords(seen, m)) throw new MemoryChanged(id);
-      // Whatever its kind: an approved memory of another kind can become a rule later.
-      await this.confirmRule();
-      // Only the words that were looked at are approved.
-      await this.saveUnchanged(m, { owner_approved: true });
-    } else {
-      const { error } = await this.db.from("memories").update({ owner_approved: false }).eq("owner_id", this.ownerId).eq("id", id);
-      fail("save approval", error);
-    }
+    // Whatever its kind: an approved memory of another kind can become a rule later.
+    if (approved) await this.confirmRule();
+    // Only the words that were looked at are approved. Taking an approval back
+    // gives nothing away, so when nobody said which version they saw it always goes through.
+    await this.save(id, seen ?? (approved ? m : null), { owner_approved: approved });
     return (await this.get(id))!;
   }
 

@@ -1,4 +1,4 @@
-// A decision is saved only over the text it was made on. An edit saved from
+// A decision is saved only over the version it was made on, cues included. An edit saved from
 // another tab while an approval, an edit or a rule is being confirmed is kept,
 // the waiting memory keeps waiting, and nothing is half done. The real
 // database; every account and memory is made up. The edit in between is made
@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { admin, signUp, startServer, web, type Harness, type User } from "./harness.js";
 import { Brain } from "../../src/brain.js";
+import type { Seen } from "../../src/brain-core.js";
 import { createEmbedder } from "../../src/embeddings.js";
 import { reviewBulk } from "../../src/review.js";
 import { normalizeText } from "../../src/text.js";
@@ -40,6 +41,8 @@ function brain(u: User, meanwhile: () => Promise<unknown>) {
   let done = false;
   return new Brain(admin(), u.id, createEmbedder("hash"), { semanticThreshold: 0.45, sweepLimit: 5, maxMemories: 0, confirmRule: async () => { if (!done) { done = true; await meanwhile(); } return true; } });
 }
+/** What the page has on screen: the versions it would send with a decision. */
+const seenNow = async (id: string) => (await admin().from("memories").select("id, version, status").eq("id", id).single()).data as Seen;
 const refused = (p: Promise<unknown>, id: string) => assert.rejects(p, (e: any) => { assert.equal(e.status, 409); assert.equal(e.memoryId, id); return true; });
 
 test("approving into a rule that was edited meanwhile keeps the edit and the waiting memory, and approving again works", async () => {
@@ -145,28 +148,179 @@ test("an edit still being saved when the approval reaches the database is waited
 
 test("the web app says what it had on screen, and older text is refused with the memory to look at", async () => {
   const u = await signUp();
-  const seen = { summary: `Synthetic rule ${randomUUID()}`, body: "seen", type: "procedural", salience: 0.9 };
-  const id = await seed(u, { ...seen, owner_approved: false }), pending = await seed(u, { ...seen, status: "staged", owner_approved: false });
+  const text = { summary: `Synthetic rule ${randomUUID()}`, body: "seen", type: "procedural", salience: 0.9 };
+  const id = await seed(u, { ...text, owner_approved: false }), pending = await seed(u, { ...text, status: "staged", owner_approved: false });
+  const [old, oldPending] = [await seenNow(id), await seenNow(pending)];
   await edit(id, { body: "newer" }); await edit(pending, { body: "newer" });
-  const calls = (s: object): [string, { method?: string; body: object }][] => [
+  const calls = (s: Seen, p: Seen): [string, { method?: string; body: object }][] => [
     [`/memories/${id}/standing-rule`, { body: { approved: true, seen: s } }], [`/memories/${id}`, { method: "PATCH", body: { body: "mine", seen: s } }],
-    [`/memories/${pending}/approve`, { body: { replace: true, seen: s } }]];
-  for (const [path, init] of calls(seen)) {
+    [`/memories/${id}`, { method: "PATCH", body: { status: "archived", seen: s } }], [`/memories/${id}`, { method: "DELETE", body: { seen: s } }],
+    [`/memories/${pending}/reject`, { body: { seen: p } }], [`/memories/${pending}/approve`, { body: { replace: true, seen: [p, s] } }]];
+  for (const [path, init] of calls(old, oldPending)) {
     const r = await web(h, u, path, init);
     assert.deepEqual([r.status, r.body.code, r.body.memory_id], [409, "memory_changed", path.includes(pending) ? pending : id], path);
   }
-  const bulk = await web(h, u, "/review/bulk", { body: { action: "approve", items: [{ kind: "memory", id: pending, seen }] } });
-  assert.deepEqual([bulk.status, bulk.body.code], [409, "memory_changed"]);
-  assert.deepEqual([(await row(id)).body, (await row(id)).owner_approved, (await row(pending)).status], ["newer", false, "staged"]);
+  for (const action of ["approve", "reject"]) {
+    const bulk = await web(h, u, "/review/bulk", { body: { action, items: [{ kind: "memory", id: pending, seen: oldPending.version }] } });
+    assert.deepEqual([bulk.status, bulk.body.code, bulk.body.memory_id], [409, "memory_changed", pending], action);
+  }
+  assert.deepEqual([(await row(id)).body, (await row(id)).status, (await row(id)).owner_approved, (await row(pending)).status], ["newer", "active", false, "staged"]);
   assert.equal((await web(h, u, `/memories/${id}`, { method: "PATCH", body: { body: "mine", seen: "x" } })).status, 400);
-  for (const [path, init] of calls({ ...seen, body: "newer" }).filter(([p]) => p !== `/memories/${id}`)) assert.equal((await web(h, u, path, init)).status, 200, path);
+  assert.equal((await web(h, u, `/memories/${id}`, { method: "PATCH", body: { body: "mine", seen: await seenNow(pending) } })).status, 400, "another memory's version");
+  // Leaving out one that the approval replaces is refused too, and names it.
+  const half = await web(h, u, `/memories/${pending}/approve`, { body: { replace: true, seen: [await seenNow(pending)] } });
+  assert.deepEqual([half.status, half.body.memory_id], [409, id]);
+  const all = [await seenNow(pending), await seenNow(id)];
+  assert.equal((await web(h, u, `/memories/${pending}/approve`, { body: { replace: true, seen: all } })).status, 200);
+  assert.deepEqual([(await row(id)).status, (await row(pending)).status], ["archived", "active"]);
 });
 
 test("a signed-in browser can't call the approval itself", async () => {
   const u = await signUp();
   const pending = await seed(u, { status: "staged", owner_approved: false });
   const direct = createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, { global: { headers: { Authorization: `Bearer ${u.jwt}` } }, auth: { persistSession: false } });
-  const { error } = await direct.rpc("memory_approve", { p_owner: u.id, p_id: pending, p_seen_at: new Date().toISOString(), p_touched: [], p_norm: "x", p_replace: false, p_max_cues: 12 });
+  const { error } = await direct.rpc("memory_approve", { p_owner: u.id, p_id: pending, p_seen: [await seenNow(pending)], p_norm: "x", p_replace: false, p_max_cues: 12 });
   assert.ok(error);
-  assert.equal((await row(pending)).status, "staged");
+  assert.ok((await direct.rpc("memory_edit", { p_owner: u.id, p_id: pending, p_version: null, p_status: null, p_set: { body: "x" }, p_cues: null, p_summary_cue: null })).error);
+  assert.ok((await direct.rpc("memory_write_seen", { p_owner: u.id, p_max: 0, p_actor: "x", p_ops: [], p_app_review: null, p_seen: [] })).error);
+  assert.deepEqual([(await row(pending)).status, (await row(pending)).body], ["staged", null]);
+});
+
+// Two real database connections, one holding its change open while the other decides.
+/** A psql session that runs `sql`, holds it uncommitted for `hold` seconds, then commits. */
+async function holding(sql: string, hold = 1) {
+  const p = spawn("psql", [dbUrl, "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1"], { stdio: ["pipe", "pipe", "pipe"] });
+  let err = "";
+  p.stderr.on("data", d => { err += d; });
+  const closed = new Promise<void>((resolve, reject) => { p.on("close", c => c ? reject(new Error(err)) : resolve()); p.on("error", reject); });
+  const ready = new Promise<void>(r => p.stdout.on("data", d => { if (/ready/.test(String(d))) r(); }));
+  p.stdin.end(`begin; ${sql}; select 'ready'; select pg_sleep(${hold}); commit;\n`);
+  await Promise.race([ready, closed]);
+  return closed;
+}
+const versions = async (...ids: string[]) => Promise.all(ids.map(seenNow));
+const still = (u: User) => brain(u, async () => {});
+
+test("a source being restored as a merge is approved is waited for, and kept", async () => {
+  const u = await signUp();
+  const a = await seed(u, { status: "archived", archive_reason: "FORGOTTEN" }), b = await seed(u);
+  const pending = await seed(u, { status: "staged", owner_approved: false, staged_supersedes: [a, b], staged_reason: "MERGED" });
+  const seen = await versions(pending, a, b);
+  const closed = await holding(`update public.memories set status = 'active', archive_reason = null where id = '${a}'`);
+  await refused(still(u).approve(pending, { seen }), a);
+  await closed;
+  assert.deepEqual([(await row(a)).status, (await row(b)).status, (await row(pending)).status], ["active", "active", "staged"]);
+  await still(u).approve(pending, { seen: await versions(pending, a, b) });
+  assert.deepEqual([(await row(a)).status, (await row(b)).status, (await row(pending)).status], ["archived", "archived", "active"]);
+});
+
+test("cues being saved as a decision is made are waited for: approve, replace, edit, bulk and reject all refuse", async () => {
+  const u = await signUp();
+  const summary = `Synthetic rule ${randomUUID()}`;
+  const app = await seed(u, { summary, owner_approved: false }), pending = await seed(u, { summary, status: "staged", owner_approved: false }), alone = await seed(u, { status: "staged", owner_approved: false });
+  const add = (id: string, cue: string) => `insert into public.memory_cues (owner_id, memory_id, cue_text, cue_norm, kind) values ('${u.id}', '${id}', '${cue}', '${cue}', 'semantic')`;
+  const steps: [string, string, (seen: Seen[]) => Promise<unknown>][] = [
+    ["approve", pending, seen => still(u).approve(pending, { replaceDuplicate: true, seen })],
+    ["replace", app, seen => still(u).approve(pending, { replaceDuplicate: true, seen })],
+    ["edit", app, seen => still(u).update(app, { cues: ["mine"], seen: seen[1] })],
+    ["remove", app, seen => still(u).remove(app, seen[1])],
+    ["reject", pending, seen => still(u).reject(pending, seen[0])],
+    ["bulk approve", alone, async seen => reviewBulk(admin(), u.id, { action: "approve", items: [{ kind: "memory", id: alone, seen: seen[2].version }] }, 5000, async () => true)],
+    ["bulk reject", alone, async seen => reviewBulk(admin(), u.id, { action: "reject", items: [{ kind: "memory", id: alone, seen: seen[2].version }] }, 5000, async () => true)],
+  ];
+  for (const [i, [name, on, act]] of steps.entries()) {
+    const seen = await versions(pending, app, alone);
+    const closed = await holding(add(on, `cue${i}`), 0.6);
+    await refused(act(name.startsWith("bulk") || name === "edit" || name === "remove" || name === "reject" ? seen : seen.slice(0, 2)), on);
+    await closed;
+    assert.ok((await cuesOf(on)).includes(`cue${i}`), name);
+  }
+  assert.deepEqual([(await row(app)).status, (await row(pending)).status, (await row(alone)).status], ["active", "staged", "staged"]);
+});
+
+test("a cue edit is saved whole: an approval in the middle of it loses no cue", async () => {
+  const u = await signUp();
+  const summary = `Synthetic rule ${randomUUID()}`;
+  const rule = await seed(u, { summary }), pending = await seed(u, { summary, status: "staged", owner_approved: false }, ["old"]);
+  // The moment the edit has taken the old cues away, if there is such a moment.
+  let approved: Promise<unknown> | null = null;
+  const db = createClient(h.cfg.supabaseUrl, h.cfg.supabaseServiceKey, { auth: { persistSession: false }, global: { fetch: async (input, init) => {
+    const res = await fetch(input, init);
+    if (init?.method === "DELETE" && String(input).includes("memory_cues") && !approved) await (approved = still(u).approve(pending).catch(() => {}));
+    return res;
+  } } });
+  const editing = new Brain(db, u.id, createEmbedder("hash"), { semanticThreshold: 0.45, sweepLimit: 5, maxMemories: 0 });
+  await editing.update(pending, { cues: ["pistachio", "cashew"] }).catch(() => {});
+  if (!approved) await still(u).approve(pending);
+  assert.deepEqual(await cuesOf(rule), ["cashew", "pistachio", "walnut"]);
+});
+
+test("an edit of a memory merged as it is saved is refused with the one in use now", async () => {
+  const u = await signUp();
+  const first = await seed(u), second = await seed(u), last = await seed(u);
+  const [seen] = await versions(first);
+  await edit(second, { status: "archived", archive_reason: "SUPERSEDED", superseded_by: last });
+  const closed = await holding(`update public.memories set status = 'archived', archive_reason = 'MERGED', superseded_by = '${second}' where id = '${first}'`);
+  await assert.rejects(still(u).update(first, { body: "lost", seen }), (e: any) => { assert.deepEqual([e.status, e.code, e.memoryId], [409, "memory_replaced", last]); return true; });
+  await closed;
+  assert.equal((await row(first)).body, null);
+  // Opened from the archive, it can still be edited there.
+  await still(u).update(first, { body: "a note on the old one", seen: (await versions(first))[0] });
+  assert.deepEqual([(await row(first)).body, (await row(first)).status], ["a note on the old one", "archived"]);
+});
+
+test("the version counts what a memory says and nothing else", async () => {
+  const u = await signUp();
+  const id = await seed(u, { body: "text" });
+  const v = async () => (await seenNow(id)).version;
+  let at = await v();
+  const moves = async (what: string, by: number, change: () => Promise<unknown>) => { await change(); assert.equal(await v() - at, by, what); at = await v(); };
+  await moves("waking", 0, async () => { await admin().rpc("brain_touch_memories", { p_owner: u.id, p_ids: [id] }); });
+  await moves("fading, evidence and status", 0, () => edit(id, { strength: 0.2, evidence_count: 4, status: "archived", archive_reason: "FORGOTTEN" }));
+  await moves("the same text again", 0, () => edit(id, { body: "text" }));
+  await moves("a cue's vector", 0, async () => { await admin().from("memory_cues").update({ embedding: null }).eq("memory_id", id); });
+  for (const fields of [{ body: "other" }, { summary: "Synthetic: other" }, { salience: 0.1 }, { type: "semantic" }, { valence: -1 }, { owner_approved: false }]) await moves(JSON.stringify(fields), 1, () => edit(id, fields));
+  await moves("a cue added", 1, async () => { await admin().from("memory_cues").insert({ owner_id: u.id, memory_id: id, cue_text: "x", cue_norm: "x", kind: "semantic" }); });
+  await moves("a cue changed", 1, async () => { await admin().from("memory_cues").update({ cue_text: "y", cue_norm: "y" }).eq("memory_id", id).eq("cue_norm", "x"); });
+  await moves("a cue removed", 1, async () => { await admin().from("memory_cues").delete().eq("memory_id", id).eq("cue_norm", "y"); });
+  // An account still goes with everything in it.
+  assert.ifError((await admin().auth.admin.deleteUser(u.id)).error);
+  assert.equal(await row(id), null);
+});
+
+test("decisions, app saves, wakes, fading and restores at once never lock each other up or lose an edit", async () => {
+  const u = await signUp();
+  const ids: string[] = [];
+  for (let i = 0; i < 12; i++) ids.push(await seed(u, { type: "semantic", last_fired_at: new Date(Date.now() - 60 * 86400e3).toISOString() }, [`cue ${i}`]));
+  const flip = [...ids].reverse();
+  const pend: string[] = [];
+  for (let i = 0; i < 6; i++) pend.push(await seed(u, { type: "semantic", status: "staged", owner_approved: false, staged_supersedes: i % 2 ? [ids[i], ids[i + 1]] : [ids[i + 1], ids[i]], staged_reason: "MERGED" }));
+  const sql = async (q: string) => {
+    const p = spawn("psql", [dbUrl, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", q], { stdio: ["ignore", "ignore", "pipe"] });
+    let err = ""; p.stderr.on("data", d => { err += d; });
+    await new Promise<void>((ok, no) => p.on("close", c => c ? no(new Error(err)) : ok()));
+  };
+  const loop = (n: number, act: (i: number) => Promise<unknown>) => (async () => {
+    for (let i = 0; i < n; i++) await act(i).catch((e: any) => { if (![403, 404, 409].includes(e.status)) throw e; });
+  })();
+  const list = (l: string[]) => `array[${l.map(i => `'${i}'`).join(",")}]::uuid[]`;
+  const deadlocks = () => new Promise<string>((ok, no) => {
+    const p = spawn("psql", [dbUrl, "-X", "-t", "-A", "-c", "select deadlocks from pg_stat_database where datname = current_database()"], { stdio: ["ignore", "pipe", "inherit"] });
+    let out = ""; p.stdout.on("data", d => { out += d; }); p.on("close", c => c ? no(new Error("psql")) : ok(out.trim()));
+  });
+  const before = await deadlocks();
+  let kept = 0;
+  await Promise.all([
+    loop(15, async i => { await still(u).update(ids[11], { cues: [`kept ${i}`, "walnut"], body: `edit ${i}` }); kept = i; }),
+    loop(25, i => still(u).update(ids[i % 11], { cues: [`edit ${i}`], salience: (i % 9) / 10 })),
+    loop(12, i => still(u).approve(pend[i % 6])),
+    loop(12, i => still(u).update(ids[i % 7], { status: i % 2 ? "active" : "archived" })),
+    loop(10, i => still(u).write("Synthetic app", [{ summary: `Synthetic saved ${i}`, cues: ["hazel"] }, { summary: `Synthetic saved ${i + 1}`, cues: ["hazel"] }], { fromApp: "Synthetic app" } as any)),
+    loop(15, i => sql(`select public.brain_touch_memories('${u.id}', ${list(i % 2 ? ids : flip)})`)),
+    loop(8, i => sql(`update public.brain_maintenance set last_decay_at = now() - interval '2 weeks' where owner_id = '${u.id}'; select * from public.brain_decay('${u.id}', now() + interval '${i} seconds')`)),
+    loop(10, i => reviewBulk(admin(), u.id, { action: "reject", items: [{ kind: "memory", id: pend[5 - (i % 6)] }] }, 5000, async () => true)),
+  ]);
+  assert.equal(await deadlocks(), before, "Postgres never had to break a deadlock");
+  assert.equal(kept, 14, "every edit went through");
+  assert.deepEqual([(await row(ids[11])).body, await cuesOf(ids[11])].flat(), ["edit 14", "kept 14", "walnut"].flat());
 });

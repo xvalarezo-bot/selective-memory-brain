@@ -35,6 +35,8 @@ export interface Memory {
   status: "active" | "archived" | "staged";
   created_at: string;
   updated_at: string;
+  /** Moves when what it says changes, its cues included; not when it wakes or fades. */
+  version: number;
   last_fired_at: string | null;
   valence: number;
   claim_kind: ClaimKind | null;
@@ -80,6 +82,9 @@ export interface ReviewDuplicate {
   staged_id: string;
   memory: { id: string; actor: string; type: MemoryType; summary: string; body: string | null; salience: number; created_at: string };
 }
+/** What approving a waiting memory touches besides itself: the active one that
+ *  says the same thing and the ones it replaces, as they are now. */
+export type ReviewTouches = Record<string, Seen[]>;
 
 export interface WakeResult {
   /** null while memory is paused: no session is recorded. */
@@ -119,17 +124,28 @@ export class ReauthRequired extends BrainError {
   constructor() { super("Confirm it's you: enter your password, or sign in again, then try once more.", 403); }
 }
 
-/** What a person was looking at when they decided: the memory's own words, not
- *  the counters that move by themselves when it wakes. */
-export interface SeenMemory { summary: string; body: string | null; type: string; salience: number }
-export const sameWords = (a: SeenMemory, b: SeenMemory) => a.summary === b.summary && (a.body?.trim() || null) === (b.body?.trim() || null)
-  && a.type === b.type && Math.abs(a.salience - b.salience) < 1e-6;
+/** The version of a memory a decision or an edit was made on. `version` counts
+ *  changes to its words, kind, importance, approval and cues, not wakes or
+ *  fading; the database keeps it (20270119000000). */
+export interface Seen { id: string; version: number; status: string }
 
-/** The memory was edited after it was read, so nothing was saved: the person
- *  looks at it as it is now (memoryId) and decides again. */
+/** A memory isn't as it was seen, so nothing was saved: the person looks at
+ *  memoryId as it is now and decides again. "memory_replaced": the one they
+ *  were editing was merged into, or replaced by, that one. "memory_exists":
+ *  a new memory would write over that one's details. */
 export class MemoryChanged extends BrainError {
-  readonly code = "memory_changed";
-  constructor(readonly memoryId: string) { super("that memory changed a moment ago; reload and try again", 409); }
+  constructor(readonly memoryId: string, readonly code: "memory_changed" | "memory_replaced" | "memory_exists" = "memory_changed") {
+    super(code === "memory_exists" ? "you already have a memory with this summary, and saving would replace its details; look at it first"
+      : code === "memory_replaced" ? "that memory was merged into or replaced by another one a moment ago, so nothing was saved; edit that one instead"
+        : "that memory changed a moment ago; reload and try again", 409);
+  }
+}
+
+/** Refuses unless `seen` names exactly these memories, each as it is now. */
+export function checkSeen(seen: Seen[], now: Seen[]) {
+  for (const m of now) if (!seen.some(s => s.id === m.id && s.version === m.version && s.status === m.status)) throw new MemoryChanged(m.id);
+  const gone = seen.find(s => !now.some(m => m.id === s.id));
+  if (gone) throw new MemoryChanged(gone.id);
 }
 
 export const pausedError = () => new BrainError("memory is paused by its owner, so nothing was saved. They can resume it in the web app.", 423);

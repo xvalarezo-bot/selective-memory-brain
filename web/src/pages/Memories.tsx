@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { api, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type TimelineRow } from "../api";
+import { api, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type Seen, type TimelineRow } from "../api";
 import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Link, Loading, localDay, sourceKey } from "../ui";
 import { Icon } from "../icons";
 import { useReauth } from "../reauth";
-import { ChangedNote, changedMemory, seenOf, type Seen } from "../changed";
+import { ChangedNote, changedMemory, seenOf } from "../changed";
 import { useT } from "../i18n";
 import { RecallWorkspace } from "./Recall";
 import { clampPage, graphWant, isGraphSize, LIST_PAGE, loadPages, type GraphSize } from "../memoryPages";
@@ -23,7 +23,8 @@ const savedSize = (): GraphSize => {
 type Draft = {
   id?: string; summary: string; body: string; type: MemoryType; salience: number; cues: string[];
   status?: Memory["status"]; deep?: DeepMemory; owner_approved?: boolean;
-  /** What the memory said when the editor opened it, so saving never writes over a newer edit unseen. */
+  /** The version the editor opened, so saving never writes over a newer edit unseen.
+   *  For a new memory: the one already here whose details it was shown and may replace. */
   seen?: Seen;
 };
 const blank: Draft = { summary: "", body: "", type: "semantic", salience: 0.5, cues: [] };
@@ -99,6 +100,8 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
   // another tab, page or view does.
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** A memory edited elsewhere just before it was archived, restored or deleted here, as it is now. */
+  const [changed, setChanged] = useState<Memory | null>(null);
   const [loading, setLoading] = useState(true);
   // Why the list itself didn't load: never shown as "no memories".
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -157,7 +160,7 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
   // in, so the tab and the menu never disagree.
   const activeCount = counts && count && count.turn > counts.activeTurn ? count.n : counts?.active ?? null;
   // A step's error belongs to the tab, page and view it happened on.
-  useEffect(() => { setError(null); }, [status, page, view]);
+  useEffect(() => { setError(null); setChanged(null); }, [status, page, view]);
 
   /** Reads a memory into the panel beside the list. Nothing changes until Edit. */
   const read = useCallback(async (id: string) => {
@@ -261,30 +264,40 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
     const body = { summary: d.summary, body: d.body, type: d.type, salience: d.salience, cues: d.cues };
     if (d.id) { if (!(await reauth.run(step => api(`/memories/${d.id}`, { ...step, method: "PATCH", body: { ...body, seen: d.seen } })))) return; }
     else {
-      const saved = await reauth.run(step => api<{ held_beside?: string }>("/memories", { ...step, body }));
+      const saved = await reauth.run(step => api<{ held_beside?: string }>("/memories", { ...step, body: { ...body, seen: d.seen ? [d.seen] : [] } }));
       if (!saved) return;
       setNotice(saved?.held_beside ? t.memories.heldForReview : null);
     }
     setDraft(null); reload(); onChange();
     if (d.id && opened?.m.id === d.id) await read(d.id).catch(() => {});
   }
+  /** An archive, restore or delete that failed. One about a memory edited meanwhile did nothing, and shows what it says now. */
+  async function notDone(e: any, id: string) {
+    const now = await changedMemory(e);
+    if (!now) { setError(e?.message ?? t.failed); return; }
+    reload();
+    if (opened?.m.id === id) await read(id).catch(() => {});
+    setChanged(now.m);
+  }
   /** Archive or restore. A failure says so on the page; nothing looks done that wasn't. */
-  async function setMemoryStatus(id: string, s: "active" | "archived") {
-    setError(null);
+  async function setMemoryStatus(m: Memory, s: "active" | "archived") {
+    const { id } = m, body = { status: s, seen: seenOf(m) };
+    setError(null); setChanged(null);
     try {
       // Bringing a standing rule back may ask for the password first; archiving never does.
-      if (s === "archived") await api(`/memories/${id}`, { method: "PATCH", body: { status: s } });
-      else if (!(await reauth.run(step => api(`/memories/${id}`, { ...step, method: "PATCH", body: { status: s } })))) return;
+      if (s === "archived") await api(`/memories/${id}`, { method: "PATCH", body });
+      else if (!(await reauth.run(step => api(`/memories/${id}`, { ...step, method: "PATCH", body })))) return;
     }
-    catch (e: any) { setError(e?.message ?? t.failed); return; }
+    catch (e: any) { await notDone(e, id); return; }
     setDraft(null); reload(); onChange();
     if (opened?.m.id === id) await read(id).catch(() => {});
   }
-  async function remove(id: string) {
+  async function remove(m: Memory) {
     if (!confirm(t.memories.deleteConfirm)) return;
-    setError(null);
-    try { await api(`/memories/${id}`, { method: "DELETE" }); }
-    catch (e: any) { setError(e?.message ?? t.failed); return; }
+    const { id } = m;
+    setError(null); setChanged(null);
+    try { await api(`/memories/${id}`, { method: "DELETE", body: { seen: seenOf(m) } }); }
+    catch (e: any) { await notDone(e, id); return; }
     setDraft(null); reload(); onChange();
     if (opened?.m.id === id) close();
   }
@@ -320,7 +333,7 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
   );
   const reader = opened
     ? <Reader key={opened.m.id} open={opened} sharing={sharing} titleRef={readerTitle} onClose={close} onEdit={() => edit(opened)} onOpen={open}
-        onArchive={id => void setMemoryStatus(id, "archived")} onRestore={id => void setMemoryStatus(id, "active")} onDelete={id => void remove(id)}
+        onArchive={() => void setMemoryStatus(opened.m, "archived")} onRestore={() => void setMemoryStatus(opened.m, "active")} onDelete={() => void remove(opened.m)}
         onWeb={opened.m.status === "active" || opened.m.status === "archived" ? () => {
           // The Sky draws one tab at a time: show it on the memory's own tab.
           const { id, status: tab } = opened.m;
@@ -374,6 +387,7 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
       </div>}
       <ErrorNote error={loadError} onRetry={() => { setLoadError(null); reload(); }} />
       <ErrorNote error={error} />
+      {changed && <ChangedNote says={t.memories.changed} m={changed} />}
       {notice && <p className="ok" role="status" data-testid="memory-notice">{notice}</p>}
 
       <div className={`mem-split${reading ? " reading" : ""}${view === "graph" && !reading ? " single" : ""}`}>
@@ -418,7 +432,7 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
               {filtered.map(m => m.status !== "archived" ? card(m) : (
                 <div key={m.id} className="row-with-action">
                   {card(m)}
-                  <button className="btn small" aria-label={t.memories.restoreLabel(m.summary)} onClick={() => void setMemoryStatus(m.id, "active")}>{t.memories.restore}</button>
+                  <button className="btn small" aria-label={t.memories.restoreLabel(m.summary)} onClick={() => void setMemoryStatus(m, "active")}>{t.memories.restore}</button>
                 </div>
               ))}
               {total > LIST_PAGE && <Pager page={shownPage} total={total} onPage={p => { toPage(p); window.scrollTo?.({ top: 0 }); }} disabled={loading} bottom />}
@@ -443,7 +457,7 @@ function Reader({ open, sharing, titleRef, onClose, onEdit, onOpen, onArchive, o
   onClose: () => void; onEdit: () => void; onOpen: (id: string) => void;
   /** Absent where the Sky can't show the memory (one waiting in Review). */
   onWeb?: () => void;
-  onArchive: (id: string) => void; onRestore: (id: string) => void; onDelete: (id: string) => void;
+  onArchive: () => void; onRestore: () => void; onDelete: () => void;
 }) {
   const { t } = useT();
   const { m, deep } = open;
@@ -460,9 +474,9 @@ function Reader({ open, sharing, titleRef, onClose, onEdit, onOpen, onArchive, o
         <span className="spacer" />
         <button type="button" className="btn small" onClick={onEdit}>{t.reader.edit}</button>
         <MoreMenu label={t.reader.more}>{shut => <>
-          {m.status === "active" && <button type="button" role="menuitem" className="btn ghost small" onClick={() => { shut(); onArchive(m.id); }}>{t.editor.archive}</button>}
-          {m.status === "archived" && <button type="button" role="menuitem" className="btn ghost small" onClick={() => { shut(); onRestore(m.id); }}>{t.editor.restore}</button>}
-          <button type="button" role="menuitem" className="btn ghost small danger" onClick={() => { shut(); onDelete(m.id); }}>{t.editor.delete}</button>
+          {m.status === "active" && <button type="button" role="menuitem" className="btn ghost small" onClick={() => { shut(); onArchive(); }}>{t.editor.archive}</button>}
+          {m.status === "archived" && <button type="button" role="menuitem" className="btn ghost small" onClick={() => { shut(); onRestore(); }}>{t.editor.restore}</button>}
+          <button type="button" role="menuitem" className="btn ghost small danger" onClick={() => { shut(); onDelete(); }}>{t.editor.delete}</button>
         </>}</MoreMenu>
         <button type="button" className="btn ghost small icon-btn reader-close" onClick={onClose} aria-label={t.reader.close} title={t.reader.close}>✕</button>
       </div>
@@ -606,16 +620,18 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange, reaut
     setBusy(true);
     try { await onSave(d); } catch (err: any) { await failed(err); } finally { setBusy(false); }
   }
-  /** Edited elsewhere since this editor opened: shows that text beside what was typed, and the next Save or approval is about it. */
-  const [theirs, setTheirs] = useState<Memory | null>(null);
+  /** Edited elsewhere since this editor opened: shows that text beside what was typed, and the next Save or approval is about it.
+   *  When another memory took this one's place, only choosing to edit that one goes on. */
+  const [theirs, setTheirs] = useState<Awaited<ReturnType<typeof changedMemory>>>(null);
   async function failed(err: any) {
     const now = await changedMemory(err);
     if (!now) { setError(err.message); return; }
     setError(null); setTheirs(now);
-    setD(v => ({ ...v, seen: seenOf(now), owner_approved: now.owner_approved, status: now.status }));
+    if (now.code === "memory_changed") setD(v => ({ ...v, seen: seenOf(now.m), owner_approved: now.m.owner_approved, status: now.m.status }));
+    if (now.code === "memory_exists") setD(v => ({ ...v, seen: seenOf(now.m) }));
   }
   function takeTheirs(m: Memory) {
-    setD(v => ({ ...v, summary: m.summary, body: m.body ?? "", type: m.type, salience: m.salience,
+    setD(v => ({ ...v, id: m.id, seen: seenOf(m), owner_approved: m.owner_approved, status: m.status, summary: m.summary, body: m.body ?? "", type: m.type, salience: m.salience,
       cues: m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text) }));
     setTheirs(null);
   }
@@ -654,7 +670,9 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange, reaut
     try {
       const m = await reauth.run(step => api<Memory>(`/memories/${d.id}/standing-rule`, { ...step, body: { approved, seen: d.seen } }));
       if (!m) return;
-      setD({ ...d, owner_approved: m.owner_approved }); setError(null); setTheirs(null); onRuleChange();
+      // Approving moves the version by one. Further than that, something else changed too, and the next Save says so.
+      const same = d.seen && m.version <= d.seen.version + 1;
+      setD({ ...d, owner_approved: m.owner_approved, ...(same ? { seen: seenOf(m) } : {}) }); setError(null); setTheirs(null); onRuleChange();
     } catch (err: any) { await failed(err); } finally { setBusy(false); }
   }
   return (
@@ -697,8 +715,9 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange, reaut
           </div>
         )}
         <ErrorNote error={error} />
-        {theirs && <ChangedNote says={t.editor.changed} m={theirs}>
-          <div className="actions"><button className="btn" type="button" disabled={busy} onClick={() => takeTheirs(theirs)}>{t.editor.useSaved}</button></div>
+        {theirs && <ChangedNote says={theirs.code === "memory_replaced" ? t.editor.replaced : theirs.code === "memory_exists" ? t.editor.exists : t.editor.changed} m={theirs.m}>
+          <div className="actions"><button className="btn" type="button" disabled={busy} onClick={() => takeTheirs(theirs.m)}>
+            {theirs.code === "memory_changed" ? t.editor.useSaved : t.editor.editThat}</button></div>
         </ChangedNote>}
         <div className="actions">
           <button className="btn primary" disabled={busy} type="submit">{t.editor.save}</button>

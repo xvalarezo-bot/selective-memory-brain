@@ -770,14 +770,27 @@ importance, archived or not. Taking a rule back, archiving or deleting it and ch
 nothing. Review and Memories keep the fresh sign-in for the next rule, for 4.5 minutes at most or
 until the page is left, so several in a row ask for the password once.
 
-**A decision is saved only over the text it was made on.** Approving a waiting memory is one
-transaction (`memory_approve`, `20270119000000_approve_unchanged`): it locks that memory, the active
-one saying the same thing and the ones it replaces, and does all of it only if none was edited since
-the server read them. Otherwise nothing changes, the memory keeps waiting, and the answer is 409 with
-the code `memory_changed` and the id of the one that changed. Saving an edit and approving a rule
-check the same way, and a selection is refused whole. The web app sends the words it had on screen
-(`seen`), so an edit made while the page was open counts too, and shows the newer text to decide on
-again. Waking in a chat or fading is not an edit.
+**A decision is saved only over the version it was made on.** One rule for everything the owner
+decides about a memory: approving, replacing, rejecting, editing, approving a rule, archiving,
+restoring and deleting, alone or in a selection (`20270119000000_approve_unchanged`).
+`memories.version` counts changes to what a memory says: its words, kind, importance, approval, what
+it replaces, and its cues. Triggers keep it, so every writer is covered, apps and imports too. Waking,
+fading, more evidence and a filled-in vector don't move it. The web app sends the id, version and
+status of every memory the decision touches, as the page showed them (`seen`): for an approval also
+the active memory saying the same thing and every one it replaces, archived ones included, so one
+restored meanwhile isn't merged away again. One transaction (`memory_approve`, `memory_edit`,
+`memory_restore_capped`, `review_bulk_rules`, `memory_write_seen`) locks those memories, compares,
+and does all of it, cues included, or nothing. A selection is refused whole. A request that names no
+versions is about what the server reads as it starts, checked again the same way as it saves.
+
+Nothing saved is answered with 409, a code and the id of the memory to look at, and the page shows
+that memory as it is now, cues too, to decide on again: `memory_changed`; `memory_replaced`, when the
+one being edited was merged into or replaced by another, named by its id; `memory_exists`, when a new
+memory would put its details in place of ones already here. A memory only archived or restored by
+hand while its editor was open is still the same memory: the edit is saved and the status stays.
+Locks are taken in one order everywhere: the account's `review:` lock, its settings, its `memories:`
+lock (also held by app saves, sleep merges and imports), then the memories, by id. Waking and fading
+take only the memories, by id as well.
 
 **A new password ends every token.** When an account's password changes, the database revokes its
 personal tokens and app connections and spends any approval under way, in the same transaction
