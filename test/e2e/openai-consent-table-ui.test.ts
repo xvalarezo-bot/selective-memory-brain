@@ -100,7 +100,11 @@ async function openAt(path: string, s: SignedIn) {
   await mount();
 }
 after(async () => { if (started) { await mount(); await stopApp(); } });
-const settle = (ms = 25) => act(async () => { await sleep(ms); });
+/** Waits until the page has gone quiet: no request, refresh or answer for ten turns in a row. */
+const settle = () => act(async () => {
+  const busy = () => `${fake.calls.length} ${fake.refreshCalls} ${arrived.filter(x => x.saved).length} ${document.body.textContent}`;
+  for (let was = busy(), quiet = 0; quiet < 10;) { await sleep(1); const now = busy(); quiet = now === was ? quiet + 1 : 0; was = now; }
+});
 
 /** Signs up as A through the real form, with the box ticked, up to "check your email". */
 async function signUpTicked() {
