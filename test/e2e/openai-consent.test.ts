@@ -177,7 +177,12 @@ test("declining locks nothing, and withdrawing stops everything and deletes what
   await answer(u, true);
   await web(s, u, "/sweep", { body: { message: "rosemary" } });
   assert.equal(await vectors(u), 2);
-  const before = (await web(s, u, "/export")).body.memories[0];
+  // Cues come out in no set order, so they are compared as a set.
+  const exported = async () => {
+    const m = (await web(s, u, "/export")).body.memories[0];
+    return { ...m, memory_cues: [...m.memory_cues].sort((x: any, y: any) => x.cue_text.localeCompare(y.cue_text)) };
+  };
+  const before = await exported();
   const back = await answer(u, false);
   assert.equal(back.status, 200);
   assert.deepEqual([back.body.state, back.body.allowed, back.body.clearing], ["withdrawn", false, false]);
@@ -186,7 +191,7 @@ test("declining locks nothing, and withdrawing stops everything and deletes what
   assert.equal((await web(s, u, "/sweep", { body: { message: "where is the rosemary bed" } })).body.hits.length, 1, "recall works at once");
   await search(u, "rosemary");
   assert.deepEqual(sent, []);
-  assert.deepEqual((await web(s, u, "/export")).body.memories[0], before, "the memory itself is as it was");
+  assert.deepEqual(await exported(), before, "the memory itself is as it was");
   // Changing one's mind again works, and the record keeps every step.
   await answer(u, true);
   await web(s, u, "/sweep", { body: { message: "rosemary" } });
