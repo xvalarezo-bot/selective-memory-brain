@@ -253,6 +253,8 @@ Each account also has rate limits, counted per server instance across all of its
 `RATE_LIMIT_SWEEP_PER_MINUTE` (120 sweeps, from apps and the web app together),
 `RATE_LIMIT_WAKE_PER_MINUTE` (30 wakes) and `RATE_LIMIT_IMPORT_PER_HOUR` (10 imports). Each must be 1
 or more. With several instances, an account can reach the limit once on each.
+Before anyone is known, limits are per address, so `TRUST_PROXY` has to be right:
+`RATE_LIMIT_BAD_SIGN_INS_PER_MINUTE` (300) counts tokens and sessions that turn out to be wrong.
 An account has at most 20 live personal tokens, with no two of the same name, and at most 50 live app
 connections. A new token is read-only unless write is chosen.
 `MAX_OPEN_TODOS_PER_ACCOUNT` caps open to-dos (and those waiting for review) per account. It

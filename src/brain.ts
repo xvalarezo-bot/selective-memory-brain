@@ -17,7 +17,7 @@ import { capNeighbors, formatNeighbors, linkedNeighbors, type LinkedNeighbor } f
 import { wakeOrder } from "./todo-order.js";
 import { openTodoIndex, openTodosById, savedTodoOrder } from "./todo-index.js";
 import {
-  BrainError, CUE_COLUMNS, MAX_CUES, MEMORY_COLUMNS, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, cleanCues, fail, isUuid, pageAll, pausedError,
+  BrainError, CUE_COLUMNS, MAX_CUES, MEMORY_COLUMNS, ReauthRequired, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, cleanCues, fail, isUuid, pageAll, pausedError,
   type BrainSettings, type Memory, type MemoryType, type RecallHit, type Reminder, type ReviewDuplicate,
   type WakeProject, type WakeResult, type WakeTodo,
 } from "./brain-core.js";
@@ -43,6 +43,11 @@ export interface BrainOptions {
   /** Recall in the larger space (RECALL_EMBEDDER). Left out: the 384-number
    *  vectors and semanticThreshold, as before. */
   recall?: LargeRecall | null;
+  /** Asked before a standing rule (a procedural memory the owner approved)
+   *  takes effect or its text changes: whether the person proved who they are
+   *  in the last few minutes. The web API sets it. Left out (apps, which can
+   *  never approve a rule, and scripts), nothing is asked. */
+  confirmRule?: () => Promise<boolean>;
 }
 
 /** The larger recall space and its wake rule: on meaning, a memory wakes only
@@ -137,13 +142,21 @@ export class Brain {
 
   async updateSettings(patch: Partial<BrainSettings>): Promise<BrainSettings> {
     const current = await this.settings();
-    const next = { ...current, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => typeof v === "boolean")) };
+    // Only what is being changed is written: another setting changed at the same
+    // moment (Review turned on, say) is never put back to what it was read as.
+    const { paused, onboarded, review_writes } = patch;
+    const change = Object.fromEntries(Object.entries({ paused, onboarded, review_writes }).filter(([, v]) => typeof v === "boolean"));
+    const next = { ...current, ...change };
     const { error } = await this.db.from("brain_settings").upsert({
-      owner_id: this.ownerId, paused: next.paused, onboarded: next.onboarded, review_writes: next.review_writes,
-      updated_at: new Date().toISOString(),
+      owner_id: this.ownerId, ...change, updated_at: new Date().toISOString(),
     }, { onConflict: "owner_id" });
     fail("save settings", error);
     return next;
+  }
+
+  /** Refuses a step that makes or changes a standing rule without a recent sign-in. */
+  private async confirmRule() {
+    if (this.opts.confirmRule && !(await this.opts.confirmRule())) throw new ReauthRequired();
   }
 
   private async assertNotPaused() {
@@ -598,6 +611,14 @@ export class Brain {
       if (!cues.length || cues.length > MAX_CUES) throw new BrainError(`a memory needs 1 to ${MAX_CUES} cues`);
       if (cues.some(c => c.length > 200)) throw new BrainError("each cue must be 200 characters or fewer");
     }
+    // An approved procedural memory is a standing rule, sent to every app at the
+    // start of a chat. Making this one a rule, bringing it back, raising its
+    // importance or changing its text needs a recent sign-in. Taking it back,
+    // archiving it or changing its cues doesn't. An archived one counts too,
+    // so it can't be changed first and restored afterwards.
+    if (current.owner_approved && (row.type ?? current.type) === "procedural" && (current.type !== "procedural" || status === "active"
+      || (row.summary !== undefined && row.summary !== current.summary) || (row.body !== undefined && row.body !== current.body)
+      || (row.salience !== undefined && Number(row.salience) > current.salience))) await this.confirmRule();
     if (status === "active") {
       // Every change to active goes through this one transaction: counted under
       // the same per-account lock new memories take, and made only while the
@@ -634,9 +655,13 @@ export class Brain {
     if (status === "archived")
       Object.assign(row, { status: "archived", archive_reason: "FORGOTTEN", archived_at: new Date().toISOString() });
     if (Object.keys(row).length) {
-      const { error } = await this.db.from("memories").update(row).eq("owner_id", this.ownerId).eq("id", id);
+      // Saved only while it is still what was looked at above: approved or made
+      // procedural meanwhile, it may be a rule now, and this edit wasn't asked about.
+      const { data, error } = await this.db.from("memories").update(row).eq("owner_id", this.ownerId).eq("id", id)
+        .eq("type", current.type).eq("owner_approved", current.owner_approved).select("id");
       if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
       fail("update memory", error);
+      if (!data?.length) throw new BrainError("that memory changed a moment ago; reload and try again", 409);
     }
     if (cues) {
       const vectors = cueVectors;
@@ -687,10 +712,14 @@ export class Brain {
     const m = await this.get(id);
     if (!m || m.status !== "staged") throw new BrainError("no memory waiting for review with that id", 404);
     const { data: dup, error: dErr } = await this.db.from("memories")
-      .select("id, body, strength, evidence_count, owner_approved").eq("owner_id", this.ownerId).eq("status", "active")
+      .select("id, type, body, strength, evidence_count, owner_approved").eq("owner_id", this.ownerId).eq("status", "active")
       .eq("summary_norm", normalizeText(m.summary)).neq("id", id).limit(1);
     fail("look for duplicate", dErr);
     let liveId = id;
+    // Approving a procedural memory makes it a standing rule, and folding one
+    // into a rule can give that rule its text.
+    const rule = m.type === "procedural" || (dup?.[0]?.owner_approved && dup[0].type === "procedural");
+    if (rule) await this.confirmRule();
     // An app wrote the same summary earlier and the owner never approved it:
     // folding in would approve its text and importance unseen. Review shows
     // both; the owner replaces it with this one, or rejects this one.
@@ -724,7 +753,8 @@ export class Brain {
     } else {
       const { data, error } = await this.db.from("memories")
         .update({ status: "active", staged_supersedes: [], staged_reason: null, owner_approved: true })
-        .eq("owner_id", this.ownerId).eq("id", id).eq("status", "staged").select("id");
+        // Only as the kind it was when it was checked: it can't turn into a rule on the way.
+        .eq("owner_id", this.ownerId).eq("id", id).eq("status", "staged").eq("type", m.type).select("id");
       if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
       fail("approve memory", error);
       if (!data?.length) throw new BrainError("that memory was reviewed a moment ago", 409);
@@ -793,6 +823,9 @@ export class Brain {
   async setOwnerApproved(id: string, approved: boolean): Promise<Memory> {
     const m = await this.get(id);
     if (!m || m.status === "staged") throw new BrainError("memory not found", 404);
+    if (m.owner_approved === approved) return m;
+    // Whatever its kind: an approved memory of another kind can become a rule later.
+    if (approved) await this.confirmRule();
     const { error } = await this.db.from("memories").update({ owner_approved: approved })
       .eq("owner_id", this.ownerId).eq("id", id);
     fail("save approval", error);

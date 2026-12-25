@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEve
 import { api, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type TimelineRow } from "../api";
 import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Link, Loading, localDay, sourceKey } from "../ui";
 import { Icon } from "../icons";
+import { useReauth } from "../reauth";
 import { useT } from "../i18n";
 import { RecallWorkspace } from "./Recall";
 import { clampPage, graphWant, isGraphSize, LIST_PAGE, loadPages, type GraphSize } from "../memoryPages";
@@ -47,6 +48,7 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
   onCountRead?: () => CountTicket;
   onCountReadDone?: (n: number, ticket: CountTicket) => void;
 }) {
+  const reauth = useReauth({ keep: true });
   const { t } = useT();
   const [view, setViewState] = useState<View>(savedView);
   const setView = (v: View) => { setViewState(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* this visit only */ } };
@@ -251,10 +253,13 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
     } catch (err: any) { if (mine === searchTurn.current) setError(err.message); }
   }
 
+  /** Making a standing rule, or changing one, may ask for the password first. Cancelled, nothing is saved and the editor stays. */
   async function save(d: Draft) {
-    if (d.id) await api(`/memories/${d.id}`, { method: "PATCH", body: { summary: d.summary, body: d.body, type: d.type, salience: d.salience, cues: d.cues } });
+    const body = { summary: d.summary, body: d.body, type: d.type, salience: d.salience, cues: d.cues };
+    if (d.id) { if (!(await reauth.run(step => api(`/memories/${d.id}`, { ...step, method: "PATCH", body })))) return; }
     else {
-      const saved = await api<{ held_beside?: string }>("/memories", { body: { summary: d.summary, body: d.body, type: d.type, salience: d.salience, cues: d.cues } });
+      const saved = await reauth.run(step => api<{ held_beside?: string }>("/memories", { ...step, body }));
+      if (!saved) return;
       setNotice(saved?.held_beside ? t.memories.heldForReview : null);
     }
     setDraft(null); reload(); onChange();
@@ -263,7 +268,11 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
   /** Archive or restore. A failure says so on the page; nothing looks done that wasn't. */
   async function setMemoryStatus(id: string, s: "active" | "archived") {
     setError(null);
-    try { await api(`/memories/${id}`, { method: "PATCH", body: { status: s } }); }
+    try {
+      // Bringing a standing rule back may ask for the password first; archiving never does.
+      if (s === "archived") await api(`/memories/${id}`, { method: "PATCH", body: { status: s } });
+      else if (!(await reauth.run(step => api(`/memories/${id}`, { ...step, method: "PATCH", body: { status: s } })))) return;
+    }
     catch (e: any) { setError(e?.message ?? t.failed); return; }
     setDraft(null); reload(); onChange();
     if (opened?.m.id === id) await read(id).catch(() => {});
@@ -417,7 +426,8 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
         {(view !== "graph" || reading) && reader}
       </div>
 
-      {draft && <Editor key={draft.id ?? "new"} sharing={sharing} draft={draft} onClose={() => setDraft(null)} onSave={save}
+      {!draft && reauth.prompt}
+      {draft && <Editor key={draft.id ?? "new"} sharing={sharing} draft={draft} onClose={() => { reauth.cancel(); setDraft(null); }} onSave={save} reauth={reauth}
         onRuleChange={() => { reload(); onChange(); if (draft.id) void read(draft.id).catch(() => {}); }} />}
     </section>
   );
@@ -577,7 +587,9 @@ function Pager({ page, total, onPage, disabled, bottom = false }: { page: number
   );
 }
 
-function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange }: {
+function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange, reauth }: {
+  /** The page's own, so the password is asked for once however many rules are opened. */
+  reauth: ReturnType<typeof useReauth>;
   draft: Draft; sharing: boolean; onClose: () => void; onSave: (d: Draft) => Promise<void>; onRuleChange: () => void;
 }) {
   const { t } = useT();
@@ -598,18 +610,23 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange }: {
   const leave = useRef<() => void>(() => {});
   leave.current = () => { if (!changed || confirm(t.editor.discard)) onClose(); };
   const drawer = useRef<HTMLFormElement>(null);
+  const confirming = useRef<HTMLDivElement>(null);
+  const cancelConfirm = useRef(reauth.cancel);
+  cancelConfirm.current = reauth.cancel;
   useEffect(() => {
     // Focus moves into the drawer, stays there while it is open, and goes back where it was.
     const opener = document.activeElement as HTMLElement | null;
     if (!drawer.current?.contains(document.activeElement)) drawer.current?.querySelector<HTMLElement>("input, textarea, select, button")?.focus();
     const key = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); leave.current(); return; }
-      if (e.key !== "Tab" || !drawer.current) return;
-      const all = [...drawer.current.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      // While the password is asked for, the keys belong to that box: Esc closes it, not the editor.
+      const box = confirming.current ?? drawer.current;
+      if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); if (confirming.current) cancelConfirm.current(); else leave.current(); return; }
+      if (e.key !== "Tab" || !box) return;
+      const all = [...box.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
         .filter(el => !(el as HTMLButtonElement).disabled && el.tabIndex >= 0 && !el.closest("[hidden], [inert]"));
       if (!all.length) return;
       const first = all[0], last = all[all.length - 1], at = document.activeElement;
-      const inside = at instanceof Node && drawer.current.contains(at);
+      const inside = at instanceof Node && box.contains(at);
       if (e.shiftKey && (at === first || !inside)) { e.preventDefault(); last.focus(); }
       else if (!e.shiftKey && (at === last || !inside)) { e.preventDefault(); first.focus(); }
     };
@@ -619,7 +636,8 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange }: {
   async function toggleRule(approved: boolean) {
     setBusy(true);
     try {
-      const m = await api<Memory>(`/memories/${d.id}/standing-rule`, { body: { approved } });
+      const m = await reauth.run(step => api<Memory>(`/memories/${d.id}/standing-rule`, { ...step, body: { approved } }));
+      if (!m) return;
       setD({ ...d, owner_approved: m.owner_approved }); setError(null); onRuleChange();
     } catch (err: any) { setError(err.message); } finally { setBusy(false); }
   }
@@ -668,6 +686,7 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange }: {
           <button className="btn ghost" type="button" onClick={() => leave.current()}>{t.editor.cancel}</button>
         </div>
       </form>
+      {reauth.prompt && <div ref={confirming} className="drawer-confirm" onClick={e => e.stopPropagation()}>{reauth.prompt}</div>}
     </div>
   );
 }

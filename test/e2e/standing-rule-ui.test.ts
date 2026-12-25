@@ -1,0 +1,258 @@
+// Standing rules in the web app: approving, writing, changing or restoring one
+// asks for the password when the sign-in is a few minutes old, once for several
+// in a row, and cancelling changes nothing. Driven in a simulated browser
+// (happy-dom) against the real server and local Supabase; the server takes a
+// sign-in as recent for 6 seconds only. Accounts and memories are made up.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { createElement, act } from "react";
+import { acceptDisclaimer, admin, startServer, type Harness } from "./harness.js";
+import { normalizeText } from "../../src/text.js";
+import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
+
+const nodeFetch = globalThis.fetch;
+const STALE_AFTER_MS = 6000;
+let h: Harness;
+let root: { render(n: unknown): void; unmount(): void };
+let appSupabase: any;
+/** Every change the page sent about a memory: whether it carried X-Reauth, and the status. */
+let sent: { path: string; reauth: boolean; status: number }[] = [];
+
+before(async () => {
+  h = await startServer({ reauthWindowMs: STALE_AFTER_MS });
+  GlobalRegistrator.register({ url: `${h.base}/`, settings: { navigation: { disableMainFrameNavigation: true } } });
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = typeof input === "string" && input.startsWith("/") ? `${h.base}${input}` : input;
+    const res = await nodeFetch(url, init);
+    if (typeof input === "string" && /^\/api\/(memories|review)/.test(input) && (init?.method ?? (init?.body ? "POST" : "GET")) !== "GET")
+      sent.push({ path: input.replace(/[0-9a-f-]{36}/, ":id"), reauth: new Headers(init.headers).has("X-Reauth"), status: res.status });
+    return res;
+  }) as typeof fetch;
+  (window as any).fetch = globalThis.fetch;
+  (globalThis as any).confirm = (window as any).confirm = () => true;
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  (window as any).__BRAIN_CONFIG__ = { supabaseUrl: h.cfg.supabaseUrl, supabaseAnonKey: h.cfg.supabaseAnonKey, publicUrl: h.base, disclaimerVersion: DISCLAIMER_VERSION };
+  const appPath = "../../web/src/App.tsx";
+  const { App } = await import(appPath);
+  appSupabase = (await import("../../web/src/api.ts" as string)).supabase;
+  const { createRoot } = await import("react-dom/client");
+  document.body.innerHTML = '<div id="root"></div>';
+  root = createRoot(document.getElementById("root")!) as any;
+  await act(async () => { root.render(createElement(App)); });
+});
+after(async () => {
+  await act(async () => root.unmount());
+  await sleep(500);   // leaving the page ends the kept sign-in, which takes a moment
+  await appSupabase.auth.stopAutoRefresh();
+  appSupabase.auth.broadcastChannel?.close();
+  globalThis.fetch = nodeFetch;
+  await GlobalRegistrator.unregister();
+  await h.stop();
+});
+
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+async function until<T>(what: string, fn: () => T | null | undefined | false, ms = 10_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}\n---\n${document.body.textContent?.slice(0, 1500)}`);
+    await act(async () => { await sleep(50); });
+  }
+}
+const text = () => document.body.textContent ?? "";
+const prompt = () => document.querySelector('[data-testid="reauth"]');
+function button(label: string): HTMLButtonElement | null {
+  return [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === label) as HTMLButtonElement ?? null;
+}
+async function click(label: string) {
+  const b = await until(`button ${label}`, () => { const x = button(label); return x && !x.disabled ? x : null; });
+  await act(async () => { b.click(); });
+}
+async function setValue(el: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+}
+async function go(path: string) {
+  await act(async () => { window.history.pushState({}, "", path); window.dispatchEvent(new window.PopStateEvent("popstate")); });
+}
+
+/** A made-up account with a password, the notice accepted and onboarding done. */
+async function account() {
+  const email = `reauth-ui-${randomUUID()}@example.com`;
+  const password = `pw-${randomUUID()}`;
+  const { data, error } = await admin().auth.admin.createUser({ email, password, email_confirm: true });
+  if (error || !data.user) throw new Error(`create user: ${error?.message}`);
+  await acceptDisclaimer(data.user.id);
+  const { error: sErr } = await admin().from("brain_settings").upsert({ owner_id: data.user.id, onboarded: true, review_writes: false });
+  if (sErr) throw new Error(`settings: ${sErr.message}`);
+  return { id: data.user.id, email, password };
+}
+
+/** Signs the app in as `a` (as the sign-in form would) and waits for the main screen. */
+async function signInApp(a: { email: string; password: string }) {
+  await act(async () => {
+    const { error } = await appSupabase.auth.signInWithPassword({ email: a.email, password: a.password });
+    if (error) throw error;
+  });
+  await go("/memories");
+  await until(`signed in as ${a.email}`, () => text().includes(a.email) && text().includes("Memories"));
+}
+
+const byId = (id: string) => document.querySelector(`[data-testid="${id}"]`);
+async function untilGone(id: string) { await until(`${id} gone`, () => !byId(id)); }
+const goStale = () => act(async () => { await sleep(STALE_AFTER_MS + 1000); });
+
+
+async function seed(owner: string, over: Record<string, unknown> = {}) {
+  const summary = `Synthetic rule ${randomUUID().slice(0, 8)}`;
+  const { data, error } = await admin().from("memories").insert({ owner_id: owner, summary, summary_norm: normalizeText(summary),
+    type: "procedural", status: "staged", salience: 0.9, actor: "Claude", owner_approved: false, ...over }).select("id, summary").single();
+  assert.ifError(error);
+  assert.ifError((await admin().from("memory_cues").insert({ owner_id: owner, memory_id: data!.id, cue_text: "synthetic", cue_norm: "synthetic", kind: "semantic" })).error);
+  return data!;
+}
+const row = async (id: string) => (await admin().from("memories").select("summary, status, owner_approved").eq("id", id).single()).data!;
+async function confirmPassword(password: string) {
+  await setValue(await until("password box", () => byId("reauth-password") as HTMLInputElement), password);
+  await click("Confirm");
+  await untilGone("reauth");
+}
+const picks = () => document.querySelectorAll('[data-testid="review-pick"]').length;
+const drawer = () => document.querySelector('form.drawer[role="dialog"]');
+/** Opens a memory from the list and its editor. */
+async function openEditor(summary: string) {
+  await until("the memory", () => document.querySelector(`[data-testid="memory-list"]`)?.textContent?.includes(summary));
+  if (!byId("memory-reader")?.textContent?.includes(summary)) await act(async () => { ([...document.querySelectorAll('[data-testid="memory-list"] button')].find(b => b.textContent!.includes(summary)) as HTMLElement).click(); });
+  await until("the reader", () => byId("memory-reader")?.textContent?.includes(summary));
+  await click("Edit");
+  await until("the editor", () => drawer());
+}
+async function press(key: string) { await act(async () => { document.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); }); }
+
+test("Review asks for the password before a rule is approved, and only once for several in a row", async () => {
+  const a = await account();
+  const rules = [await seed(a.id), await seed(a.id), await seed(a.id)];
+  await signInApp(a);
+  await goStale();
+  await go("/review");
+  await until("the waiting rules", () => picks() === 3);
+  sent = [];
+  await click("Approve");
+  await until("password prompt", () => prompt());
+  assert.equal(document.activeElement, byId("reauth-password"), "ready to type in");
+  assert.match(prompt()!.textContent!, /approving a standing rule/);
+  await click("Cancel");
+  await untilGone("reauth");
+  for (const r of rules) assert.equal((await row(r.id)).status, "staged", "cancelling approves nothing");
+  assert.equal(picks(), 3, "and nothing leaves the list");
+  await click("Approve");
+  await confirmPassword(a.password);
+  await until("one approved", () => picks() === 2);
+  await click("Approve");
+  await until("another approved", () => picks() === 1);
+  assert.equal(prompt(), null, "not asked again");
+  assert.deepEqual(sent.map(s => [s.reauth, s.status]), [[false, 403], [false, 403], [true, 200], [true, 200]]);
+  await goStale();
+  await click("Approve");
+  await until("asked again once that sign-in is old too", () => prompt());
+  await confirmPassword(a.password);
+  await until("nothing waiting", () => picks() === 0);
+  for (const r of rules) assert.deepEqual([(await row(r.id)).status, (await row(r.id)).owner_approved], ["active", true]);
+});
+
+test("approving a selection with a rule in it asks first; cancelling keeps it all waiting", async () => {
+  const a = await account();
+  const rule = await seed(a.id), note = await seed(a.id, { type: "semantic" });
+  await signInApp(a);
+  await goStale();
+  await go("/review");
+  await until("the waiting memories", () => picks() === 2);
+  await click("Bulk actions");
+  for (const box of await until("the boxes", () => { const b = [...document.querySelectorAll<HTMLInputElement>(".batch-check input")]; return b.length === 2 && b; })) await act(async () => { box.click(); });
+  await click("Approve selected (2)");
+  await until("password prompt", () => prompt());
+  assert.equal(prompt()!.closest("[inert]"), null, "the box can be used while the list can't");
+  await click("Cancel");
+  await untilGone("reauth");
+  assert.deepEqual([(await row(rule.id)).status, (await row(note.id)).status], ["staged", "staged"]);
+  await click("Approve selected (2)");
+  await confirmPassword(a.password);
+  await until("nothing waiting", () => picks() === 0);
+  assert.deepEqual([(await row(rule.id)).status, (await row(note.id)).status], ["active", "active"]);
+});
+
+test("the editor asks over itself; Esc or Cancel there keeps what was typed", async () => {
+  const a = await account();
+  const r = await seed(a.id, { status: "active" });
+  await signInApp(a);
+  await goStale();
+  await go("/privacy"); await go("/memories");
+  await click("List");
+  await openEditor(r.summary);
+  await click("Approve as a standing rule");
+  await until("password prompt over the editor", () => prompt()?.closest(".overlay"));
+  assert.equal(drawer()!.contains(prompt()), false, "a form of its own");
+  await press("Escape");
+  await untilGone("reauth");
+  assert.ok(drawer(), "Esc closed the password box, not the editor");
+  assert.equal((await row(r.id)).owner_approved, false);
+  await click("Approve as a standing rule");
+  await confirmPassword(a.password);
+  await until("a rule now", () => byId("rule-state")?.textContent === "Approved by you as a standing rule");
+  // A change to its text, in the same sitting, isn't asked about again.
+  const input = drawer()!.querySelector("input")!;
+  await setValue(input, "Synthetic rule in other words");
+  await click("Save");
+  await until("saved", () => !drawer());
+  assert.equal((await row(r.id)).summary, "Synthetic rule in other words");
+  await goStale();
+  await openEditor("Synthetic rule in other words");
+  await setValue(drawer()!.querySelector("input")!, "Synthetic rule changed later");
+  await click("Save");
+  await until("password prompt", () => prompt());
+  await act(async () => { (prompt()!.querySelector('button[type="button"]:not([aria-pressed])') as HTMLButtonElement).click(); });
+  await untilGone("reauth");
+  assert.equal(drawer()!.querySelector("input")!.value, "Synthetic rule changed later", "still there to save");
+  assert.equal((await row(r.id)).summary, "Synthetic rule in other words");
+  // Taking the rule back is never asked about.
+  await click("Stop using as a standing rule");
+  await until("not a rule", () => byId("rule-state")?.textContent?.startsWith("Not approved"));
+  assert.equal(prompt(), null);
+});
+
+test("a new rule and a restored one ask first too; leaving the editor drops the question", async () => {
+  const a = await account();
+  const r = await seed(a.id, { status: "archived", owner_approved: true });
+  await signInApp(a);
+  await goStale();
+  await go("/privacy"); await go("/memories");
+  await click("New memory");
+  await until("the editor", () => drawer());
+  await setValue(drawer()!.querySelector("input")!, "Synthetic rule by hand");
+  const cue = drawer()!.querySelectorAll("input")[1];
+  await setValue(cue, "synthetic");
+  await act(async () => { cue.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  const kind = drawer()!.querySelector("select")!;
+  await act(async () => { kind.value = "procedural"; kind.dispatchEvent(new window.Event("change", { bubbles: true })); });
+  await click("Save");
+  await until("password prompt", () => prompt());
+  // A click beside the editor closes it, and the question with it.
+  await act(async () => { (document.querySelector(".overlay") as HTMLElement).click(); });
+  await until("closed", () => !drawer() && !prompt());
+  const mine = async () => (await admin().from("memories").select("id").eq("owner_id", a.id).eq("status", "active")).data!.length;
+  assert.equal(await mine(), 0, "nothing was saved");
+
+  await click("List");
+  await act(async () => { ([...document.querySelectorAll(".tabs button")].find(b => b.textContent!.startsWith("Archived")) as HTMLElement).click(); });
+  await click("Restore");
+  await until("password prompt on the page", () => prompt());
+  assert.equal((await row(r.id)).status, "archived");
+  await confirmPassword(a.password);
+  await until("restored", () => byId("memory-list")?.textContent?.includes(r.summary) !== true);
+  assert.equal((await row(r.id)).status, "active");
+});

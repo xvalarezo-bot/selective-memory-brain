@@ -3,6 +3,7 @@ import { api, ApiError, type Dream, type LogEntry, type Me, type Memory, type Pr
 import { AppName, CueEditor, AppKindFilters, Empty, ErrorNote, Loading, sourceKey } from "../ui";
 import { Icon } from "../icons";
 import { useT } from "../i18n";
+import { useReauth } from "../reauth";
 import { DreamsSection } from "./Dreams";
 
 type Edit = { id: string; summary: string; body: string; cues: string[] };
@@ -26,6 +27,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [pick, setPick] = useState<string | null>(null);
   const on = me.settings.review_writes;
+  const reauth = useReauth({ keep: true });
   const [dreams, setDreams] = useState<Dream[]>([]);
   const [app, setApp] = useState("");
   const [kind, setKind] = useState("");
@@ -104,7 +106,10 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
     if (!confirm(question)) return;
     setBusy("bulk"); setNotice(null); setError(null);
     try {
-      const { count } = await api<{ count: number }>("/review/bulk", { body: { action, items: batch } });
+      // Approving a standing rule may ask for the password first; cancelling decides nothing.
+      const done = await reauth.run(step => api<{ count: number }>("/review/bulk", { ...step, body: { action, items: batch } }));
+      if (!done) return;
+      const { count } = done;
       setNotice(action === "approve" ? t.review.approvedMany(count) : t.review.rejectedMany(count));
       setBulk(false);
       setPick(null);
@@ -123,15 +128,16 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   }
 
   async function toggle() {
-    try { await api("/settings", { method: "PATCH", body: { review_writes: !on } }); onChange(); }
+    // Turning it off may ask for the password first; cancelling leaves it on.
+    try { await reauth.run(step => api("/settings", { ...step, method: "PATCH", body: { review_writes: !on } })); setError(null); onChange(); }
     catch (e: any) { setError(e.message); }
   }
   async function act(m: Memory, what: "approve" | "reject" | "replace") {
     if (what === "reject" && !confirm(t.review.rejectConfirm)) return;
     setBusy(m.id);
     try {
-      if (what === "replace") await api(`/memories/${m.id}/approve`, { body: { replace: true } });
-      else await api(`/memories/${m.id}/${what}`, { method: "POST" });
+      if (what === "reject") await api(`/memories/${m.id}/reject`, { method: "POST" });
+      else if (!(await reauth.run(step => api(`/memories/${m.id}/approve`, { ...step, method: "POST", ...(what === "replace" ? { body: { replace: true } } : {}) })))) return;
       setNotice(what === "approve" ? t.review.approved(m.summary) : what === "replace" ? t.review.replaced(m.summary) : t.review.rejected(m.summary));
       setError(null); setPick(null); setEdit(null); await load(); onChange();
     } catch (e: any) { setError(e.message); }
@@ -189,7 +195,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
     finally { setBusy(null); }
   }
 
-  return (
+  return (<>
     <section className={bulk ? "batch-mode" : ""} inert={busy === "bulk"} aria-busy={busy === "bulk"}>
       <header className="page-head"><div>
         <h1>{t.review.title}</h1>
@@ -342,7 +348,9 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
         </div>
       </div>
     </section>
-  );
+    {/* Outside the list, which can't be used while a selection is being decided. */}
+    {reauth.prompt && <div className="review-confirm">{reauth.prompt}</div>}
+  </>);
 }
 
 /** The memory picked: what it says, which app suggested it, and that it stays

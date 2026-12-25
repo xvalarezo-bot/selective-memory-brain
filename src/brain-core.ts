@@ -113,6 +113,12 @@ export class BrainError extends Error {
   constructor(message: string, readonly status = 400) { super(message); this.name = "BrainError"; }
 }
 
+/** The step needs a recent sign-in, and this request has none. */
+export class ReauthRequired extends BrainError {
+  readonly code = "reauth_required";
+  constructor() { super("Confirm it's you: enter your password, or sign in again, then try once more.", 403); }
+}
+
 export const pausedError = () => new BrainError("memory is paused by its owner, so nothing was saved. They can resume it in the web app.", 423);
 
 export const MEMORY_COLUMNS = "id, actor, owner_approved, type, summary, body, salience, strength, fire_count, status, created_at, updated_at, last_fired_at, " +

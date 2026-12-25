@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { checkPassword, signOut, supabase } from "../api";
+import { useEffect, useState, type FormEvent } from "react";
+import { api, checkPassword, signOut, supabase } from "../api";
 import { NEW_PASSWORD_MIN, authKind, returnUrl } from "../account";
 import { useT } from "../i18n";
 import type { LinkProblem } from "../auth-url";
@@ -22,13 +22,65 @@ function serverProblem(t: ReturnType<typeof useT>["t"], err: unknown): string {
   }
 }
 
+/** What a new password disconnects: the account's connected AI apps and personal tokens. */
+interface Connected { apps: number; tokens: number }
+/** Counted on the server; null when it couldn't be asked. */
+async function connected(): Promise<Connected | null> {
+  try {
+    const r = await api<{ personal: unknown[]; apps: unknown[] }>("/tokens");
+    return { apps: r.apps.length, tokens: r.personal.length };
+  } catch { return null; }
+}
+/** How it went for the apps and tokens: all disconnected, some still there, or it couldn't be checked. */
+type Ended = "none" | "left" | "unknown";
+/** What is known once a new password is saved. */
+interface Saved { ended: Ended; othersOut: boolean }
+
+/** Ends the account's sessions in every other browser. False when that couldn't be confirmed. */
+async function signOutOthers(): Promise<boolean> {
+  try { return !(await supabase.auth.signOut({ scope: "others" })).error; } catch { return false; }
+}
+
+/** Says before the password is saved what saving it disconnects. */
+function DisconnectsNote() {
+  const { t } = useT();
+  const [now, setNow] = useState<Connected | null>(null);
+  useEffect(() => { let live = true; void connected().then(c => { if (live) setNow(c); }); return () => { live = false; }; }, []);
+  return <p className="muted small" data-testid="password-disconnects">{t.auth.disconnects}{now && <> {t.auth.connectedNow(now.apps, now.tokens)}</>}</p>;
+}
+/** Says the password is saved and what it ended, claiming only what was confirmed. `done` is the full sentence for when all of it was. */
+function SavedNote({ saved, done, testId }: { saved: Saved; done: string; testId: string }) {
+  const { t } = useT();
+  const [othersOut, setOthersOut] = useState(saved.othersOut);
+  const [busy, setBusy] = useState(false);
+  async function again() { setBusy(true); setOthersOut(await signOutOthers()); setBusy(false); }
+  return <>
+    <p className="ok" role="status" data-testid={testId}>{othersOut ? done : t.auth.savedHere}</p>
+    {!othersOut && (
+      <div className="notice warn stack" role="alert" data-testid="password-others">
+        <p>{t.auth.othersUnchecked}</p>
+        <div className="actions"><button type="button" className="btn" disabled={busy} onClick={again}>{t.errors.retry}</button></div>
+      </div>
+    )}
+    {saved.ended === "none"
+      ? <p className="ok" role="status" data-testid="password-ended">{t.auth.disconnected}</p>
+      : <p className="notice warn" role="alert" data-testid="password-ended">{saved.ended === "left" ? t.auth.stillConnected : t.auth.disconnectUnchecked}</p>}
+  </>;
+}
+
 /** Saves a new password, then ends every other session of the account: whoever
- *  had the old password (or an old session) is signed out everywhere else. */
-async function saveNewPassword(password: string, currentPassword?: string) {
+ *  had the old password (or an old session) is signed out everywhere else.
+ *  The database disconnects the account's AI apps and personal tokens in the
+ *  same step as the change (20270117000000); what is left is counted
+ *  afterwards, so the page never says they are gone when they aren't. */
+async function saveNewPassword(password: string, currentPassword?: string, onSaved?: () => void): Promise<Saved> {
   const { error } = await supabase.auth.updateUser(currentPassword ? { password, current_password: currentPassword } : { password });
   if (error) throw error;
-  // The password is already changed; a failure here only leaves other sessions running.
-  await supabase.auth.signOut({ scope: "others" }).catch(() => {});
+  onSaved?.();
+  // The password is already changed, so a failure from here on is said, not thrown.
+  const othersOut = await signOutOthers();
+  const left = await connected();
+  return { othersOut, ended: !left ? "unknown" : left.apps + left.tokens > 0 ? "left" : "none" };
 }
 
 /**
@@ -41,7 +93,7 @@ export function NewPasswordPage({ email, onSaved, onDone }: { email: string; onS
   const [again, setAgain] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState<Saved | null>(null);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -50,7 +102,7 @@ export function NewPasswordPage({ email, onSaved, onDone }: { email: string; onS
     setBusy(true); setError(null);
     // The mark that asks for a new password goes the moment it is saved, before the
     // message: a reload, or another tab, must not ask again.
-    try { await saveNewPassword(next); onSaved(); setSaved(true); }
+    try { setSaved(await saveNewPassword(next, undefined, onSaved)); }
     catch (err) { setError(serverProblem(t, err)); }
     finally { setBusy(false); }
   }
@@ -61,13 +113,14 @@ export function NewPasswordPage({ email, onSaved, onDone }: { email: string; onS
         <div className="card-top"><Brand /><LangToggle /></div>
         <h1>{t.auth.recoverTitle}</h1>
         {saved ? <>
-          <p className="ok" role="status" data-testid="recover-saved">{t.auth.recovered}</p>
+          <SavedNote saved={saved} done={t.auth.recovered} testId="recover-saved" />
           <div className="actions"><button className="btn primary" onClick={onDone}>{t.auth.continue}</button></div>
         </> : <>
           <p className="lead">{t.auth.recoverLead(email)}</p>
           <form onSubmit={submit} className="stack">
             <PasswordField label={t.auth.newPassword} value={next} onChange={setNext} autoComplete="new-password" minLength={NEW_PASSWORD_MIN} />
             <PasswordField label={t.auth.repeatPassword} value={again} onChange={setAgain} autoComplete="new-password" minLength={NEW_PASSWORD_MIN} />
+            <DisconnectsNote />
             <ErrorNote error={error} />
             <button className="btn primary" disabled={busy} type="submit">{t.auth.savePassword}</button>
             <button type="button" className="btn ghost" disabled={busy} onClick={() => { void signOut("local"); }}>{t.auth.cancelRecover}</button>
@@ -124,24 +177,25 @@ export function PasswordCard({ email }: { email: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [saved, setSaved] = useState<Saved | null>(null);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    setNote(null);
+    setNote(null); setSaved(null);
     const problem = newPasswordProblem(t, next, again);
     if (problem) { setError(problem); return; }
     setBusy(true); setError(null);
     try {
       if (!(await checkPassword(email, current))) { setError(t.auth.wrongCurrent); return; }
-      await saveNewPassword(next, current);
+      const after = await saveNewPassword(next, current);
       setCurrent(""); setNext(""); setAgain("");
-      setNote(t.auth.changed);
+      setSaved(after);
     } catch (err) { setError(serverProblem(t, err)); }
     finally { setBusy(false); }
   }
 
   async function emailReset() {
-    setBusy(true); setError(null); setNote(null);
+    setBusy(true); setError(null); setNote(null); setSaved(null);
     const { error } = await sendResetToMe(email);
     setBusy(false);
     if (error) setError(serverProblem(t, error)); else setNote(t.auth.resetSentMe(email));
@@ -157,8 +211,10 @@ export function PasswordCard({ email }: { email: string }) {
         <PasswordField label={t.auth.currentPassword} value={current} onChange={setCurrent} autoComplete="current-password" />
         <PasswordField label={t.auth.newPassword} value={next} onChange={setNext} autoComplete="new-password" minLength={NEW_PASSWORD_MIN} />
         <PasswordField label={t.auth.repeatPassword} value={again} onChange={setAgain} autoComplete="new-password" minLength={NEW_PASSWORD_MIN} />
+        {!saved && <DisconnectsNote />}
         <ErrorNote error={error} />
         {note && <p className="ok" role="status" data-testid="password-note">{note}</p>}
+        {saved && <SavedNote saved={saved} done={t.auth.changed} testId="password-note" />}
         <div className="actions"><button className="btn primary" disabled={busy} type="submit">{t.auth.changePassword}</button></div>
       </form>
       <p className="muted small">{t.auth.noPassword}</p>
