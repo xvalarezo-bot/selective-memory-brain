@@ -6,7 +6,7 @@ import { NEW_PASSWORD_MIN, authKind, hidesAccount, noAnswer, returnUrl, signUpOu
 import { MemoryGraph } from "../MemoryGraph";
 import { useT } from "../i18n";
 import { ACCESSIBILITY_PATH, DisclaimerText, PRIVACY_PATH, TERMS_PATH, legalHref, rememberSigninAccept } from "../disclaimer";
-import { OpenAIWords, forgetSignupAgree, rememberSignupAgree } from "../openai";
+import { OpenAIWords, signUpAgreeing } from "../openai";
 
 type Mode = "signin" | "signup" | "reset";
 /** What the form says after it was sent, and the buttons that go with it. */
@@ -29,7 +29,7 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [problem, setProblem] = useState<LinkProblem | null>(null);
   const [accepted, setAccepted] = useState(false);
-  // Optional, never ticked beforehand, and kept only for the address it was ticked with.
+  // Optional, never ticked beforehand, and kept only for the account the sign-up makes.
   const [openai, setOpenai] = useState(false);
   // The address the person said to keep although it looks mistyped.
   const [keptAsTyped, setKeptAsTyped] = useState<string | null>(null);
@@ -65,20 +65,18 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
     setBusy(true); setError(null); setOutcome(null);
     // The accept is recorded once the session starts (the server needs to know who accepted).
     rememberSigninAccept(lang);
-    if (mode === "signup") rememberSignupAgree(typed, openai, lang);
     try {
       if (mode === "signup") {
-        const { data, error } = await supabase.auth.signUp({
+        // A tick never speaks for an account that was already there.
+        const { data, error } = await signUpAgreeing(openai, lang, () => supabase.auth.signUp({
           email: typed, password, options: { emailRedirectTo: returnUrl(window.location.href) },
-        });
+        }), r => (r.error || signUpOutcome(r.data) === "exists" ? null : r.data.user?.id));
         if (error) {
-          forgetSignupAgree();
           if (authKind(error) === "exists") { setOutcome({ kind: "exists", email: typed }); return; }
           throw error;
         }
         const next = signUpOutcome(data);
         // "signed-in": the app takes over as the session starts.
-        if (next === "exists") forgetSignupAgree();
         if (next !== "signed-in") setOutcome({ kind: next, email: typed });
       } else {
         const { error } = await supabase.auth.signInWithPassword({ email: typed, password });

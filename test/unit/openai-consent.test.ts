@@ -39,10 +39,10 @@ test("it is asked again before every batch and before a retry", async () => {
 });
 
 test("a yes must be to the current wording; a no is always taken", () => {
-  const ok = { agree: true, version: OPENAI_CONSENT_VERSION, source: "notice", lang: "en" };
+  const ok = { account: "a", agree: true, version: OPENAI_CONSENT_VERSION, source: "notice", lang: "en" };
   assert.equal(answerProblem(ok), null);
   assert.equal(answerProblem({ ...ok, agree: false, version: "older" }), null);
-  for (const bad of [{ version: "older" }, { agree: 1 }, { agree: undefined }, { source: "carried_over" }, { lang: "fr" }]) assert.ok(answerProblem({ ...ok, ...bad }), JSON.stringify(bad));
+  for (const bad of [{ version: "older" }, { agree: 1 }, { agree: undefined }, { source: "carried_over" }, { lang: "fr" }, { account: undefined }, { account: "" }]) assert.ok(answerProblem({ ...ok, ...bad }), JSON.stringify(bad));
 });
 
 test("the server and the importer refuse the embedder that would send every account's text", t => {

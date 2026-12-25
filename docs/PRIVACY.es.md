@@ -154,7 +154,7 @@ para que la app funcione; ninguno te rastrea y ninguno se comparte con nadie.
 | `sb-<project>-auth-token-code-verifier` | Almacenamiento local | Una comprobación de un solo uso mientras se usa un enlace de inicio de sesión | Hasta que termina ese inicio de sesión |
 | `sb-<project>-auth-token-flow-<id>-code-verifier` | Almacenamiento local | La misma comprobación, para un inicio de sesión concreto | Hasta que termina ese inicio de sesión |
 | `pending-disclaimer-accept` | Almacenamiento de sesión | El aviso de beta que aceptaste en el formulario de inicio de sesión, hasta que se registra | Hasta que se envía, o se cierra la pestaña |
-| `pending-openai-agree` | Almacenamiento de sesión | La casilla sobre OpenAI que marcaste al registrarte, y el correo con que te registraste, hasta que se registra | Hasta que inicias sesión, o se cierra la pestaña |
+| `pending-openai-agree` | Almacenamiento de sesión | La casilla sobre OpenAI que marcaste al registrarte, y el identificador de la cuenta que creaste, hasta que se registra | Hasta que inicias sesión, o se cierra la pestaña |
 
 ## Tus derechos
 

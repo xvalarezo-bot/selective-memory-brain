@@ -141,7 +141,7 @@ works; none of them tracks you, and none is shared with anyone.
 | `sb-<project>-auth-token-code-verifier` | Local storage | A one-time check while a sign-in link is used | Until that sign-in finishes |
 | `sb-<project>-auth-token-flow-<id>-code-verifier` | Local storage | The same check, for one sign-in flow | Until that sign-in finishes |
 | `pending-disclaimer-accept` | Session storage | The beta notice you accepted on the sign-in form, until it is recorded | Until it is sent, or the tab closes |
-| `pending-openai-agree` | Session storage | The box about OpenAI you ticked while signing up, and the email you signed up with, until it is recorded | Until you sign in, or the tab closes |
+| `pending-openai-agree` | Session storage | The box about OpenAI you ticked while signing up, and the id of the account you made, until it is recorded | Until you sign in, or the tab closes |
 
 ## Your rights
 

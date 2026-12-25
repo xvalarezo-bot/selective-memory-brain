@@ -59,7 +59,7 @@ const vectors = async (u: User) => {
   return count ?? 0;
 };
 const answer = (u: User, agree: boolean, over: Record<string, unknown> = {}, on = s) =>
-  web(on, u, "/openai-consent", { body: { agree, version: OPENAI_CONSENT_VERSION, source: "settings", lang: "en", ...over } });
+  web(on, u, "/openai-consent", { body: { account: u.id, agree, version: OPENAI_CONSENT_VERSION, source: "settings", lang: "en", ...over } });
 const remember = async (u: User, summary: string, cues: string[], on = s) => {
   const r = await web(on, u, "/memories", { body: { summary, cues, type: "semantic" } });
   assert.equal(r.status, 201, JSON.stringify(r.body));
@@ -321,6 +321,28 @@ test("carrying over takes only the accounts named, made before the rule, that ne
   await answer(family, false);
   psql(`delete from public.openai_consent where owner_id = '${family.id}'`);
   assert.equal(await carryOver(admin(), family.id), "already_answered");
+});
+
+test("an answer given for one account and sent as another is saved for neither", async () => {
+  const a = await signUp(), b = await signUp();
+  const rows = async (u: User) => [
+    (await admin().from("openai_consent").select("state").eq("owner_id", u.id)).data!.map(r => r.state),
+    (await admin().from("openai_consent_log").select("state").eq("owner_id", u.id)).data!.map(r => r.state)];
+  // The question was A's, the sign-in is B's.
+  for (const agree of [true, false]) {
+    const r = await answer(b, agree, { account: a.id });
+    assert.deepEqual([r.status, r.body.code], [409, "account_changed"]);
+  }
+  assert.deepEqual([await rows(a), await rows(b)], [[[], []], [[], []]]);
+  // Stopping: A stays agreed, and so does B, vectors included.
+  await answer(a, true); await answer(b, true);
+  await remember(b, "Synthetic: the copper kettle", ["copper kettle"]);
+  await search(b, "copper kettle");
+  assert.equal((await answer(b, false, { account: a.id })).status, 409);
+  assert.deepEqual([await rows(a), await rows(b)], [[["agreed"], ["agreed"]], [["agreed"], ["agreed"]]]);
+  // An answer that doesn't say whose it is, is refused.
+  assert.equal((await answer(a, false, { account: undefined })).status, 400);
+  assert.equal((await answer(a, false)).body.state, "withdrawn");
 });
 
 test("emails in the list are shortened", () => {

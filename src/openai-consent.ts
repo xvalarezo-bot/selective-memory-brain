@@ -86,7 +86,8 @@ export async function consentStatus(db: SupabaseClient, ownerId: string): Promis
 }
 
 /** Why an answer can't be recorded, or null when it can. */
-export function answerProblem(b: { agree?: unknown; version?: unknown; source?: unknown; lang?: unknown }): string | null {
+export function answerProblem(b: { account?: unknown; agree?: unknown; version?: unknown; source?: unknown; lang?: unknown }): string | null {
+  if (typeof b.account !== "string" || !b.account) return "send account: the id of the account that was asked";
   if (typeof b.agree !== "boolean") return "send agree: true or false";
   // A no is taken whatever wording it was given to; a yes only to the current one.
   if (b.agree && b.version !== OPENAI_CONSENT_VERSION) return `agree to the current wording, version ${OPENAI_CONSENT_VERSION}`;

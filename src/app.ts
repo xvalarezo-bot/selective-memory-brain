@@ -443,6 +443,9 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     const b = req.body ?? {};
     const problem = answerProblem(b);
     if (problem) return void res.status(400).json({ error: problem });
+    // The page names the account that was asked. If the request came signed in
+    // as another one, it is nobody's answer: nothing is written.
+    if (b.account !== req.ownerId) return void res.status(409).json({ error: "this answer was given for another account, so it was not saved", code: "account_changed" });
     await recordAnswer(db, req.ownerId!, { agree: b.agree, source: b.source as ConsentSource, lang: b.lang });
     if (!b.agree) await clearOpenAIVectors(db, req.ownerId!, 8_000);
     res.json(await consentStatus(db, req.ownerId!));

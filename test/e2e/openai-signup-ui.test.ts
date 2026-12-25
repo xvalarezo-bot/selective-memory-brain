@@ -1,5 +1,5 @@
 // The box about OpenAI on the sign-up form: unticked, not required, and kept
-// only for the address it was ticked with. The real app in a made-up browser,
+// only for the account the sign-up makes. The real app in a made-up browser,
 // signed out, against made-up answers.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -53,7 +53,7 @@ test("a ticked box waits for that account's session; unticked, or for an address
   await open("https://brain.example.test/");
   await until("the form", () => byTest("beta-signin"));
   await signUpWith(EMAIL, true, user([{ id: "x" }]));
-  assert.deepEqual(JSON.parse(sessionStorage.getItem(PENDING)!), { email: EMAIL, version: V, lang: "en" });
+  assert.deepEqual(JSON.parse(sessionStorage.getItem(PENDING)!), { account: "00000000-0000-4000-8000-00000000000a", version: V, lang: "en" });
 
   await open("https://brain.example.test/");
   await until("the form", () => byTest("beta-signin"));

@@ -1020,6 +1020,11 @@ When I share something worth keeping (a preference, a decision, a fact about my 
     stop: "Stop sending to OpenAI",
     leftover: "Nothing more is sent. Some of the numbers OpenAI made are still stored here, unused.",
     finish: "Delete the rest",
+    // An answer that was stopped because the sign-in on the page changed.
+    notSaved: "Your answer about OpenAI was not saved for any account, because the sign-in in this browser changed first. Sign in again to the account you were answering for and give your answer there.",
+    notStopped: "Sending to OpenAI was not stopped, because the sign-in in this browser changed first. It is still on for that account. Sign in to it again and stop it under Privacy & data.",
+    notSure: "The sign-in in this browser changed, and we couldn't tell whether your answer about OpenAI was saved. Sign in again to the account you were answering for and check it under Privacy & data.",
+    understood: "OK",
   },
   legal: {
     back: "Back to Selective Memory",
@@ -2131,6 +2136,10 @@ Cuando comparta algo que valga la pena guardar (una preferencia, una decisión, 
     stop: "Dejar de enviar a OpenAI",
     leftover: "Ya no se envía nada más. Algunos de los números que hizo OpenAI siguen guardados aquí, sin usarse.",
     finish: "Borrar el resto",
+    notSaved: "Tu respuesta sobre OpenAI no se guardó para ninguna cuenta, porque antes cambió la sesión en este navegador. Vuelve a iniciar sesión en la cuenta para la que respondías y da tu respuesta ahí.",
+    notStopped: "No se detuvo el envío a OpenAI, porque antes cambió la sesión en este navegador. Sigue activo en esa cuenta. Vuelve a iniciar sesión en ella y detenlo en Privacidad y datos.",
+    notSure: "Cambió la sesión en este navegador y no pudimos saber si se guardó tu respuesta sobre OpenAI. Vuelve a iniciar sesión en la cuenta para la que respondías y revísala en Privacidad y datos.",
+    understood: "Entendido",
   },
   legal: {
     back: "Volver a Selective Memory",

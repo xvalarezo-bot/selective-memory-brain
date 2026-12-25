@@ -6,7 +6,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { act } from "react";
-import { fake, fakeMe, fakeSession, json, startApp, stopApp, until, click, byTest, EMAIL, OTHER_EMAIL } from "./fake-app.js";
+import { fake, fakeMe, fakeSession, json, startApp, stopApp, until, click, byTest, OTHER_USER_ID, USER_ID } from "./fake-app.js";
 
 const V = "test-openai";
 type State = "none" | "agreed" | "declined" | "withdrawn" | "unknown";
@@ -47,7 +47,7 @@ test("someone who hasn't answered is asked, in full, while the app works; agreei
   assert.ok(document.querySelector(".shell"), "the app is open behind no gate");
   await click(byTest("openai-agree")!);
   await until("the question gone", () => !byTest("openai-question"));
-  assert.deepEqual(answers, [{ agree: true, version: V, source: "notice", lang: "en" }]);
+  assert.deepEqual(answers, [{ account: USER_ID, agree: true, version: V, source: "notice", lang: "en" }]);
 });
 
 test("no is as easy as yes, and an answer that wasn't saved says so and stays asked", async () => {
@@ -69,7 +69,7 @@ test("Privacy & data shows the answer and changes it; a server without OpenAI sh
   assert.match(byTest("openai-state")!.textContent!, /You agreed/);
   await click(byTest("openai-stop")!);
   await until("off", () => /None of your text is sent/.test(byTest("openai-state")?.textContent ?? ""));
-  assert.deepEqual(answers, [{ agree: false, version: V, source: "settings", lang: "en" }]);
+  assert.deepEqual(answers, [{ account: USER_ID, agree: false, version: V, source: "settings", lang: "en" }]);
   await click(byTest("openai-agree")!);
   await until("on again", () => /You agreed/.test(byTest("openai-state")?.textContent ?? ""));
 
@@ -83,14 +83,14 @@ test("Privacy & data shows the answer and changes it; a server without OpenAI sh
   assert.ok(!byTest("openai-card") && !byTest("openai-question"));
 });
 
-test("the tick is sent once, for the address it was made with, and for no one else", async () => {
-  await open("https://brain.example.test/memories", { state: "none", pending: { email: EMAIL.toUpperCase(), version: V, lang: "es" } });
+test("the tick is sent once, for the account the sign-up made, and for no one else", async () => {
+  await open("https://brain.example.test/memories", { state: "none", pending: { account: USER_ID, version: V, lang: "es" } });
   await until("the app", () => document.querySelector(".shell"));
   await until("no question", () => !byTest("openai-question"));
-  assert.deepEqual(answers, [{ agree: true, version: V, source: "signup", lang: "es" }]);
+  assert.deepEqual(answers, [{ account: USER_ID, agree: true, version: V, source: "signup", lang: "es" }]);
   assert.equal(sessionStorage.getItem(PENDING), null);
 
-  for (const pending of [{ email: OTHER_EMAIL, version: V, lang: "en" }, { email: EMAIL, version: "older", lang: "en" }, { version: V }]) {
+  for (const pending of [{ account: OTHER_USER_ID, version: V, lang: "en" }, { account: USER_ID, version: "older", lang: "en" }, { version: V }]) {
     await open("https://brain.example.test/memories", { state: "none", pending });
     await until("the question", () => byTest("openai-question"));
     assert.deepEqual(answers, []);

@@ -115,9 +115,13 @@ recall to them at once, with nothing to re-embed.
   - `brain_cue_large_set` checks again as it saves, under a lock, so vectors that come back after a
     withdrawal are dropped.
   - The answer is given only in the web app: a box on the sign-up form (unticked, not required, kept
-    for that email only), a question in the app for whoever hasn't answered, and a card under Privacy
+    only for the account that sign-up made), a question in the app for whoever hasn't answered, and a card under Privacy
     & data. No app token can give it, and an import never does. Every answer is kept in
     `openai_consent_log`.
+  - An answer belongs to the account and the sign-in session on the page that asked. The app sends it
+    only while both are still in place, retries included, and names the account in it; the server
+    refuses one that came signed in as another account (409, `account_changed`). An answer stopped
+    this way is saved for nobody, and a note over every screen says so (`AnswerNotSaved`).
   - A no locks nothing. It counts from the next request on, and `openai_consent_clear` then empties
     the account's larger vectors a batch at a time. Agreeing again fills them again.
   - People told before this existed are carried over by hand, one account at a time

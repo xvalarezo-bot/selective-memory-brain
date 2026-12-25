@@ -1,6 +1,6 @@
 import { SkyCameras, newCameras } from "./skyCamera";
 import { useMemo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { api, configured, forgetSignInEnded, linkProblem, readSession, recoveryLink, signInEnded, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
+import { api, configured, forgetSignInEnded, linkProblem, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
 import { ErrorBoundary, CrashNote, CrashPage } from "./ErrorBoundary";
 import { LinkProblemNote, NewPasswordPage } from "./pages/Password";
 import { ConfirmPage } from "./pages/Confirm";
@@ -31,7 +31,7 @@ import { FriendsPage } from "./pages/Friends";
 import { SharedPage } from "./pages/Shared";
 import { clearInvite, pendingInvite } from "./invite";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
-import { OpenAIQuestion, sendSignupAgree } from "./openai";
+import { AnswerNotSaved, OpenAIQuestion, sendSignupAgree, type AnswerAs } from "./openai";
 
 type NavKey = "memories" | "todos" | "projects" | "friends" | "shared" | "review" | "status" | "recall" | "rooms" | "connect" | "privacy" | "admin";
 type Group = "brain" | "workspace" | "settings";
@@ -63,7 +63,7 @@ const TABS: { to: string; key: "memories" | "recall" | "review" | "todos" | "mor
 const EXTRA = ["/profile", "/more"];
 
 export function App() {
-  return <LangProvider><ErrorBoundary fallback={reset => <CrashPage onRetry={reset} />}><DeletionCheck /><Shell /></ErrorBoundary></LangProvider>;
+  return <LangProvider><ErrorBoundary fallback={reset => <CrashPage onRetry={reset} />}><DeletionCheck /><AnswerNotSaved /><Shell /></ErrorBoundary></LangProvider>;
 }
 
 /** The account was deleted, but this browser's sign-in couldn't be read to make
@@ -197,11 +197,17 @@ function Shell() {
   // The brain is read again only when the account or its sign-in session changes:
   // a refreshed token (TOKEN_REFRESHED) is the same sign-in and reloads nothing.
   const signedInAs = signInKey(session);
+  // An answer about OpenAI is bound to the sign-in this page shows (openai.tsx).
+  const shown = useRef(signInIdOf(session));
+  shown.current = signInIdOf(session);
+  const answerAs = useMemo<AnswerAs | null>(() => {
+    const as = signInIdOf(session);
+    return as && { as, live: () => sameSignInId(shown.current, as) };
+  }, [signedInAs]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setMeError(null);
     if (!signedInAs) { setMeOf(null); setProfile(null); return; }
-    const email = session?.user.email;
-    accepting.current = sendPendingAccept().then(() => sendSignupAgree(email));
+    accepting.current = sendPendingAccept().then(() => sendSignupAgree(answerAs));
     void refreshMe();
   }, [signedInAs, refreshMe]); // eslint-disable-line react-hooks/exhaustive-deps
   // Friends and their shares arrive from outside: read the counts again on each screen change.
@@ -332,7 +338,7 @@ function Shell() {
             text={t.beta.recall(new Date(me.recall_notice.from).toLocaleString(lang, { dateStyle: "long", timeStyle: "short", timeZone: "UTC" }) + " UTC",
               Date.parse(me.recall_notice.from) <= Date.now())}
             privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>}
-          {path !== "/admin" && <OpenAIQuestion me={me} onChange={() => refreshMe({ rethrow: true })} />}
+          {path !== "/admin" && answerAs && <OpenAIQuestion key={signedInAs} me={me} as={answerAs} onChange={() => refreshMe({ rethrow: true })} />}
           {path !== "/admin" && problem && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
           {path === "/add" && <AddFriendPage />}
           {under(path, "/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing}
@@ -346,7 +352,7 @@ function Shell() {
           {under(path, "/recall") && <RecallPage />}
           {under(path, "/rooms") && <RoomsPage appBlocked={me.settings.paused || me.settings.review_writes} />}
           {under(path, "/connect-apps") && <ConnectPage me={me} />}
-          {under(path, "/privacy") && <PrivacyPage me={me} onChange={refreshMe} />}
+          {under(path, "/privacy") && <PrivacyPage me={me} as={answerAs} onChange={refreshMe} />}
           {path === "/admin" && me.is_admin && <AdminPage />}
           {path === "/profile" && <ProfilePage me={me} onChange={refreshMe} />}
           {path === "/more" && <MorePage screens={screens.filter(n => !TABS.some(x => x.to === n.to)).map(n => ({ to: n.to, icon: n.icon, name: t.shell.nav[n.key], badge: badge(n.key, true) }))} />}
