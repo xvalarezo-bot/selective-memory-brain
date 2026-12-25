@@ -17,8 +17,8 @@ import { capNeighbors, formatNeighbors, linkedNeighbors, type LinkedNeighbor } f
 import { wakeOrder } from "./todo-order.js";
 import { openTodoIndex, openTodosById, savedTodoOrder } from "./todo-index.js";
 import {
-  BrainError, CUE_COLUMNS, MAX_CUES, MEMORY_COLUMNS, ReauthRequired, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, cleanCues, fail, isUuid, pageAll, pausedError,
-  type BrainSettings, type Memory, type MemoryType, type RecallHit, type Reminder, type ReviewDuplicate,
+  BrainError, CUE_COLUMNS, MAX_CUES, MEMORY_COLUMNS, MemoryChanged, ReauthRequired, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, cleanCues, fail, isUuid, pageAll, pausedError, sameWords,
+  type BrainSettings, type Memory, type MemoryType, type RecallHit, type Reminder, type ReviewDuplicate, type SeenMemory,
   type WakeProject, type WakeResult, type WakeTodo,
 } from "./brain-core.js";
 import { BrainRestore } from "./brain-restore.js";
@@ -575,9 +575,10 @@ export class Brain {
     };
   }
 
-  async update(id: string, patch: { summary?: string; body?: string | null; type?: MemoryType; salience?: number; cues?: string[]; status?: "active" | "archived" }) {
+  async update(id: string, patch: { summary?: string; body?: string | null; type?: MemoryType; salience?: number; cues?: string[]; status?: "active" | "archived"; seen?: SeenMemory }) {
     const current = await this.get(id);
     if (!current) throw new BrainError("memory not found", 404);
+    if (patch.seen && !sameWords(patch.seen, current)) throw new MemoryChanged(id);
     if (patch.status !== undefined && current.status === "staged")
       throw new BrainError("this memory waits for review: approve or reject it", 409);
     if (patch.status !== undefined && patch.status !== "active" && patch.status !== "archived") throw new BrainError("unknown status");
@@ -655,13 +656,14 @@ export class Brain {
     if (status === "archived")
       Object.assign(row, { status: "archived", archive_reason: "FORGOTTEN", archived_at: new Date().toISOString() });
     if (Object.keys(row).length) {
-      // Saved only while it is still what was looked at above: approved or made
-      // procedural meanwhile, it may be a rule now, and this edit wasn't asked about.
-      const { data, error } = await this.db.from("memories").update(row).eq("owner_id", this.ownerId).eq("id", id)
-        .eq("type", current.type).eq("owner_approved", current.owner_approved).select("id");
-      if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
-      fail("update memory", error);
-      if (!data?.length) throw new BrainError("that memory changed a moment ago; reload and try again", 409);
+      // Saved before its cues, and only over what was looked at above: an edit
+      // from another tab isn't lost, and one that became a rule meanwhile
+      // isn't changed unasked. Archiving alone changes no words, so it always goes through.
+      if (editing) await this.saveUnchanged(current, row);
+      else {
+        const { error } = await this.db.from("memories").update(row).eq("owner_id", this.ownerId).eq("id", id);
+        fail("update memory", error);
+      }
     }
     if (cues) {
       const vectors = cueVectors;
@@ -687,6 +689,25 @@ export class Brain {
     return (await this.get(id))!;
   }
 
+  /** Saves `row` over `was` in one step, only if nobody edited or approved it
+   *  since it was read. Waking in a chat and archiving touch updated_at too, so
+   *  a memory whose words are the same is read again and tried again. */
+  private async saveUnchanged(was: Memory, row: Record<string, unknown>) {
+    let at = was.updated_at;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { data, error } = await this.db.from("memories").update(row).eq("owner_id", this.ownerId).eq("id", was.id)
+        .eq("updated_at", at).select("id");
+      if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
+      fail("update memory", error);
+      if (data?.length) return;
+      const now = await this.get(was.id);
+      if (!now) throw new BrainError("memory not found", 404);
+      if (!sameWords(was, now) || now.owner_approved !== was.owner_approved) break;
+      at = now.updated_at;
+    }
+    throw new MemoryChanged(was.id);
+  }
+
   async archive(id: string, reason: ArchiveReason = "FORGOTTEN"): Promise<boolean> {
     if (!isUuid(id)) return false;
     const { data, error } = await this.db.from("memories")
@@ -707,64 +728,59 @@ export class Brain {
   // ------------------------------------------------------------- review
   /** The owner lets a staged memory into recall. If an active memory already
    *  says the same thing, the staged one is folded into it. Then the memories
-   *  it was written to replace are archived. Returns the memory now active. */
-  async approve(id: string, opts: { replaceDuplicate?: boolean } = {}): Promise<Memory> {
-    const m = await this.get(id);
-    if (!m || m.status !== "staged") throw new BrainError("no memory waiting for review with that id", 404);
-    const { data: dup, error: dErr } = await this.db.from("memories")
-      .select("id, type, body, strength, evidence_count, owner_approved").eq("owner_id", this.ownerId).eq("status", "active")
-      .eq("summary_norm", normalizeText(m.summary)).neq("id", id).limit(1);
-    fail("look for duplicate", dErr);
-    let liveId = id;
-    // Approving a procedural memory makes it a standing rule, and folding one
-    // into a rule can give that rule its text.
-    const rule = m.type === "procedural" || (dup?.[0]?.owner_approved && dup[0].type === "procedural");
-    if (rule) await this.confirmRule();
-    // An app wrote the same summary earlier and the owner never approved it:
-    // folding in would approve its text and importance unseen. Review shows
-    // both; the owner replaces it with this one, or rejects this one.
-    if (dup?.length && !dup[0].owner_approved) {
-      if (!opts.replaceDuplicate)
-        throw new BrainError("an app already saved a memory with this summary that you haven't approved. Review shows it beside this one: replace it with this one, or reject this one.", 409);
-      await this.supersede([dup[0].id], id, "SUPERSEDED");
-      dup.length = 0;
-    }
-    if (dup?.length) {
-      liveId = dup[0].id;
-      const strength = Number(dup[0].strength);
-      const { error: upErr } = await this.db.from("memories").update({
-        body: dup[0].body ?? m.body, strength: Math.min(1, strength + 0.1 * (1 - strength)), owner_approved: true,
-        evidence_count: Number(dup[0].evidence_count) + m.evidence_count,
-      }).eq("owner_id", this.ownerId).eq("id", liveId);
-      fail("merge approved memory", upErr);
-      const { data: have, error: hErr } = await this.db.from("memory_cues").select("cue_norm")
-        .eq("owner_id", this.ownerId).eq("memory_id", liveId).eq("kind", "semantic");
-      fail("read cues", hErr);
-      const norms = new Set((have ?? []).map(r => r.cue_norm as string));
-      const move = (m.cues ?? []).filter(c => c.kind === "temporal" || (!c.auto && !norms.has(normalizeText(c.cue_text))))
-        .slice(0, MAX_CUES).map(c => c.id);
-      if (move.length) {
-        const { error: mvErr } = await this.db.from("memory_cues").update({ memory_id: liveId })
-          .eq("owner_id", this.ownerId).in("id", move);
-        fail("move cues", mvErr);
+   *  it was written to replace are archived. Returns the memory now active.
+   *  The database does all of it in one step (memory_approve), and only if
+   *  every memory it touches is still as it was read here: one edited since
+   *  is left alone, this one keeps waiting, and the person is told. `seen` is
+   *  the text they had on screen. */
+  async approve(id: string, opts: { replaceDuplicate?: boolean; seen?: SeenMemory } = {}): Promise<Memory> {
+    type Touched = SeenMemory & { id: string; updated_at: string; owner_approved: boolean };
+    let first: { m: Memory; touched: Touched[] } | null = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const m = await this.get(id);
+      if (!m || m.status !== "staged") throw new BrainError("no memory waiting for review with that id", 404);
+      if (opts.seen && !sameWords(opts.seen, m)) throw new MemoryChanged(id);
+      const norm = normalizeText(m.summary);
+      const active = () => this.db.from("memories").select("id, type, summary, body, salience, owner_approved, updated_at")
+        .eq("owner_id", this.ownerId).eq("status", "active").neq("id", id);
+      const { data: same, error: dErr } = await active().eq("summary_norm", norm).limit(1);
+      fail("look for duplicate", dErr);
+      const { data: old, error: oErr } = m.staged_supersedes.length ? await active().in("id", m.staged_supersedes) : { data: [], error: null };
+      fail("read replaced memories", oErr);
+      const dup = (same?.[0] ?? null) as Touched | null;
+      const touched = [...(dup ? [dup] : []), ...((old ?? []) as Touched[]).filter(o => o.id !== dup?.id)];
+      if (!first) first = { m, touched };
+      else {
+        // Read again because something moved: only a wake or a decay may have.
+        if (!sameWords(first.m, m)) throw new MemoryChanged(id);
+        for (const was of first.touched) {
+          const now = touched.find(o => o.id === was.id);
+          if (!now || !sameWords(was, now) || was.owner_approved !== now.owner_approved) throw new MemoryChanged(was.id);
+        }
+        const added = touched.find(o => !first!.touched.some(was => was.id === o.id));
+        if (added) throw new MemoryChanged(added.id);
       }
-      const { error: delErr } = await this.db.from("memories").delete().eq("owner_id", this.ownerId).eq("id", id).eq("status", "staged");
-      fail("remove folded memory", delErr);
-    } else {
-      const { data, error } = await this.db.from("memories")
-        .update({ status: "active", staged_supersedes: [], staged_reason: null, owner_approved: true })
-        // Only as the kind it was when it was checked: it can't turn into a rule on the way.
-        .eq("owner_id", this.ownerId).eq("id", id).eq("status", "staged").eq("type", m.type).select("id");
+      // Approving a procedural memory makes it a standing rule, and folding one
+      // into a rule can give that rule its text.
+      if (m.type === "procedural" || (dup?.owner_approved && dup.type === "procedural")) await this.confirmRule();
+      // An app wrote the same summary earlier and the owner never approved it:
+      // folding in would approve its text and importance unseen. Review shows
+      // both; the owner replaces it with this one, or rejects this one.
+      if (dup && !dup.owner_approved && !opts.replaceDuplicate)
+        throw new BrainError("an app already saved a memory with this summary that you haven't approved. Review shows it beside this one: replace it with this one, or reject this one.", 409);
+      const { data, error } = await this.db.rpc("memory_approve", {
+        p_owner: this.ownerId, p_id: id, p_seen_at: m.updated_at, p_touched: touched.map(o => ({ id: o.id, at: o.updated_at })),
+        p_norm: norm, p_replace: opts.replaceDuplicate === true, p_max_cues: MAX_CUES,
+      });
       if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
+      if (error && ["40001", "40P01"].includes(error.code)) continue;
       fail("approve memory", error);
-      if (!data?.length) throw new BrainError("that memory was reviewed a moment ago", 409);
+      const done = data as { outcome: string; id?: string } | null;
+      if (done?.outcome === "approved") return (await this.get(done.id!))!;
+      if (done?.outcome === "gone") throw new BrainError("that memory was reviewed a moment ago", 409);
+      if (done?.outcome !== "changed") throw new BrainError("approving returned an unexpected answer", 502);
     }
-    const replaced = m.staged_supersedes.filter(v => v !== liveId);
-    if (replaced.length) {
-      if (m.staged_reason === "MERGED") await this.foldSources(liveId, replaced);
-      else await this.supersede(replaced, liveId, "SUPERSEDED");
-    }
-    return (await this.get(liveId))!;
+    throw new MemoryChanged(id);
   }
 
   /** Only an unapproved active match needs the replace comparison. All
@@ -820,15 +836,20 @@ export class Brain {
    *  what a dream proposes is shown to the owner alone. */
   /** The owner marks a procedural memory as a standing rule, or takes that
    *  back. Only the web app calls this; apps can never approve a rule. */
-  async setOwnerApproved(id: string, approved: boolean): Promise<Memory> {
+  async setOwnerApproved(id: string, approved: boolean, seen?: SeenMemory): Promise<Memory> {
     const m = await this.get(id);
     if (!m || m.status === "staged") throw new BrainError("memory not found", 404);
     if (m.owner_approved === approved) return m;
-    // Whatever its kind: an approved memory of another kind can become a rule later.
-    if (approved) await this.confirmRule();
-    const { error } = await this.db.from("memories").update({ owner_approved: approved })
-      .eq("owner_id", this.ownerId).eq("id", id);
-    fail("save approval", error);
+    if (approved) {
+      if (seen && !sameWords(seen, m)) throw new MemoryChanged(id);
+      // Whatever its kind: an approved memory of another kind can become a rule later.
+      await this.confirmRule();
+      // Only the words that were looked at are approved.
+      await this.saveUnchanged(m, { owner_approved: true });
+    } else {
+      const { error } = await this.db.from("memories").update({ owner_approved: false }).eq("owner_id", this.ownerId).eq("id", id);
+      fail("save approval", error);
+    }
     return (await this.get(id))!;
   }
 
@@ -846,27 +867,6 @@ export class Brain {
     return count ?? 0;
   }
 
-  /** A merged memory starts as strong and as well-used as its strongest
-   *  source and carries the evidence of all of them; the sources are archived. */
-  private async foldSources(survivorId: string, sourceIds: string[]) {
-    const { data: sources, error } = await this.db.from("memories")
-      .select("id, strength, fire_count, evidence_count").eq("owner_id", this.ownerId).eq("status", "active")
-      .in("id", sourceIds.filter(v => v !== survivorId));
-    fail("read merged sources", error);
-    const others = sources ?? [];
-    if (!others.length) return;
-    const { data: survivor, error: sErr } = await this.db.from("memories")
-      .select("strength, fire_count, evidence_count").eq("owner_id", this.ownerId).eq("id", survivorId).single();
-    fail("read merged memory", sErr);
-    const { error: upErr } = await this.db.from("memories").update({
-      strength: Math.max(Number(survivor!.strength), ...others.map(r => Number(r.strength))),
-      fire_count: Number(survivor!.fire_count) + others.reduce((n, r) => n + Number(r.fire_count), 0),
-      evidence_count: Number(survivor!.evidence_count) + others.reduce((n, r) => n + Number(r.evidence_count), 0),
-    }).eq("owner_id", this.ownerId).eq("id", survivorId);
-    fail("update merged memory", upErr);
-    await this.supersede(others.map(r => r.id), survivorId, "MERGED");
-  }
-
   // ------------------------------------------------------------- import, restore, export
   /** Import, restore in pieces and export live in brain-restore.ts. */
   private get restorer(): BrainRestore {
@@ -882,16 +882,6 @@ export class Brain {
   exportAll() { return this.restorer.exportAll(); }
 
   // ------------------------------------------------------------- upkeep
-  /** Archive these active memories of this account in favour of `by`. */
-  private async supersede(ids: string[], by: string, reason: ArchiveReason): Promise<string[]> {
-    if (!ids.length) return [];
-    const { data, error } = await this.db.from("memories")
-      .update({ status: "archived", archive_reason: reason, archived_at: new Date().toISOString(), superseded_by: by })
-      .eq("owner_id", this.ownerId).eq("status", "active").in("id", ids).select("id");
-    fail("archive replaced memories", error);
-    return (data ?? []).map(r => r.id as string);
-  }
-
   /** Weaken memories unused for a week, by the time since decay last ran. It
    *  runs only at sleep, never archives, and never takes a memory below its
    *  floor. The database locks this account's maintenance row, so concurrent

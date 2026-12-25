@@ -14,7 +14,7 @@ import { AcceptCache, DISCLAIMER_REQUIRED, DISCLAIMER_VERSION, acceptProblem, ac
 import { DEFAULT_RATE_LIMITS, type AppConfig } from "./config.js";
 import { createEmbedder, createRecallEmbedder, type Embedder, type RecallEmbedder } from "./embeddings.js";
 import { Brain, BrainError } from "./brain.js";
-import { ReauthRequired } from "./brain-core.js";
+import { MemoryChanged, ReauthRequired, type SeenMemory } from "./brain-core.js";
 import { reviewBulk } from "./review.js";
 import { RateLimiter, SignInLookups, addressKey, limitWith, limiter } from "./limiter.js";
 import { BUSY_RETRY_SECONDS, BodyBudget, jsonBody, type WithBody } from "./bodies.js";
@@ -323,6 +323,14 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   const reauth = (req: Authed, _res: Response, next: NextFunction) => {
     confirmed(req).then(ok => next(ok ? undefined : new ReauthRequired()), next);
   };
+  /** The memory's words as the page had them when the person decided, if it said. */
+  const seenIn = (body: any): SeenMemory | undefined => {
+    const s = body?.seen;
+    if (s === undefined || s === null) return undefined;
+    if (typeof s.summary !== "string" || typeof s.type !== "string" || typeof s.salience !== "number" || !(s.body === null || typeof s.body === "string"))
+      throw new BrainError("seen takes the memory's summary, body, type and salience");
+    return { summary: s.summary, body: s.body, type: s.type, salience: s.salience };
+  };
   /** The signed-in person's brain, for the steps that can make or change a
    *  standing rule: only then does it ask for a recent sign-in. */
   const ownerBrain = (req: Authed) => new Brain(db, req.ownerId!, embedder, { ...opts, confirmRule: () => confirmed(req) });
@@ -565,7 +573,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     const b = req.body ?? {};
     res.json(await ownerBrain(req).update(String(req.params.id), {
       summary: b.summary, body: b.body, type: b.type, salience: b.salience,
-      cues: Array.isArray(b.cues) ? b.cues.map(String) : undefined, status: b.status,
+      cues: Array.isArray(b.cues) ? b.cues.map(String) : undefined, status: b.status, seen: seenIn(b),
     }));
   }));
   api.delete("/memories/:id", h(async (req, res) => {
@@ -583,11 +591,11 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     res.json(await reviewBulk(db, req.ownerId!, req.body, cfg.maxLinks, () => confirmed(req)));
   }));
   api.post("/memories/:id/approve", h(async (req, res) => {
-    res.json(await ownerBrain(req).approve(String(req.params.id), { replaceDuplicate: req.body?.replace === true }));
+    res.json(await ownerBrain(req).approve(String(req.params.id), { replaceDuplicate: req.body?.replace === true, seen: seenIn(req.body) }));
   }));
   // Only the owner makes a procedural memory a standing rule, here.
   api.post("/memories/:id/standing-rule", h(async (req, res) => {
-    res.json(await ownerBrain(req).setOwnerApproved(String(req.params.id), req.body?.approved !== false));
+    res.json(await ownerBrain(req).setOwnerApproved(String(req.params.id), req.body?.approved !== false, seenIn(req.body)));
   }));
   api.post("/memories/:id/reject", h(async (req, res) => {
     const ok = await brainFor(req.ownerId!).reject(String(req.params.id));
@@ -797,6 +805,10 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     if (error) throw new Error(error.message);
     const personal = (data ?? []).filter(t => t.kind === "personal");
     const grants = new Map<string, any>();
+    // What still works right now: an app through its access token or, once that
+    // has run out, through the refresh token that gets it the next one.
+    const lives = (t: { expires_at: string | null }) => !t.expires_at || new Date(t.expires_at) > new Date();
+    const liveApps = new Set((data ?? []).filter(t => t.kind !== "personal" && lives(t)).map(t => t.grant_id));
     for (const t of data ?? []) {
       if (t.kind === "personal") continue;
       if (t.kind === "refresh" && t.expires_at && new Date(t.expires_at) < new Date()) continue;
@@ -821,6 +833,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     res.json({
       personal: personal.map(t => ({ ...t, actor: actorOf(t.name) })),
       apps: [...grants.values()].map(g => ({ ...g, actor: actorOf(g.name, g.name_unverified === true) })),
+      live: { personal: personal.filter(lives).length, apps: liveApps.size },
     });
   }));
   api.post("/tokens", reauth, h(async (req, res) => {
@@ -913,6 +926,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   }
 
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof MemoryChanged) return void res.status(err.status).json({ error: err.message, code: err.code, memory_id: err.memoryId });
     if (err instanceof ReauthRequired) return void res.status(err.status).json({ error: err.message, code: err.code });
     if (err instanceof BrainError) return void res.status(err.status).json({ error: err.message });
     if ((err as any)?.type === "entity.parse.failed") return void res.status(400).json({ error: "invalid JSON" });

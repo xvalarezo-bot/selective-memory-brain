@@ -4,6 +4,7 @@ import { AppName, CueEditor, AppKindFilters, Empty, ErrorNote, Loading, sourceKe
 import { Icon } from "../icons";
 import { useT } from "../i18n";
 import { useReauth } from "../reauth";
+import { ChangedNote, changedMemory, seenOf } from "../changed";
 import { DreamsSection } from "./Dreams";
 
 type Edit = { id: string; summary: string; body: string; cues: string[] };
@@ -24,6 +25,8 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [loadFailed, setLoadFailed] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
+  /** A memory edited elsewhere while this page was deciding, as it is now. */
+  const [changed, setChanged] = useState<{ says: string; m: Memory } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [pick, setPick] = useState<string | null>(null);
   const on = me.settings.review_writes;
@@ -98,13 +101,14 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
     if (busy || !selected.size || (action === "approve" && blocked)) return;
     const batch = [...selected].map(key => {
       const [kind, id] = key.split(":");
-      return { kind, id };
+      const m = kind === "memory" && action === "approve" ? items.find(x => x.id === id) : undefined;
+      return { kind, id, ...(m ? { seen: seenOf(m) } : {}) };
     });
     const rules = items.some(m => m.type === "procedural" && selected.has("memory:" + m.id));
     const question = action === "reject" ? t.review.rejectQuestion(batch.length)
       : t.review.approveQuestion(batch.length) + (rules ? "\n" + t.review.ruleNote : "");
     if (!confirm(question)) return;
-    setBusy("bulk"); setNotice(null); setError(null);
+    setBusy("bulk"); setNotice(null); setError(null); setChanged(null);
     try {
       // Approving a standing rule may ask for the password first; cancelling decides nothing.
       const done = await reauth.run(step => api<{ count: number }>("/review/bulk", { ...step, body: { action, items: batch } }));
@@ -116,9 +120,11 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
       clearSelection();
       await load();
     } catch (e) {
+      const now = await changedMemory(e);
       clearSelection();
       await load();
-      setError(e instanceof ApiError && [404, 409].includes(e.status) ? t.review.bulkConflict
+      if (now) { setChanged({ says: t.review.changedMany, m: now }); setPick(now.id); }
+      else setError(e instanceof ApiError && [404, 409].includes(e.status) ? t.review.bulkConflict
         : e instanceof ApiError && e.status === 429 ? t.rooms.rateError : t.review.bulkFailed);
     } finally {
       setDreamReload(n => n + 1);
@@ -134,14 +140,23 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   }
   async function act(m: Memory, what: "approve" | "reject" | "replace") {
     if (what === "reject" && !confirm(t.review.rejectConfirm)) return;
-    setBusy(m.id);
+    setBusy(m.id); setChanged(null);
     try {
       if (what === "reject") await api(`/memories/${m.id}/reject`, { method: "POST" });
-      else if (!(await reauth.run(step => api(`/memories/${m.id}/approve`, { ...step, method: "POST", ...(what === "replace" ? { body: { replace: true } } : {}) })))) return;
+      else if (!(await reauth.run(step => api(`/memories/${m.id}/approve`, { ...step, body: { replace: what === "replace", seen: seenOf(m) } })))) return;
       setNotice(what === "approve" ? t.review.approved(m.summary) : what === "replace" ? t.review.replaced(m.summary) : t.review.rejected(m.summary));
       setError(null); setPick(null); setEdit(null); await load(); onChange();
-    } catch (e: any) { setError(e.message); }
+    } catch (e: any) { await failed(e, m.id); }
     finally { setBusy(null); }
+  }
+  /** A failed decision about a memory. One that was edited meanwhile is shown as it is now, and stays picked to decide again. */
+  async function failed(e: any, id: string) {
+    const now = await changedMemory(e);
+    if (!now) { setError(e.message); return; }
+    setError(null); setNotice(null);
+    await load();
+    setPick(id);
+    setChanged({ says: now.id === id ? t.review.changedThis : t.review.changedOther, m: now });
   }
   async function actTodo(todo: Todo, what: "approve" | "reject") {
     if (what === "reject" && !confirm(t.review.todoRejectConfirm)) return;
@@ -187,11 +202,12 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   async function saveEdit(e: FormEvent) {
     e.preventDefault();
     if (!edit) return;
-    setBusy(edit.id);
+    setBusy(edit.id); setChanged(null);
+    const was = allItems.find(m => m.id === edit.id);
     try {
-      await api(`/memories/${edit.id}`, { method: "PATCH", body: { summary: edit.summary, body: edit.body, cues: edit.cues } });
+      await api(`/memories/${edit.id}`, { method: "PATCH", body: { summary: edit.summary, body: edit.body, cues: edit.cues, ...(was ? { seen: seenOf(was) } : {}) } });
       setEdit(null); setError(null); setNotice(t.review.saved); await load();
-    } catch (err: any) { setError(err.message); }
+    } catch (err: any) { await failed(err, edit.id); }
     finally { setBusy(null); }
   }
 
@@ -204,6 +220,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
 
       <ErrorNote error={error} onRetry={loadFailed ? () => { setError(null); setLoading(true); void load(); } : undefined} />
       {notice && <p className="ok" role="status">{notice}</p>}
+      {changed && <ChangedNote says={changed.says} m={changed.m} />}
 
       {loading && <Loading />}
       {!loading && (apps.length > 0 || app || kind) && (
@@ -240,7 +257,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
               <div className="batch-row" key={m.id}>
                 {checkbox("memory:" + m.id, m.summary)}
                 <button type="button" className={`row mem-card review-pick${m.id === current?.id ? " selected" : ""}`}
-                  aria-current={m.id === current?.id ? "true" : undefined} data-testid="review-pick" onClick={() => { setPick(m.id); setEdit(null); }}>
+                  aria-current={m.id === current?.id ? "true" : undefined} data-testid="review-pick" onClick={() => { setPick(m.id); setEdit(null); setChanged(null); }}>
                   <span className="mem-card-top">
                     <span className="kind">{t.typesShort[m.type]}</span>
                     <AppName actor={m.actor} />

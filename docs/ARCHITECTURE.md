@@ -770,6 +770,15 @@ importance, archived or not. Taking a rule back, archiving or deleting it and ch
 nothing. Review and Memories keep the fresh sign-in for the next rule, for 4.5 minutes at most or
 until the page is left, so several in a row ask for the password once.
 
+**A decision is saved only over the text it was made on.** Approving a waiting memory is one
+transaction (`memory_approve`, `20270119000000_approve_unchanged`): it locks that memory, the active
+one saying the same thing and the ones it replaces, and does all of it only if none was edited since
+the server read them. Otherwise nothing changes, the memory keeps waiting, and the answer is 409 with
+the code `memory_changed` and the id of the one that changed. Saving an edit and approving a rule
+check the same way, and a selection is refused whole. The web app sends the words it had on screen
+(`seen`), so an edit made while the page was open counts too, and shows the newer text to decide on
+again. Waking in a chat or fading is not an edit.
+
 **A new password ends every token.** When an account's password changes, the database revokes its
 personal tokens and app connections and spends any approval under way, in the same transaction
 (`20270117000000_password_change_ends_tokens`, a trigger on `auth.users`). So it holds however the

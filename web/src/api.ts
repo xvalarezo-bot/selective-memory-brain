@@ -54,7 +54,9 @@ export async function checkPassword(email: string, password: string): Promise<bo
 export type ApiFailure = "http" | "timeout" | "network" | "session" | "signedOut" | "service" | "changed";
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly kind: ApiFailure = "http", readonly code: string | null = null) { super(message); }
+  constructor(message: string, readonly status: number, readonly kind: ApiFailure = "http", readonly code: string | null = null,
+    /** The memory that changed meanwhile, when code is "memory_changed". */
+    readonly memoryId: string | null = null) { super(message); }
 }
 
 /** A fresh sign-in made for one protected step (export, delete, a new token),
@@ -397,7 +399,7 @@ function finish<T>(a: Answer): T {
     if (a.status === 401) throw new ApiError(words().signedOut, 401, "signedOut");
     const code = !a.unreadable && typeof a.json?.code === "string" ? a.json.code : null;
     const said = (!a.unreadable && typeof a.json?.error === "string" && a.json.error) || `request failed (${a.status})`;
-    throw new ApiError(serverError(said, a.status, currentLang()), a.status, "http", code);
+    throw new ApiError(serverError(said, a.status, currentLang()), a.status, "http", code, typeof a.json?.memory_id === "string" ? a.json.memory_id : null);
   }
   // Every successful answer with a body is JSON: one that can't be read (cut off, broken) is a failure, never an empty success.
   if (a.unreadable) throw new ApiError(words().badAnswer, a.status, "http");

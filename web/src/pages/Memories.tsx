@@ -3,6 +3,7 @@ import { api, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hi
 import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Link, Loading, localDay, sourceKey } from "../ui";
 import { Icon } from "../icons";
 import { useReauth } from "../reauth";
+import { ChangedNote, changedMemory, seenOf, type Seen } from "../changed";
 import { useT } from "../i18n";
 import { RecallWorkspace } from "./Recall";
 import { clampPage, graphWant, isGraphSize, LIST_PAGE, loadPages, type GraphSize } from "../memoryPages";
@@ -22,6 +23,8 @@ const savedSize = (): GraphSize => {
 type Draft = {
   id?: string; summary: string; body: string; type: MemoryType; salience: number; cues: string[];
   status?: Memory["status"]; deep?: DeepMemory; owner_approved?: boolean;
+  /** What the memory said when the editor opened it, so saving never writes over a newer edit unseen. */
+  seen?: Seen;
 };
 const blank: Draft = { summary: "", body: "", type: "semantic", salience: 0.5, cues: [] };
 
@@ -235,7 +238,7 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
   function edit(o: Open) {
     setDraft({
       id: o.m.id, summary: o.m.summary, body: o.m.body ?? "", type: o.m.type, salience: o.m.salience, status: o.m.status, deep: o.deep,
-      owner_approved: o.m.owner_approved,
+      owner_approved: o.m.owner_approved, seen: seenOf(o.m),
       cues: o.m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text),
     });
   }
@@ -256,7 +259,7 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
   /** Making a standing rule, or changing one, may ask for the password first. Cancelled, nothing is saved and the editor stays. */
   async function save(d: Draft) {
     const body = { summary: d.summary, body: d.body, type: d.type, salience: d.salience, cues: d.cues };
-    if (d.id) { if (!(await reauth.run(step => api(`/memories/${d.id}`, { ...step, method: "PATCH", body })))) return; }
+    if (d.id) { if (!(await reauth.run(step => api(`/memories/${d.id}`, { ...step, method: "PATCH", body: { ...body, seen: d.seen } })))) return; }
     else {
       const saved = await reauth.run(step => api<{ held_beside?: string }>("/memories", { ...step, body }));
       if (!saved) return;
@@ -601,7 +604,20 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange, reaut
     e.preventDefault();
     if (!d.cues.length) { setError(t.editor.needCue); return; }
     setBusy(true);
-    try { await onSave(d); } catch (err: any) { setError(err.message); } finally { setBusy(false); }
+    try { await onSave(d); } catch (err: any) { await failed(err); } finally { setBusy(false); }
+  }
+  /** Edited elsewhere since this editor opened: shows that text beside what was typed, and the next Save or approval is about it. */
+  const [theirs, setTheirs] = useState<Memory | null>(null);
+  async function failed(err: any) {
+    const now = await changedMemory(err);
+    if (!now) { setError(err.message); return; }
+    setError(null); setTheirs(now);
+    setD(v => ({ ...v, seen: seenOf(now), owner_approved: now.owner_approved, status: now.status }));
+  }
+  function takeTheirs(m: Memory) {
+    setD(v => ({ ...v, summary: m.summary, body: m.body ?? "", type: m.type, salience: m.salience,
+      cues: m.cues.filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text) }));
+    setTheirs(null);
   }
   // Esc, Cancel or a tap beside the drawer ask before throwing away what was typed;
   // with nothing changed they just close.
@@ -636,10 +652,10 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange, reaut
   async function toggleRule(approved: boolean) {
     setBusy(true);
     try {
-      const m = await reauth.run(step => api<Memory>(`/memories/${d.id}/standing-rule`, { ...step, body: { approved } }));
+      const m = await reauth.run(step => api<Memory>(`/memories/${d.id}/standing-rule`, { ...step, body: { approved, seen: d.seen } }));
       if (!m) return;
-      setD({ ...d, owner_approved: m.owner_approved }); setError(null); onRuleChange();
-    } catch (err: any) { setError(err.message); } finally { setBusy(false); }
+      setD({ ...d, owner_approved: m.owner_approved }); setError(null); setTheirs(null); onRuleChange();
+    } catch (err: any) { await failed(err); } finally { setBusy(false); }
   }
   return (
     <div className="overlay" onClick={() => leave.current()}>
@@ -681,6 +697,9 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange, reaut
           </div>
         )}
         <ErrorNote error={error} />
+        {theirs && <ChangedNote says={t.editor.changed} m={theirs}>
+          <div className="actions"><button className="btn" type="button" disabled={busy} onClick={() => takeTheirs(theirs)}>{t.editor.useSaved}</button></div>
+        </ChangedNote>}
         <div className="actions">
           <button className="btn primary" disabled={busy} type="submit">{t.editor.save}</button>
           <button className="btn ghost" type="button" onClick={() => leave.current()}>{t.editor.cancel}</button>

@@ -119,6 +119,19 @@ export class ReauthRequired extends BrainError {
   constructor() { super("Confirm it's you: enter your password, or sign in again, then try once more.", 403); }
 }
 
+/** What a person was looking at when they decided: the memory's own words, not
+ *  the counters that move by themselves when it wakes. */
+export interface SeenMemory { summary: string; body: string | null; type: string; salience: number }
+export const sameWords = (a: SeenMemory, b: SeenMemory) => a.summary === b.summary && (a.body?.trim() || null) === (b.body?.trim() || null)
+  && a.type === b.type && Math.abs(a.salience - b.salience) < 1e-6;
+
+/** The memory was edited after it was read, so nothing was saved: the person
+ *  looks at it as it is now (memoryId) and decides again. */
+export class MemoryChanged extends BrainError {
+  readonly code = "memory_changed";
+  constructor(readonly memoryId: string) { super("that memory changed a moment ago; reload and try again", 409); }
+}
+
 export const pausedError = () => new BrainError("memory is paused by its owner, so nothing was saved. They can resume it in the web app.", 423);
 
 export const MEMORY_COLUMNS = "id, actor, owner_approved, type, summary, body, salience, strength, fire_count, status, created_at, updated_at, last_fired_at, " +
