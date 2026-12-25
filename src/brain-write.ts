@@ -213,13 +213,15 @@ export class BrainWrite {
     o: { reviewStaging: boolean; ownerWrite: boolean; distinct: boolean; stagedReason?: "SUPERSEDED" | "MERGED"; supersedesOnlyIfStaged?: boolean; seen?: Seen[] }) {
     const touched: { id: string; version: number }[] = [];
     type Planned = { status: "active" | "staged"; norm: string; body: string | null; approved: boolean; cues: Set<string> };
-    type Row = { id: string; body: string | null; owner_approved: boolean; ref?: number };
+    type Row = { id: string; body: string | null; owner_approved: boolean; ref?: number; type?: string; salience?: number; version?: number };
     const ops: Record<string, unknown>[] = [];
     const planned: Planned[] = []; // one per insert op, by op index (merges leave a hole)
     const archivedHere = new Set<string>();
     const results: { op?: number; fixed?: SavedMemory; summary: string; staged: boolean; heldBeside?: string; heldBesideRef?: number }[] = [];
     const fresh: { op: Record<string, unknown>; text: string; auto: boolean }[] = [];
 
+    // Read once: the plan rests on this read alone, and the save checks its
+    // version, so a change that comes after it is planned for again.
     const findSame = async (status: "active" | "staged", norm: string, body: string | null): Promise<Row | null> => {
       // An earlier memory of this write that will be saved under this summary.
       for (let k = 0; k < planned.length; k++) {
@@ -228,12 +230,12 @@ export class BrainWrite {
           return { id: "", body: p.body, owner_approved: p.approved, ref: k };
       }
       const { data, error } = await this.db.from("memories")
-        .select("id, body, owner_approved").eq("owner_id", this.ownerId)
+        .select("id, body, owner_approved, type, salience, version").eq("owner_id", this.ownerId)
         .eq("status", status).eq("summary_norm", norm).limit(o.distinct ? 50 : 1);
       fail("look for duplicate", error);
       // A distinct save is the same as another only when its body is the same too.
       const row = (data ?? []).find(r => !archivedHere.has(r.id as string) && (!o.distinct || (r.body ?? null) === body));
-      return row ? { id: row.id as string, body: row.body ?? null, owner_approved: !!row.owner_approved } : null;
+      return row ? { id: row.id as string, body: row.body ?? null, owner_approved: !!row.owner_approved, type: row.type, salience: Number(row.salience), version: row.version } : null;
     };
 
     for (const it of items) {
@@ -261,18 +263,16 @@ export class BrainWrite {
       let landsOnRule = false;
       const confirmRule = o.ownerWrite && !staging ? this.opts.confirmRule : undefined;
       if ((o.seen || confirmRule) && existing?.id) {
-        const { data: t, error } = await this.db.from("memories").select("id, type, body, salience, version")
-          .eq("owner_id", this.ownerId).eq("id", existing.id).maybeSingle();
-        fail("read the memory with this summary", error);
-        // Gone meanwhile: the save finds that out and plans again.
-        const on = (t ?? { id: existing.id, version: 0 }) as { id: string; version: number; type?: string; body?: string | null; salience?: number };
+        const on = existing;
         landsOnRule = on.type === "procedural";
-        // Saying it again adds to it. Other details would replace ones the owner may not have seen,
-        // and a rule made more important can start opening every new chat unseen.
-        if (o.seen && !o.seen.some(s => s.id === on.id && s.version === on.version)
-          && ((it.body && on.body && on.body !== it.body) || (landsOnRule && it.salience > Number(on.salience))))
+        // Saying it again adds to it. A save made on another version of it is refused, whatever it holds
+        // now: details taken out on purpose stay out. So is one that would replace details the owner may
+        // not have seen, or make a rule more important, which can start it opening every new chat unseen.
+        const seen = o.seen?.find(s => s.id === on.id);
+        if (o.seen && seen?.version !== on.version
+          && (seen || (it.body && on.body && on.body !== it.body) || (landsOnRule && it.salience > on.salience!)))
           throw new MemoryChanged(on.id, "memory_exists");
-        touched.push({ id: on.id, version: on.version });
+        touched.push({ id: on.id, version: on.version! });
       }
       // What the owner writes is approved, so a procedural memory is a standing
       // rule at once, and saying a rule again can change its text: both need a

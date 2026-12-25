@@ -383,3 +383,49 @@ test("an archived rule edited as another connection restores it isn't what the n
   await still(u).update(id, { summary: "Synthetic: words written for a live rule", seen: live });
   assert.deepEqual((await still(u).wake("Synthetic app", new Date())).standing_rules.map(r => r.summary), ["Synthetic: words written for a live rule"]);
 });
+
+/** The account's brain, with `meanwhile` landing once, right after a save first looked for the memory with its summary. */
+function betweenLookups(u: User, meanwhile: () => Promise<unknown>) {
+  let done = false;
+  const db = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: async (input, init) => {
+    const answer = await fetch(input, init);
+    const url = decodeURIComponent(String(input instanceof Request ? input.url : input));
+    if (!done && /\/memories\?/.test(url) && url.includes("summary_norm=eq.")) { done = true; const body = await answer.text(); await meanwhile(); return new Response(body, answer); }
+    return answer;
+  } } });
+  const b = new Brain(db, u.id, createEmbedder("hash"), { semanticThreshold: 0.45, sweepLimit: 5, maxMemories: 0, confirmRule: async () => true });
+  return { b, landed: () => done };
+}
+const wakes = async (u: User) => (await still(u).wake("Synthetic app", new Date())).standing_rules.map(r => r.id);
+
+test("a rule turned off while the same summary is being saved stays off, and the save waits in Review", async () => {
+  for (const [name, how, shown] of [["seen", (id: string, u: User) => still(u).setOwnerApproved(id, false), true], ["not seen yet", (id: string, u: User) => still(u).setOwnerApproved(id, false), false],
+    ["turned off and on, then off", async (id: string, u: User) => { for (const on of [false, true, false]) await still(u).setOwnerApproved(id, on); }, true]] as const) {
+    const u = await signUp(), summary = `Synthetic rule ${randomUUID()}`;
+    const rule = await seed(u, { summary });
+    const { b, landed } = betweenLookups(u, () => how(rule, u));
+    const [saved] = await b.write("web", [{ summary, type: "procedural", salience: 0.9, cues: ["pistachio"] }], { seen: shown ? [await seenNow(rule)] : [] });
+    assert.ok(landed());
+    const now = await row(rule);
+    assert.deepEqual([now.owner_approved, now.status, now.evidence_count, await cuesOf(rule)], [false, "active", 1, ["walnut"]], `${name}: the rule is as it was turned off`);
+    assert.deepEqual([saved.staged, saved.merged, saved.held_beside], [true, false, rule], name);
+    assert.deepEqual([(await row(saved.id)).status, (await row(saved.id)).owner_approved], ["staged", false], name);
+    assert.deepEqual(await wakes(u), [], name);
+  }
+});
+
+test("details cleared on purpose don't come back from a save made on an older version, tried again or not", async () => {
+  const u = await signUp(), summary = `Synthetic rule ${randomUUID()}`;
+  const rule = await seed(u, { summary, body: "old details" });
+  const seen = await seenNow(rule);
+  const save = (body: string | null, on: Seen) => web(h, u, "/memories", { body: { summary, body, type: "procedural", salience: 0.9, cues: ["walnut"], seen: [on] } });
+  await still(u).update(rule, { body: null });
+  for (const body of ["old details", "old details", null]) {
+    const r = await save(body, seen);
+    assert.deepEqual([r.status, r.body.code, r.body.memory_id], [409, "memory_exists", rule]);
+    assert.deepEqual([(await row(rule)).body, (await row(rule)).evidence_count], [null, 1], "still cleared");
+  }
+  // Seen as it is now, it can be given details again.
+  assert.equal((await save("new details", await seenNow(rule))).status, 200);
+  assert.equal((await row(rule)).body, "new details");
+});

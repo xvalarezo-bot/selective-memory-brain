@@ -11,8 +11,8 @@
 -- they never cause a conflict.
 --
 -- An archived memory that comes back also gets a new version, whatever brought
--- it back: words written or deleted while it slept would otherwise reach the
--- apps, and what reached them can't be taken back. So does one whose place in
+-- it back: words written or deleted while it slept would otherwise wake in a
+-- chat or open one, and what an app was given can't be taken back. So does one whose place in
 -- the archive changes (why it is there, or what replaced it). Archiving alone
 -- moves nothing, so decisions compare the status beside the version.
 --
@@ -225,8 +225,9 @@ grant execute on function public.memory_approve(uuid, uuid, jsonb, text, boolean
 -- "changed", or "replaced" with the memory that took its place meanwhile (it
 -- was merged or replaced, so the edit would reach nobody). Archived by hand
 -- meanwhile, the edit is saved and the memory stays archived: what was edited
--- was live on the page, and nothing asleep reaches an app. Restored meanwhile,
--- it has a new version, so the answer is "changed".
+-- was live on the page, and nothing asleep wakes in a chat or opens one. An app
+-- that has its id can still read it, with the edit (brain_recall_deep).
+-- Restored meanwhile, it has a new version, so the answer is "changed".
 create function public.memory_edit(
   p_owner uuid, p_id uuid, p_version integer, p_status text, p_set jsonb, p_cues jsonb, p_summary_cue jsonb
 ) returns jsonb
