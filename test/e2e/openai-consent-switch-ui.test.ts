@@ -171,8 +171,12 @@ test("the box at sign-up speaks only for the account that sign-up made", async (
 
 test("the box at sign-up counts when the sign-up signs in at once", async () => {
   await open("/", null);
+  // The session is announced before the sign-up says which account it made, and
+  // here that takes a while longer: the tick waits for it.
+  const { data } = fake.apiModule.supabase.auth.onAuthStateChange(async () => { await sleep(150); });
   await signUp(EMAIL, () => ({ ...fakeSession(), user: newUser() }));
   await until("the app", () => document.querySelector(".shell"));
+  data.subscription.unsubscribe();
   assert.deepEqual((sent as Sent[]).map(x => [x.sub, x.body.agree]), [[USER_ID, true]]);
   assert.ok(!byTest("openai-question"));
 });
@@ -231,6 +235,22 @@ test("a token refresh carries the answer over only on the same sign-in", async (
     }
     assert.deepEqual(sent, [], when);
   }
+});
+
+test("a page that has moved on sends nothing, even while the old sign-in can still be read", async () => {
+  await open("/memories", fakeSession());
+  await until("the question", () => byTest("openai-question"));
+  const storage = fake.apiModule.supabase.auth.storage, inner = storage.getItem;
+  // Between the press and the send, the page hears of another account; storage still has the first.
+  Object.defineProperty(storage, "getItem", { configurable: true, writable: true, value: async () => {
+    Object.defineProperty(storage, "getItem", { configurable: true, writable: true, value: inner });
+    await fake.apiModule.supabase.auth._notifyAllSubscribers("SIGNED_IN", other(), false);
+    await sleep(20);
+    return JSON.stringify(fakeSession());
+  } });
+  await click(byTest("openai-agree")!);
+  await until("told it wasn't saved", note);
+  assert.deepEqual(sent, []);
 });
 
 test("the server refusing it for another account is not saved either", async () => {

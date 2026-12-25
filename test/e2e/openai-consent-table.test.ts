@@ -25,9 +25,10 @@ const ANSWERS = [
   { name: "the question, no", agree: false, source: "notice" }, { name: "settings, yes", agree: true, source: "settings" }, { name: "settings, stop", agree: false, source: "settings" },
 ] as const;
 /** Ways to name an account that isn't the one signed in, or no account at all. */
-const WRONG: [string, () => unknown][] = [
-  ["another account", () => other.id], ["an account that doesn't exist", () => randomUUID()], ["left out", () => undefined], ["null", () => null], ["empty", () => ""],
-  ["a list with the right one", () => [me.id]], ["an object with the right one", () => ({ id: me.id })], ["true", () => true], ["the right one with a space", () => `${me.id} `], ["the email", () => me.email],
+const WRONG: [string, () => unknown, 400 | 409][] = [
+  ["another account", () => other.id, 409], ["an account that doesn't exist", () => randomUUID(), 409], ["left out", () => undefined, 400], ["null", () => null, 400], ["empty", () => "", 400],
+  ["a list with the right one", () => [me.id], 400], ["an object with the right one", () => ({ id: me.id }), 400], ["true", () => true, 400],
+  ["the right one with a space", () => `${me.id} `, 409], ["the email", () => me.email, 409],
 ];
 let cells = 0;
 for (const held of ["none", "agreed", "declined", "withdrawn"] as Held[])
@@ -37,10 +38,10 @@ for (const held of ["none", "agreed", "declined", "withdrawn"] as Held[])
     for (const u of [me, other]) { if (held === "agreed" || held === "withdrawn") await set(u, true); if (held === "declined" || held === "withdrawn") await set(u, false); }
     const before = [await kept(me), await kept(other)];
     const bad: string[] = [];
-    for (const a of ANSWERS) for (const [how, account] of WRONG) {
+    for (const a of ANSWERS) for (const [how, account, status] of WRONG) {
       cells++;
       const r = await web(h, me, "/openai-consent", { body: { account: account(), agree: a.agree, version: V, source: a.source, lang: "en" } });
-      if (![400, 409].includes(r.status)) bad.push(`${a.name}, account ${how}: ${r.status}`);
+      if (r.status !== status) bad.push(`${a.name}, account ${how}: ${r.status}`);
       try { assert.deepEqual([await kept(me), await kept(other)], before); } catch { bad.push(`${a.name}, account ${how}: something was written`); }
     }
     assert.deepEqual(bad, []);

@@ -78,10 +78,12 @@ const inStorage = () => JSON.parse(auth().storage.getItem(STORAGE_KEY) ?? "null"
 let shown: SignedIn;
 const hear = async (s: SignedIn, event = s ? "SIGNED_IN" : "SIGNED_OUT") => { shown = s; await auth()._notifyAllSubscribers(event, s, false); };
 /** Runs `then` around the next read of the stored sign-in. */
+let readHook = 0;
 function atNextRead(before: boolean, then: () => void) {
   const storage = auth().storage, inner = storage.getItem;
   Object.defineProperty(storage, "getItem", { configurable: true, writable: true, value: (k: string) => {
     if (k !== STORAGE_KEY) return inner.call(storage, k);
+    readHook++;
     Object.defineProperty(storage, "getItem", { configurable: true, writable: true, value: inner });
     if (before) { then(); return inner.call(storage, k); }
     const was = inner.call(storage, k);
@@ -142,7 +144,9 @@ async function cell(name: Action, moment: Moment, change: Change, heard: boolean
     store(to);
     if (heard) pending = hear(to, change === "the same sign-in gets a new token" ? "TOKEN_REFRESHED" : undefined);
   };
-  let refreshed = 1;
+  let refreshed = 1, refusals = 0;
+  // The client remembers a refused refresh for a while; each cell asks afresh.
+  if (started) auth().lastRefreshFailure = null;
   fake.refresh = () => json(fakeSession({ n: ++refreshed }));
 
   // Up to the moment of the press. For the box at sign-up that is A's session
@@ -183,9 +187,10 @@ async function cell(name: Action, moment: Moment, change: Change, heard: boolean
       fake.refresh = () => { turn(); return json(fakeSession({ n: ++refreshed })); }; break;
     case "as the refresh after a 401 is refused":
       onArrival = h => (whoSent(h)!.n === 0 ? unauthorized() : undefined);
-      fake.refresh = () => { turn(); return json({ code: "refresh_token_not_found", error_code: "refresh_token_not_found", msg: "Invalid Refresh Token" }, 400); }; break;
+      fake.refresh = () => { refusals++; turn(); return json({ code: "refresh_token_not_found", error_code: "refresh_token_not_found", msg: "Invalid Refresh Token" }, 400); }; break;
     case "after a failed try, before the next press": onArrival = () => json({ error: "try later" }, 503); break;
   }
+  readHook = 0;
   let presses = target ? 1 : 0;
   await press();
   await settle();
@@ -225,6 +230,10 @@ async function cell(name: Action, moment: Moment, change: Change, heard: boolean
       } else no(p.note && (SURE.test(p.note) || UNSURE.test(p.note)), `${when}: not saved, the page moved on, and nothing says so`);
     }
   };
+  // Each cell really is the moment it says.
+  if (MOMENTS.indexOf(moment) >= 3) assert.ok(arrived.length > 0, "the first try reached the server");
+  if (moment === MOMENTS[1] || moment === MOMENTS[2]) assert.equal(readHook, 1, "the sign-in was read, and changed at that moment");
+  if (moment === MOMENTS[6] || moment === MOMENTS[7]) assert.ok(refreshed > 1 || refusals > 0, "the refresh was asked for");
   no(failedShown, "the failed try wasn't shown");
   audit("before the page hears of it");
   // Every page hears of it in the end.
