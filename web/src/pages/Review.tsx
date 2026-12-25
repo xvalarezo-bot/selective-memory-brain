@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, ApiError, type Dream, type LogEntry, type Me, type Memory, type Project, type ReviewDuplicate, type StagedLink, type Todo } from "../api";
+import { api, ApiError, type Dream, type LogEntry, type Me, type Memory, type Project, type ReviewDuplicate, type Seen, type StagedLink, type Todo } from "../api";
 import { AppName, CueEditor, AppKindFilters, Empty, ErrorNote, Loading, sourceKey } from "../ui";
 import { Icon } from "../icons";
 import { useT } from "../i18n";
 import { useReauth } from "../reauth";
+import { ChangedNote, changedMemory, seenOf } from "../changed";
 import { DreamsSection } from "./Dreams";
 
-type Edit = { id: string; summary: string; body: string; cues: string[] };
+type Edit = { id: string; summary: string; body: string; cues: string[]; seen: Seen };
 
 /** Staged review: what AI apps saved while review is on waits here, and wakes
  *  only once the owner approves it. */
@@ -18,12 +19,16 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [allChanges, setChanges] = useState<(LogEntry & { project_title: string })[]>([]);
   const [allLinks, setLinks] = useState<StagedLink[]>([]);
   const [dups, setDups] = useState<Map<string, ReviewDuplicate["memory"]>>(new Map());
+  /** The memories approving each one also touches (the one it matches, the ones it replaces), as they were when the page loaded. */
+  const [touches, setTouches] = useState<Record<string, Seen[]>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // The waiting items didn't load: never shown as "nothing to review".
   const [loadFailed, setLoadFailed] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
+  /** A memory edited elsewhere while this page was deciding, as it is now. */
+  const [changed, setChanged] = useState<{ says: string; m: Memory } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [pick, setPick] = useState<string | null>(null);
   const on = me.settings.review_writes;
@@ -81,10 +86,10 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
         api<{ todos: Todo[] }>("/todos/staged"),
         api<{ projects: Project[]; changes: (LogEntry & { project_title: string })[] }>("/projects/staged"),
         api<{ links: StagedLink[] }>("/links/staged"),
-        api<{ duplicates: ReviewDuplicate[]; individual: string[] }>("/memories/review-duplicates"),
+        api<{ duplicates: ReviewDuplicate[]; individual: string[]; touches?: Record<string, Seen[]> }>("/memories/review-duplicates"),
       ]);
       clearSelection();
-      setIndividual(new Set(dp.individual));
+      setIndividual(new Set(dp.individual)); setTouches(dp.touches ?? {});
       setDups(new Map(dp.duplicates.map(d => [d.staged_id, d.memory])));
       setItems(r.memories); setTodos(td.todos); setProjects(pj.projects); setChanges(pj.changes); setLinks(ln.links); setError(null); setLoadFailed(false);
     } catch (e: any) { setError(e.message); setLoadFailed(true); }
@@ -98,13 +103,14 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
     if (busy || !selected.size || (action === "approve" && blocked)) return;
     const batch = [...selected].map(key => {
       const [kind, id] = key.split(":");
-      return { kind, id };
+      const m = kind === "memory" ? items.find(x => x.id === id) : undefined;
+      return { kind, id, ...(m ? { seen: m.version } : {}) };
     });
     const rules = items.some(m => m.type === "procedural" && selected.has("memory:" + m.id));
     const question = action === "reject" ? t.review.rejectQuestion(batch.length)
       : t.review.approveQuestion(batch.length) + (rules ? "\n" + t.review.ruleNote : "");
     if (!confirm(question)) return;
-    setBusy("bulk"); setNotice(null); setError(null);
+    setBusy("bulk"); setNotice(null); setError(null); setChanged(null);
     try {
       // Approving a standing rule may ask for the password first; cancelling decides nothing.
       const done = await reauth.run(step => api<{ count: number }>("/review/bulk", { ...step, body: { action, items: batch } }));
@@ -116,9 +122,11 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
       clearSelection();
       await load();
     } catch (e) {
+      const now = await changedMemory(e);
       clearSelection();
       await load();
-      setError(e instanceof ApiError && [404, 409].includes(e.status) ? t.review.bulkConflict
+      if (now) { setChanged({ says: t.review.changedMany, m: now.m }); setPick(now.m.id); }
+      else setError(e instanceof ApiError && [404, 409].includes(e.status) ? t.review.bulkConflict
         : e instanceof ApiError && e.status === 429 ? t.rooms.rateError : t.review.bulkFailed);
     } finally {
       setDreamReload(n => n + 1);
@@ -134,14 +142,32 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   }
   async function act(m: Memory, what: "approve" | "reject" | "replace") {
     if (what === "reject" && !confirm(t.review.rejectConfirm)) return;
-    setBusy(m.id);
+    setBusy(m.id); setChanged(null);
     try {
-      if (what === "reject") await api(`/memories/${m.id}/reject`, { method: "POST" });
-      else if (!(await reauth.run(step => api(`/memories/${m.id}/approve`, { ...step, method: "POST", ...(what === "replace" ? { body: { replace: true } } : {}) })))) return;
+      if (what === "reject") await api(`/memories/${m.id}/reject`, { body: { seen: seenOf(m) } });
+      else if (!(await reauth.run(step => api(`/memories/${m.id}/approve`, { ...step, body: { replace: what === "replace", seen: [seenOf(m), ...(touches[m.id] ?? [])] } })))) return;
       setNotice(what === "approve" ? t.review.approved(m.summary) : what === "replace" ? t.review.replaced(m.summary) : t.review.rejected(m.summary));
       setError(null); setPick(null); setEdit(null); await load(); onChange();
-    } catch (e: any) { setError(e.message); }
+    } catch (e: any) { await failed(e, m.id); }
     finally { setBusy(null); }
+  }
+  /** A failed decision about a memory. One that was edited meanwhile is shown as it is now, and stays picked to decide again. */
+  async function failed(e: any, id: string) {
+    const now = (await changedMemory(e))?.m;
+    if (!now) {
+      // Deleted meanwhile: there is nothing to show, but the page reads the rest again so it can be decided.
+      if (e instanceof ApiError && e.memoryId) await load();
+      setError(e.message);
+      return;
+    }
+    setNotice(null);
+    await load();
+    setPick(id);
+    // What was typed stays; saving it again is about the text shown now.
+    if (now.id === id) setEdit(v => v?.id === id ? { ...v, seen: seenOf(now) } : v);
+    // The next decision is about the other one as shown here, not as it may be by now.
+    else setTouches(v => ({ ...v, [id]: (v[id] ?? []).map(s => s.id === now.id ? seenOf(now) : s) }));
+    setChanged({ says: now.id === id ? t.review.changedThis : t.review.changedOther, m: now });
   }
   async function actTodo(todo: Todo, what: "approve" | "reject") {
     if (what === "reject" && !confirm(t.review.todoRejectConfirm)) return;
@@ -187,11 +213,11 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   async function saveEdit(e: FormEvent) {
     e.preventDefault();
     if (!edit) return;
-    setBusy(edit.id);
+    setBusy(edit.id); setChanged(null);
     try {
-      await api(`/memories/${edit.id}`, { method: "PATCH", body: { summary: edit.summary, body: edit.body, cues: edit.cues } });
+      await api(`/memories/${edit.id}`, { method: "PATCH", body: { summary: edit.summary, body: edit.body, cues: edit.cues, seen: edit.seen } });
       setEdit(null); setError(null); setNotice(t.review.saved); await load();
-    } catch (err: any) { setError(err.message); }
+    } catch (err: any) { await failed(err, edit.id); }
     finally { setBusy(null); }
   }
 
@@ -204,6 +230,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
 
       <ErrorNote error={error} onRetry={loadFailed ? () => { setError(null); setLoading(true); void load(); } : undefined} />
       {notice && <p className="ok" role="status">{notice}</p>}
+      {changed && <ChangedNote says={changed.says} m={changed.m} />}
 
       {loading && <Loading />}
       {!loading && (apps.length > 0 || app || kind) && (
@@ -240,7 +267,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
               <div className="batch-row" key={m.id}>
                 {checkbox("memory:" + m.id, m.summary)}
                 <button type="button" className={`row mem-card review-pick${m.id === current?.id ? " selected" : ""}`}
-                  aria-current={m.id === current?.id ? "true" : undefined} data-testid="review-pick" onClick={() => { setPick(m.id); setEdit(null); }}>
+                  aria-current={m.id === current?.id ? "true" : undefined} data-testid="review-pick" onClick={() => { setPick(m.id); setEdit(null); setChanged(null); }}>
                   <span className="mem-card-top">
                     <span className="kind">{t.typesShort[m.type]}</span>
                     <AppName actor={m.actor} />
@@ -405,7 +432,7 @@ function Proposed({ m, dup, edit, busy, onEdit, onSaveEdit, onAct }: {
             <div className="actions">
               <button className="btn danger" disabled={busy} onClick={() => onAct("reject")}>{t.review.reject}</button>
               <span className="spacer" />
-              <button className="btn" disabled={busy} onClick={() => onEdit({ id: m.id, summary: m.summary, body: m.body ?? "", cues: cues.map(c => c.cue_text) })}>{t.review.edit}</button>
+              <button className="btn" disabled={busy} onClick={() => onEdit({ id: m.id, summary: m.summary, body: m.body ?? "", cues: cues.map(c => c.cue_text), seen: seenOf(m) })}>{t.review.edit}</button>
               {dup
                 ? <button className="btn primary" disabled={busy} onClick={() => onAct("replace")} data-testid="review-replace">{t.review.replace}</button>
                 : <button className="btn primary" disabled={busy} onClick={() => onAct("approve")}>{t.review.approve}</button>}

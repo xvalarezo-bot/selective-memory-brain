@@ -54,7 +54,9 @@ export async function checkPassword(email: string, password: string): Promise<bo
 export type ApiFailure = "http" | "timeout" | "network" | "session" | "signedOut" | "service" | "changed";
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly kind: ApiFailure = "http", readonly code: string | null = null) { super(message); }
+  constructor(message: string, readonly status: number, readonly kind: ApiFailure = "http", readonly code: string | null = null,
+    /** The memory to look at, when code is "memory_changed", "memory_replaced" or "memory_exists". */
+    readonly memoryId: string | null = null) { super(message); }
 }
 
 /** A fresh sign-in made for one protected step (export, delete, a new token),
@@ -397,7 +399,7 @@ function finish<T>(a: Answer): T {
     if (a.status === 401) throw new ApiError(words().signedOut, 401, "signedOut");
     const code = !a.unreadable && typeof a.json?.code === "string" ? a.json.code : null;
     const said = (!a.unreadable && typeof a.json?.error === "string" && a.json.error) || `request failed (${a.status})`;
-    throw new ApiError(serverError(said, a.status, currentLang()), a.status, "http", code);
+    throw new ApiError(serverError(said, a.status, currentLang()), a.status, "http", code, typeof a.json?.memory_id === "string" ? a.json.memory_id : null);
   }
   // Every successful answer with a body is JSON: one that can't be read (cut off, broken) is a failure, never an empty success.
   if (a.unreadable) throw new ApiError(words().badAnswer, a.status, "http");
@@ -414,7 +416,12 @@ export interface ReviewDuplicate {
   memory: { id: string; actor: string; type: MemoryType; summary: string; body: string | null; salience: number; created_at: string };
 }
 
+/** Which version of a memory a decision is about. */
+export interface Seen { id: string; version: number; status: "active" | "archived" | "staged" }
+
 export interface Memory {
+  /** Moves when what it says changes, cues included. */
+  version: number;
   id: string; actor: string; type: MemoryType; summary: string; body: string | null; salience: number; strength: number;
   fire_count: number; status: "active" | "archived" | "staged"; created_at: string; updated_at: string; last_fired_at: string | null; cues: Cue[];
   valence: number; claim_kind: ClaimKind | null; evidence_count: number; archive_reason: ArchiveReason | null;
