@@ -324,3 +324,59 @@ test("decisions, app saves, wakes, fading and restores at once never lock each o
   assert.equal(kept, 14, "every edit went through");
   assert.deepEqual([(await row(ids[11])).body, await cuesOf(ids[11])].flat(), ["edit 14", "kept 14", "walnut"].flat());
 });
+
+// Status isn't part of the version, so a delete compares both: it can't be undone.
+for (const [saw, now] of [["archived", "active"], ["active", "archived"]] as const) test(`a memory seen ${saw} that is ${now} by then isn't deleted, with the version unchanged`, async () => {
+  const u = await signUp();
+  const as = (status: string) => ({ status, archive_reason: status === "archived" ? "FORGOTTEN" : null });
+  const id = await seed(u, as(saw));
+  const [seen] = await versions(id);
+  // Already changed, by the web app's own route.
+  assert.equal((await web(h, u, `/memories/${id}`, { method: "PATCH", body: { status: now, seen } })).status, 200);
+  assert.deepEqual(await seenNow(id), { ...seen, status: now }, "archiving and restoring leave the version alone");
+  const r = await web(h, u, `/memories/${id}`, { method: "DELETE", body: { seen } });
+  assert.deepEqual([r.status, r.body?.code, r.body?.memory_id], [409, "memory_changed", id]);
+  assert.equal((await row(id)).status, now);
+  // Being changed by another connection as the delete reaches it.
+  await edit(id, as(saw));
+  const closed = await holding(`update public.memories set status = '${now}', archive_reason = ${now === "archived" ? "'FORGOTTEN'" : "null"} where id = '${id}'`);
+  await refused(still(u).remove(id, seen), id);
+  await closed;
+  assert.equal((await row(id)).status, now);
+  // Seen as it is now, it is deleted.
+  assert.equal((await web(h, u, `/memories/${id}`, { method: "DELETE", body: { seen: await seenNow(id) } })).status, 204);
+  assert.equal(await row(id), null);
+});
+
+test("a status changed meanwhile does nothing a person can't take back: edit, rule approval, archive, restore, reject", async () => {
+  const u = await signUp();
+  const archived = { status: "archived", archive_reason: "FORGOTTEN" }, active = { status: "active", archive_reason: null };
+  // An edit is kept and the status stays, both ways round.
+  for (const [saw, now] of [[archived, active], [active, archived]]) {
+    const id = await seed(u, saw);
+    const [seen] = await versions(id);
+    await edit(id, now);
+    await still(u).update(id, { body: "kept", seen });
+    assert.deepEqual([(await row(id)).body, (await row(id)).status], ["kept", now.status]);
+  }
+  // A rule approved as it is archived stays archived.
+  const rule = await seed(u, { owner_approved: false });
+  const [seenRule] = await versions(rule);
+  await edit(rule, archived);
+  await still(u).setOwnerApproved(rule, true, seenRule);
+  assert.deepEqual([(await row(rule)).status, (await row(rule)).owner_approved], ["archived", true]);
+  // Archiving or restoring what is already so changes nothing.
+  const id = await seed(u);
+  const [seen] = await versions(id);
+  await edit(id, { status: "archived", archive_reason: "MERGED" });
+  await still(u).update(id, { status: "archived", seen });
+  assert.equal((await seenNow(id)).version, seen.version);
+  assert.equal((await admin().from("memories").select("archive_reason").eq("id", id).single()).data!.archive_reason, "MERGED");
+  // A waiting memory that was approved meanwhile can't be rejected away, alone or in a selection.
+  const pending = await seed(u, { status: "staged", owner_approved: false });
+  const [seenPending] = await versions(pending);
+  await edit(pending, active);
+  assert.equal(await still(u).reject(pending, seenPending), false);
+  await assert.rejects(reviewBulk(admin(), u.id, { action: "reject", items: [{ kind: "memory", id: pending, seen: seenPending.version }] }, 5000, async () => true), (e: any) => e.status === 404);
+  assert.equal((await row(pending)).status, "active");
+});

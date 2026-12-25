@@ -29,7 +29,7 @@ export function ChangedNote({ says, m, children }: { says: string; m: Memory; ch
       <div className="review-dup">
         <span className="row-title">{m.summary}</span>
         <span className="row-meta">{t.types[m.type]} · {t.editor.importance(Math.round(m.salience * 100))}
-          {m.status === "archived" && <> · {t.memories.reasons[m.archive_reason ?? "FORGOTTEN"]}</>}</span>
+          {m.status !== "staged" && <> · {m.status === "active" ? t.memories.activeNow : t.memories.reasons[m.archive_reason ?? "FORGOTTEN"]}</>}</span>
         {m.body && <p className="review-body changed-body">{m.body}</p>}
         {cues.length > 0 && <span className="chips">{cues.map(c => <span className="chip" key={c.id}>{c.cue_text}</span>)}</span>}
       </div>

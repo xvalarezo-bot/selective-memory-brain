@@ -809,6 +809,8 @@ that memory as it is now, cues too, to decide on again: `memory_changed`; `memor
 one being edited was merged into or replaced by another, named by its id; `memory_exists`, when a new
 memory would put its details in place of ones already here. A memory only archived or restored by
 hand while its editor was open is still the same memory: the edit is saved and the status stays.
+Deleting can't be undone, so it compares the status too, in the same statement: a memory restored or
+archived elsewhere since the page loaded isn't deleted.
 Locks are taken in one order everywhere: the account's `review:` lock, its settings, its `memories:`
 lock (also held by app saves, sleep merges and imports), then the memories, by id. Waking and fading
 take only the memories, by id as well.

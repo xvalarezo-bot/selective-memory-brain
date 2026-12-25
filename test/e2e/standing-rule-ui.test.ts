@@ -480,6 +480,28 @@ test("rejecting, archiving, restoring and deleting are about the version on scre
   }
 });
 
+for (const [saw, now, shows] of [["archived", "active", "Active"], ["active", "archived", "Archived"]] as const) test(`Delete on a memory open as ${saw} deletes nothing once it is ${now} elsewhere, and says so`, async () => {
+  const a = await account();
+  const as = (status: string) => ({ status, archive_reason: status === "archived" ? "FORGOTTEN" : null, archived_at: status === "archived" ? new Date().toISOString() : null });
+  const r = await seed(a.id, { ...plain, ...as(saw), body: "Synthetic: to keep" });
+  await signInApp(a);
+  await go("/privacy"); await go(`/memories?m=${r.id}`);
+  const open = () => until("the memory", () => byId("memory-reader")?.textContent?.includes("Synthetic: to keep"));
+  const menu = async () => { await act(async () => { document.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click(); }); return byId("menu-pop")!.textContent!; };
+  await open();
+  assert.match(await menu(), saw === "archived" ? /Restore/ : /Archive/);
+  await setMemory(r.id, as(now));
+  await click("Delete");
+  await until("the note", () => changedNote().includes("Synthetic: to keep"));
+  assert.match(changedNote(), new RegExp(shows), "says what it is now");
+  assert.equal((await full(r.id))?.status, now);
+  await open();
+  assert.match(await menu(), now === "archived" ? /Restore/ : /Archive/, "the page is up to date too");
+  await click("Delete");
+  for (let i = 0; i < 40 && await full(r.id); i++) await act(async () => { await sleep(50); });
+  assert.equal(await full(r.id), null, "decided again, it is deleted");
+});
+
 test("a new memory that would replace details already here shows them first", async () => {
   const a = await account();
   const r = await seed(a.id, { ...plain, body: "Synthetic: details to keep" });
