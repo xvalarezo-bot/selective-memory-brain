@@ -99,7 +99,7 @@ for (const how of ["archives", "deletes"] as const) {
     assert.deepEqual([c.consolidation, c.merged, c.refuted], ["done", 1, 2]);
     const text = formatConsolidation(r);
     assert.match(text, /1 merge\(s\), 2 contradiction\(s\) resolved, 1 not applied/);
-    assert.ok(text.includes(`- not merged: ${BINS}: [${s.b1}] was archived or deleted before this step, so nothing was saved and [${s.b2}] stayed as it was`));
+    assert.ok(text.includes(`- not merged: ${BINS}: [${s.b1}] was archived or deleted before this step, so this merge saved nothing`));
     await assert.rejects(s.brain.consolidate("Claude", s.plan), /already consolidated/);
   });
 
