@@ -47,7 +47,8 @@ const stored = (s: object | null) => {
 };
 async function open(path: string, session: object | null, before?: () => void) {
   // The client stays for the whole file; its channel to other tabs was closed with the page.
-  if (started) { await stopApp(); fake.apiModule.supabase.auth.broadcastChannel = null; }
+  // A note left by the test before is dismissed: it must not pass for this one's.
+  if (started) { if (note()) await click(byTest("openai-not-saved-ok")!); await stopApp(); fake.apiModule.supabase.auth.broadcastChannel = null; }
   const again = started;
   started = true;
   await startApp({ url: `https://brain.example.test${path}`, session, openaiConsentVersion: V, before: () => { if (again) stored(session); before?.(); } });
@@ -220,9 +221,15 @@ test("a token refresh carries the answer over only on the same sign-in", async (
     arriving = () => { if (when === "the first try") stored(other()); return json({ error: "unauthorized" }, 401); };
     fake.refresh = () => { stored(other()); return json(fakeSession({ other: true, n: 1 })); };
     await click(byTest("openai-agree")!);
-    await until(`told it wasn't saved (${when})`, note);
+    if (when === "the first try") assert.match((await until("told it wasn't saved", note)).textContent!, /not saved for any account/);
+    else {
+      // The refresh came to nothing: said under the question, and over the next screen once the page moves on.
+      await until("the error", () => byTest("openai-question")?.querySelector('[role="alert"]'));
+      assert.ok(!note());
+      await heard(other());
+      assert.match((await until("still told", note)).textContent!, /couldn't tell whether/);
+    }
     assert.deepEqual(sent, [], when);
-    assert.match(note()!.textContent!, /not saved for any account/);
   }
 });
 

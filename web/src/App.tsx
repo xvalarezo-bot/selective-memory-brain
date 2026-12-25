@@ -31,7 +31,7 @@ import { FriendsPage } from "./pages/Friends";
 import { SharedPage } from "./pages/Shared";
 import { clearInvite, pendingInvite } from "./invite";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
-import { AnswerNotSaved, OpenAIQuestion, sendSignupAgree, type AnswerAs } from "./openai";
+import { AnswerNotSaved, OpenAIQuestion, sendSignupAgree, signInShown, type AnswerAs } from "./openai";
 
 type NavKey = "memories" | "todos" | "projects" | "friends" | "shared" | "review" | "status" | "recall" | "rooms" | "connect" | "privacy" | "admin";
 type Group = "brain" | "workspace" | "settings";
@@ -206,6 +206,7 @@ function Shell() {
   }, [signedInAs]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setMeError(null);
+    signInShown();
     if (!signedInAs) { setMeOf(null); setProfile(null); return; }
     accepting.current = sendPendingAccept().then(() => sendSignupAgree(answerAs));
     void refreshMe();

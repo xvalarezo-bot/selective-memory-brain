@@ -18,11 +18,17 @@ import { ErrorNote } from "./ui";
  *  app still shows them; moving to another screen doesn't stop an answer. */
 export type AnswerAs = Required<Dispatch>;
 
-/** An answer that isn't known to be saved, and the account it was for. */
-interface NotSaved { account: string; stopping: boolean; sure: boolean }
+/** An answer that isn't known to be saved, and the sign-in it was for. */
+interface NotSaved { account: string; stopping: boolean; sure: boolean; live: () => boolean }
 let notSaved: NotSaved | null = null;
 const listeners = new Set<() => void>();
 function setNotSaved(n: NotSaved | null) { notSaved = n; for (const l of listeners) l(); }
+/** What to say over every screen now. While the page still shows the sign-in the
+ *  answer was for, a failure is said right where it was given; once the page
+ *  moves on, that place is gone and it is said here. */
+const toSay = () => (notSaved && (notSaved.sure || !notSaved.live()) ? notSaved : null);
+/** The sign-in the page shows has changed (App.tsx). */
+export const signInShown = () => setNotSaved(notSaved);
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 
 /** Sends one answer for the account in `as`, or nothing at all. True once it is
@@ -30,16 +36,16 @@ const subscribe = (l: () => void) => { listeners.add(l); return () => { listener
  *  says so. Any other failure is thrown, for the screen that asked to show. */
 async function sendAnswer(as: AnswerAs, body: { agree: boolean; version: string; source: "signup" | "notice" | "settings"; lang?: string }, stopping = false): Promise<boolean> {
   const account = as.as.userId;
+  if (notSaved?.account === account) setNotSaved(null);
   try { await api("/openai-consent", { ...as, body: { ...body, account } }); }
   catch (e) {
     // Stopped before it was sent, or refused by the server: certainly not saved.
     const sure = e instanceof ApiError && (e.kind === "changed" || e.kind === "signedOut" || e.code === "account_changed");
-    // Any other failure is said where it was asked, unless that screen is gone.
+    setNotSaved({ account, stopping, sure, live: as.live });
+    // Any other failure is said where it was asked, for as long as that is on the page.
     if (!sure && as.live()) throw e;
-    setNotSaved({ account, stopping, sure });
     return false;
   }
-  if (notSaved?.account === account) setNotSaved(null);
   return true;
 }
 
@@ -48,7 +54,7 @@ async function sendAnswer(as: AnswerAs, body: { agree: boolean; version: string;
  *  not the answer the person gave. It never names the other account. */
 export function AnswerNotSaved() {
   const { t } = useT();
-  const n = useSyncExternalStore(subscribe, () => notSaved);
+  const n = useSyncExternalStore(subscribe, toSay);
   if (!n) return null;
   return <div className="notice warn deletion-check" role="alert" data-testid="openai-not-saved">
     <p>{!n.sure ? t.openai.notSure : n.stopping ? t.openai.notStopped : t.openai.notSaved}</p>
