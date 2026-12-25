@@ -138,7 +138,7 @@ for (const [what, bad, message] of BAD) {
     assert.deepEqual([c.consolidation, c.merged, c.refuted], ["done", 1, 2]);
     const text = formatConsolidation(r);
     assert.match(text, /1 merge\(s\), 2 contradiction\(s\) resolved, 1 not applied/);
-    assert.ok(text.includes(`so nothing was saved and [${s.b1}], [${s.b2}] stayed as they were. To merge them, run brain_sleep`), text);
+    assert.ok(text.includes(`so this merge saved nothing. To merge [${s.b1}], [${s.b2}], run brain_sleep`), text);
     // What the receipt says to do works.
     const next = await s.brain.sleep("Claude", new Date(), { consolidate: true });
     const again = await s.brain.consolidate("Claude", { ...s.plan(next.cycle_id, {}, []), merges: [s.plan(next.cycle_id).merges[1]] });
@@ -157,6 +157,25 @@ test("a cycle stuck on its first merge goes on to the ones after it", async () =
   assert.deepEqual(await state(s.f1, s.f2), ACTIVE);
   assert.deepEqual(await named(s.u.id, BINS), [["active", 8]]);
 });
+
+for (const why of ["can't be saved as written", "lost a memory the owner archived"] as const) {
+  test(`a merge that ${why} is reported as having saved nothing, not its memories as unchanged: the next merge may be saved into one of them`, async () => {
+    const s = await setUp();
+    const good = s.plan(s.cycle_id);
+    // The second merge says the same as b1, one of the first merge's memories, so it is saved into it.
+    const reuse = { ids: [s.f1, s.f2], summary: "Synthetic: puts the bins out on Thursday", body: null, cues: ["synthetic ferns", "synthetic Monday chores"] };
+    const left = { ...good.merges[1], ...(why === "can't be saved as written" ? { summary: "the and of it" } : {}) };
+    const plan = { ...good, merges: [left, reuse] };
+    await stick(s, plan, 0);
+    if (why !== "can't be saved as written") await s.brain.archive(s.b2);
+    const r = await s.brain.consolidate("Claude", plan);
+    assert.deepEqual([r.merged.map(m => m.id), r.not_merged!.map(m => m.sources)], [[s.b1], [[s.b1, s.b2]]]);
+    assert.deepEqual(await state(s.b1), [["active", null, 11]], "b1 went from 3 to 11: this save, and the evidence of f1 and f2");
+    const text = formatConsolidation(r);
+    assert.match(text, /- not merged: .*, so this merge saved nothing/);
+    assert.doesNotMatch(text, /stayed|unchanged|as (it was|they were)/);
+  });
+}
 
 test("a stuck cycle takes no other plan, and says how to get out; one that isn't stuck says only to send the same plan", async () => {
   const s = await setUp();
@@ -240,7 +259,7 @@ for (const contradictions of [0, 2]) for (const first of ["the app that recorded
     assert.deepEqual(ra, rb);
     assert.equal(formatConsolidation(ra), formatConsolidation(rb));
     assert.deepEqual(ra.not_merged, [{ summary: "the and of it", sources: [s.b1, s.b2], gone: [s.b1], locked: [] }]);
-    assert.ok(formatConsolidation(ra).includes(`[${s.b1}] was archived or deleted before this step, so nothing was saved and [${s.b2}] stayed as it was`));
+    assert.ok(formatConsolidation(ra).includes(`[${s.b1}] was archived or deleted before this step, so this merge saved nothing`));
     assert.deepEqual(await named(s.u.id, FERNS), [["active", 8]]);
     const c = await cycle(s.cycle_id);
     assert.deepEqual([c.consolidation, c.merged, c.refuted], ["done", 1, contradictions]);

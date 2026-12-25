@@ -233,16 +233,18 @@ export function formatConsolidation(r: ConsolidationResult): string {
     : `- merged ${m.sources.length} into [${m.id}] ${safeLine(m.summary)}`);
   for (const m of unmerged) {
     const ids = (list: string[]) => list.map(id => `[${id}]`).join(", ");
+    // Only what this merge did, never that its memories are unchanged: another
+    // merge of the same plan may have been saved into one of them, when its
+    // summary says the same as that memory.
     if (m.problem) {
-      lines.push(`- not merged: ${safeLine(m.summary)}: it can't be saved as written (${safeLine(m.problem)}), so nothing was saved and ${ids(m.sources)} stayed as they were. To merge them, run brain_sleep and send that merge corrected in the new cycle`);
+      lines.push(`- not merged: ${safeLine(m.summary)}: it can't be saved as written (${safeLine(m.problem)}), so this merge saved nothing. To merge ${ids(m.sources)}, run brain_sleep and send that merge corrected in the new cycle`);
       continue;
     }
     const why = [
       ...(m.gone.length ? [`${ids(m.gone)} ${m.gone.length === 1 ? "was" : "were"} archived or deleted before this step`] : []),
       ...(m.locked.length ? [`${ids(m.locked)} became a DECISION or ERROR, which merges leave out`] : []),
     ].join(", and ");
-    const left = m.sources.filter(id => !m.gone.includes(id));
-    lines.push(`- not merged: ${safeLine(m.summary)}: ${why}, so nothing was saved${left.length ? ` and ${ids(left)} stayed as ${left.length === 1 ? "it was" : "they were"}` : ""}`);
+    lines.push(`- not merged: ${safeLine(m.summary)}: ${why}, so this merge saved nothing`);
   }
   for (const c of r.refuted) lines.push(`- archived [${c.drop_id}], kept [${c.keep_id}]`);
   for (const c of missed) lines.push(c.gone === "drop"

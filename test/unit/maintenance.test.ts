@@ -69,15 +69,15 @@ test("upkeep text: staged merges, paused status, empty timeline, first version",
     { summary: "Likes figs", sources: [id(4), id(5)], gone: [id(4), id(5)], locked: [] },
     { summary: "Likes\nplums", sources: [id(6), id(7)], gone: [id(6)], locked: [id(7)] }] }), [
     "consolidated: 0 merge(s), 0 contradiction(s) resolved, 3 not applied. The sleep cycle is done.",
-    `- not merged: Likes tea: [${id(1)}] was archived or deleted before this step, so nothing was saved and [${id(2)}], [${id(3)}] stayed as they were`,
-    `- not merged: Likes figs: [${id(4)}], [${id(5)}] were archived or deleted before this step, so nothing was saved`,
-    `- not merged: Likes plums: [${id(6)}] was archived or deleted before this step, and [${id(7)}] became a DECISION or ERROR, which merges leave out, so nothing was saved and [${id(7)}] stayed as it was`,
+    `- not merged: Likes tea: [${id(1)}] was archived or deleted before this step, so this merge saved nothing`,
+    `- not merged: Likes figs: [${id(4)}], [${id(5)}] were archived or deleted before this step, so this merge saved nothing`,
+    `- not merged: Likes plums: [${id(6)}] was archived or deleted before this step, and [${id(7)}] became a DECISION or ERROR, which merges leave out, so this merge saved nothing`,
   ].join("\n"));
   // Nor is one that can't be saved as it is written. The reason quotes the plan, so it stays on its line.
   assert.equal(formatConsolidation({ merged: [], refuted: [], not_merged: [
     { summary: "the and of it", sources: [id(1), id(2)], gone: [], locked: [], problem: "cue \"it\nmerged 9\" is only common words" }] }), [
     "consolidated: 0 merge(s), 0 contradiction(s) resolved, 1 not applied. The sleep cycle is done.",
-    `- not merged: the and of it: it can't be saved as written (cue "it merged 9" is only common words), so nothing was saved and [${id(1)}], [${id(2)}] stayed as they were. To merge them, run brain_sleep and send that merge corrected in the new cycle`,
+    `- not merged: the and of it: it can't be saved as written (cue "it merged 9" is only common words), so this merge saved nothing. To merge [${id(1)}], [${id(2)}], run brain_sleep and send that merge corrected in the new cycle`,
   ].join("\n"));
 
   const paused = formatStatus({ paused: true, now: "t" } as StatusReport);

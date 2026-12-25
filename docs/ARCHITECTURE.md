@@ -172,8 +172,8 @@ calls a tool or you press a button.
   break the rules every saved memory follows (only common words, for example). The cycle isn't
   claimed then, so a corrected plan can be sent. Once a plan has started, a step whose memories you
   archived or deleted meanwhile changes nothing, the receipt says so, and the other steps go on. So
-  does a merge that can't be saved as written, in a plan started before that was checked first: its
-  memories stay as they were and can be merged in a new cycle. A merge is made from all of its
+  does a merge that can't be saved as written, in a plan started before that was checked first: it
+  saves nothing, and its memories can be merged in a new cycle. A merge is made from all of its
   memories or not at all.
   The cycle is claimed as `processing` with the plan saved, and each step is recorded as it's
   applied; if a call fails part-way, sending the same plan again finishes the rest without
