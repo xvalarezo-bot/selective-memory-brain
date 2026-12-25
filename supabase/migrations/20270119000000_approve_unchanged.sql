@@ -8,8 +8,13 @@
 -- importance, approval, what it replaces, and its cues. The triggers here keep
 -- it, so every writer is covered, apps and imports too. Waking, fading, more
 -- evidence, a reminder that fired and a filled-in vector don't move it, so
--- they never cause a conflict. Status isn't in it either: it is compared by
--- itself, because archiving and restoring change no words.
+-- they never cause a conflict.
+--
+-- An archived memory that comes back also gets a new version, whatever brought
+-- it back: words written or deleted while it slept would otherwise reach the
+-- apps, and what reached them can't be taken back. So does one whose place in
+-- the archive changes (why it is there, or what replaced it). Archiving alone
+-- moves nothing, so decisions compare the status beside the version.
 --
 -- Locks are always taken in this order, so nothing here waits on itself:
 --   'review:' (decisions), brain_settings, 'memories:' (also taken by app
@@ -31,7 +36,8 @@ create trigger memories_count_version before update on public.memories
   for each row when (
     (old.summary, old.body, old.type, old.salience, old.valence, old.claim_kind, old.owner_approved, old.staged_supersedes, old.staged_reason)
     is distinct from
-    (new.summary, new.body, new.type, new.salience, new.valence, new.claim_kind, new.owner_approved, new.staged_supersedes, new.staged_reason))
+    (new.summary, new.body, new.type, new.salience, new.valence, new.claim_kind, new.owner_approved, new.staged_supersedes, new.staged_reason)
+    or (old.status = 'archived' and (old.status, old.archive_reason, old.superseded_by) is distinct from (new.status, new.archive_reason, new.superseded_by)))
   execute function public.memories_count_version();
 
 -- Cues. Deleting an account removes them as Supabase's auth role, which has no
@@ -217,9 +223,10 @@ grant execute on function public.memory_approve(uuid, uuid, jsonb, text, boolean
 -- p_summary_cue  the new cue made from its summary; null leaves it.
 -- Answers {"outcome": "saved"}, or, having changed nothing: "missing",
 -- "changed", or "replaced" with the memory that took its place meanwhile (it
--- was merged or replaced, so the edit would reach nobody). Archived or restored
--- by hand meanwhile, it is still the same memory: the edit is saved and the
--- status stays as it is.
+-- was merged or replaced, so the edit would reach nobody). Archived by hand
+-- meanwhile, the edit is saved and the memory stays archived: what was edited
+-- was live on the page, and nothing asleep reaches an app. Restored meanwhile,
+-- it has a new version, so the answer is "changed".
 create function public.memory_edit(
   p_owner uuid, p_id uuid, p_version integer, p_status text, p_set jsonb, p_cues jsonb, p_summary_cue jsonb
 ) returns jsonb

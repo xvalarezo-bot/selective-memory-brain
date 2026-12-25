@@ -502,6 +502,24 @@ for (const [saw, now, shows] of [["archived", "active", "Active"], ["active", "a
   assert.equal(await full(r.id), null, "decided again, it is deleted");
 });
 
+test("an archived rule brought back elsewhere while its editor is open shows that it is live before the edit is saved", async () => {
+  const a = await account();
+  const r = await seed(a.id, { status: "archived", archive_reason: "FORGOTTEN", archived_at: new Date().toISOString(), owner_approved: true });
+  await signInApp(a);
+  await go("/privacy"); await go(`/memories?m=${r.id}`);
+  await until("the memory", () => byId("memory-reader")?.textContent?.includes(r.summary));
+  await click("Edit");
+  await until("the editor", () => drawer());
+  await setMemory(r.id, { status: "active", archive_reason: null, archived_at: null });
+  await setValue(drawer()!.querySelector("input")!, "Synthetic: for a sleeping rule");
+  await click("Save");
+  await until("the note", () => /Active now/.test(changedNote()));
+  assert.equal((await full(r.id)).summary, r.summary);
+  await click("Save");
+  await until("saved", () => !drawer());
+  assert.equal((await full(r.id)).summary, "Synthetic: for a sleeping rule", "decided again, knowing it is live");
+});
+
 test("a new memory that would replace details already here shows them first", async () => {
   const a = await account();
   const r = await seed(a.id, { ...plain, body: "Synthetic: details to keep" });

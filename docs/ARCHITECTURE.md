@@ -795,8 +795,11 @@ until the page is left, so several in a row ask for the password once.
 decides about a memory: approving, replacing, rejecting, editing, approving a rule, archiving,
 restoring and deleting, alone or in a selection (`20270119000000_approve_unchanged`).
 `memories.version` counts changes to what a memory says: its words, kind, importance, approval, what
-it replaces, and its cues. Triggers keep it, so every writer is covered, apps and imports too. Waking,
-fading, more evidence and a filled-in vector don't move it. The web app sends the id, version and
+it replaces, and its cues. An archived memory that comes back gets a new version too, and so does one
+whose place in the archive changes (why it is there, or what replaced it): an edit written for a
+sleeping memory must not reach the apps because someone woke it meanwhile, since what an app was given
+can't be taken back. Triggers keep it, so every writer is covered, apps and imports too. Waking,
+fading, more evidence and a filled-in vector don't move it, and neither does archiving alone. The web app sends the id, version and
 status of every memory the decision touches, as the page showed them (`seen`): for an approval also
 the active memory saying the same thing and every one it replaces, archived ones included, so one
 restored meanwhile isn't merged away again. One transaction (`memory_approve`, `memory_edit`,
@@ -807,10 +810,11 @@ versions is about what the server reads as it starts, checked again the same way
 Nothing saved is answered with 409, a code and the id of the memory to look at, and the page shows
 that memory as it is now, cues too, to decide on again: `memory_changed`; `memory_replaced`, when the
 one being edited was merged into or replaced by another, named by its id; `memory_exists`, when a new
-memory would put its details in place of ones already here. A memory only archived or restored by
-hand while its editor was open is still the same memory: the edit is saved and the status stays.
-Deleting can't be undone, so it compares the status too, in the same statement: a memory restored or
-archived elsewhere since the page loaded isn't deleted.
+memory would put its details in place of ones already here, or make a standing rule more important,
+without the owner having seen it. A memory archived by hand while its editor was open keeps the edit
+and stays archived. A delete compares the status too, in the same statement. `stale-page-table.test.ts`
+crosses every decision with everything that can happen in between, and lists the few that go through
+on a page that is out of date, with why.
 Locks are taken in one order everywhere: the account's `review:` lock, its settings, its `memories:`
 lock (also held by app saves, sleep merges and imports), then the memories, by id. Waking and fading
 take only the memories, by id as well.

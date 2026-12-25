@@ -135,7 +135,7 @@ export interface Seen { id: string; version: number; status: string }
  *  a new memory would write over that one's details. */
 export class MemoryChanged extends BrainError {
   constructor(readonly memoryId: string, readonly code: "memory_changed" | "memory_replaced" | "memory_exists" = "memory_changed") {
-    super(code === "memory_exists" ? "you already have a memory with this summary, and saving would replace its details; look at it first"
+    super(code === "memory_exists" ? "you already have a memory with this summary, and saving would change it; look at it first"
       : code === "memory_replaced" ? "that memory was merged into or replaced by another one a moment ago, so nothing was saved; edit that one instead"
         : "that memory changed a moment ago; reload and try again", 409);
   }
