@@ -1,13 +1,13 @@
 // The question about OpenAI in the web app: for whoever hasn't answered, and
-// the card under Privacy & data. The sign-up form's box is in
-// openai-signup-ui.test.ts, because the app's auth client is one for a whole
-// file and keeps the sign-in it started with.
+// the card under Privacy & data.
 // The real app in a made-up browser, against made-up answers.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { act } from "react";
-import { fake, fakeMe, fakeSession, json, startApp, stopApp, until, click, byTest, OTHER_USER_ID, USER_ID } from "./fake-app.js";
+import { fake, fakeMe, fakeSession, json, startApp, stopApp, until, click, byTest, USER_ID } from "../e2e/fake-app.js";
 
+const { consentClock } = await import("../../web/src/openai-state.ts" as string);
+consentClock.settleMs = 15;
 const V = "test-openai";
 type State = "none" | "agreed" | "declined" | "withdrawn" | "unknown";
 const openai = (state: State, over = {}) => ({ state, version: V, allowed: state === "agreed", ask: state === "none", clearing: false, ...over });
@@ -24,17 +24,14 @@ fake.api = (path, init) => {
   now = openai(b.agree ? "agreed" : now?.state === "agreed" ? "withdrawn" : "declined");
   return json(now);
 };
-const PENDING = "pending-openai-agree";
 let started = false;
-/** Opens the app fresh at `url`, signed in, with `pending` left by the sign-up form. */
-async function open(url: string, o: { state?: State; pending?: object } = {}) {
+/** Opens the app fresh at `url`, signed in. */
+async function open(url: string, o: { state?: State } = {}) {
   now = o.state ? openai(o.state) : undefined; answers.length = 0; refuse = false;
   const session = fakeSession();
   if (started) await stopApp();
   started = true;
-  await startApp({ url, session, openaiConsentVersion: V, before: () => {
-    if (o.pending) window.sessionStorage.setItem(PENDING, JSON.stringify(o.pending));
-  } });
+  await startApp({ url, session, openaiConsentVersion: V });
 }
 after(async () => { if (started) await stopApp(); });
 
@@ -56,7 +53,8 @@ test("no is as easy as yes, and an answer that wasn't saved says so and stays as
   assert.equal(byTest("openai-agree")!.className, byTest("openai-decline")!.className, "neither answer is dressed up");
   refuse = true;
   await click(byTest("openai-decline")!);
-  await until("the error", () => byTest("openai-question")?.querySelector('[role="alert"]'));
+  await until("the note", () => /couldn't tell whether your answer about OpenAI was saved.*try later/.test(byTest("openai-not-saved")?.textContent ?? ""));
+  await until("asked again, once the truth is read", () => byTest("openai-decline") && !(byTest("openai-decline") as HTMLButtonElement).disabled);
   refuse = false;
   await click(byTest("openai-decline")!);
   await until("the question gone", () => !byTest("openai-question"));
@@ -75,25 +73,10 @@ test("Privacy & data shows the answer and changes it; a server without OpenAI sh
 
   await open("https://brain.example.test/privacy", { state: "unknown" });
   await until("the card", () => byTest("openai-card"));
-  assert.match(byTest("openai-state")!.textContent!, /nothing is sent to OpenAI/);
-  assert.ok(!byTest("openai-agree") && !byTest("openai-stop"));
+  assert.match(byTest("openai-state")!.textContent!, /can't tell right now whether your text goes to OpenAI/, "neither on nor off");
+  assert.ok(byTest("openai-check") && byTest("openai-stop") && !byTest("openai-agree"), "a no can always be given");
 
   await open("https://brain.example.test/privacy");
   await until("the page", () => byTest("pause-toggle"));
   assert.ok(!byTest("openai-card") && !byTest("openai-question"));
-});
-
-test("the tick is sent once, for the account the sign-up made, and for no one else", async () => {
-  await open("https://brain.example.test/memories", { state: "none", pending: { account: USER_ID, version: V, lang: "es" } });
-  await until("the app", () => document.querySelector(".shell"));
-  await until("no question", () => !byTest("openai-question"));
-  assert.deepEqual(answers, [{ account: USER_ID, agree: true, version: V, source: "signup", lang: "es" }]);
-  assert.equal(sessionStorage.getItem(PENDING), null);
-
-  for (const pending of [{ account: OTHER_USER_ID, version: V, lang: "en" }, { account: USER_ID, version: "older", lang: "en" }, { version: V }]) {
-    await open("https://brain.example.test/memories", { state: "none", pending });
-    await until("the question", () => byTest("openai-question"));
-    assert.deepEqual(answers, []);
-    assert.equal(sessionStorage.getItem(PENDING), null, "and it doesn't wait for anyone else");
-  }
 });

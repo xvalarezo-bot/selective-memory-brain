@@ -28,7 +28,7 @@ create table public.openai_consent (
   state      text not null check (state in ('agreed', 'declined', 'withdrawn')),
   -- The wording that was answered (OPENAI_CONSENT_VERSION in src/openai-consent.ts).
   version    text not null check (char_length(version) between 1 and 32),
-  source     text not null check (source in ('signup', 'notice', 'settings', 'carried_over')),
+  source     text not null check (source in ('notice', 'settings', 'carried_over')),
   lang       text check (lang in ('en', 'es')),
   decided_at timestamptz not null default now(),
   -- After a no: vectors made by OpenAI are still being removed.
@@ -40,7 +40,7 @@ create table public.openai_consent_log (
   owner_id   uuid not null references auth.users(id) on delete cascade,
   state      text not null check (state in ('agreed', 'declined', 'withdrawn')),
   version    text not null check (char_length(version) between 1 and 32),
-  source     text not null check (source in ('signup', 'notice', 'settings', 'carried_over')),
+  source     text not null check (source in ('notice', 'settings', 'carried_over')),
   lang       text check (lang in ('en', 'es')),
   decided_at timestamptz not null default now()
 );
@@ -52,22 +52,21 @@ alter table public.openai_consent_log enable row level security;
 revoke all on public.openai_consent, public.openai_consent_log from public, anon, authenticated, service_role;
 grant select on public.openai_consent, public.openai_consent_log to service_role;
 
--- Records the owner's own answer, given in the web app. A box ticked while
--- signing up only counts for an account that has given no answer yet, so it can
--- never undo a no. The same answer to the same wording again changes nothing.
+-- Records the owner's own answer, given in the web app. The same answer to the
+-- same wording again changes nothing. It never waits long for its lock: the web
+-- app counts on an answer being saved soon or not at all (src/openai-consent.ts).
 create function public.openai_consent_set(p_owner uuid, p_agree boolean, p_version text, p_source text, p_lang text)
-returns text language plpgsql security definer set search_path = '' as $$
+returns text language plpgsql security definer set search_path = '' set lock_timeout = '4s' as $$
 declare
   had public.openai_consent%rowtype;
   v_state text;
 begin
-  if p_owner is null or p_agree is null or p_source is null or p_source not in ('signup', 'notice', 'settings') then
+  if p_owner is null or p_agree is null or p_source is null or p_source not in ('notice', 'settings') then
     raise exception 'an owner, an answer and where it was given are required';
   end if;
   -- One answer at a time for an account, its first one included.
   perform pg_advisory_xact_lock(hashtextextended('openai_consent:' || p_owner::text, 0));
   select * into had from public.openai_consent where owner_id = p_owner for update;
-  if found and p_source = 'signup' then return had.state; end if;
   v_state := case when p_agree then 'agreed'
                   when had.state in ('agreed', 'withdrawn') then 'withdrawn'
                   else 'declined' end;
@@ -142,8 +141,11 @@ grant execute on function public.openai_consent_clear(uuid, integer) to service_
 -- As in 20270110000000, plus the check: no yes, nothing saved. The row is
 -- locked while the vectors go in, so a withdrawal waits for them and then
 -- clears them too. (security definer: the server may only read the consent
--- table, and a row lock needs more than that.)
-create or replace function public.brain_cue_large_set(p_owner uuid, p_rows jsonb)
+-- table, and a row lock needs more than that.) p_version is the wording the
+-- server that sent the text goes by: a yes to another one doesn't count. The
+-- server before this one calls it without, and keeps working.
+drop function public.brain_cue_large_set(uuid, jsonb);
+create function public.brain_cue_large_set(p_owner uuid, p_rows jsonb, p_version text default null)
 returns integer
 language plpgsql
 security definer
@@ -164,7 +166,7 @@ begin
               where extensions.l2_norm((r->>'embedding')::extensions.halfvec(3072)) = 0) then
     raise exception 'a vector with no length (all zeros) is refused';
   end if;
-  perform 1 from public.openai_consent where owner_id = p_owner and state = 'agreed' for share;
+  perform 1 from public.openai_consent where owner_id = p_owner and state = 'agreed' and version = coalesce(p_version, version) for share;
   if not found then return 0; end if;
   update public.memory_cues c
      set embedding_large = (r->>'embedding')::extensions.halfvec(3072), large_claimed_at = null
@@ -175,5 +177,5 @@ begin
   return v_n;
 end;
 $$;
-revoke execute on function public.brain_cue_large_set(uuid, jsonb) from public, anon, authenticated;
-grant execute on function public.brain_cue_large_set(uuid, jsonb) to service_role;
+revoke execute on function public.brain_cue_large_set(uuid, jsonb, text) from public, anon, authenticated;
+grant execute on function public.brain_cue_large_set(uuid, jsonb, text) to service_role;

@@ -12,7 +12,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isRecallVector, toPgVector, type EmbedOptions, type RecallEmbedder } from "./embeddings.js";
-import { mayUseOpenAI } from "./openai-consent.js";
+import { OPENAI_CONSENT_VERSION, mayUseOpenAI } from "./openai-consent.js";
 import type { EmbeddingLane } from "./admin-counters.js";
 
 export const CLAIM_MS = 120_000;
@@ -120,7 +120,7 @@ export async function embedAndSave(db: SupabaseClient, embedder: RecallEmbedder,
   });
   let saved = 0;
   for (const [owner, list] of byOwner) {
-    const { data, error } = await db.rpc("brain_cue_large_set", { p_owner: owner, p_rows: list });
+    const { data, error } = await db.rpc("brain_cue_large_set", { p_owner: owner, p_rows: list, p_version: OPENAI_CONSENT_VERSION });
     if (error) throw new Error(`save larger cue vectors: ${error.message}`);
     saved += Number(data ?? 0);
   }

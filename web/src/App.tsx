@@ -1,6 +1,6 @@
 import { SkyCameras, newCameras } from "./skyCamera";
 import { useMemo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { api, configured, forgetSignInEnded, linkProblem, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
+import { api, configured, forgetSignInEnded, linkProblem, openaiConsentVersion, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
 import { ErrorBoundary, CrashNote, CrashPage } from "./ErrorBoundary";
 import { LinkProblemNote, NewPasswordPage } from "./pages/Password";
 import { ConfirmPage } from "./pages/Confirm";
@@ -31,7 +31,8 @@ import { FriendsPage } from "./pages/Friends";
 import { SharedPage } from "./pages/Shared";
 import { clearInvite, pendingInvite } from "./invite";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
-import { AnswerNotSaved, OpenAIQuestion, sendSignupAgree, signInShown, type AnswerAs } from "./openai";
+import { AnswerNotSaved, OpenAIQuestion, useConsent, type AnswerAs } from "./openai";
+import { readConsentWith, readFinished, readStarted, startConsent } from "./openai-state";
 
 type NavKey = "memories" | "todos" | "projects" | "friends" | "shared" | "review" | "status" | "recall" | "rooms" | "connect" | "privacy" | "admin";
 type Group = "brain" | "workspace" | "settings";
@@ -63,6 +64,7 @@ const TABS: { to: string; key: "memories" | "recall" | "review" | "todos" | "mor
 const EXTRA = ["/profile", "/more"];
 
 export function App() {
+  useState(startConsent);
   return <LangProvider><ErrorBoundary fallback={reset => <CrashPage onRetry={reset} />}><DeletionCheck /><AnswerNotSaved /><Shell /></ErrorBoundary></LangProvider>;
 }
 
@@ -183,8 +185,10 @@ function Shell() {
     const asked = uid.current;
     await accepting.current;
     try {
-      const ticket = countRead();
+      const ticket = countRead(), read = readStarted();
       const fresh = await api<Me>("/me");
+      // About whoever it was read as, and never over anything newer (openai-state.ts).
+      readFinished(read, fresh.id, fresh.openai);
       if (asked && asked === uid.current) { setMeOf({ uid: asked, me: fresh }); setMeError(null); countReadDone(fresh.memory_count, ticket); }
     } catch (e: any) {
       // A screen already showing keeps its counts; only a first load that fails says so, with a way out.
@@ -206,11 +210,20 @@ function Shell() {
   }, [signedInAs]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setMeError(null);
-    signInShown();
     if (!signedInAs) { setMeOf(null); setProfile(null); return; }
-    accepting.current = sendPendingAccept().then(() => sendSignupAgree(answerAs));
+    accepting.current = sendPendingAccept();
     void refreshMe();
   }, [signedInAs, refreshMe]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!openaiConsentVersion) return;
+    const again = () => { if (uid.current) void refreshMe(); };
+    readConsentWith(again);
+    // Back to this tab: the answer may have changed in another one, or on another device.
+    const seen = () => { if (document.visibilityState === "visible") again(); };
+    document.addEventListener("visibilitychange", seen);
+    return () => { readConsentWith(() => {}); document.removeEventListener("visibilitychange", seen); };
+  }, [refreshMe]);
+  const consent = useConsent(session?.user.id);
   // Friends and their shares arrive from outside: read the counts again on each screen change.
   const first = useRef(true);
   useEffect(() => { if (first.current) { first.current = false; return; } if (session) void refreshMe(); }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -254,7 +267,9 @@ function Shell() {
   if (me.disclaimer && !me.disclaimer.accepted) return <AcceptGate version={me.disclaimer.version} onAccepted={() => refreshMe({ rethrow: true })} />;
 
   if (!me.settings.onboarded && path !== "/welcome") { navigate("/welcome", { replace: true }); return null; }
-  if (path === "/welcome") return <OnboardingPage me={me} onDone={async () => {
+  // A new account is asked about OpenAI on its first screen. It can go on without answering; the app then asks.
+  const question = (inside = false) => answerAs && <OpenAIQuestion key={signedInAs} as={answerAs} onChange={refreshMe} inside={inside} />;
+  if (path === "/welcome") return <OnboardingPage me={me} question={question(true)} onDone={async () => {
     // Saved on the server: the app opens now, even if reading /me again fails.
     setMeOf(m => m && { ...m, me: { ...m.me, settings: { ...m.me.settings, onboarded: true } } });
     await refreshMe(); navigate(pendingInvite() ? "/add" : "/memories", { replace: true });
@@ -335,11 +350,11 @@ function Shell() {
         <main className="content">
           <ErrorBoundary resetKey={path} fallback={reset => <CrashNote onRetry={reset} />}>
           <p className="beta-banner" data-testid="beta-main"><DisclaimerText text={t.beta.main} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
-          {me.recall_notice && <p className="beta-banner" role="note" data-testid="recall-notice"><DisclaimerText
+          {me.recall_notice && consent?.openai.allowed && !consent.busy && !consent.unsure && <p className="beta-banner" role="note" data-testid="recall-notice"><DisclaimerText
             text={t.beta.recall(new Date(me.recall_notice.from).toLocaleString(lang, { dateStyle: "long", timeStyle: "short", timeZone: "UTC" }) + " UTC",
               Date.parse(me.recall_notice.from) <= Date.now())}
             privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>}
-          {path !== "/admin" && answerAs && <OpenAIQuestion key={signedInAs} me={me} as={answerAs} onChange={() => refreshMe({ rethrow: true })} />}
+          {path !== "/admin" && question()}
           {path !== "/admin" && problem && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
           {path === "/add" && <AddFriendPage />}
           {under(path, "/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing}

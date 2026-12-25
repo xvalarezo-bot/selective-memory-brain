@@ -14,7 +14,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
  *  again and stays on the built-in model until they answer. */
 export const OPENAI_CONSENT_VERSION = "2026-12-25";
 
-export const CONSENT_SOURCES = ["signup", "notice", "settings"] as const;
+export const CONSENT_SOURCES = ["notice", "settings"] as const;
 export type ConsentSource = typeof CONSENT_SOURCES[number];
 /** none: never answered. unknown: it couldn't be read, so it counts as no. */
 export type ConsentState = "none" | "agreed" | "declined" | "withdrawn" | "unknown";
@@ -32,6 +32,11 @@ export interface OpenAIConsent {
 }
 
 const READ_MS = 2000;
+/** Saving an answer is given up after this long, and the database waits for a
+ *  lock less long than that (openai_consent_set). The web app counts on both: an
+ *  answer it got no reply to is saved well within 10 seconds, or never
+ *  (consentClock in web/src/openai-state.ts). */
+const RECORD_MS = 5000;
 
 /** Whether every one of these accounts has agreed, read now. Anything but a
  *  clear yes for each of them is a no. Never cached: a withdrawal counts from
@@ -99,7 +104,7 @@ export function answerProblem(b: { account?: unknown; agree?: unknown; version?:
 export async function recordAnswer(db: SupabaseClient, ownerId: string, a: { agree: boolean; source: ConsentSource; lang: "en" | "es" }): Promise<void> {
   const { error } = await db.rpc("openai_consent_set", {
     p_owner: ownerId, p_agree: a.agree, p_version: OPENAI_CONSENT_VERSION, p_source: a.source, p_lang: a.lang,
-  });
+  }).abortSignal(AbortSignal.timeout(RECORD_MS));
   if (error) throw new Error(`record the answer about OpenAI: ${error.message}`);
 }
 

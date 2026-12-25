@@ -26,7 +26,7 @@ export function PrivacyPage({ me, as, onChange }: { me: Me; as: AnswerAs | null;
         <p className="muted">{t.privacy.lead}</p>
       </div></header>
       <PauseCard me={me} onChange={onChange} />
-      {as && <OpenAICard key={`${as.as.userId}:${as.as.sessionId}`} me={me} as={as} onChange={onChange} />}
+      {as && <OpenAICard key={`${as.as.userId}:${as.as.sessionId}`} as={as} onChange={onChange} />}
       <DataCard onChange={onChange} />
       <DeleteCard />
     </section>

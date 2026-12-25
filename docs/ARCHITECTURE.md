@@ -114,14 +114,20 @@ recall to them at once, with nothing to re-embed.
     vectors only, inside the server.
   - `brain_cue_large_set` checks again as it saves, under a lock, so vectors that come back after a
     withdrawal are dropped.
-  - The answer is given only in the web app: a box on the sign-up form (unticked, not required, kept
-    only for the account that sign-up made), a question in the app for whoever hasn't answered, and a card under Privacy
-    & data. No app token can give it, and an import never does. Every answer is kept in
+  - The answer is given only in the web app: a question for whoever hasn't answered, and
+    a card under Privacy & data. A new account sees the question on its first screen, under every
+    step of the introduction, and then in the app; nothing waits for it. Signing up alone records
+    nothing. No app token can give an answer, and an import never does. Every answer is kept in
     `openai_consent_log`.
   - An answer belongs to the account and the sign-in session on the page that asked. The app sends it
     only while both are still in place, retries included, and names the account in it; the server
     refuses one that came signed in as another account (409, `account_changed`). An answer stopped
-    this way is saved for nobody, and a note over every screen says so (`AnswerNotSaved`).
+    this way is saved for nobody.
+  - `openai-state.ts` alone decides what the page may say. A slower, older read of `/me` never
+    replaces something newer. While an answer is on its way, or its outcome isn't known, the page says
+    neither on nor off, until a read that started once the server must be done with it (it gives up
+    saving after 5 seconds; the page allows 10). A failed answer is told over every screen, one note
+    per account, until it is acknowledged or a later answer is saved, in this tab, reloads included.
   - A no locks nothing. It counts from the next request on, and `openai_consent_clear` then empties
     the account's larger vectors a batch at a time. Agreeing again fills them again.
   - People told before this existed are carried over by hand, one account at a time
@@ -745,6 +751,7 @@ supabase/         local config and the database migration
 test/unit/        fast tests, no services
 scripts/          setup, deploy check, recall and dream calibration (dream-cases.ts), migrate.ts,
                   convert-xv-brain.ts
+test/ui/          the web pages in a made-up browser and with a made-up server, no database
 test/e2e/         real server + real local Supabase, including the web pages
 ```
 

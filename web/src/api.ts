@@ -2,6 +2,7 @@ import { createClient, isAuthApiError, isAuthRetryableFetchError, type Session }
 import { startAuth, type LinkProblem } from "./auth-url";
 import { STRINGS, currentLang } from "./i18n";
 import { clearInvite } from "./invite";
+import type { OpenAIAnswer } from "./openai-state";
 import { serverError } from "./server-errors";
 
 declare global {
@@ -408,6 +409,7 @@ function finish<T>(a: Answer): T {
   return a.json as T;
 }
 
+export type { OpenAIAnswer };
 export type MemoryType = "episodic" | "semantic" | "procedural";
 export interface Cue { id: string; kind: "semantic" | "temporal"; cue_text: string; auto: boolean; fires_after: string | null; fired_at: string | null }
 export type ArchiveReason = "FORGOTTEN" | "RETIRED" | "SUPERSEDED" | "MERGED" | "REFUTED";
@@ -457,10 +459,6 @@ export interface CueAudit {
 }
 export interface TimelineRow { id: string; created_at: string; type: MemoryType; summary: string }
 export interface Hit { id: string; summary: string; type: MemoryType; actor: string; matched_cue: string; match: "exact" | "semantic"; similarity: number | null; score: number }
-export interface OpenAIAnswer {
-  state: "none" | "agreed" | "declined" | "withdrawn" | "unknown"; version: string;
-  allowed: boolean; ask: boolean; clearing: boolean;
-}
 export interface Me {
   is_admin?: boolean;
   id: string; email: string | null; mcp_url: string; embeddings: string;

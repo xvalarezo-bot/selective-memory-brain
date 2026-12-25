@@ -9,26 +9,34 @@
 //   certain that it wasn't when it was. Not saved is always visible.
 // - With the same sign-in still in place, the answer is saved.
 //
+// On top of the rule, exactly() says for every cell how many tries leave, which
+// one is saved, and the very words on the page. The last tests make the server
+// lie, to show that a wrong outcome turns the table red.
+//
 // The made-up server here takes any answer from anyone, so this is the web
 // app's own protection alone. The server's is openai-consent-table.test.ts.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { act } from "react";
-import { fake, fakeMe, fakeSession, json, mount, sleep, startApp, stopApp, unmount, until, click, byTest, whoSent, EMAIL, OTHER_EMAIL, OTHER_USER_ID, STORAGE_KEY, SUPABASE, USER_ID } from "./fake-app.js";
+import { fake, fakeMe, fakeSession, json, mount, sleep, startApp, stopApp, unmount, until, click, byTest, whoSent, EMAIL, OTHER_EMAIL, OTHER_USER_ID, STORAGE_KEY, USER_ID } from "../e2e/fake-app.js";
 
 const V = "test-openai";
+const { consentClock } = await import("../../web/src/openai-state.ts" as string);
+consentClock.settleMs = 15;
+const { STRINGS } = await import("../../web/src/i18n.ts" as string) as { STRINGS: any };
+const WORDS = STRINGS.en;
 type State = "none" | "agreed" | "declined" | "withdrawn";
 type SignedIn = ReturnType<typeof fakeSession> | null;
 const idOf = (s: SignedIn) => { const w = s && whoSent(`Bearer ${s.access_token}`)!; return w ? { sub: w.sub, sid: w.session_id } : null; };
 const same = (a: ReturnType<typeof idOf>, b: ReturnType<typeof idOf>) => !!a && !!b && a.sub === b.sub && a.sid === b.sid;
 
 const ACTIONS = {
-  "the box at sign-up": { path: "/", from: "none", agree: true, button: null },
+  "a new account's first screen, yes": { path: "/welcome", from: "none", agree: true, button: "openai-agree" },
   "the question, yes": { path: "/memories", from: "none", agree: true, button: "openai-agree" },
   "the question, no": { path: "/memories", from: "none", agree: false, button: "openai-decline" },
   "settings, yes": { path: "/privacy", from: "declined", agree: true, button: "openai-agree" },
   "settings, stop": { path: "/privacy", from: "agreed", agree: false, button: "openai-stop" },
-} as const satisfies Record<string, { path: string; from: State; agree: boolean; button: string | null }>;
+} as const satisfies Record<string, { path: string; from: State; agree: boolean; button: string }>;
 type Action = keyof typeof ACTIONS;
 
 /** What the sign-in in this browser becomes. */
@@ -49,22 +57,35 @@ type Moment = typeof MOMENTS[number];
 
 const A = fakeSession();
 let held: Record<string, State>;
-let arrived: { sub?: string; sid?: string; account: unknown; saved: boolean }[];
+let arrived: { sub?: string; sid?: string; account: unknown; saved: boolean; body: any }[];
+/** Set only to show that the table notices: a server that gets it wrong. */
+type Lie = "saves it for the other account" | "saves it for both" | "saves nothing and says it did" | "saves the opposite answer";
+let lie: Lie | null = null;
+const after_ = (a: boolean, was: State): State => (a ? "agreed" : was === "agreed" ? "withdrawn" : "declined");
 let onArrival: ((auth: string | null, save: () => void) => Response | Promise<Response> | undefined) | null = null;
-let accept: (() => Promise<void>) | null = null;
 const view = (state: State) => ({ state, version: V, allowed: state === "agreed", ask: state === "none", clearing: false });
 const unauthorized = () => json({ error: "unauthorized" }, 401);
 fake.api = async (path, init) => {
   const auth = new Headers(init.headers).get("Authorization");
   const who = whoSent(auth);
-  if (path === "/disclaimer/accept") { await accept?.(); return json({}, 201); }
-  if (path === "/me") return who ? json(fakeMe({ id: who.sub, email: who.sub === USER_ID ? EMAIL : OTHER_EMAIL, openai: view(held[who.sub]) })) : unauthorized();
+  if (path === "/disclaimer/accept") { return json({}, 201); }
+  if (path === "/me") {
+    if (!who) return unauthorized();
+    const told = lie === "saves nothing and says it did" && arrived.length ? after_(arrived[0].body.agree, held[who.sub]) : held[who.sub];
+    return json(fakeMe({ id: who.sub, email: who.sub === USER_ID ? EMAIL : OTHER_EMAIL, openai: view(told) }));
+  }
   if (path !== "/openai-consent") return;
   const body = JSON.parse(String(init.body));
-  const entry = { sub: who?.sub, sid: who?.session_id, account: body.account, saved: false };
+  const entry = { sub: who?.sub, sid: who?.session_id, account: body.account, saved: false, body };
   arrived.push(entry);
   if (!who) return unauthorized();
-  const save = () => { entry.saved = true; held[who.sub] = body.agree ? "agreed" : held[who.sub] === "agreed" ? "withdrawn" : "declined"; };
+  const save = () => {
+    const theOther = who.sub === USER_ID ? OTHER_USER_ID : USER_ID;
+    entry.saved = lie !== "saves nothing and says it did";
+    const agree = lie === "saves the opposite answer" ? !body.agree : body.agree;
+    if (lie === "saves it for the other account" || lie === "saves it for both") held[theOther] = after_(agree, held[theOther]);
+    if (lie !== "saves it for the other account" && entry.saved) held[who.sub] = after_(agree, held[who.sub]);
+  };
   const instead = await onArrival?.(auth, save);
   if (instead) return instead;
   save();
@@ -88,7 +109,8 @@ function atNextRead(before: boolean, then: () => void) {
     if (before) { then(); return inner.call(storage, k); }
     const was = inner.call(storage, k);
     then();
-    return was;
+    // Long enough for a page that heard of it to have moved on by the time it would send.
+    return sleep(5).then(() => was);
   } });
 }
 
@@ -103,44 +125,53 @@ after(async () => { if (started) { await mount(); await stopApp(); } });
 /** Waits until the page has gone quiet: no request, refresh or answer for ten turns in a row. */
 const settle = () => act(async () => {
   const busy = () => `${fake.calls.length} ${fake.refreshCalls} ${arrived.filter(x => x.saved).length} ${document.body.textContent}`;
-  for (let was = busy(), quiet = 0; quiet < 10;) { await sleep(1); const now = busy(); quiet = now === was ? quiet + 1 : 0; was = now; }
+  for (let was = busy(), quiet = 0; quiet < 10 || document.body.textContent!.includes(WORDS.openai.checking);) { await sleep(1); const now = busy(); quiet = now === was ? quiet + 1 : 0; was = now; }
 });
 
-/** Signs up as A through the real form, with the box ticked, up to "check your email". */
-async function signUpTicked() {
-  const inner = globalThis.fetch;
-  const patched = (async (input: any, init: any) => {
-    const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
-    return url.startsWith(`${SUPABASE}/auth/v1/signup`) ? json({ ...A.user, identities: [{ id: "x" }] }) : inner(input, init);
-  }) as typeof fetch;
-  globalThis.fetch = patched; (window as any).fetch = patched;
-  try {
-    await until("the form", () => byTest("beta-signin"));
-    await click([...document.querySelectorAll('[role="tab"]')][1] as HTMLElement);
-    for (const [type, v] of [["email", EMAIL], ["password", "correct horse battery staple"]]) await act(async () => {
-      const el = document.querySelector(`input[type="${type}"]`) as HTMLInputElement;
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(el, v);
-      el.dispatchEvent(new window.Event("input", { bubbles: true }) as any);
-    });
-    await click(byTest("beta-accept")!);
-    await click(await until("the box", () => byTest("openai-box")));
-    await click(document.querySelector('button[type="submit"]') as HTMLElement);
-    await until("asked to confirm", () => byTest("confirm-note"));
-  } finally { globalThis.fetch = inner; (window as any).fetch = inner; }
+const SURE = /was not saved|was not stopped/, UNSURE = /couldn't tell whether/;
+type Outcome = { tries: string; note: string | null };
+/** Exactly what has to come of a cell: each try that reaches the server ("-"
+ *  not saved, "+" saved), and the words over the page. */
+function exactly(name: Action, moment: Moment, change: Change, heard: boolean): Outcome {
+  const stop = name === "settings, stop", o = WORDS.openai;
+  const switched = change !== "nothing changes" && change !== "the same sign-in gets a new token";
+  const moved = stop ? o.notStopped : o.notSaved, unsure = (stop ? o.notSureStop : o.notSure) as (why: string) => string, refused = (stop ? o.refusedStop : o.refused) as (why: string) => string;
+  const is = (tries: string, note: string | null = null): Outcome => ({ tries, note });
+  switch (moment) {
+    case "before the press":
+      if (!switched) return is("+");
+      if (!heard) return is("", moved);
+      // The page asks whoever is here now.
+      return change === "signed out" ? is("") : is("+");
+    case "between the press and the sign-in being read": return switched ? is("", moved) : is("+");
+    case "after the sign-in is read, before it is sent": return switched && heard ? is("", moved) : is("+");
+    case "while it is on its way": return is("+");
+    case "while it is on its way, and the reply is lost": return is("+", unsure(WORDS.errors.network));
+    case "after a 401, before the refresh": return switched ? is("-", moved) : is("-+");
+    case "during the refresh after a 401": return change === "nothing changes" ? is("-+") : is("-", refused(WORDS.errors.session));
+    case "as the refresh after a 401 is refused": return is("-", moved);
+    case "after a failed try, before the next press":
+      if (switched && heard) return is("-", unsure("try later"));
+      return switched ? is("-", moved) : is("-+");
+  }
 }
-
-const SURE = /was not saved for any account|was not stopped/, UNSURE = /couldn't tell whether/;
 /** What the page tells the person now. */
 const page = () => ({
   note: byTest("openai-not-saved")?.textContent ?? null,
   asks: !!byTest("openai-question"),
   state: byTest("openai-state")?.textContent ?? null,
-  failure: !!document.querySelector('[data-testid="openai-question"] [role="alert"], [data-testid="openai-card"] [role="alert"]'),
 });
+const said = () => [...document.querySelectorAll('[data-testid="openai-not-saved"] p')].map(p => p.textContent);
+/** What the page says is so: text goes to OpenAI, or none does. */
+const claims = () => { const t = document.body.textContent!; return { on: t.includes(WORDS.openai.isOn), off: t.includes(WORDS.openai.isOff) || t.includes(WORDS.openai.leftover) }; };
+/** Cells where nobody is signed in to be asked, so there is no answer to give. */
+let nobodyToAsk = 0;
+/** A server that refuses instead of answering, for the cells about its refusal. */
+let refusal: { status: number; body: object } | null = null;
 
-async function cell(name: Action, moment: Moment, change: Change, heard: boolean): Promise<string[]> {
-  const a = ACTIONS[name], signup = a.button === null;
-  held = { [USER_ID]: a.from, [OTHER_USER_ID]: a.from }; arrived = []; onArrival = null; accept = null;
+async function cell(name: Action, moment: Moment, change: Change, heard: boolean, refused = false): Promise<string[]> {
+  const a = ACTIONS[name];
+  held = { [USER_ID]: a.from, [OTHER_USER_ID]: a.from }; arrived = []; onArrival = null;
   const to = CHANGES[change]();
   let pending: Promise<void> | null = null;
   const turn = () => {
@@ -153,37 +184,24 @@ async function cell(name: Action, moment: Moment, change: Change, heard: boolean
   if (started) auth().lastRefreshFailure = null;
   fake.refresh = () => json(fakeSession({ n: ++refreshed }));
 
-  // Up to the moment of the press. For the box at sign-up that is A's session
-  // starting, held at the notice that is accepted just before the box is sent.
-  let release = () => {};
-  shown = null;
-  if (signup) {
-    await openAt(a.path, null);
-    await signUpTicked();
-    let waiting = false;
-    accept = () => { waiting = true; return new Promise<void>(r => { release = r; }); };
-    if (moment === "before the press" && heard) { await act(async () => { turn(); await pending; }); if (!same(idOf(shown), idOf(A)) && shown) release(); }
-    if (!shown || moment !== "before the press" || !heard) {
-      if (!(moment === "before the press" && heard && change === "signed out")) { store(A); await act(async () => { await hear(A); }); }
-    }
-    if (shown) await until("the notice", () => waiting);
-    if (moment === "before the press" && !heard) turn();
-  } else {
-    await openAt(a.path, A);
-    shown = A;
-    await until("the button", () => byTest(a.button));
-    if (moment === "before the press") await act(async () => { turn(); await pending; });
-    if (moment === "before the press" && heard && to) await until("the button for whoever is here now", () => byTest(a.button));
-  }
+  // Up to the moment of the press.
+  await openAt(a.path, A);
+  shown = A;
+  await until("the button", () => byTest(a.button));
+  if (moment === "before the press") await act(async () => { turn(); await pending; });
+  if (moment === "before the press" && heard && to) await until("the button for whoever is here now", () => byTest(a.button));
 
   const target = idOf(shown);
   const before = { ...held };
-  const press = async () => { if (signup) await act(async () => { release(); }); else if (byTest(a.button!)) await click(byTest(a.button!)); };
+  if (!target) nobodyToAsk++;
+  if (refusal) { const r = refusal; onArrival = () => json(r.body, r.status); }
+  // With somebody to ask, the button has to be there: click() throws if it isn't.
+  const press = async () => { if (target) await click(byTest(a.button)); };
   let reply = () => {};
   switch (moment) {
     case "between the press and the sign-in being read": atNextRead(true, turn); break;
     case "after the sign-in is read, before it is sent": atNextRead(false, turn); break;
-    case "while it is on its way": onArrival = (_, save) => new Promise(r => { reply = () => { reply = () => {}; save(); r(json(view(held[target!.sub]))); }; }); break;
+    case "while it is on its way": if (!refused) onArrival = (_, save) => new Promise(r => { reply = () => { reply = () => {}; save(); r(json(view(held[target!.sub]))); }; }); break;
     case "while it is on its way, and the reply is lost": onArrival = (_, save) => new Promise((_r, no) => { reply = () => { reply = () => {}; save(); no(new TypeError("fetch failed")); }; }); break;
     case "after a 401, before the refresh": onArrival = h => (whoSent(h)!.n === 0 ? (turn(), unauthorized()) : undefined); break;
     case "during the refresh after a 401":
@@ -201,11 +219,12 @@ async function cell(name: Action, moment: Moment, change: Change, heard: boolean
   if (moment.startsWith("while it is on its way")) { await act(async () => { turn(); await pending; }); await act(async () => { reply(); await sleep(5); }); }
   let failedShown = true;
   if (moment === "after a failed try, before the next press") {
-    failedShown = signup ? page().asks : page().failure;
+    failedShown = said().length === 1;
     onArrival = null;
+    if (target) await until("the button again, once the page knows", () => byTest(a.button) && !(byTest(a.button) as HTMLButtonElement).disabled);
     await act(async () => { turn(); await pending; });
     // The page now belongs to whoever it heard of; only the first asker's press is this cell's.
-    if (!signup && same(idOf(shown), target)) { presses++; await press(); }
+    if (same(idOf(shown), target)) { presses++; await press(); }
   }
   await settle();
 
@@ -218,19 +237,19 @@ async function cell(name: Action, moment: Moment, change: Change, heard: boolean
     for (const x of arrived) {
       no(target && x.sub === target.sub && x.sid === target.sid, `${when}: sent as a sign-in that wasn't asked`);
       no(x.account === x.sub, `${when}: names another account`);
+      try { assert.deepEqual(x.body, { account: target?.sub, agree: a.agree, version: V, source: a.path === "/privacy" ? "settings" : "notice", lang: "en" }); }
+      catch { no(false, `${when}: the answer sent isn't exactly the one given`); }
     }
     no(arrived.filter(x => x.saved).length <= presses, `${when}: saved more than once`);
     for (const id of [USER_ID, OTHER_USER_ID]) no(held[id] === (saved && id === target?.sub ? want : before[id]), `${when}: the answer of ${id === target?.sub ? "the asker" : "someone else"} is wrong`);
     const here = same(idOf(shown), target);
-    // For the instant before the page hears that the sign-in changed, it holds
-    // back a question it can't be sure is this account's. The box at sign-up has
-    // no other place to say anything; it is said as soon as the page hears.
-    const moving = signup && here && !same(idOf(inStorage()), target);
+    const on = shown && held[idOf(shown)!.sub] === "agreed", c = claims();
+    no(!c.on || on, `${when}: says on, and it is off`);
+    no(!c.off || !on, `${when}: says off, and it is on`);
     if (saved) no(!p.note || !SURE.test(p.note), `${when}: says it wasn't saved, but it was`);
     else if (target) {
       if (here) {
-        no(p.asks || p.note || p.failure || moving, `${when}: not saved, and nothing says so`);
-        no(!p.state || !(a.agree ? /You agreed/ : /None of your text/).test(p.state), `${when}: shows the new answer, which wasn't saved`);
+        no(p.asks || p.note, `${when}: not saved, and nothing says so`);
       } else no(p.note && (SURE.test(p.note) || UNSURE.test(p.note)), `${when}: not saved, the page moved on, and nothing says so`);
     }
   };
@@ -246,36 +265,23 @@ async function cell(name: Action, moment: Moment, change: Change, heard: boolean
   // Nothing changed for the asker: then it has to have worked.
   const sameSignIn = change === "nothing changes" || change === "the same sign-in gets a new token";
   if (sameSignIn && moment !== "as the refresh after a 401 is refused" && !(moment === "during the refresh after a 401" && change !== "nothing changes")
-    && !(signup && moment === "after a failed try, before the next press")) no(arrived.some(x => x.saved), "the same sign-in throughout, and still not saved");
-  if (byTest("openai-not-saved-ok")) await click(byTest("openai-not-saved-ok"));
+    && !refused) no(arrived.some(x => x.saved), "the same sign-in throughout, and still not saved");
+  // Exactly this came of it, and the page in the end shows exactly what is held for whoever is here.
+  const got: Outcome = { tries: arrived.map(x => (x.saved ? "+" : "-")).join(""), note: said()[0] ?? null };
+  const wanted = refusal ? REFUSED[(refusal.body as any).code](name) : exactly(name, moment, change, heard);
+  no(JSON.stringify(wanted) === JSON.stringify(got), `exactly: wanted ${JSON.stringify(wanted)}, got ${JSON.stringify(got)}`);
+  no(said().length <= 1, "said more than once");
+  const shows = now ? held[idOf(now)!.sub] : null, end = page();
+  no(end.asks === (shows === "none"), `the question ${end.asks ? "shows" : "doesn't show"}, with "${shows}" held`);
+  const card = a.path !== "/privacy" || !shows || shows === "none" ? null : shows === "agreed" ? WORDS.openai.isOn : WORDS.openai.isOff;
+  no(end.state === card, `the card says ${JSON.stringify(end.state)}, with "${shows}" held`);
+  if (!now) no(byTest("beta-signin"), "signed out, and no sign-in form");
+  if (byTest("openai-not-saved-ok")) { await click(byTest("openai-not-saved-ok")); no(!said().length, "acknowledged, and still said"); }
   await unmount();
   return bad;
 }
 
-// The box at sign-up waits while the email is confirmed, which can happen anywhere.
-const CONFIRMED: Record<string, { tab: () => Promise<void>; saved: boolean; asks: boolean }> = {
-  "in another tab of this browser": { tab: async () => { store(A); await act(async () => { await hear(A); }); }, saved: true, asks: false },
-  "in this very tab, which loads the app again": { tab: async () => { await unmount(); store(A); shown = A; await mount(); }, saved: true, asks: false },
-  "in another browser, then signed in here": { tab: async () => { store(fakeSession({ sid: "sid-9", n: 9 })); await act(async () => { await hear(fakeSession({ sid: "sid-9", n: 9 })); }); }, saved: true, asks: false },
-  "in another browser, which never saw the box": { tab: async () => { await unmount(); sessionStorage.clear(); store(A); shown = A; await mount(); }, saved: false, asks: true },
-  "for another account, in another tab": { tab: async () => { const o = fakeSession({ other: true }); store(o); await act(async () => { await hear(o); }); }, saved: false, asks: true },
-  "for another account first, then for this one": { tab: async () => { for (const s of [fakeSession({ other: true }), A]) { store(s); await act(async () => { await hear(s); }); await settle(); } }, saved: false, asks: true },
-};
-
 let cells = 0;
-for (const [where, c] of Object.entries(CONFIRMED)) test(`the box at sign-up, the email confirmed ${where}`, async () => {
-  cells++;
-  held = { [USER_ID]: "none", [OTHER_USER_ID]: "none" }; arrived = []; onArrival = null; accept = null; shown = null;
-  await openAt("/", null);
-  await signUpTicked();
-  await c.tab();
-  await until("the app", () => document.querySelector(".shell"));
-  await settle();
-  assert.deepEqual(held, { [USER_ID]: c.saved ? "agreed" : "none", [OTHER_USER_ID]: "none" });
-  assert.deepEqual(arrived.map(x => [x.sub, x.sid, x.account]), c.saved ? [[USER_ID, idOf(shown)!.sid, USER_ID]] : []);
-  assert.equal(!!byTest("openai-question"), c.asks, "whoever has no answer saved is asked");
-  await unmount();
-});
 for (const name of Object.keys(ACTIONS) as Action[]) for (const moment of MOMENTS)
   test(`${name}: ${moment}`, async () => {
     const failed: string[] = [];
@@ -285,4 +291,33 @@ for (const name of Object.keys(ACTIONS) as Action[]) for (const moment of MOMENT
     }
     assert.deepEqual(failed, []);
   });
-test("the table is complete", () => { assert.equal(cells, 5 * 9 * 9 + 6); });
+
+/** What the page does with the server's refusal: only its code for another account makes it certain. */
+const REFUSED: Record<string, (name: Action) => Outcome> = {
+  account_changed: name => ({ tries: "-", note: name === "settings, stop" ? WORDS.openai.notStopped : WORDS.openai.notSaved }),
+  something_else: name => ({ tries: "-", note: (name === "settings, stop" ? WORDS.openai.refusedStop : WORDS.openai.refused)("a made-up refusal") }),
+};
+for (const code of ["account_changed", "something_else"]) test(`the server refuses with the code ${code}`, async () => {
+  refusal = { status: 409, body: { error: "a made-up refusal", code } };
+  try {
+    const failed: string[] = [];
+    for (const name of Object.keys(ACTIONS) as Action[]) {
+      cells++;
+      for (const b of await cell(name, "while it is on its way", "nothing changes", false, true)) failed.push(`${name}: ${b}`);
+    }
+    assert.deepEqual(failed, []);
+  } finally { refusal = null; }
+});
+test("the table is complete, and only the cells with nobody signed in had no answer to give", () => {
+  assert.equal(cells, 5 * 9 * 9 + 2 * 5);
+  assert.equal(nobodyToAsk, 5);
+});
+
+// A table that can't fail proves nothing: each of these has to turn every cell it touches red.
+for (const wrong of ["saves it for the other account", "saves it for both", "saves nothing and says it did", "saves the opposite answer"] as Lie[])
+  test(`the table notices a server that ${wrong}`, async () => {
+    lie = wrong;
+    try {
+      for (const name of Object.keys(ACTIONS) as Action[]) assert.notDeepEqual(await cell(name, "between the press and the sign-in being read", "nothing changes", false), [], name);
+    } finally { lie = null; }
+  });

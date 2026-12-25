@@ -4,13 +4,13 @@
 // records every text it is given. All accounts and memories are made up.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { admin, agreeToOpenAI, freshSignIn, idsIn, mcp, personalToken, signUp, startServer, web, type Harness, type User } from "./harness.js";
 import { createApp } from "../../src/app.js";
 import { OpenAILargeEmbedder, RECALL_DIM, toPgVector } from "../../src/embeddings.js";
-import { OPENAI_CONSENT_VERSION, clearOpenAIVectors, consentStatus, mayUseOpenAI } from "../../src/openai-consent.js";
+import { OPENAI_CONSENT_VERSION, clearOpenAIVectors, consentStatus, mayUseOpenAI, recordAnswer } from "../../src/openai-consent.js";
 import { carryOver, clearWithoutYes, listAccounts, maskEmail } from "../../src/openai-carry-over.js";
 import { planReembed, runReembed } from "../../src/reembed.js";
 
@@ -219,6 +219,13 @@ test("a withdrawal while OpenAI is answering: no retry is sent, and vectors that
   hook = async texts => { if (texts.includes("green tent")) await answer(u, false); };
   assert.equal((await web(s, u, "/sweep", { body: { message: "does the green tent leak" } })).body.hits.length, 1);
   assert.equal(await vectors(u), 0);
+  // Nor when the yes that counts by then is to other words than this server's.
+  await agreeToOpenAI(u.id);
+  reset();
+  hook = texts => { if (texts.includes("green tent")) psql(`update public.openai_consent set version = 'other words' where owner_id = '${u.id}'`); };
+  await web(s, u, "/sweep", { body: { message: "does the green tent leak" } });
+  assert.ok(sent.includes("green tent"), "it was on its way");
+  assert.equal(await vectors(u), 0);
   // The bulk re-embed stops between batches too.
   await agreeToOpenAI(u.id);
   const many = Array.from({ length: 6 }, (_, k) => ({ summary: `Synthetic: tent note ${k}`, cues: Array.from({ length: 10 }, (_, i) => `tent note ${k} part ${i}`), type: "semantic" }));
@@ -239,10 +246,32 @@ test("the database refuses OpenAI's vectors for an account without a yes, whoeve
   await remember(u, "Synthetic: the copper kettle", ["copper kettle"]);
   const { data: cue } = await admin().from("memory_cues").select("id, cue_text").eq("owner_id", u.id).limit(1).single();
   const row = { id: cue!.id, text: cue!.cue_text, embedding: toPgVector(vectorOf("x")) };
-  const save = async () => { const r = await admin().rpc("brain_cue_large_set", { p_owner: u.id, p_rows: [row] }); assert.ifError(r.error); return r.data; };
-  assert.equal(await save(), 0);
+  const save = async (p_version?: string) => { const r = await admin().rpc("brain_cue_large_set", { p_owner: u.id, p_rows: [row], ...(p_version ? { p_version } : {}) }); assert.ifError(r.error); return r.data; };
+  assert.deepEqual([await save(), await save(OPENAI_CONSENT_VERSION)], [0, 0]);
   await agreeToOpenAI(u.id);
+  assert.equal(await save("another wording"), 0, "a yes to other words is no yes to these");
+  assert.equal(await save(OPENAI_CONSENT_VERSION), 1);
+  // The server from before this migration names no wording: it keeps working until the new one is up.
+  psql(`update public.memory_cues set embedding_large = null where id = '${cue!.id}'`);
   assert.equal(await save(), 1);
+});
+
+test("an answer the database is slow to take is saved within 5 seconds or never: the page counts on it", async () => {
+  const u = await signUp();
+  // A database that never answers at all, meanwhile.
+  const silent = createClient(h.cfg.supabaseUrl, h.cfg.supabaseServiceKey, { auth: { persistSession: false }, global: { fetch: ((_: unknown, init?: RequestInit) => new Promise((_ok, no) => { init?.signal?.addEventListener("abort", () => no(init.signal!.reason)); })) as unknown as typeof fetch } });
+  const never = assert.rejects(Promise.race([recordAnswer(silent, u.id, { agree: true, source: "settings", lang: "en" }), new Promise((_, no) => setTimeout(() => no(new Error("still waiting")), 5_500))]), (e: Error) => !/still waiting/.test(e.message));
+  // Another answer of the same account holds the lock for longer than that.
+  const busy = spawn("psql", [dbUrl, "-X", "-q", "-c", `begin; select pg_advisory_xact_lock(hashtextextended('openai_consent:${u.id}', 0)); select pg_sleep(6); commit`], { stdio: "ignore" });
+  const done = new Promise(r => busy.once("exit", r));
+  while (psql(`select count(*) from pg_stat_activity where query like '%${u.id}%pg_sleep(6)%' and query not like '%pg_stat_activity%' and wait_event = 'PgSleep'`) === "0") await new Promise(r => setTimeout(r, 50));
+  const from = Date.now(), r = await answer(u, true);
+  assert.equal(r.status, 500);
+  assert.ok(Date.now() - from < 5_500, "it gave up in time");
+  await done;
+  await new Promise(r => setTimeout(r, 300));
+  assert.deepEqual([psql(`select count(*) from public.openai_consent_log where owner_id = '${u.id}'`), await mayUseOpenAI(admin(), u.id)], ["0", false], "and saved nothing later");
+  await never;
 });
 
 test("only the signed-in owner can answer: not an app, not a browser key, not a file", async () => {
@@ -276,14 +305,19 @@ test("only the signed-in owner can answer: not an app, not a browser key, not a 
   assert.deepEqual(sent, []);
 });
 
-test("a box ticked at sign-up counts for a new account, and never undoes an answer", async () => {
-  const u = await signUp();
-  assert.equal((await answer(u, true, { source: "signup" })).body.state, "agreed");
-  await answer(u, false);
-  assert.equal((await answer(u, true, { source: "signup" })).body.state, "withdrawn");
-  const v = await signUp();
-  await answer(v, false, { source: "notice" });
-  assert.equal((await answer(v, true, { source: "signup" })).body.state, "declined");
+test("signing up and using the app record nothing about OpenAI: only an answer does", async () => {
+  const u = await signUp({ review: "default" });
+  const kept = async () => [psql(`select count(*) from public.openai_consent where owner_id = '${u.id}'`), psql(`select count(*) from public.openai_consent_log where owner_id = '${u.id}'`)];
+  assert.deepEqual(await kept(), ["0", "0"]);
+  assert.deepEqual((await web(s, u, "/me")).body.openai, { state: "none", version: OPENAI_CONSENT_VERSION, allowed: false, ask: true, clearing: false });
+  await remember(u, "Synthetic: the walnut desk", ["walnut desk"]);
+  await web(s, u, "/settings", { method: "PATCH", body: { onboarded: true } });
+  reset(); await search(u, "walnut desk");
+  assert.deepEqual([await kept(), sent, await mayUseOpenAI(admin(), u.id)], [["0", "0"], [], false]);
+  assert.equal((await answer(u, true, { source: "signup" })).status, 400, "there is no answering while signing up");
+  assert.deepEqual(await kept(), ["0", "0"]);
+  assert.equal((await answer(u, false, { source: "notice" })).body.state, "declined");
+  assert.deepEqual(await kept(), ["1", "1"]);
 });
 
 test("carrying over takes only the accounts named, made before the rule, that never answered", async () => {

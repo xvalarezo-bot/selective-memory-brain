@@ -42,7 +42,7 @@ test("a yes must be to the current wording; a no is always taken", () => {
   const ok = { account: "a", agree: true, version: OPENAI_CONSENT_VERSION, source: "notice", lang: "en" };
   assert.equal(answerProblem(ok), null);
   assert.equal(answerProblem({ ...ok, agree: false, version: "older" }), null);
-  for (const bad of [{ version: "older" }, { agree: 1 }, { agree: undefined }, { source: "carried_over" }, { lang: "fr" }, { account: undefined }, { account: "" }]) assert.ok(answerProblem({ ...ok, ...bad }), JSON.stringify(bad));
+  for (const bad of [{ version: "older" }, { agree: 1 }, { agree: undefined }, { source: "carried_over" }, { source: "signup" }, { lang: "fr" }, { account: undefined }, { account: "" }]) assert.ok(answerProblem({ ...ok, ...bad }), JSON.stringify(bad));
 });
 
 test("the server and the importer refuse the embedder that would send every account's text", t => {
@@ -58,5 +58,5 @@ test("the wording names what is sent, that it is optional and where to change it
   for (const [lang, res] of [["en", [/OpenAI/, /every message/, /8,000/, /every search/, /200 characters/, /longer details are not sent/]], ["es", [/OpenAI/, /cada mensaje/, /8\.000/, /cada búsqueda/, /200 caracteres/, /No se envían los detalles/]]] as const)
     for (const re of res) assert.match(STRINGS[lang].openai.what, re);
   assert.match(STRINGS.en.openai.otherwise, /none of this goes to OpenAI.*everything else works the same.*Privacy & data/);
-  assert.match(STRINGS.en.openai.box, /optional/);
+  assert.match(STRINGS.en.openai.title, /optional/);
 });

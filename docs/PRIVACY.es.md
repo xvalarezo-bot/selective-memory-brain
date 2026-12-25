@@ -99,7 +99,7 @@ El texto de pistas y mensajes se envía a OpenAI solo para convertirlo en embedd
 vuelve es el embedding, que se guarda con la pista como dice "Qué se guarda", y los mensajes
 siguen sin guardarse.
 
-**Tú decides.** Si no aceptas, en el formulario de registro o en la app, nada de tu texto va a
+**Tú decides.** Si no aceptas en la app, nada de tu texto va a
 OpenAI: un modelo más pequeño dentro de nuestro propio servidor busca por significado, y todo lo
 demás funciona igual. Si no podemos leer tu respuesta, la tratamos como un no. Puedes cambiarla
 cuando quieras en Privacidad y datos. Cuando lo detienes, no se envía nada más y se borran de
@@ -154,7 +154,7 @@ para que la app funcione; ninguno te rastrea y ninguno se comparte con nadie.
 | `sb-<project>-auth-token-code-verifier` | Almacenamiento local | Una comprobación de un solo uso mientras se usa un enlace de inicio de sesión | Hasta que termina ese inicio de sesión |
 | `sb-<project>-auth-token-flow-<id>-code-verifier` | Almacenamiento local | La misma comprobación, para un inicio de sesión concreto | Hasta que termina ese inicio de sesión |
 | `pending-disclaimer-accept` | Almacenamiento de sesión | El aviso de beta que aceptaste en el formulario de inicio de sesión, hasta que se registra | Hasta que se envía, o se cierra la pestaña |
-| `pending-openai-agree` | Almacenamiento de sesión | La casilla sobre OpenAI que marcaste al registrarte, y el identificador de la cuenta que creaste, hasta que se registra | Hasta que inicias sesión, o se cierra la pestaña |
+| `openai-answers` | Almacenamiento de sesión | Una respuesta sobre OpenAI que va en camino o falló: el identificador de tu cuenta, si estabas deteniendo el envío, hasta cuándo podría guardarse y por qué falló | Hasta que se guarda, o pulsas Entendido en el aviso, o se cierra la pestaña |
 
 ## Tus derechos
 

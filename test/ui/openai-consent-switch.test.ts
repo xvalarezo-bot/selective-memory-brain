@@ -6,10 +6,9 @@
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { act } from "react";
-import { fake, fakeMe, fakeSession, go, json, sleep, startApp, stopApp, until, click, byTest, whoSent, EMAIL, OTHER_EMAIL, OTHER_USER_ID, STORAGE_KEY, SUPABASE, USER_ID } from "./fake-app.js";
+import { fake, fakeMe, fakeSession, go, json, sleep, startApp, stopApp, until, click, byTest, whoSent, EMAIL, OTHER_EMAIL, OTHER_USER_ID, STORAGE_KEY, USER_ID } from "../e2e/fake-app.js";
 
 const V = "test-openai";
-const PENDING = "pending-openai-agree";
 type State = "none" | "agreed" | "declined" | "withdrawn";
 /** What the made-up server holds, by account. */
 let held: Record<string, State> = {};
@@ -18,12 +17,11 @@ type Sent = { sub: string; session_id?: string; n: number; body: any };
 let sent: Sent[] = [];
 /** Runs as an answer arrives, before it is dealt with; may answer in its place. */
 let arriving: ((auth: string | null) => Response | undefined | Promise<Response | undefined>) | null = null;
-let accept: (() => Promise<void>) | null = null;
 let meAs: string | null = null;
 const view = (state: State) => ({ state, version: V, allowed: state === "agreed", ask: state === "none", clearing: false });
 const authOf = (init: RequestInit) => new Headers(init.headers).get("Authorization");
 fake.api = async (path, init) => {
-  if (path === "/disclaimer/accept") { await accept?.(); return json({}, 201); }
+  if (path === "/disclaimer/accept") { return json({}, 201); }
   const who = whoSent(authOf(init));
   if (path === "/me") {
     const id = meAs ?? who!.sub;
@@ -37,7 +35,7 @@ fake.api = async (path, init) => {
   held[who!.sub] = body.agree ? "agreed" : held[who!.sub] === "agreed" ? "withdrawn" : "declined";
   return json(view(held[who!.sub]));
 };
-beforeEach(() => { held = { [USER_ID]: "none", [OTHER_USER_ID]: "none" }; sent = []; arriving = null; accept = null; meAs = null; fake.refresh = () => json(fakeSession({ n: 1 })); });
+beforeEach(() => { held = { [USER_ID]: "none", [OTHER_USER_ID]: "none" }; sent = []; arriving = null; meAs = null; fake.refresh = () => json(fakeSession({ n: 1 })); });
 
 let started = false;
 /** The auth client's own storage: one for the whole file, as the client is. */
@@ -91,94 +89,13 @@ test("stopping: another account signs in before the press, so neither is changed
   assert.deepEqual(sent, []);
   assert.deepEqual(held, { [USER_ID]: "agreed", [OTHER_USER_ID]: "agreed" });
   await until("told it didn't stop", note);
-  assert.match(note()!.textContent!, /still on for that account/);
+  assert.match(note()!.textContent!, /stayed on for that account/);
   assert.ok(!/None of your text is sent/.test(byTest("openai-state")?.textContent ?? ""));
   // Over the other account's own card as well, which may truly say it is off.
   held[OTHER_USER_ID] = "declined";
   await heard(other());
   await until("the other account's card", () => /None of your text is sent/.test(byTest("openai-state")?.textContent ?? ""));
-  assert.match(note()!.textContent!, /still on for that account/);
-});
-
-/** Fills in the sign-up form with the box ticked and sends it; `reply` answers the auth server's part. */
-async function signUp(email: string, reply: () => object) {
-  const inner = globalThis.fetch;
-  const patched = (async (input: any, init: any) => {
-    const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
-    return url.startsWith(`${SUPABASE}/auth/v1/signup`) ? json(reply()) : inner(input, init);
-  }) as typeof fetch;
-  globalThis.fetch = patched; (window as any).fetch = patched;
-  await until("the form", () => byTest("beta-signin"));
-  await click([...document.querySelectorAll('[role="tab"]')][1] as HTMLElement);
-  const set = async (el: HTMLInputElement, v: string) => act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(el, v);
-    el.dispatchEvent(new window.Event("input", { bubbles: true }) as any);
-  });
-  await set(document.querySelector('input[type="email"]') as HTMLInputElement, email);
-  await set(document.querySelector('input[type="password"]') as HTMLInputElement, "correct horse battery staple");
-  await click(byTest("beta-accept")!);
-  await click(await until("the box", () => byTest("openai-box")));
-  await click(document.querySelector('button[type="submit"]') as HTMLElement);
-}
-const newUser = () => ({ ...fakeSession().user, identities: [{ id: "x" }] });
-const confirmed = async (s: object) => { stored(s); await heard(s); };
-
-test("the box at sign-up: another account signs in while the first session starts, so nobody has agreed", async () => {
-  await open("/", null);
-  await signUp(EMAIL, newUser);
-  await until("asked to confirm", () => byTest("confirm-note"));
-  let release!: () => void;
-  const held_ = new Promise<void>(r => { release = r; });
-  let waiting = false;
-  accept = () => { waiting = true; return held_; };
-  await confirmed(fakeSession());
-  await until("the notice being accepted", () => waiting);
-  stored(other());
-  await act(async () => { release(); await sleep(50); });
-  await settled();
-  assert.deepEqual(sent, []);
-  assert.deepEqual(held, { [USER_ID]: "none", [OTHER_USER_ID]: "none" });
-  await until("told it wasn't saved", note);
-  await heard(other());
-  await until("the other account's question", () => byTest("openai-question"));
-  assert.equal(window.sessionStorage.getItem(PENDING), null);
-});
-
-test("the box at sign-up speaks only for the account that sign-up made", async () => {
-  // Another account signs in from the same tab before the new one is confirmed.
-  await open("/", null);
-  await signUp(EMAIL, newUser);
-  await until("asked to confirm", () => byTest("confirm-note"));
-  await confirmed(other());
-  await until("the other account's question", () => byTest("openai-question"));
-  assert.deepEqual(sent, []);
-  // The same address, but an account the sign-up didn't make.
-  await open("/", null);
-  await signUp(OTHER_EMAIL, newUser);
-  await until("asked to confirm", () => byTest("confirm-note"));
-  await confirmed(other());
-  await until("the question", () => byTest("openai-question"));
-  assert.deepEqual(sent, []);
-  // The account it did make.
-  await open("/", null);
-  await signUp(EMAIL, newUser);
-  await until("asked to confirm", () => byTest("confirm-note"));
-  await confirmed(fakeSession());
-  await until("the app", () => document.querySelector(".shell"));
-  assert.deepEqual((sent as Sent[]).map(x => [x.sub, x.body.account, x.body.agree, x.body.source]), [[USER_ID, USER_ID, true, "signup"]]);
-  assert.ok(!byTest("openai-question") && !note());
-});
-
-test("the box at sign-up counts when the sign-up signs in at once", async () => {
-  await open("/", null);
-  // The session is announced before the sign-up says which account it made, and
-  // here that takes a while longer: the tick waits for it.
-  const { data } = fake.apiModule.supabase.auth.onAuthStateChange(async () => { await sleep(150); });
-  await signUp(EMAIL, () => ({ ...fakeSession(), user: newUser() }));
-  await until("the app", () => document.querySelector(".shell"));
-  data.subscription.unsubscribe();
-  assert.deepEqual((sent as Sent[]).map(x => [x.sub, x.body.agree]), [[USER_ID, true]]);
-  assert.ok(!byTest("openai-question"));
+  assert.match(note()!.textContent!, /stayed on for that account/);
 });
 
 test("a new sign-in of the same account, or none at all, stops the answer too", async () => {
@@ -227,11 +144,11 @@ test("a token refresh carries the answer over only on the same sign-in", async (
     await click(byTest("openai-agree")!);
     if (when === "the first try") assert.match((await until("told it wasn't saved", note)).textContent!, /not saved for any account/);
     else {
-      // The refresh came to nothing: said under the question, and over the next screen once the page moves on.
-      await until("the error", () => byTest("openai-question")?.querySelector('[role="alert"]'));
-      assert.ok(!note());
+      // The refresh came to nothing: said at once, and still there when the page moves on.
+      const words = (await until("told", note)).textContent!;
+      assert.match(words, /not saved, and nothing changed/);
       await heard(other());
-      assert.match((await until("still told", note)).textContent!, /couldn't tell whether/);
+      assert.equal(note()!.textContent, words);
     }
     assert.deepEqual(sent, [], when);
   }
