@@ -68,10 +68,14 @@ export function requestedScope(v: unknown): TokenScope | null {
   return v === undefined ? "read" : storedScope(v);
 }
 
+/** Whether this could be a brain token at all. One that couldn't is refused without a lookup. */
+export function isBrainToken(token: string | null): token is string {
+  return !!token && token.length <= 200 && (token.startsWith(PREFIX.personal) || token.startsWith(PREFIX.oauth));
+}
+
 /** Resolve a brain token (personal or OAuth access token) to its owner. */
 export async function resolveBrainToken(db: SupabaseClient, token: string | null): Promise<Caller | null> {
-  if (!token || token.length > 200) return null;
-  if (!token.startsWith(PREFIX.personal) && !token.startsWith(PREFIX.oauth)) return null;
+  if (!isBrainToken(token)) return null;
   const { data, error } = await db.from("access_tokens")
     .select("id, owner_id, kind, name, scope, client_id, created_at, expires_at, revoked_at, last_used_at")
     .eq("token_hash", hashToken(token)).maybeSingle();
@@ -91,18 +95,24 @@ export async function resolveBrainToken(db: SupabaseClient, token: string | null
   };
 }
 
+/** Whether this could be a Supabase session token at all. One that couldn't is refused without a lookup. */
+export function isSessionToken(jwt: string | null): jwt is string {
+  return !!jwt && jwt.length <= 8192 && !jwt.startsWith("smb_");
+}
+
 /** Resolve a Supabase session token from the web app to its user. signedInAt
  *  is when that sign-in last proved who it is (the newest time in the token's
  *  amr claim), or null when the token doesn't say. */
 export async function resolveSupabaseUser(db: SupabaseClient, jwt: string | null): Promise<{ id: string; email: string | null; signedInAt: number | null } | null> {
-  if (!jwt || jwt.length > 8192 || jwt.startsWith("smb_")) return null;
+  if (!isSessionToken(jwt)) return null;
   const { data, error } = await db.auth.getUser(jwt);
   if (error || !data?.user) return null;
   return { id: data.user.id, email: data.user.email ?? null, signedInAt: authTimeOf(jwt) };
 }
 
 /** How recent a sign-in must be for the steps that need it again (deleting
- *  the account, a full export, making a token). */
+ *  the account, a full export, making a token, approving an app,
+ *  turning Review off). */
 export const REAUTH_WINDOW_MS = 5 * 60 * 1000;
 /** The header that carries a fresh sign-in made just for one such step. */
 export const REAUTH_HEADER = "x-reauth";

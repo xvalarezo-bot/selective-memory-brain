@@ -14,8 +14,10 @@ import { AcceptCache, DISCLAIMER_REQUIRED, DISCLAIMER_VERSION, acceptProblem, ac
 import { DEFAULT_RATE_LIMITS, type AppConfig } from "./config.js";
 import { createEmbedder, createRecallEmbedder, type Embedder, type RecallEmbedder } from "./embeddings.js";
 import { Brain, BrainError } from "./brain.js";
+import { ReauthRequired } from "./brain-core.js";
 import { reviewBulk } from "./review.js";
-import { RateLimiter, limitWith, limiter } from "./limiter.js";
+import { RateLimiter, SignInLookups, addressKey, limitWith, limiter } from "./limiter.js";
+import { BUSY_RETRY_SECONDS, BodyBudget, jsonBody, type WithBody } from "./bodies.js";
 import { Rooms } from "./rooms.js";
 import { TodoList } from "./todos.js";
 import { Projects } from "./projects.js";
@@ -24,7 +26,7 @@ import { Dreams } from "./dreams.js";
 import { Social } from "./social.js";
 import { Shares, SHARING_OFF, UNDO_DAYS } from "./shares.js";
 import { boundActor, createMcpServer, SERVER_VERSION } from "./mcp.js";
-import { REAUTH_HEADER, REAUTH_WINDOW_MS, URL_TOKEN_MAX_DAYS, actorFromLabel, bearerFrom, hashToken, newToken, recentSignIn, requestedScope, resolveBrainToken, resolveSupabaseUser } from "./auth.js";
+import { REAUTH_HEADER, REAUTH_WINDOW_MS, URL_TOKEN_MAX_DAYS, actorFromLabel, bearerFrom, hashToken, isBrainToken, isSessionToken, newToken, recentSignIn, requestedScope, resolveBrainToken, resolveSupabaseUser, type Caller } from "./auth.js";
 import { checkClientName } from "./names.js";
 import { decide, getClient, checkAuthorize, oauthRouter } from "./oauth.js";
 
@@ -34,7 +36,12 @@ export interface AppDeps {
   recallEmbedder?: RecallEmbedder;
 }
 
-type Authed = Request & { ownerId?: string; userEmail?: string | null; signedInAt?: number | null };
+type Authed = WithBody & { ownerId?: string; userEmail?: string | null; signedInAt?: number | null };
+
+/** The largest request body: from an AI app, and from the web app (a whole export to import). */
+const MCP_BODY_LIMIT = 4 * 1024 * 1024;
+const API_BODY_LIMIT = 10 * 1024 * 1024;
+const sizeText = (bytes: number) => bytes >= 1024 * 1024 ? `${Math.floor(bytes / (1024 * 1024))} MB` : `${Math.floor(bytes / 1024)} KB`;
 
 /** Live personal tokens one account may have at once. */
 export const MAX_PERSONAL_TOKENS = 20;
@@ -99,6 +106,8 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   const sweepLimit = new RateLimiter(limits.sweepPerMinute, 60_000);
   const wakeLimit = new RateLimiter(limits.wakePerMinute, 60_000);
   const importLimit = new RateLimiter(limits.importPerHour, 60 * 60_000);
+  const signIns = new SignInLookups(limits.badSignInsPerMinute ?? DEFAULT_RATE_LIMITS.badSignInsPerMinute);
+  const bodies = new BodyBudget();
   const accepts = new AcceptCache(db);
   const reauthWindow = cfg.reauthWindowMs ?? REAUTH_WINDOW_MS;
 
@@ -197,24 +206,39 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
       .json({ jsonrpc: "2.0", error: { code: -32001, message }, id: null });
   };
 
-  app.post("/mcp", express.json({ limit: "4mb" }), async (req, res) => {
+  const tooMany = (res: Response, wait: number, message: string, id: string | number | null = null) => {
+    res.status(429).set("Retry-After", String(wait)).json({ jsonrpc: "2.0", error: { code: -32029, message: `${message}; try again in ${wait} seconds` }, id });
+  };
+  const TOO_MANY_CALLS = "Too many requests for this account";
+
+  // Who is calling comes first, from the headers alone. The body is read only
+  // for a caller who is known and under their limit; a refused one's is not.
+  type McpCall = WithBody & { caller?: Caller };
+  const mcpCaller = async (req: McpCall, res: Response, next: NextFunction) => {
     const header = bearerFrom(req.get("authorization"));
     const fromUrl = typeof req.query.token === "string" ? req.query.token
       : typeof req.query.key === "string" ? req.query.key : null;
-    const caller = await resolveBrainToken(db, header ?? fromUrl).catch(() => null);
+    const token = header ?? fromUrl;
+    const { caller, wait: badTokens } = await signIns.find(addressKey(req.ip), isBrainToken(token) ? token : null, () => resolveBrainToken(db, token));
+    if (badTokens) return tooMany(res, badTokens, "Too many tokens that aren't valid from this address");
     if (!caller) return unauthorized(res);
     // A token in a URL ends up in logs, so only tokens that last 30 days or
     // less may be used that way. Longer ones must go in the header.
     if (!header && !caller.urlAllowed) return unauthorized(res,
       `Unauthorized: this token lasts more than ${URL_TOKEN_MAX_DAYS} days, so send it in the Authorization header, not in the address`);
-    // Per-account limits: every request, then sweeps and wakes on their own.
+    // Per-account limits: every request here, then sweeps and wakes on their own once the body says what is called.
+    const wait = mcpLimit.take(caller.ownerId);
+    if (wait) return tooMany(res, wait, TOO_MANY_CALLS);
+    req.caller = caller;
+    next();
+  };
+
+  const answerMcp = async (req: McpCall, res: Response) => {
+    const caller = req.caller!;
     const calls = toolCalls(req.body);
-    const wait = mcpLimit.take(caller.ownerId)
-      || (calls.brain_sweep ? sweepLimit.take(caller.ownerId, calls.brain_sweep) : 0)
+    const wait = (calls.brain_sweep ? sweepLimit.take(caller.ownerId, calls.brain_sweep) : 0)
       || (calls.brain_wake ? wakeLimit.take(caller.ownerId, calls.brain_wake) : 0);
-    if (wait) return void res.status(429).set("Retry-After", String(wait)).json({
-      jsonrpc: "2.0", error: { code: -32029, message: `Too many requests for this account; try again in ${wait} seconds` }, id: rpcId(req.body),
-    });
+    if (wait) return tooMany(res, wait, TOO_MANY_CALLS, rpcId(req.body));
     // The beta notice is checked here, not only in the web app's screens.
     if (!(await accepts.check(caller.ownerId, caller.clientId).catch(() => false)))
       return void res.status(403).json({ jsonrpc: "2.0", error: { code: -32003, message: DISCLAIMER_REQUIRED }, id: rpcId(req.body) });
@@ -243,6 +267,11 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
       console.error("mcp request failed", err);
       if (!res.headersSent) res.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: "internal error" }, id: null });
     }
+  };
+  app.post("/mcp", mcpCaller, jsonBody(bodies, MCP_BODY_LIMIT, (req: McpCall) => req.caller!.ownerId), (req: McpCall, res: Response) => {
+    const work = answerMcp(req, res);
+    req.bodyHold?.until(work);
+    return work;
   });
   app.all("/mcp", (_req, res) => {
     res.status(405).set("Allow", "POST").json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed: this server is stateless, use POST" }, id: null });
@@ -254,9 +283,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     res.set("Cache-Control", "private, no-store");
     next();
   });
-  api.use(express.json({ limit: "10mb" }));
+  // Who is calling, their limit and the beta notice all come from the headers.
+  // The body is read after them, so nobody without an account can send one.
   api.use(async (req: Authed, res, next) => {
-    const user = await resolveSupabaseUser(db, bearerFrom(req.get("authorization"))).catch(() => null);
+    const session = bearerFrom(req.get("authorization"));
+    const { caller: user, wait } = await signIns.find(addressKey(req.ip), isSessionToken(session) ? session : null, () => resolveSupabaseUser(db, session));
+    if (wait) return void res.status(429).set("Retry-After", String(wait)).json({ error: "too_many_requests", retry_after: wait });
     if (!user) return void res.status(401).json({ error: "sign in first" });
     if (counters && !/^\/admin(?:\/|$)/i.test(req.path)) {
       const start = performance.now();
@@ -277,20 +309,35 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     if (!ok) return void res.status(403).json({ error: DISCLAIMER_REQUIRED, code: "disclaimer_required", version: DISCLAIMER_VERSION });
     next();
   });
-  // Deleting the account, a full export and making a token need a sign-in
+  api.use(jsonBody(bodies, API_BODY_LIMIT, (req: Authed) => req.ownerId!));
+  // Deleting the account, a full export, making a token, approving an app,
+  // turning Review off and making or changing a standing rule need a sign-in
   // from the last few minutes: the session's own, or a fresh one made just for
   // this step and sent in the X-Reauth header. A session left open on a shared
   // computer, or a stolen session token, is not enough.
-  const reauth = (req: Authed, res: Response, next: NextFunction) => {
-    (async () => {
-      if (recentSignIn(req.signedInAt ?? null, Date.now(), reauthWindow)) return next();
-      const fresh = await resolveSupabaseUser(db, req.get(REAUTH_HEADER) ?? null).catch(() => null);
-      if (fresh && fresh.id === req.ownerId && recentSignIn(fresh.signedInAt, Date.now(), reauthWindow)) return next();
-      res.status(403).json({ error: "Confirm it's you: enter your password, or sign in again, then try once more.", code: "reauth_required" });
-    })().catch(next);
+  const confirmed = async (req: Authed) => {
+    if (recentSignIn(req.signedInAt ?? null, Date.now(), reauthWindow)) return true;
+    const fresh = await resolveSupabaseUser(db, req.get(REAUTH_HEADER) ?? null).catch(() => null);
+    return !!fresh && fresh.id === req.ownerId && recentSignIn(fresh.signedInAt, Date.now(), reauthWindow);
   };
+  const reauth = (req: Authed, _res: Response, next: NextFunction) => {
+    confirmed(req).then(ok => next(ok ? undefined : new ReauthRequired()), next);
+  };
+  /** The signed-in person's brain, for the steps that can make or change a
+   *  standing rule: only then does it ask for a recent sign-in. */
+  const ownerBrain = (req: Authed) => new Brain(db, req.ownerId!, embedder, { ...opts, confirmRule: () => confirmed(req) });
+  /** A password change ends the account's tokens and its other sessions, in
+   *  the database (20270117000000). A token or an approval on its way at that
+   *  moment could be saved just after, so it is handed over only if the
+   *  sign-in that asked for it is still alive once it is saved. */
+  const stillSignedIn = async (req: Authed) =>
+    !!(await resolveSupabaseUser(db, bearerFrom(req.get("authorization"))).catch(() => null));
   const h = (fn: (req: Authed, res: Response) => Promise<unknown>) =>
-    (req: Authed, res: Response, next: NextFunction) => { fn(req, res).catch(next); };
+    (req: Authed, res: Response, next: NextFunction) => {
+      const work = fn(req, res);
+      req.bodyHold?.until(work);
+      work.catch(next);
+    };
 
   api.get("/admin", h(async (req, res) => {
     if (!isAdmin(req.ownerId))
@@ -367,7 +414,17 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     if (problem) return void res.status(400).json({ error: problem });
     res.status(201).json(await recordAccept(db, req.ownerId!, { screen: b.screen as DisclaimerScreen, lang: b.lang as DisclaimerLang }));
   }));
-  api.patch("/settings", h(async (req, res) => {
+  api.patch("/settings", (req: Authed, res, next) => {
+    if (req.body?.review_writes !== false) return next();
+    // Turning Review off lets every connected app save without the owner
+    // looking first, so it needs a recent sign-in. Turning it on never does.
+    brainFor(req.ownerId!).settings().then(now => {
+      if (now.review_writes) return reauth(req, res, next);
+      // Already off: nothing to change, now or if it is turned on meanwhile.
+      delete req.body.review_writes;
+      next();
+    }).catch(next);
+  }, h(async (req, res) => {
     res.json(await brainFor(req.ownerId!).updateSettings({
       paused: req.body?.paused, onboarded: req.body?.onboarded, review_writes: req.body?.review_writes,
     }));
@@ -489,7 +546,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   }));
   api.post("/memories", h(async (req, res) => {
     const b = req.body ?? {};
-    const [saved] = await brainFor(req.ownerId!).write("web", [{
+    const [saved] = await ownerBrain(req).write("web", [{
       summary: String(b.summary ?? ""), body: b.body ?? null, type: b.type, salience: b.salience,
       cues: Array.isArray(b.cues) ? b.cues.map(String) : [], remind_at: b.remind_at ?? null,
     }]);
@@ -506,7 +563,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   }));
   api.patch("/memories/:id", h(async (req, res) => {
     const b = req.body ?? {};
-    res.json(await brainFor(req.ownerId!).update(String(req.params.id), {
+    res.json(await ownerBrain(req).update(String(req.params.id), {
       summary: b.summary, body: b.body, type: b.type, salience: b.salience,
       cues: Array.isArray(b.cues) ? b.cues.map(String) : undefined, status: b.status,
     }));
@@ -523,14 +580,14 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   // Staged review: what AI apps wrote while review is on waits here.
   const ownerKey = (req: Authed) => req.ownerId!;
   api.post("/review/bulk", limiter(30, 60_000, ownerKey), h(async (req, res) => {
-    res.json(await reviewBulk(db, req.ownerId!, req.body, cfg.maxLinks));
+    res.json(await reviewBulk(db, req.ownerId!, req.body, cfg.maxLinks, () => confirmed(req)));
   }));
   api.post("/memories/:id/approve", h(async (req, res) => {
-    res.json(await brainFor(req.ownerId!).approve(String(req.params.id), { replaceDuplicate: req.body?.replace === true }));
+    res.json(await ownerBrain(req).approve(String(req.params.id), { replaceDuplicate: req.body?.replace === true }));
   }));
   // Only the owner makes a procedural memory a standing rule, here.
   api.post("/memories/:id/standing-rule", h(async (req, res) => {
-    res.json(await brainFor(req.ownerId!).setOwnerApproved(String(req.params.id), req.body?.approved !== false));
+    res.json(await ownerBrain(req).setOwnerApproved(String(req.params.id), req.body?.approved !== false));
   }));
   api.post("/memories/:id/reject", h(async (req, res) => {
     const ok = await brainFor(req.ownerId!).reject(String(req.params.id));
@@ -692,7 +749,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     let timer: NodeJS.Timeout | undefined;
     const slow = new Promise<"slow">(r => { timer = setTimeout(() => r("slow"), cfg.importAnswerMs ?? 8_000); });
     const answer = await Promise.race([work, slow]).finally(() => clearTimeout(timer));
-    if (answer === "slow") { work.catch(() => {}); return void res.status(202).json({ state: "working" }); }
+    if (answer === "slow") { work.catch(() => {}); req.bodyHold?.until(work); return void res.status(202).json({ state: "working" }); }
     res.status(answer.state === "done" ? 200 : 202).json(answer);
   }));
   api.get("/export", reauth, h(async (req, res) => {
@@ -740,6 +797,10 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     if (error) throw new Error(error.message);
     const personal = (data ?? []).filter(t => t.kind === "personal");
     const grants = new Map<string, any>();
+    // What still works right now: an app through its access token or, once that
+    // has run out, through the refresh token that gets it the next one.
+    const lives = (t: { expires_at: string | null }) => !t.expires_at || new Date(t.expires_at) > new Date();
+    const liveApps = new Set((data ?? []).filter(t => t.kind !== "personal" && lives(t)).map(t => t.grant_id));
     for (const t of data ?? []) {
       if (t.kind === "personal") continue;
       if (t.kind === "refresh" && t.expires_at && new Date(t.expires_at) < new Date()) continue;
@@ -764,6 +825,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     res.json({
       personal: personal.map(t => ({ ...t, actor: actorOf(t.name) })),
       apps: [...grants.values()].map(g => ({ ...g, actor: actorOf(g.name, g.name_unverified === true) })),
+      live: { personal: personal.filter(lives).length, apps: liveApps.size },
     });
   }));
   api.post("/tokens", reauth, h(async (req, res) => {
@@ -786,6 +848,11 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     if (row?.outcome === "duplicate") return void res.status(409).json({ error: `You already have a token named "${name}". Pick another name, or revoke that one first.` });
     if (row?.outcome === "cap") return void res.status(409).json({ error: `You already have ${MAX_PERSONAL_TOKENS} tokens. Revoke one you no longer use first.` });
     if (row?.outcome !== "made" || !row.token_id) throw new Error(`make token: unexpected outcome ${String(row?.outcome)}`);
+    if (!(await stillSignedIn(req))) {
+      const { error: dErr } = await db.from("access_tokens").delete().eq("owner_id", req.ownerId!).eq("id", row.token_id);
+      if (dErr) throw new Error(dErr.message);
+      return void res.status(401).json({ error: "sign in first" });
+    }
     const { data, error } = await db.from("access_tokens").select("id, name, scope, created_at, expires_at")
       .eq("owner_id", req.ownerId!).eq("id", row.token_id).single();
     if (error) throw new Error(error.message);
@@ -814,7 +881,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
       callback_pinned: name.callbackPinned,
     });
   }));
-  api.post("/oauth/decision", h(async (req, res) => {
+  api.post("/oauth/decision", (req: Authed, res, next) => {
+    // Approving gives an app lasting access, so it needs a recent sign-in like
+    // making a token does. Saying no gives nothing away and never waits on one.
+    if (req.body?.approve === true) return reauth(req, res, next);
+    next();
+  }, h(async (req, res) => {
     const b = req.body ?? {};
     const approve = b.approve === true;
     // Approving an app needs an explicit accept of the beta disclaimer shown
@@ -823,7 +895,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
       const problem = acceptProblem({ screen: "mcp_consent", version: b.accept, lang: b.lang }, ["mcp_consent"]);
       if (problem) return void res.status(400).json({ error: problem });
     }
-    const r = await decide(db, cfg, req.ownerId!, b, approve);
+    const r = await decide(db, cfg, req.ownerId!, b, approve, () => stillSignedIn(req));
     if (approve && r.status === 200)
       await recordAccept(db, req.ownerId!, { screen: "mcp_consent", lang: b.lang as DisclaimerLang, clientId: String(b.client_id) });
     res.status(r.status).json(r.body);
@@ -845,12 +917,20 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     });
   }
 
-  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof ReauthRequired) return void res.status(err.status).json({ error: err.message, code: err.code });
     if (err instanceof BrainError) return void res.status(err.status).json({ error: err.message });
     if ((err as any)?.type === "entity.parse.failed") return void res.status(400).json({ error: "invalid JSON" });
     // Said plainly, so an import too large for one request isn't a bare 500.
     if ((err as any)?.type === "entity.too.large")
-      return void res.status(413).json({ error: "this upload is larger than 10 MB, so nothing was saved" });
+      return void res.status(413).json({ error: `this upload is larger than ${sizeText((err as any).limit ?? API_BODY_LIMIT)}, so nothing was saved` });
+    // Too much is being worked on at once (bodies.ts): nothing was read or saved, and trying again soon is fine.
+    if ((err as any)?.type === "body.busy") {
+      const { status, message } = err as { status: number; message: string };
+      res.status(status).set("Retry-After", String(BUSY_RETRY_SECONDS));
+      return void res.json(req.path === "/mcp"
+        ? { jsonrpc: "2.0", error: { code: -32029, message }, id: null } : { error: message, code: "busy", retry_after: BUSY_RETRY_SECONDS });
+    }
     console.error("request failed", err);
     res.status(500).json({ error: "internal error" });
   });

@@ -85,6 +85,7 @@ const ES: Rule[] = [
   [/^You already have a token named "(.+)"/i, m => `Ya tienes un token llamado "${m[1]}". Elige otro nombre o revoca ese primero.`],
   [/^give the token a name/i, () => "Ponle un nombre al token, como Claude."],
   [/^this upload is larger than 10 MB/i, () => "Este archivo pesa más de 10 MB, así que no se guardó nada."],
+  [/^(this account is sending too much at once|the server is busy with other large requests)/i, () => "Hay demasiado en curso ahora mismo, así que no se guardó nada. Inténtalo de nuevo en unos segundos."],
   [/^the file holds no memories/i, () => "El archivo no tiene recuerdos."],
   [/^too many imports this hour; try again in (\d+) seconds/i, m => `Demasiadas importaciones en esta hora. Inténtalo de nuevo en ${m[1]} segundos.`],
   [/^Open to-dos changed\. Refresh and try again/i, () => "Los pendientes abiertos cambiaron. Recarga e inténtalo de nuevo."],

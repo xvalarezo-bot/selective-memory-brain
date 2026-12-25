@@ -131,8 +131,11 @@ function withParams(uri: string, params: Record<string, string | undefined>): st
 /** Connected apps (OAuth connections) one account may have at once. */
 export const MAX_APP_CONNECTIONS = 50;
 
-/** Called by the web app once the signed-in user approves or denies. */
-export async function decide(db: SupabaseClient, cfg: AppConfig, ownerId: string, body: Record<string, unknown>, approve: boolean) {
+/** Called by the web app once the signed-in user approves or denies.
+ *  `stillAllowed` is asked once the code is saved, before it is handed over
+ *  (see stillSignedIn in app.ts). */
+export async function decide(db: SupabaseClient, cfg: AppConfig, ownerId: string, body: Record<string, unknown>, approve: boolean,
+  stillAllowed: () => Promise<boolean> = async () => true) {
   const checked = await checkAuthorize(db, cfg, { ...body, response_type: "code" });
   if ("error" in checked) return { status: 400, body: { error: checked.error } };
   const { params } = checked;
@@ -159,6 +162,11 @@ export async function decide(db: SupabaseClient, cfg: AppConfig, ownerId: string
     expires_at: new Date(Date.now() + CODE_TTL_MS).toISOString(),
   });
   if (error) throw new Error(`save code: ${error.message}`);
+  if (!(await stillAllowed())) {
+    const { error: uErr } = await db.from("oauth_codes").update({ used_at: new Date().toISOString() }).eq("code_hash", hashToken(code));
+    if (uErr) throw new Error(`end code: ${uErr.message}`);
+    return { status: 401, body: { error: "sign in first" } };
+  }
   return { status: 200, body: { redirect_to: withParams(params.redirect_uri, { code, state: params.state, iss: cfg.publicUrl }) } };
 }
 
@@ -331,7 +339,7 @@ export function oauthRouter(db: SupabaseClient, cfg: AppConfig): Router {
   });
 
   // RFC 7009: always answers 200, revokes the whole grant the token belongs to.
-  r.post("/oauth/revoke", ...form, async (req, res) => {
+  r.post("/oauth/revoke", limiter(120, 60 * 1000), ...form, async (req, res) => {
     const t = (req.body ?? {}).token;
     if (typeof t === "string" && t.length <= 200) {
       const { data } = await db.from("access_tokens").select("grant_id, kind").eq("token_hash", hashToken(t)).maybeSingle();

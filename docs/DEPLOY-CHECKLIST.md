@@ -18,6 +18,9 @@ for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
       under Authentication > Emails, or confirmation emails will stop after a few an hour.
 - [ ] **Sign-up decided.** If the server is only for you, turn off *Allow new users to sign up* under
       Authentication > Sign In / Providers after you have made your own account.
+- [ ] **Password changes guarded.** Under Authentication > Sign In / Providers > Email, turn on
+      *Secure password change* and, if your project offers it, the setting that asks for the
+      current password. The app works with both.
 - [ ] **Embedder chosen, once.** `EMBED_PROVIDER=local` (free, runs in the server, needs 1 GB of
       memory) or `openai`. Pick before you save memories: cues are stored as vectors from that
       model, and switching later leaves old cues matching only by exact phrase until they are
@@ -77,4 +80,6 @@ for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
 - [ ] **Leaked key.** If the service key ever leaks, rotate it in Supabase (Project Settings > API),
       update the host secret and redeploy. People's AI app connections keep working; they are
       stored in the database, not tied to that key.
-- [ ] **Leaked app token.** Revoke it on the **Connect** page; it stops working at once.
+- [ ] **Leaked app token.** Revoke it on the **Connect** page; it stops working at once. If you
+      think someone was in the account itself, change the password: that ends every token and every
+      other session.

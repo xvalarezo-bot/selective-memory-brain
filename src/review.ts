@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { BrainError, isUuid } from "./brain.js";
+import { ReauthRequired } from "./brain-core.js";
 import { LINKS_PER_MEMORY } from "./neighbors.js";
 import { applyChange, PROJECT_COLUMNS, type Project, type LogEntry } from "./projects.js";
 
@@ -39,20 +40,34 @@ async function prepareChanges(db: SupabaseClient, owner: string, ids: string[]) 
   return patches;
 }
 
-export async function reviewBulk(db: SupabaseClient, owner: string, body: unknown, maxLinks: number) {
+/** `confirmRule` says whether the person proved who they are in the last few
+ *  minutes; it is asked only when a selected memory would become a standing rule. */
+export async function reviewBulk(db: SupabaseClient, owner: string, body: unknown, maxLinks: number, confirmRule: () => Promise<boolean>) {
   const parsed = request.safeParse(body);
   if (!parsed.success) throw new BrainError("Choose a decision and 1 to 50 review items.");
   const { action, items } = parsed.data;
   if (new Set(items.map(i => i.id)).size !== items.length) throw new BrainError("Repeated review item.");
   const changes = await prepareChanges(db, owner, items.filter(i => action === "approve" && i.kind === "change").map(i => i.id));
-  const { data, error } = await db.rpc("review_bulk", {
+  const memories = action === "approve" ? items.filter(i => i.kind === "memory").map(i => i.id) : [];
+  let rules = false;
+  if (memories.length) {
+    const { count, error } = await db.from("memories").select("id", { count: "exact", head: true })
+      .eq("owner_id", owner).eq("status", "staged").eq("type", "procedural").in("id", memories);
+    if (error) throw new Error("read pending memories");
+    rules = !!count;
+    if (rules && !(await confirmRule())) throw new ReauthRequired();
+  }
+  // The database looks again, with the memories locked: one that became
+  // procedural since is refused unless the person confirmed (p_rules).
+  const { data, error } = await db.rpc("review_bulk_rules", {
+    p_rules: rules,
     p_owner: owner, p_action: action, p_items: items.map(i => ({ ...i, ...changes.get(i.id) })),
     p_max_per_memory: LINKS_PER_MEMORY, p_max_links: maxLinks,
   });
   if (error) {
     if (error.code === "P0002") throw gone();
     if (error.code === "PT423") throw new BrainError("Memory is paused.", 423);
-    if (["PT409", "23505", "40001", "40P01"].includes(error.code))
+    if (["PT409", "23505", "40001", "40P01", "PT403"].includes(error.code))
       throw new BrainError("Review the selection individually or refresh and try again.", 409);
     throw new Error("bulk review failed");
   }

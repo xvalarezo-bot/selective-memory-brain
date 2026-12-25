@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, disclaimerVersion, signOut, type Session } from "../api";
+import { ApiError, api, disclaimerVersion, signOut, type Session } from "../api";
 import { DisclaimerText } from "../disclaimer";
 import { ErrorNote, LangToggle, Brand, SignedInAs } from "../ui";
 import { useT } from "../i18n";
+import { useReauth } from "../reauth";
 import { AuthPage } from "./Auth";
 
 interface ClientInfo {
@@ -25,6 +26,9 @@ export function ConsentPage({ session }: { session: Session | null }) {
   const [busy, setBusy] = useState(false);
   const [accepted, setAccepted] = useState(false);
   const [needAccept, setNeedAccept] = useState(false);
+  // An answer that got lost or was refused for now: the request itself is fine, so the buttons stay.
+  const [retry, setRetry] = useState<string | null>(null);
+  const reauth = useReauth();
 
   useEffect(() => {
     if (!session) return;
@@ -37,13 +41,20 @@ export function ConsentPage({ session }: { session: Session | null }) {
   async function decide(approve: boolean, access: "write" | "read" = "read") {
     // Approving needs the beta notice accepted; saying no never does.
     if (approve && !accepted) { setNeedAccept(true); return; }
-    setBusy(true);
+    setBusy(true); setRetry(null);
+    const body = { ...params, approve, access, ...(approve ? { accept: disclaimerVersion, lang } : {}) };
     try {
-      const r = await api<{ redirect_to: string }>("/oauth/decision", {
-        body: { ...params, approve, access, ...(approve ? { accept: disclaimerVersion, lang } : {}) },
-      });
-      window.location.assign(r.redirect_to);
-    } catch (e: any) { setError(e.message); setBusy(false); }
+      // Approving asks for the password when the sign-in is older than a few
+      // minutes; saying no never does. The app's request waits on this page,
+      // and the code it goes back with is made only once it is approved.
+      const r = approve
+        ? await reauth.run(step => api<{ redirect_to: string }>("/oauth/decision", { ...step, body }))
+        : await api<{ redirect_to: string }>("/oauth/decision", { body });
+      if (r) window.location.assign(r.redirect_to); else setBusy(false);
+    } catch (e: any) {
+      if (e instanceof ApiError && (e.kind !== "http" || e.status === 429 || e.status >= 500)) setRetry(e.message); else setError(e.message);
+      setBusy(false);
+    }
   }
 
   return (
@@ -79,6 +90,8 @@ export function ConsentPage({ session }: { session: Session | null }) {
             </label>
             {needAccept && !accepted && <p className="error" role="alert" id="beta-accept-first">{t.beta.acceptFirst}</p>}
           </section>
+          <ErrorNote error={retry} />
+          {reauth.prompt}
           <div className="actions">
             <button className="btn primary" disabled={busy} onClick={() => decide(true, "write")}>{t.consent.allowWrite}</button>
             <button className="btn" disabled={busy} onClick={() => decide(true, "read")}>{t.consent.allowRead}</button>

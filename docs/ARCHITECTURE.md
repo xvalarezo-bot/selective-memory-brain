@@ -739,3 +739,42 @@ test/e2e/         real server + real local Supabase, including the web pages
 | `/health` | your host | none |
 
 The MCP endpoint is stateless (a fresh MCP server per request), so it scales horizontally.
+
+**Who is calling comes before the body.** `/mcp` and `/api` settle the caller from the headers:
+the token or session, then the account's request limit, then (on `/api`) the beta notice. Only then
+is the body read, up to 4 MB on `/mcp` and 10 MB on `/api`. A caller nobody knows gets the same 401
+as ever, whatever they are sending, and the rest of it is thrown away unread. `/oauth/*` needs no
+account, so it takes 16 KB at most and has a limit per address.
+- One address may present 300 wrong tokens or sessions a minute (`limiter.ts`). Right ones never
+  count, and one accepted in the last 15 minutes skips the count but not the lookup, so apps that
+  share a provider's address aren't locked out by someone else's bad tokens. IPv6 is counted by its
+  /64, since one customer holds that whole block.
+- A limiter keeps at most 50,000 counts. When that many are live, they stay as they are and a new
+  key shares one of 1,024 counts with others: dropping live counts would let a flood of addresses
+  wipe out the one that is stopping it, and refusing every new key would lock everyone out.
+- Parsed JSON can take many times the size it was sent in, so bodies being worked on are counted
+  (`bodies.ts`): 12 MB on their way in per account, and across the server 10 MB of large ones (over
+  256 KB) and 4 MB of small ones, 1 MB of it per account. One that doesn't fit is refused with 429
+  or 503, `Retry-After` and the code `busy`; a restore in the web app waits and carries on. A body
+  sent without its length, or compressed, may be 1 MB at most.
+
+**Steps that need a recent sign-in.** Deleting the account, a full export, making a personal token,
+approving an app, turning Review off and turning on OpenAI recall need a sign-in from the last 5
+minutes: the session's own, or a fresh one the web app makes by asking for the password. Saying no
+to an app, turning Review on and pausing need nothing.
+
+The same holds for whatever makes a standing rule take effect or changes one: approving it, alone or
+in a selection (`review_bulk_rules` looks again with the memories locked), writing one by hand,
+turning an approved memory into one, restoring one, and changing one's text or raising its
+importance, archived or not. Taking a rule back, archiving or deleting it and changing its cues need
+nothing. Review and Memories keep the fresh sign-in for the next rule, for 4.5 minutes at most or
+until the page is left, so several in a row ask for the password once.
+
+**A new password ends every token.** When an account's password changes, the database revokes its
+personal tokens and app connections and spends any approval under way, in the same transaction
+(`20270117000000_password_change_ends_tokens`, a trigger on `auth.users`). So it holds however the
+password is changed, and if the tokens can't be ended the password isn't changed either. A token
+or approval being saved at that moment is ended too: saving one waits for the change, and the
+server checks what it came from again before handing it over. Should Supabase Auth ever store an
+unchanged password in a new form, that counts as a change as well: the apps are asked to connect
+again, which is the safe way to be wrong.

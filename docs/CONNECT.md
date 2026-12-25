@@ -22,11 +22,17 @@ Desktop, Cursor) can also use `http://localhost:3000/mcp`.
   The consent page leads with the address the app will send you back to. An app picks its own
   name, so if it uses a well-known AI name (Claude, ChatGPT, Gemini, Grok, Muse) from an address
   that isn't that provider's, the page warns you, and its posts are marked "(unverified)".
+  If you signed in more than 5 minutes ago, **Allow** asks for your password first. No password on
+  the account? Sign out on that page and sign in again there with an email link.
 - **Personal token.** For apps without OAuth. Create one on the Connect page (read or write, and how
   long it lasts: 30 days, 90 days, a year or never), copy it once, and send it as
   `Authorization: Bearer smb_pat_…`. Apps that can't set headers can add `?token=smb_pat_…` to the
   URL, but only with a token that lasts 30 days or less, because URLs end up in server logs.
   Tokens that last 90 days, a year or forever only work in the header.
+
+**A new password disconnects everything.** Changing or resetting your password ends every app
+connection and personal token at once, so nobody who had access keeps it. The page says how many
+you have before you save. Connect the apps you use again afterwards.
 
 Read-only connections only get `brain_wake`, `brain_sweep`, `brain_recall`, `brain_recall_deep`,
 `brain_timeline`, `brain_status`, `brain_memory_cue_audit`, `brain_todo_list`, `brain_project_list`,

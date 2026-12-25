@@ -12,7 +12,7 @@ import type { BrainOptions } from "./brain.js";
 import { clampUnit, cueProblem, normalizeText, oneLine } from "./text.js";
 import { CLAIM_KINDS, clampSigned, type UnmergedStep } from "./maintenance.js";
 import {
-  BrainError, MAX_CUES, cleanCues, fail, isUuid, pausedError,
+  BrainError, MAX_CUES, ReauthRequired, cleanCues, fail, isUuid, pausedError,
   type BrainSettings, type MemoryInput, type MemoryType, type SavedMemory,
 } from "./brain-core.js";
 import { ChunkStored, ClaimLost, type ChunkReceipt } from "./brain-restore.js";
@@ -250,6 +250,20 @@ export class BrainWrite {
         staging = true;
         approved = false;
         existing = await findSame("staged", norm, it.body);
+      }
+      // What the owner writes is approved, so a procedural memory is a standing
+      // rule at once, and saying a rule again can change its text: both need a
+      // recent sign-in (BrainOptions.confirmRule).
+      const confirmRule = o.ownerWrite && !staging ? this.opts.confirmRule : undefined;
+      if (confirmRule) {
+        let rule = it.type === "procedural";
+        if (!rule && existing?.id) {
+          const { count, error } = await this.db.from("memories").select("id", { count: "exact", head: true })
+            .eq("owner_id", this.ownerId).eq("id", existing.id).eq("type", "procedural");
+          fail("look for a standing rule", error);
+          rule = !!count;
+        }
+        if (rule && !(await confirmRule())) throw new ReauthRequired();
       }
       // The same save made again: it is already here, exactly as it was saved.
       if (o.distinct && existing) {

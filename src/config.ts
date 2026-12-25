@@ -112,10 +112,14 @@ export interface RateLimits {
   sweepPerMinute: number;   // brain_sweep calls and /api/sweep, together
   wakePerMinute: number;    // brain_wake calls
   importPerHour: number;    // /api/import uploads
+  /** Tokens and sessions from one address that turn out to be wrong. Counted
+   *  before anyone is known, so per address (see TRUST_PROXY), not per account. */
+  badSignInsPerMinute?: number;
 }
 
-export const DEFAULT_RATE_LIMITS: Readonly<RateLimits> = Object.freeze({
+export const DEFAULT_RATE_LIMITS: Readonly<Required<RateLimits>> = Object.freeze({
   apiPerMinute: 600, mcpPerMinute: 600, sweepPerMinute: 120, wakePerMinute: 30, importPerHour: 10,
+  badSignInsPerMinute: 300,
 });
 
 /** The default memory cap per account. A server with open sign-up must not be
@@ -177,6 +181,7 @@ export function rateLimits(): RateLimits {
     sweepPerMinute: count("RATE_LIMIT_SWEEP_PER_MINUTE", d.sweepPerMinute, 1, 100_000),
     wakePerMinute: count("RATE_LIMIT_WAKE_PER_MINUTE", d.wakePerMinute, 1, 100_000),
     importPerHour: count("RATE_LIMIT_IMPORT_PER_HOUR", d.importPerHour, 1, 10_000),
+    badSignInsPerMinute: count("RATE_LIMIT_BAD_SIGN_INS_PER_MINUTE", d.badSignInsPerMinute, 1, 100_000),
   };
 }
 

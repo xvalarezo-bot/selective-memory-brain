@@ -69,10 +69,12 @@ export async function fingerprint(text: string): Promise<string> {
   return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** A timeout or a lost connection, worth trying again. A request refused
+/** A timeout, a lost connection or a busy server, worth trying again. A request refused
  *  because the sign-in changed, ended or the restore was called off is not,
  *  even though it has no status either. */
 const lostConnection = (e: unknown) => {
+  // The server had too much to read just then: it read and saved nothing.
+  if ((e as any)?.code === "busy") return true;
   const kind = (e as any)?.kind;
   if (kind) return kind === "timeout" || kind === "network";
   return !(e as any)?.status;
