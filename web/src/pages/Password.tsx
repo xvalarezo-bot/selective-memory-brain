@@ -24,11 +24,11 @@ function serverProblem(t: ReturnType<typeof useT>["t"], err: unknown): string {
 
 /** What a new password disconnects: the account's connected AI apps and personal tokens. */
 interface Connected { apps: number; tokens: number }
-/** Counted on the server; null when it couldn't be asked. */
+/** Counted on the server, without the ones that have expired; null when it couldn't be asked. */
 async function connected(): Promise<Connected | null> {
   try {
-    const r = await api<{ personal: unknown[]; apps: unknown[] }>("/tokens");
-    return { apps: r.apps.length, tokens: r.personal.length };
+    const { live } = await api<{ live?: { apps: number; personal: number } }>("/tokens");
+    return live ? { apps: live.apps, tokens: live.personal } : null;
   } catch { return null; }
 }
 /** How it went for the apps and tokens: all disconnected, some still there, or it couldn't be checked. */

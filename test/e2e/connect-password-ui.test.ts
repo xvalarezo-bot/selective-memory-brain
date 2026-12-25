@@ -232,11 +232,29 @@ test("Profile says what a new password disconnects before it is saved, and what 
   assert.equal(await live(a.id), 0);
 });
 
+test("apps and tokens that have expired aren't counted; an app that can still renew its access is", async () => {
+  const a = await account();
+  const ago = new Date(Date.now() - 60_000).toISOString(), ahead = new Date(Date.now() + 86_400_000).toISOString();
+  const add = async (kind: "personal" | "oauth" | "refresh", grant_id: string | null, expires_at: string | null) =>
+    assert.equal((await admin().from("access_tokens").insert({ owner_id: a.id, kind, name: `Synthetic ${randomUUID().slice(0, 6)}`, scope: "read",
+      token_hash: hashToken(newToken(kind)), expires_at, ...(grant_id ? { client_id: "synthetic", grant_id } : {}) })).error, null);
+  await add("personal", null, ago);
+  const dead = randomUUID();
+  await add("oauth", dead, ago); await add("refresh", dead, ago);
+  await signInApp(a);
+  await go("/profile");
+  await until("nothing counted", () => byId("password-disconnects")?.textContent?.includes("You have none right now."));
+  const renewable = randomUUID();
+  await add("oauth", renewable, ago); await add("refresh", renewable, ahead); await add("personal", null, null); await add("personal", null, ahead);
+  await go("/memories"); await go("/profile");
+  await until("the live ones", () => byId("password-disconnects")?.textContent?.includes("You have 1 connected app and 2 personal tokens right now."));
+});
+
 test("if something is still connected after the change, or it can't be checked, the page says so", async () => {
   const a = await account();
   await signInApp(a);
   for (const [answer, says] of [
-    [() => Response.json({ personal: [{ id: "x", name: "Synthetic" }], apps: [] }), /some AI apps or personal tokens are still connected/],
+    [() => Response.json({ personal: [{ id: "x", name: "Synthetic" }], apps: [], live: { personal: 1, apps: 0 } }), /some AI apps or personal tokens are still connected/],
     [() => new Response("{}", { status: 500 }), /couldn't be checked just now/],
   ] as const) {
     await go("/memories"); await go("/profile");

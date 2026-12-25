@@ -797,6 +797,10 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     if (error) throw new Error(error.message);
     const personal = (data ?? []).filter(t => t.kind === "personal");
     const grants = new Map<string, any>();
+    // What still works right now: an app through its access token or, once that
+    // has run out, through the refresh token that gets it the next one.
+    const lives = (t: { expires_at: string | null }) => !t.expires_at || new Date(t.expires_at) > new Date();
+    const liveApps = new Set((data ?? []).filter(t => t.kind !== "personal" && lives(t)).map(t => t.grant_id));
     for (const t of data ?? []) {
       if (t.kind === "personal") continue;
       if (t.kind === "refresh" && t.expires_at && new Date(t.expires_at) < new Date()) continue;
@@ -821,6 +825,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     res.json({
       personal: personal.map(t => ({ ...t, actor: actorOf(t.name) })),
       apps: [...grants.values()].map(g => ({ ...g, actor: actorOf(g.name, g.name_unverified === true) })),
+      live: { personal: personal.filter(lives).length, apps: liveApps.size },
     });
   }));
   api.post("/tokens", reauth, h(async (req, res) => {
