@@ -12,7 +12,9 @@
     "build": "vite build && tsc -p tsconfig.build.json",
     "start": "node dist/server/index.js",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json",
-    "test": "NODE_ENV=test tsx --test test/unit/*.test.ts",
+    "test": "npm run test:unit && npm run test:ui",
+    "test:unit": "NODE_ENV=test tsx --test test/unit/*.test.ts",
+    "test:ui": "NODE_ENV=test TSX_TSCONFIG_PATH=web/tsconfig.json tsx --test test/ui/*.test.ts",
     "test:e2e": "NODE_ENV=test TSX_TSCONFIG_PATH=web/tsconfig.json tsx --test --test-concurrency=1 test/e2e/*.test.ts",
     "test:drill": "NODE_ENV=test tsx --test --test-concurrency=1 test/drill/*.test.ts",
     "e2e:local": "bash scripts/e2e-local.sh",
@@ -26,6 +28,7 @@
     "check:deploy": "tsx scripts/check-deploy.ts",
     "migrate": "tsx scripts/migrate.ts",
     "reembed:large": "tsx scripts/reembed-large.ts",
+    "openai:carry-over": "tsx scripts/openai-carry-over.ts",
     "convert": "tsx scripts/convert-xv-brain.ts",
     "golive": "tsx .claude/skills/golive-check/scanner/run.ts"
   },

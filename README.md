@@ -167,7 +167,7 @@ can choose read-only. Apps without OAuth can use a personal token. Details:
 
 ```bash
 npm run typecheck
-npm test                # unit tests, no services needed
+npm test                # unit tests and the web pages in a made-up browser, no services needed
 npm run e2e:local       # end-to-end against local Supabase (needs Docker)
 npm run calibrate:recall   # how well recall fires with the real model, by threshold
 ```

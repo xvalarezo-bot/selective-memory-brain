@@ -1,10 +1,11 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { api, signOut, type Hit, type Me } from "../api";
 import { CueEditor, ErrorNote, LangToggle, Brand, SignedInAs } from "../ui";
 import { useT } from "../i18n";
 import { ConnectSteps } from "./Connect";
 
-export function OnboardingPage({ me, onDone }: { me: Me; onDone: () => void | Promise<void> }) {
+/** `question` stays under every step until it is answered; no step waits for it. */
+export function OnboardingPage({ me, question, onDone }: { me: Me; question?: ReactNode; onDone: () => void | Promise<void> }) {
   const { t } = useT();
   const [step, setStepState] = useState(0);
   const [summary, setSummary] = useState("");
@@ -78,6 +79,7 @@ export function OnboardingPage({ me, onDone }: { me: Me; onDone: () => void | Pr
           <ErrorNote error={error} />
           <div className="actions"><button className="btn primary" disabled={finishing} onClick={finish} data-testid="onboarding-finish">{t.onboarding.finish}</button></div>
         </>}
+        {question}
       </div>
     </main>
   );

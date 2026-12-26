@@ -90,7 +90,7 @@ function defaults(path: string): Response {
   return json({ error: "not in this test" }, 404);
 }
 
-export async function startApp(opts: { url: string; session?: object | null; before?: () => void }) {
+export async function startApp(opts: { url: string; session?: object | null; before?: () => void; openaiConsentVersion?: string }) {
   GlobalRegistrator.register({ url: opts.url, settings: { navigation: { disableMainFrameNavigation: true } } });
   if (opts.session) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(opts.session));
   opts.before?.();
@@ -114,7 +114,7 @@ export async function startApp(opts: { url: string; session?: object | null; bef
   }) as typeof fetch;
   (window as any).fetch = globalThis.fetch;
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-  (window as any).__BRAIN_CONFIG__ = { supabaseUrl: SUPABASE, supabaseAnonKey: "anon-key-for-tests", publicUrl: "https://brain.example.test", disclaimerVersion: "test" };
+  (window as any).__BRAIN_CONFIG__ = { supabaseUrl: SUPABASE, supabaseAnonKey: "anon-key-for-tests", publicUrl: "https://brain.example.test", disclaimerVersion: "test", openaiConsentVersion: opts.openaiConsentVersion };
   fake.apiModule = await import("../../web/src/api.ts" as string);
   fake.apiModule.apiSettings.timeoutMs = 400;
   fake.appModule = await import("../../web/src/App.tsx" as string);
