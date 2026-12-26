@@ -12,6 +12,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { createApp } from "../../src/app.js";
 import type { AppConfig } from "../../src/config.js";
 import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
+import { checkAnswers, recordYes } from "../../src/openai-consent.js";
 import { hashToken, newToken } from "../../src/auth.js";
 
 const env = (k: string) => {
@@ -75,6 +76,12 @@ export async function signUp(opts: { review?: "default"; disclaimer?: "none" } =
 export async function acceptDisclaimer(ownerId: string) {
   const { error } = await admin().from("disclaimer_acceptances").insert({ owner_id: ownerId, version: DISCLAIMER_VERSION, screen: "main", lang: "en" });
   if (error) throw new Error(`accept disclaimer: ${error.message}`);
+}
+
+/** Agrees to OpenAI for an account, as its owner would under Privacy & data. */
+export async function agreeToOpenAI(ownerId: string) {
+  const { ticket } = await checkAnswers(admin(), ownerId);
+  if (ticket && !await recordYes(admin(), ownerId, { ticket, source: "settings", lang: "en" })) throw new Error("agree to OpenAI: refused");
 }
 
 /** A fresh sign-in for the user, apart from the one they have: what the web

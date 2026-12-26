@@ -11,7 +11,7 @@
 # folder from a commit that has its format (docs/BACKUP.md, "Pick the backup").
 # reader-role.sql lets the backup login read these tables.
 
-format 3
+format 4
 
 auth.users                   backup
 auth.identities              backup
@@ -43,6 +43,7 @@ public.migration_map         backup
 public.migration_runs        backup
 public.migration_todos       backup
 public.oauth_clients         backup
+public.openai_consent_log    backup
 public.project_log           backup
 public.sleep_cycles          backup
 public.username_holds        backup
@@ -60,6 +61,10 @@ public.social_attempts       skip
 public.import_runs           skip
 public.import_run_pieces     skip
 public.import_run_chunks     skip
+# who may have text sent to OpenAI now: after a rebuild everyone is asked again,
+# so a yes taken back since the backup never returns (the log above is kept)
+public.openai_consent        skip
+public.openai_consent_nos    skip
 # Aggregate service counters restart after a rebuild.
 public.admin_daily           skip
 public.admin_embedding_daily skip

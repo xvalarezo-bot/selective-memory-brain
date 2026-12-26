@@ -28,7 +28,7 @@ async function main() {
   const h: any = health.status === 200 ? await health.json() : {};
   ok("health check answers", h.ok === true, `status ${health.status}`);
   ok("meaning-based recall uses a real model", typeof h.embeddings === "string" && h.embeddings !== "hash", h.embeddings ?? "unknown");
-  ok("recall setting readable (migration 20270111000000)", h.recall_ready === true);
+  ok("recall setting and answers about OpenAI readable (migrations 20270111000000, 20270120000000)", h.recall_ready === true);
   ok("configured recall space", h.recall_embeddings !== "hash-large", h.recall_embeddings ?? "off");
 
   const home = await get("/");

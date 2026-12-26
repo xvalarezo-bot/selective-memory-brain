@@ -2,10 +2,11 @@ import { createClient, isAuthApiError, isAuthRetryableFetchError, type Session }
 import { startAuth, type LinkProblem } from "./auth-url";
 import { STRINGS, currentLang } from "./i18n";
 import { clearInvite } from "./invite";
+import type { OpenAIAnswer } from "./openai-state";
 import { serverError } from "./server-errors";
 
 declare global {
-  interface Window { __BRAIN_CONFIG__?: { supabaseUrl: string; supabaseAnonKey: string; publicUrl: string; disclaimerVersion?: string } }
+  interface Window { __BRAIN_CONFIG__?: { supabaseUrl: string; supabaseAnonKey: string; publicUrl: string; disclaimerVersion?: string; openaiConsentVersion?: string } }
 }
 
 const cfg = window.__BRAIN_CONFIG__;
@@ -13,6 +14,8 @@ export const configured = !!cfg?.supabaseUrl && !!cfg?.supabaseAnonKey;
 export const publicUrl = cfg?.publicUrl ?? window.location.origin;
 /** The version of the beta disclaimer the server asks people to accept now. */
 export const disclaimerVersion = cfg?.disclaimerVersion ?? "";
+/** The wording to agree to before any text goes to OpenAI; empty when this server never uses it. */
+export const openaiConsentVersion = cfg?.openaiConsentVersion ?? "";
 /** Cancels the email link check in flight (see verifyEmailLink). */
 let verifyAbort: AbortController | null = null;
 /** The auth client's fetch: the email link check gets a signal that can cancel it. */
@@ -299,7 +302,11 @@ const changedError = () => new ApiError(words().changed, 0, "changed");
  *  another sign-in, or once it was dropped (the screen that asked went away). */
 export interface Dispatch { as: SignInId; live?: () => boolean }
 
-type ApiInit = { method?: string; body?: unknown; headers?: Record<string, string> } & Partial<Dispatch>;
+type ApiInit = {
+  method?: string; body?: unknown; headers?: Record<string, string>;
+  /** Gives up on all of it after this long: reading the sign-in, refreshing it, sending, sending again and reading the answer. Nothing goes out after that. */
+  withinMs?: number;
+} & Partial<Dispatch>;
 
 /** Throws, sending nothing, unless the sign-in about to be used is the one the step was bound to and it is still wanted. */
 function checkDispatch(init: ApiInit, now: SignIn | null) {
@@ -336,9 +343,16 @@ export async function api<T = any>(path: string, init: ApiInit = {}): Promise<T>
 
 /** One call to the server. `known` is the sign-in already read for it. */
 async function request<T>(path: string, init: ApiInit, known?: SignIn | null): Promise<T> {
+  if (init.withinMs === undefined) return attempt<T>(path, init, known);
+  const over = new AbortController(), timer = setTimeout(() => over.abort(), init.withinMs);
+  const late = new Promise<never>((_, no) => over.signal.addEventListener("abort", () => no(new ApiError(words().timeout, 0, "timeout"))));
+  try { return await Promise.race([attempt<T>(path, init, known, over.signal), late]); }
+  finally { clearTimeout(timer); }
+}
+async function attempt<T>(path: string, init: ApiInit, known?: SignIn | null, over?: AbortSignal): Promise<T> {
   const original = known !== undefined ? known : signInOf(await readSession());
   checkDispatch(init, original);
-  const first = await send(path, init, original);
+  const first = await send(path, init, original, over);
   if (first.status !== 401 || !original) return finish<T>(first);
   // A token whose sign-in session can't be told is never refreshed or resent for it, and nothing is signed out.
   if (original.sessionId === null) throw new ApiError(words().refused, 401, "service");
@@ -352,7 +366,7 @@ async function request<T>(path: string, init: ApiInit, known?: SignIn | null): P
   const now = signInOf(await readSession());
   if (!sameSignIn(now, original)) throw changedError();
   checkDispatch(init, now);
-  const again = await send(path, init, now);
+  const again = await send(path, init, now, over);
   // Refreshed, and still refused: the server is having trouble, not the sign-in. Nothing is signed out.
   if (again.status === 401) throw new ApiError(words().refused, 401, "service");
   return finish<T>(again);
@@ -360,9 +374,11 @@ async function request<T>(path: string, init: ApiInit, known?: SignIn | null): P
 
 interface Answer { status: number; json: any; unreadable: boolean }
 
-async function send(path: string, init: ApiInit, as: SignIn | null): Promise<Answer> {
+async function send(path: string, init: ApiInit, as: SignIn | null, over?: AbortSignal): Promise<Answer> {
+  if (over?.aborted) throw new ApiError(words().timeout, 0, "timeout");
   const token = as?.token;
   const controller = new AbortController();
+  over?.addEventListener("abort", () => controller.abort());
   const timer = setTimeout(() => controller.abort(), apiSettings.timeoutMs);
   try {
     let res: Response;
@@ -406,6 +422,7 @@ function finish<T>(a: Answer): T {
   return a.json as T;
 }
 
+export type { OpenAIAnswer };
 export type MemoryType = "episodic" | "semantic" | "procedural";
 export interface Cue { id: string; kind: "semantic" | "temporal"; cue_text: string; auto: boolean; fires_after: string | null; fired_at: string | null }
 export type ArchiveReason = "FORGOTTEN" | "RETIRED" | "SUPERSEDED" | "MERGED" | "REFUTED";
@@ -460,6 +477,8 @@ export interface Me {
   id: string; email: string | null; mcp_url: string; embeddings: string;
   /** The advance notice of recall sending text to OpenAI, while it applies. */
   recall_notice?: { provider: string; from: string };
+  /** This account's answer about OpenAI; left out when the server never uses it. */
+  openai?: OpenAIAnswer;
   settings: { paused: boolean; onboarded: boolean; review_writes: boolean }; memory_count: number; memory_limit: number | null;
   staged_count: number;
   todo_open_count: number; todo_staged_count: number;

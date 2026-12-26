@@ -8,7 +8,7 @@
 //   npm run migrate -- reverse --owner <account id> --baseline <export.json> --current <export.json> --out <reverse.json>
 //
 // Reads SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY; EMBED_PROVIDER, which
-// must be set to local or openai, the same one the server uses (hash is for
+// must be set to local, the same one the server uses (hash is for
 // tests and is refused here); and MAX_MEMORIES_PER_ACCOUNT and
 // MAX_LINKS_PER_ACCOUNT, read as the server reads them, so a bad value is
 // refused and an unset one means the server's default. Running import again
@@ -46,7 +46,7 @@ function env(name: string): string {
 
 /** The embedder, named outright: a typo must not fall back to another one,
  *  since a run's vectors all come from one embedder. */
-function embedProvider(): "local" | "openai" {
+function embedProvider(): "local" {
   try { return migrationEmbedProvider(); } catch (e) { throw new MigrationError((e as Error).message); }
 }
 

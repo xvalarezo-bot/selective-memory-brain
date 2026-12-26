@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { Brain } from "../../src/brain.js";
 import { OpenAILargeEmbedder, type RecallEmbedder } from "../../src/embeddings.js";
+import { OPENAI_CONSENT_VERSION } from "../../src/openai-consent.js";
 import { runReembed, LARGE_PRICE_PER_M } from "../../src/reembed.js";
 
 const owner = "00000000-0000-4000-8000-000000000001";
@@ -36,6 +37,8 @@ function fixture(n = 1) {
         created_at: "2026-01-01", strength: 0.5, salience: 0.9, similarity: 0.8, exact: false }]);
     }
     if (endpoint === "memories") return Response.json([]);
+    if (endpoint === "openai_consent_now") return Response.json([{ owner_id: owner, state: "agreed", version: OPENAI_CONSENT_VERSION }]
+      .filter(r => url.searchParams.get("owner_id") !== `gt.${r.owner_id}`));
     throw new Error("Unexpected synthetic database request " + endpoint);
   } } });
   const brain = (embedder: RecallEmbedder | null) => new Brain(db, owner, base, {
@@ -90,6 +93,6 @@ for (const bad of ["duplicate index", "non-numeric vector", "zero vector"]) {
         embedding: bad === "duplicate index" ? vector : Array(3072).fill(bad === "zero vector" ? 0 : null),
       }], usage: { prompt_tokens: 2 },
     }));
-    await assert.rejects(embedder.embedMany(["one", "two"], "backfill"));
+    await assert.rejects(embedder.embedMany(["one", "two"], "backfill", { allowed: () => true }));
   });
 }

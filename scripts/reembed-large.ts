@@ -1,5 +1,6 @@
 // Fills memory_cues.embedding_large (OpenAI text-embedding-3-large, 3,072
-// numbers) for every semantic cue that has none. Run by hand, after the
+// numbers) for every semantic cue that has none, of the accounts that agreed
+// to OpenAI (src/openai-consent.ts) and no others. Run by hand, after the
 // 20270109000000_recall_large migration, from a machine that may read the key:
 //
 //   npm run reembed:large                      # plan: counts and estimated cost, no API call
@@ -47,6 +48,7 @@ async function main() {
     if (from > Date.now()) { console.error(`the notice date (${new Date(from).toISOString()}) has not come yet; nothing was sent`); process.exit(1); }
   }
   const plan = await planReembed(db, owner);
+  console.log(`accounts that agreed to OpenAI: ${plan.accounts}${owner ? " (of the one asked for)" : ""}; no other account is looked at`);
   console.log(`semantic cues: ${plan.semanticCues}; active memories' cues without a larger vector: ${plan.missing} (${plan.missingChars} characters)`);
   console.log(`estimated: ${plan.tokensTypical} tokens typical / ${plan.tokensHigh} at most, $${plan.usdTypical.toFixed(4)} / $${plan.usdHigh.toFixed(4)} (cap $${maxUsd.toFixed(2)}, never passed)`);
   if (!values.run) { console.log("plan only; add --run to embed"); return; }
@@ -61,7 +63,7 @@ async function main() {
   const tokensSoFar = () => tokens;
   try {
     const r = await runReembed(db, embedder, { maxUsd, tokensSoFar, owner });
-    console.log(`embedded ${r.embedded}, saved ${r.saved}${r.deferred ? `, ${r.deferred} left for the next run (changed before a retry)` : ""}`);
+    console.log(`embedded ${r.embedded}, saved ${r.saved}${r.deferred ? `, ${r.deferred} left for the next run (changed before a retry)` : ""}${r.withheld ? `, ${r.withheld} not sent (the account no longer agrees, or that couldn't be checked)` : ""}`);
     console.log(`API requests: ${r.calls}${r.failedCalls ? ` (${r.failedCalls} failed)` : ""}; tokens confirmed by OpenAI: ${r.tokens}, $${r.usd.toFixed(4)}`);
     console.log(`held against the cap: ${r.reservedTokens} tokens at most, $${r.reservedUsd.toFixed(4)}${r.stoppedAtCap ? "; STOPPED at the cap, run again with a higher --max-usd" : ""}`);
     const after = await planReembed(db, owner);

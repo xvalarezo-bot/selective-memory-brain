@@ -7,6 +7,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Embedder, RecallEmbedder } from "./embeddings.js";
 import { isRecallVector, toPgVector } from "./embeddings.js";
 import { claimCues, embedAndSave, missingCues } from "./recall-fill.js";
+import { mayUseOpenAI } from "./openai-consent.js";
 import { PROJECT_FENCE, TODO_FENCE, clampUnit, cueProblem, effectiveStrength, fence, humanGap, normalizeText, oneLine, quoteBody, quoted, safeLine } from "./text.js";
 import {
   keptOutOfMerges, mergedValence, normalizePrefix,
@@ -279,7 +280,8 @@ export class Brain {
 
   // ------------------------------------------------------------- recall space
   /** The vector recall matches a message with. In the larger space only when
-   *  it is on and has started (the notice date has passed), the message
+   *  it is on and has started (the notice date has passed), this account has
+   *  agreed to it (mayUseOpenAI, read for this very message), the message
    *  embedded cleanly, and every active cue of this account has a larger
    *  vector once this request's backfill is done. Otherwise the 384-number
    *  vectors, which every cue always has, with the rule recall had before: a
@@ -287,9 +289,13 @@ export class Brain {
    *  a memory unrecallable. */
   private async queryVector(text: string, lane: "sweep" | "recall"): Promise<QueryVector> {
     const recall = this.opts.recall;
-    if (recall && recallStarted(recall)) {
+    if (recall && recallStarted(recall) && await mayUseOpenAI(this.db, this.ownerId)) {
+      // The answer was read just now, so it covers the first request; a retry
+      // reads it again.
+      let fresh = true;
+      const allowed = () => fresh ? !(fresh = false) : mayUseOpenAI(this.db, this.ownerId);
       const [query, fill] = await Promise.allSettled([
-        recall.embedder.embedMany([text], lane),
+        recall.embedder.embedMany([text], lane, { allowed }),
         this.fillLargeVectors(BACKFILL_PER_SWEEP),
       ]);
       if (fill.status === "rejected")

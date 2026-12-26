@@ -28,7 +28,7 @@ name in [`backup/tables.txt`](../backup/tables.txt):
 | every account's memories, cues, links, provenance, dreams and review items | wake sessions and what they already recalled (`brain_sessions`, `session_recalls`) |
 | friends, requests, blocks, invites, usernames, shared memories | half-used sign-in codes (`oauth_codes`) |
 | projects and their logs, to-dos, meeting rooms and their turns | who is in a meeting room right now (`room_presence`) |
-| settings, recall switch audit history, beta-notice acceptances, records of imports from an older brain | rate-limit counters (`social_attempts`) |
+| settings, recall switch audit history, beta-notice acceptances, the record of answers about OpenAI, records of imports from an older brain | rate-limit counters (`social_attempts`) |
 | AI app connections and personal tokens (stored hashed) | restores in progress (`import_runs`, `import_run_pieces`, `import_run_chunks`) |
 | sign-in records: `auth.users` (email, hashed password) and `auth.identities` | open web sessions (`auth.sessions`, refresh tokens) |
 
@@ -50,6 +50,14 @@ its format (rebuild step 2).
 Format 3 adds the OpenAI recall switch and its history. Rebuild the backup job after applying
 migration `20270111000000`. Keep `RECALL_EMBEDDER=off` during recovery until you verify the
 restored setting. Older backups have no switch history and use the environment default.
+
+Format 4 adds the record of who answered what about OpenAI (`openai_consent_log`). Rebuild the backup
+job after applying migration `20270120000000`. Whether an account's text may go to OpenAI **now**
+(`openai_consent` and `openai_consent_nos`) is left out on purpose: someone may have said no since the
+backup, so after a rebuild nobody's text is sent until they agree again in the web app. The larger
+vectors in the backup come back unused; `npm run openai:carry-over -- --clear-others` removes them for accounts without a
+yes. A copy of the whole database made another way (Supabase's own backups) brings old answers back
+with it: empty both tables after restoring one.
 
 The file holds every email address, hashed password and memory in the brain. Treat it like the
 database itself: keep it in the bucket and in Cloud Shell only, never on a laptop or in a chat, and

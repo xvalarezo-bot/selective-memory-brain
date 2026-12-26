@@ -21,20 +21,16 @@ for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
 - [ ] **Password changes guarded.** Under Authentication > Sign In / Providers > Email, turn on
       *Secure password change* and, if your project offers it, the setting that asks for the
       current password. The app works with both.
-- [ ] **Embedder chosen, once.** `EMBED_PROVIDER=local` (free, runs in the server, needs 1 GB of
-      memory) or `openai`. Pick before you save memories: cues are stored as vectors from that
-      model, and switching later leaves old cues matching only by exact phrase until they are
-      saved again. (The larger recall space, `RECALL_EMBEDDER=openai-large`, is separate: it
-      keeps these vectors and has its own re-embed, `npm run reembed:large`; see DEPLOY.md.)
-- [ ] **Before sign-up opens beyond family accounts** (with `RECALL_EMBEDDER=openai-large`): add a
-      versioned acknowledgment of the recall notice, so an account stays on MiniLM until it
-      accepts, and a line in `brain_wake` for people who only use connected apps. Until then the
-      notice is in the web app only.
+- [ ] **Embedder.** `EMBED_PROVIDER=local` (free, runs in the server, needs 1 GB of memory). The
+      larger recall space, `RECALL_EMBEDDER=openai-large`, is separate: it keeps these vectors and has
+      its own re-embed, `npm run reembed:large`; see DEPLOY.md.
+- [ ] **Who agreed to OpenAI** (with `RECALL_EMBEDDER=openai-large`): only the people you told yourself
+      were carried over (`npm run openai:carry-over` lists every account and its answer). Everyone
+      else stays on the built-in model until they agree in the web app.
 - [ ] **Recall checked with that embedder.** On a machine with internet access run
-      `npm run calibrate:recall` (or `EMBED_PROVIDER=openai npm run calibrate:recall`). It scores
+      `npm run calibrate:recall`. It scores
       labelled examples across thresholds and prints the best one. The default for `local` (0.4)
-      comes from this check, which runs on every PR. With `openai` the default 0.5 is not
-      calibrated yet: run the script and set `SEMANTIC_THRESHOLD` from it.
+      comes from this check, which runs on every PR.
 
 ## Host settings
 

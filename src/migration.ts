@@ -169,13 +169,14 @@ const ms = (iso: string) => Date.parse(iso);
 // The fields each kind of record may have. Anything else is refused, so
 // nothing in a file is dropped without a word.
 const TOP_KEYS = new Set(["format", "migration", "memories", "excluded", "links", "memory_links", "todos",
-  "exported_at", "count", "projects", "project_log", "dream_proposals", "shared", "disclaimer_acceptances",
+  "exported_at", "count", "projects", "project_log", "dream_proposals", "shared", "disclaimer_acceptances", "openai_consent_log",
   "rooms", "room_turns", "brain_settings", "profiles"]);
 const TOP_NOT_CARRIED: Record<string, string> = {
   projects: "projects (an export's project boards)", project_log: "project log entries",
   dream_proposals: "dream proposals", shared: "shared-by records (provenance)",
   // Each account accepts the beta notice for itself.
   disclaimer_acceptances: "beta notice accepts (the new account accepts for itself)",
+  openai_consent_log: "answers about OpenAI (the new account is asked itself; a file never agrees for it)",
   rooms: "meeting rooms", room_turns: "meeting room turns",
   // The new account keeps its own settings, and a username is never copied:
   // it is claimed again on the new server.
