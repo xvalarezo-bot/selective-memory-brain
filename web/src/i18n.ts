@@ -2225,7 +2225,7 @@ Chat largo: tú eliges el momento y preguntas una vez "¿Quieres que guarde dón
     back: "Volver a Selective Memory",
     accessibility: "Declaración de accesibilidad",
     nav: "Páginas legales",
-    cookies: "Cookies",
+    cookies: "Cookies y almacenamiento",
     refunds: "Reembolsos y cancelación",
     support: "Ayuda",
     copyright: "Derechos de autor",

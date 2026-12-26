@@ -123,7 +123,7 @@ header{display:flex;flex-wrap:wrap;gap:.75rem 1.25rem;justify-content:space-betw
 nav{display:flex;flex-wrap:wrap;gap:.5rem 1rem}
 a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 a[aria-current]{font-weight:700;text-decoration:none}
-main{background:var(--panel);border:1px solid var(--line);border-radius:12px}
+main{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
 h1{font-size:1.75rem;line-height:1.25}h2{font-size:1.25rem;margin-top:2rem}h3{font-size:1.05rem}
 table{border-collapse:collapse;width:100%;font-size:.9375rem;table-layout:fixed}
 th,td{border:1px solid var(--line);padding:.4rem .5rem;text-align:left;vertical-align:top;overflow-wrap:anywhere}

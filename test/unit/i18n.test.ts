@@ -42,7 +42,7 @@ function walk(en: any, es: any, path: string, out: string[]) {
 test("Spanish has every string English has, each one really translated", () => {
   const same: string[] = [];
   walk(STRINGS.en, STRINGS.es, "", same);
-  assert.deepEqual(same, ["legal.cookies is not translated: Cookies"], "the word is the same in both languages");
+  assert.deepEqual(same, []);
 });
 
 test("both languages say how long ago in their own words", () => {
