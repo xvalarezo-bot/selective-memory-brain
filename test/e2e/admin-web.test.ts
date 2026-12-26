@@ -96,7 +96,7 @@ test("the owner must confirm before sending sweep data to OpenAI", async () => {
     let prompt = "";
     window.confirm = question => { prompt = String(question); return false; };
     await click(toggle());
-    assert.match(prompt, /all accounts.*Sweep messages.*leave this server.*OpenAI/);
+    assert.match(prompt, /every account that agreed.*sweep messages.*leave this server.*OpenAI/);
     assert.deepEqual(writes, []);
     window.confirm = () => true;
     await click(toggle());

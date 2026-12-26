@@ -3,6 +3,7 @@ import { api, protectedSignIn, sameSignInId, type Dispatch, type Me, type SignIn
 import { useReauth } from "../reauth";
 import { finishDeletion } from "../goodbye";
 import { ErrorNote } from "../ui";
+import { OpenAICard, type AnswerAs } from "../openai";
 import { useT } from "../i18n";
 import { RestoreCancelled, restoreFile, type RestoreTransport } from "../restore";
 
@@ -15,7 +16,8 @@ const webRestore = (bound: Dispatch): RestoreTransport => ({
   status: id => api(`/import/runs/${encodeURIComponent(id)}`, bound),
 });
 
-export function PrivacyPage({ me, onChange }: { me: Me; onChange: () => void }) {
+/** `as` is the account and sign-in session the page shows. */
+export function PrivacyPage({ me, as, onChange }: { me: Me; as: AnswerAs | null; onChange: () => void }) {
   const { t } = useT();
   return (
     <section>
@@ -24,6 +26,7 @@ export function PrivacyPage({ me, onChange }: { me: Me; onChange: () => void }) 
         <p className="muted">{t.privacy.lead}</p>
       </div></header>
       <PauseCard me={me} onChange={onChange} />
+      {as && <OpenAICard key={`${as.as.userId}:${as.as.sessionId}`} as={as} onChange={onChange} />}
       <DataCard onChange={onChange} />
       <DeleteCard />
     </section>

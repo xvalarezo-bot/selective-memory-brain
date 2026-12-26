@@ -8,7 +8,7 @@ export interface AppConfig {
   supabaseUrl: string;
   supabaseAnonKey: string;      // sent to the browser for sign-in
   supabaseServiceKey: string;   // server only, never sent anywhere
-  embedProvider: "local" | "openai" | "hash";
+  embedProvider: "local" | "hash";
   semanticThreshold: number;
   /** The larger recall space (RECALL_EMBEDDER). Left out or null: recall uses
    *  the 384-number vectors only, exactly as before. */
@@ -185,14 +185,21 @@ export function rateLimits(): RateLimits {
   };
 }
 
+/** Why EMBED_PROVIDER=openai is refused. Those vectors are made for every cue
+ *  and message of every account, and an account whose owner hasn't agreed to
+ *  OpenAI would have no other kind to fall back to. The larger recall space
+ *  asks each account first and leaves the built-in vectors in place. */
+const NO_OPENAI_CUES = "EMBED_PROVIDER=openai is no longer supported: it would send every account's text to OpenAI, whether or not its owner agreed. " +
+  "Use EMBED_PROVIDER=local, and RECALL_EMBEDDER=openai-large for the accounts that agree";
+
 /** The embedder the migration script uses: it must be the server's, named
  *  outright. A typo or the test-only hash embedder is refused rather than
  *  falling back, so imported cues are never made in another vector space. */
-export function migrationEmbedProvider(env: NodeJS.ProcessEnv = process.env): "local" | "openai" {
+export function migrationEmbedProvider(env: NodeJS.ProcessEnv = process.env): "local" {
   const v = (env.EMBED_PROVIDER ?? "").trim();
-  if (v === "hash") throw new Error("EMBED_PROVIDER=hash is for tests; set local or openai, the one the server uses");
-  if (v !== "local" && v !== "openai") throw new Error("EMBED_PROVIDER must be set to local or openai, the one the server uses");
-  if (v === "openai" && !env.OPENAI_API_KEY) throw new Error("EMBED_PROVIDER=openai needs OPENAI_API_KEY");
+  if (v === "hash") throw new Error("EMBED_PROVIDER=hash is for tests; set local, the one the server uses");
+  if (v === "openai") throw new Error(NO_OPENAI_CUES);
+  if (v !== "local") throw new Error("EMBED_PROVIDER must be set to local, the one the server uses");
   return v;
 }
 
@@ -223,24 +230,12 @@ export function adminOwnerId(raw: string | undefined): string | undefined {
   return id;
 }
 
-/** The larger space with the cue embedder it runs beside. EMBED_PROVIDER=openai
- *  sends every cue and message to OpenAI from the first request, whatever the
- *  notice date, so it is refused with RECALL_EMBEDDER=openai-large: the
- *  384-number vectors must stay local (or the test hash). */
-function recallWithEmbedder(provider: "local" | "openai" | "hash"): RecallConfig | null {
-  const recall = recallConfig();
-  if (recall?.provider === "openai-large" && provider === "openai")
-    throw new Error("EMBED_PROVIDER=openai can't be used with RECALL_EMBEDDER=openai-large: it would send text to OpenAI before RECALL_OPENAI_FROM. Use EMBED_PROVIDER=local");
-  return recall;
-}
-
 export function loadConfig(): AppConfig {
   const port = num("PORT", 3000, 1, 65535);
   const provider = (process.env.EMBED_PROVIDER ?? "local").trim();
-  if (provider !== "local" && provider !== "openai" && provider !== "hash")
-    throw new Error("EMBED_PROVIDER must be local, openai or hash");
-  if (provider === "openai" && !process.env.OPENAI_API_KEY)
-    throw new Error("EMBED_PROVIDER=openai needs OPENAI_API_KEY");
+  if (provider === "openai") throw new Error(NO_OPENAI_CUES);
+  if (provider !== "local" && provider !== "hash")
+    throw new Error("EMBED_PROVIDER must be local or hash");
   const publicUrl = (process.env.PUBLIC_URL ?? `http://localhost:${port}`).trim().replace(/\/+$/, "");
   let parsed: URL;
   try { parsed = new URL(publicUrl); } catch { throw new Error("PUBLIC_URL must be a full URL such as https://brain.example.com"); }
@@ -257,7 +252,7 @@ export function loadConfig(): AppConfig {
     supabaseServiceKey: required("SUPABASE_SERVICE_ROLE_KEY"),
     embedProvider: provider,
     semanticThreshold: num("SEMANTIC_THRESHOLD", defaultThreshold(provider), 0, 1),
-    recall: recallWithEmbedder(provider),
+    recall: recallConfig(),
     sweepLimit: num("SWEEP_LIMIT", 5, 1, 20),
     accessTokenTtlSeconds: num("OAUTH_ACCESS_TOKEN_TTL", 3600, 60, 60 * 60 * 24 * 30),
     refreshTokenTtlSeconds: num("OAUTH_REFRESH_TOKEN_TTL", 60 * 60 * 24 * 90, 3600, 60 * 60 * 24 * 365),

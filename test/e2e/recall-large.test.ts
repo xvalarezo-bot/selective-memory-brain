@@ -7,7 +7,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
-import { startServer, signUp, freshSignIn, admin, web, mcp, personalToken, type Harness, type User } from "./harness.js";
+import { startServer, signUp as newAccount, agreeToOpenAI, freshSignIn, admin, web, mcp, personalToken, type Harness, type User } from "./harness.js";
 import { createApp } from "../../src/app.js";
 import { Brain, type BrainOptions } from "../../src/brain.js";
 import { EMBEDDING_DIM, OpenAILargeEmbedder, RECALL_DIM, toPgVector, type Embedder, type RecallEmbedder } from "../../src/embeddings.js";
@@ -15,6 +15,9 @@ import { AdminCounters } from "../../src/admin-counters.js";
 import { planReembed, runReembed } from "../../src/reembed.js";
 import { claimCues, missingCues } from "../../src/recall-fill.js";
 import { normalizeText } from "../../src/text.js";
+
+/** Accounts here have agreed to OpenAI; openai-consent.test.ts covers the ones that haven't. */
+const signUp = async () => { const u = await newAccount(); await agreeToOpenAI(u.id); return u; };
 
 let h: Harness;
 before(async () => { h = await startServer({ recall: { provider: "hash-large", floor: 0.4, top: 2, startsAt: 0 } }); });

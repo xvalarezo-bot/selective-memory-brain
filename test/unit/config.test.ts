@@ -41,9 +41,8 @@ test("account caps are whole numbers in plain digits, read the same by the serve
 
 test("the migration script's embedder must be named outright, never hash or a typo", () => {
   assert.equal(migrationEmbedProvider({ EMBED_PROVIDER: "local" }), "local");
-  assert.equal(migrationEmbedProvider({ EMBED_PROVIDER: "openai", OPENAI_API_KEY: "test-key" }), "openai");
+  assert.throws(() => migrationEmbedProvider({ EMBED_PROVIDER: "openai", OPENAI_API_KEY: "test-key" }), /no longer supported/);
   assert.throws(() => migrationEmbedProvider({ EMBED_PROVIDER: "hash" }), /hash is for tests/);
-  assert.throws(() => migrationEmbedProvider({}), /must be set to local or openai/);
-  assert.throws(() => migrationEmbedProvider({ EMBED_PROVIDER: "locall" }), /must be set to local or openai/);
-  assert.throws(() => migrationEmbedProvider({ EMBED_PROVIDER: "openai" }), /needs OPENAI_API_KEY/);
+  assert.throws(() => migrationEmbedProvider({}), /must be set to local/);
+  assert.throws(() => migrationEmbedProvider({ EMBED_PROVIDER: "locall" }), /must be set to local/);
 });

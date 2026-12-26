@@ -65,12 +65,11 @@ Set these environment variables on your host (see `.env.example` for all of them
 | `SUPABASE_SERVICE_ROLE_KEY` | service_role / secret key (mark it secret) |
 | `PORT` | usually set by the host; defaults to 3000 |
 | `TRUST_PROXY` | `1` on Render, Fly.io, Cloud Run, Railway and other hosts that put a proxy in front of your container. Leave it unset (0) only if people reach the server directly |
-| `EMBED_PROVIDER` | `local` (default) or `openai` with `OPENAI_API_KEY` |
+| `EMBED_PROVIDER` | `local` (default). `openai` is refused: it would send every account's text, agreed or not |
 | `RECALL_EMBEDDER` | leave unset (off), or `openai-large` for recall with text-embedding-3-large (below); needs `OPENAI_API_KEY` from a secret |
 | `MEMORY_SHARING` | leave unset (off) to keep shared memories off; `on` lets friends send each other memories. Usernames, friends and QR codes work either way |
 
 Give the container at least **1 GB of memory** with `EMBED_PROVIDER=local`; the model needs it.
-With `openai`, 512 MB is enough, and you can build with `--build-arg WARM_MODEL=0`.
 
 ### Render
 New > Web Service > connect your fork > Runtime **Docker**. Add the variables above. Health check
@@ -141,7 +140,8 @@ Deploy from the Dockerfile, set the variables, expose the port in `PORT`.
 Recall can match in OpenAI's text-embedding-3-large space (3,072 numbers per cue) beside the
 384-number vectors (ARCHITECTURE.md, "The larger recall space"). Cue text, which includes each
 memory's summary, and message text then go to OpenAI to be embedded, so the privacy policy and an
-in-app notice come first: nothing is sent before `RECALL_OPENAI_FROM`. The key lives only in Secret
+in-app notice come first: nothing is sent before `RECALL_OPENAI_FROM`, and then only for accounts
+whose owners agreed (see "Who agreed", below). The key lives only in Secret
 Manager and reaches the server and the re-embed as an environment variable; it is never in git,
 plain config or logs. Use a key for this alone (here `openai-recall-key`), apart from any used
 for experiments, so its usage, rotation and spending alerts stay separate.
@@ -208,6 +208,35 @@ again at once; nothing needs re-embedding. To also remove the larger vectors, th
 `supabase/rollback/20270110000000_recall_large_halfvec_down.sql` and then
 `supabase/rollback/20270109000000_recall_large_down.sql` afterwards, in that order (each says
 how). The first alone puts back full-precision vectors without the index.
+
+#### Who agreed
+
+Text goes to OpenAI only for accounts whose owners agreed in the web app; everyone else's recall runs
+on the built-in model. The first deploy with this check needs one extra step, for people you had
+already told yourself. In this order:
+
+1. `npx --yes supabase db push --remote` applies `20270120000000_openai_consent`. It agrees for
+   nobody. The server still running doesn't read it.
+2. Carry over the people you told. The first command lists every account with its id, a shortened
+   email, when it was made and how many memories it has, and changes nothing. Pick out the ones you
+   told, and name each one's id in the second:
+   ```bash
+   npm run openai:carry-over
+   npm run openai:carry-over -- --told <account id> --told <account id>
+   ```
+   Leave out anyone you don't recognize or aren't sure of: they are asked in the app and lose
+   nothing meanwhile. Accounts made after the rule was set (Dec 25 2026, 12:32 UTC) and ones that
+   already answered are refused. `-- --clear-others` also removes the vectors OpenAI had already
+   made for accounts without a yes.
+3. Deploy the server. Then `npm run check:deploy`: `recall_ready` is false if step 1 was missed (recall
+   then runs on the built-in model for everyone).
+4. Rebuild the backup job (BACKUP.md): the record of answers joins the backup, format 4.
+
+Skipping step 2 is safe: every account, yours included, stays on the built-in model until its owner
+agrees in the app.
+
+**Before going back to a server from before this check,** turn OpenAI recall off in Admin or with
+`RECALL_EMBEDDER=off`, and keep it off: that server asks nobody.
 
 ## 4. Check it
 

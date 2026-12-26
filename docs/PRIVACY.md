@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-12-21
+Last updated: 2026-12-25
 
 Selective Memory is a memory service for your AI apps, now in beta. This policy says what we keep,
 why, who else handles it, how long we keep it and what you can do about it. "We" means the people
@@ -24,8 +24,8 @@ cued, and easy to take with you or delete.
   lets us retry updates without counting them twice. Counters contain no account
   identifiers, email addresses, app names, messages or memory text. Each successful counter
   update removes totals outside the most recent 30 UTC days.
-- Delete a memory or your whole account in the app and it is gone at once. During the beta the
-  database has no automatic backups, so no older copy of it is kept in a backup.
+- Delete a memory or your whole account in the app and it is gone at once. The database
+  is backed up every night and each backup is kept for 35 days, so a copy can stay in one until then.
 - You must be at least 13 years old to use Selective Memory.
 
 ## What is stored
@@ -40,6 +40,7 @@ cued, and easy to take with you or delete.
 | Your username, your friends, the nicknames you gave them, who you blocked, requests and codes | Your email shown to anyone: friends find you by username; a request by email never says whether you have an account |
 | Shared memories: a copy of the text from when it was sent, and on yours, who shared it and when | QR codes and share links in readable form. Only a hash of each is kept |
 | Each time you accepted the beta notice: which version, when, on which screen and in which language | |
+| Each answer you gave about OpenAI: yes or no, to which wording, when and in which language | |
 | Server logs: the address you connect from, the time and the page or tool asked for | |
 
 ## Who can see it
@@ -83,11 +84,21 @@ country, including in the United States.
 |---|---|---|
 | Supabase | Database and sign-in | Everything listed under "What is stored" |
 | Google Cloud | Runs the server (Cloud Run) and keeps its logs | Requests while they are handled, and server logs |
-| OpenAI | Turns text into embeddings for recall (text-embedding-3-large), through its API, from the date the app's notice gives | The text of the cues of your active memories, which includes each memory's summary (up to 200 characters, saved as a cue automatically), and the text of each message or search recall matches, to turn it into embeddings |
+| OpenAI | Turns text into embeddings for recall (text-embedding-3-large), through its API, only if you agreed to it, and from the date the app's notice gives | The text of the cues of your active memories, which includes each memory's summary (up to 200 characters, saved as a cue automatically), and the text of each message or search recall matches, to turn it into embeddings |
 
 Cue and message text is sent to OpenAI only to be turned into embeddings; what comes back is
 the embedding, kept with the cue as listed under "What is stored", and messages are still not
-stored. Nothing is sent before the date the app announces, and cues of archived memories and of
+stored.
+
+**This is your choice.** Unless you agree in the app, none of your text goes to
+OpenAI: a smaller model inside our own server matches by meaning instead, and everything else works
+the same. If we can't read your answer, we treat it as a no. You can change it any time under
+Privacy & data. When you stop, nothing more is sent and the embeddings OpenAI made for you are
+deleted from our database; text already sent can't be called back. A few people we had told about this
+ourselves before the question existed were carried over as having agreed, and can stop it the same way.
+If a friend accepts a memory you shared, the copy is theirs, and their own answer decides for it.
+
+Nothing is sent before the date the app announces, and cues of archived memories and of
 memories waiting for your review are never sent. The 384-number embeddings are made inside our
 server. The AI apps you connect are not our providers: you choose them,
 they see the memories they're given, and they handle them under their own privacy terms.
@@ -106,13 +117,14 @@ let them read; whether they train on it is set by their own terms and your setti
 - **Your account and memories**: until you delete them, or your account. Memories you archive
   stay until you delete them.
 - **Deleting**: when you delete a memory or your account in the app, it is gone at once.
-- **Backups**: none. The beta runs on Supabase's free plan, which makes no automatic backups of
-  the database. That means a deleted item is not kept in any copy, and it also means data lost
-  in a failure can't be restored by us: Export in the app is the way to keep your own copy.
+- **Backups**: we back up the database every night and keep each backup for 35 days. Something you
+  delete stays in the backups made before that until they are deleted. We use them only to rebuild
+  the service after a failure, so we can't bring back a single item for you: Export in the app is
+  the way to keep your own copy.
 - **Database and sign-in logs** (at Supabase): 1 day.
 - **Server logs** (at Google Cloud): up to 30 days.
 - **Meeting room turns**: until the room closes.
-- **Beta notice accepts**: as long as your account exists.
+- **Beta notice accepts and your answers about OpenAI**: as long as your account exists.
 
 ## Cookies and browser storage
 
@@ -130,6 +142,7 @@ works; none of them tracks you, and none is shared with anyone.
 | `sb-<project>-auth-token-code-verifier` | Local storage | A one-time check while a sign-in link is used | Until that sign-in finishes |
 | `sb-<project>-auth-token-flow-<id>-code-verifier` | Local storage | The same check, for one sign-in flow | Until that sign-in finishes |
 | `pending-disclaimer-accept` | Session storage | The beta notice you accepted on the sign-in form, until it is recorded | Until it is sent, or the tab closes |
+| `openai-answers` | Session storage | An answer about OpenAI that is on its way or failed: your account's id, whether you were stopping, what is needed to finish a stop that got lost, whether it might still be saved, and why it failed | Until it is saved, or you press OK on the note about it, or the tab closes |
 
 ## Your rights
 
@@ -194,16 +207,16 @@ app before it applies.
 - **Archive, restore, delete** any memory.
 - **Export** everything as JSON, and **import** it into another server. Export includes your
   memories and their cues, to-dos, project boards, links between memories, dreams, meeting rooms
-  and their turns, your settings, your username and each time you accepted the beta notice.
+  and their turns, your settings, your username, each time you accepted the beta notice and each answer about OpenAI.
   It leaves out sign-in and upkeep bookkeeping (hashes of your access tokens, short-lived codes,
   sessions and sleep runs) and, for now, your friends, friend requests, blocks and shares on their
   way, because those also hold other people's details. You see all of these in the app. Import brings back memories, the links between the memories it brings back,
   and the dreams you rejected between them; it lists what it doesn't bring back. It never copies a
-  username, settings or a beta notice accept: the new account sets its own.
+  username, settings, a beta notice accept or an answer about OpenAI: the new account sets its own.
 - **Dreams** are guesses about which memories belong together. They stay in your review inbox
   until you approve or reject them, and no app can approve one.
 - **Delete account**: removes your account and, through database cascades, every memory, cue,
-  session, room, token, setting and beta notice accept, and your friendships, requests and shares. Copies a friend
+  session, room, token, setting, beta notice accept and answer about OpenAI, and your friendships, requests and shares. Copies a friend
   already accepted stay theirs, marked as from a deleted account.
 
 ## Security details
