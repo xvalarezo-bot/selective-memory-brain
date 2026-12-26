@@ -335,14 +335,14 @@ function Shell() {
           ))}
         </nav>
         <Link to="/profile" className={`account${path === "/profile" ? " active" : ""}`} aria-current={path === "/profile" ? "page" : undefined}
-          aria-label={t.shell.openProfile(who)} data-testid="account-link">
-          {avatar}
+          data-testid="account-link">
+          {avatar}<span className="sr-only">{t.shell.profile}: </span>
           <span className="account-text"><strong title={who}>{who}</strong>{path !== "/admin" && <span data-testid="account-count">{t.shell.count(liveCount ? liveCount.n : me.memory_count, me.memory_limit)}</span>}</span>
         </Link>
       </aside>
       <div className="main-col">
         <header className="topbar">
-          <Link to="/memories" className="topbar-brand" aria-label={t.shell.nav.memories}><Brand /></Link>
+          <Link to="/memories" className="topbar-brand"><Brand /><span className="sr-only">{t.shell.nav.memories}</span></Link>
           <nav className="crumbs" aria-label={t.shell.breadcrumb}>
             <ol>{crumb.map((c, i) => <li key={i} aria-current={i === crumb.length - 1 ? "page" : undefined}>{c}</li>)}</ol>
           </nav>

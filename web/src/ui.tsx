@@ -99,7 +99,7 @@ export function CodeLine({ text, testId }: { text: string; testId?: string }) {
   };
   return (
     <div className="codeline">
-      <code ref={code} data-testid={testId}>{text}</code>
+      <code ref={code} tabIndex={0} data-testid={testId}>{text}</code>
       <CopyButton text={text} onFailed={select} />
     </div>
   );
