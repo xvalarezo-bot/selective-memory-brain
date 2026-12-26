@@ -272,6 +272,8 @@ function Shell() {
   if (!me.settings.onboarded && path !== "/welcome") { navigate("/welcome", { replace: true }); return null; }
   // A new account is asked about OpenAI on its first screen. It can go on without answering; the app then asks.
   const question = (inside = false) => answerAs && <OpenAIQuestion key={signedInAs} as={answerAs} onChange={refreshMe} inside={inside} />;
+  // The introduction, and the tour in it, shows once: an old link to it opens the app.
+  if (me.settings.onboarded && path === "/welcome") { navigate(pendingInvite() ? "/add" : "/memories", { replace: true }); return null; }
   if (path === "/welcome") return <OnboardingPage me={me} question={question(true)} onDone={async () => {
     // Saved on the server: the app opens now, even if reading /me again fails.
     setMeOf(m => m && { ...m, me: { ...m.me, settings: { ...m.me.settings, onboarded: true } } });

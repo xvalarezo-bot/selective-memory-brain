@@ -231,10 +231,29 @@ export class Brain {
       todos: { items: todos, more: Math.max(0, todoIndex.length - todos.length) },
       projects: { items: (projects ?? []) as WakeProject[], more: Math.max(0, (activeProjects ?? 0) - (projects ?? []).length) },
       dreams_pending: await this.dreamsPending(),
+      // A read-only app can't run a sleep, and an empty brain has nothing to weaken.
+      sleep_due: opts.readOnly || !count ? null : await this.sleepDue(now),
       paused: false,
     };
   }
 
+  /** Whether to suggest a sleep: over a day since the last one or, for a brain
+   *  that has never slept, since its first session. */
+  private async sleepDue(now: Date): Promise<WakeResult["sleep_due"]> {
+    const newest = await this.db.from("sleep_cycles").select("started_at").eq("owner_id", this.ownerId)
+      .order("started_at", { ascending: false }).limit(1);
+    fail("read last sleep", newest.error);
+    const slept = newest.data?.[0]?.started_at as string | undefined;
+    let since = slept;
+    if (!since) {
+      const first = await this.db.from("brain_sessions").select("started_at").eq("owner_id", this.ownerId)
+        .order("started_at", { ascending: true }).limit(1);
+      fail("read first session", first.error);
+      since = first.data?.[0]?.started_at as string | undefined;
+    }
+    const gap = since ? (now.getTime() - new Date(since).getTime()) / 1000 : 0;
+    return gap > 86_400 ? { last_at: slept ?? null, gap_seconds: gap } : null;
+  }
   static formatWake(w: WakeResult, roomLine: string | null): string {
     if (w.paused)
       return [`now: ${w.now}`,
@@ -266,6 +285,8 @@ export class Brain {
     }
     if (w.dreams_pending)
       lines.push(`dreams waiting for the owner's review: ${w.dreams_pending} (guesses only the owner can approve, in the web app)`);
+    if (w.sleep_due)
+      lines.push(`sleep: ${w.sleep_due.last_at ? `last ran ${humanGap(w.sleep_due.gap_seconds)} ago` : "has never run"}. Suggest it to the user once in this chat, in plain words. Call brain_sleep only after they say yes, never on your own.`);
     if (roomLine) lines.push(roomLine);
     lines.push("Pass session_id to brain_sweep with each user message.");
     return lines.join("\n");

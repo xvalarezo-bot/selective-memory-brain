@@ -33,8 +33,13 @@ export function ConnectSteps({ me }: { me: Me }) {
       </ul>
       <h2>{t.connect.step2}</h2>
       <p>{t.connect.step2How}</p>
-      <pre className="block">{t.connect.instruction}</pre>
+      <p className="muted">{t.connect.versionsHow}</p>
+      <h3>{t.connect.fullTitle} <span className="muted small" data-testid="instruction-count">{t.connect.characters(t.connect.instruction.length)}</span></h3>
+      <pre className="block" tabIndex={0} aria-label={t.connect.fullTitle}>{t.connect.instruction}</pre>
       <div><CopyButton text={t.connect.instruction} label={t.connect.copyInstructions} /></div>
+      <h3>{t.connect.shortTitle} <span className="muted small" data-testid="instruction-short-count">{t.connect.characters(t.connect.instructionShort.length)}</span></h3>
+      <pre className="block" tabIndex={0} aria-label={t.connect.shortTitle}>{t.connect.instructionShort}</pre>
+      <div><CopyButton text={t.connect.instructionShort} label={t.connect.copyShort} /></div>
     </div>
   );
 }
