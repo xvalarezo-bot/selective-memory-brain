@@ -353,7 +353,7 @@ function Shell() {
             </Link>
             <LangToggle />
             <ThemeButton />
-            <Link to="/profile" className="avatar-link" aria-label={t.shell.openProfile(who)}>{avatar}</Link>
+            <Link to="/profile" className="avatar-link">{avatar}<span className="sr-only">{t.shell.openProfile(who)}</span></Link>
           </div>
         </header>
         <SkyCameras.Provider key={session.user.id} value={cameras}>

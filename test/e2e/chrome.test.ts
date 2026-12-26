@@ -171,7 +171,7 @@ test("the sign-up form, the accept screen, the tour, the note and every legal pa
   const check = async (p: Page, where: string) => {
     await p.evaluate(axeSource);
     found.push(...await p.evaluate(async w => (await (window as any).axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] }, resultTypes: ["violations"] }))
-      .violations.map((v: any) => `${w}: ${v.id} at ${v.nodes[0]?.target?.join(" ")}`), where));
+      .violations.map((v: any) => `${w}: ${v.id} at ${v.nodes.map((n: any) => n.target.join(" ")).join(", ")}`), where));
   };
   for (const colorScheme of ["light", "dark"] as const) {
     const ctx = await browser.newContext({ colorScheme, viewport: { width: 390, height: 844 } });
