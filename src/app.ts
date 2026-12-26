@@ -450,7 +450,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
       if (!await recordYes(db, req.ownerId!, { source: b.source, lang: b.lang, ticket: b.ticket }))
         return void res.status(409).json({ error: "this was answered or opened somewhere else after the page showed it, so this yes was not saved", code: "answer_outdated" });
     } else {
-      await recordNo(db, req.ownerId!, { source: b.source, lang: b.lang, id: b.id, seen: b.seen });
+      await recordNo(db, req.ownerId!, { source: b.source, lang: b.lang, id: b.id });
       await clearOpenAIVectors(db, req.ownerId!, 8_000);
     }
     res.json(await consentStatus(db, req.ownerId!));

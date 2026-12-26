@@ -103,7 +103,7 @@ function play({ first, outcomes, readsWork, settles, slow, reload, elsewhere, st
     const v = consentOf(A);
     // While it can't tell, only a no can be given.
     const agree = !!v && !v.unsure && !v.openai.allowed, stopping: Stopping = agree || !v ? false : v.unsure ? "unknown" : v.openai.allowed ? "on" : false;
-    const page = step, ticket = v?.ticket ?? "none", stop: Stop = { id: `mine-${step}`, source: "settings", lang: "en", seen: v?.openai.rev ?? 0 };
+    const page = step, ticket = v?.ticket ?? "none", stop: Stop = { id: `mine-${step}`, source: "settings", lang: "en" };
     if (agree && v && !v.busy && !v.ticket) bad.push(`offers a yes with no ticket for it, after ${log.join(" ")}`);
     const over = agree ? { ticket } : { id: stop.id };
     const sent = answerStarted(A, stopping, agree ? undefined : stop);
@@ -271,7 +271,7 @@ test("the server is asked only for what is needed, and an answer goes with what 
   fresh({ allowed: true, state: "agreed" }); assert.equal(toAsk(A, true), null, "on");
   fresh({ ask: true, state: "none", rev: 0 }); assert.equal(toAsk(A, true), "check", "the question offers a yes too");
   fresh({ state: "unknown" }); assert.equal(toAsk(A, true), null, "not known: it has to be read first");
-  const stop: Stop = { id: "x", source: "settings", lang: "en", seen: 1 };
+  const stop: Stop = { id: "x", source: "settings", lang: "en" };
   fresh({}); const sent = answerStarted(A, false, stop); assert.equal(toAsk(A, true), null, "an answer of this very page is on its way");
   sent.failed("lost", null); assert.deepEqual(toAsk(A, false), { stop }, "its reply was lost: wherever the page is, the very same one is finished");
   const one = askStarted(A, { stop }); assert.equal(toAsk(A, true), null, "once at a time");

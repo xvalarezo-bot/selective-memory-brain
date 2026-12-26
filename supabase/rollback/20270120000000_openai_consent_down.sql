@@ -46,7 +46,7 @@ grant execute on function public.brain_cue_large_set(uuid, jsonb) to service_rol
 drop function if exists public.openai_consent_check(uuid, text);
 drop function if exists public.openai_consent_look(uuid);
 drop function if exists public.openai_consent_agree(uuid, uuid, text, text, text);
-drop function if exists public.openai_consent_refuse(uuid, uuid, text, text, text, bigint);
+drop function if exists public.openai_consent_refuse(uuid, uuid, text, text, text);
 drop function if exists public.openai_consent_carry_over(uuid, text);
 drop function if exists public.openai_consent_clear(uuid, integer);
 drop view if exists public.openai_consent_now;

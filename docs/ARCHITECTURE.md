@@ -135,11 +135,11 @@ recall to them at once, with nothing to re-embed.
     was handed out (the view `openai_consent_now`, which everything reads). So a no cancels every yes
     given on an earlier ticket, saved, on its way or held up. A yes whose ticket is no longer good is
     refused (409, `answer_outdated`).
-  - Each no carries an id from the page, so one that arrives twice counts once. A page whose no got no
-    reply sends the same one again by itself, with the number of the last ticket it knew of: if the
-    account is on by a newer one, the person agreed since, and that no is only noted as used up. A no
-    that its page never got to finish, arriving after a newer yes, still counts: nothing tells it from
-    one given now, and off is the safe side.
+  - A no counts the first time it arrives, always, whatever its page knew. Each carries an id from the
+    page, so the same one arriving again changes nothing, and a page whose no got no reply sends that
+    very one again by itself. A no that first arrives after a newer yes, because it got stuck on its
+    way, therefore turns it off: a page can't know what was answered elsewhere, so nothing tells it
+    from one given after that yes, and off is the safe side. The person can agree again.
   - Privacy & data says off only when a read shows that no good ticket is out, or that the last one is
     this page's own. Otherwise it checks, which waits for a yes that is being saved, and looks once
     more. If the wait takes over 4 seconds it says it can't tell. While the card is on screen it looks

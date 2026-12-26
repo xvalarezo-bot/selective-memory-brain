@@ -38,6 +38,9 @@ let meFails = false, checkFails = false, checks = 0, looks = 0;
 /** answers: as the person gave them. finished: a lost no sent again by the page itself. */
 let answers = 0, finished = 0, onboarded = true;
 const gate = () => { let open!: () => void; const p = new Promise<void>(r => { open = r; }); return { p, open }; };
+/** A no the page has sent before is that one being finished: it is the very same request. */
+const triedNos = new Set<string>();
+const again = (b: any) => b.agree === false && triedNos.size === triedNos.add(b.id).size;
 fake.api = async (path, init) => {
   const who = whoSent(new Headers(init.headers).get("Authorization"))?.sub;
   if (path === "/disclaimer/accept") return json({}, 201);
@@ -68,7 +71,7 @@ fake.api = async (path, init) => {
     letIn();
     return json(db.view(who));
   }
-  if ("seen" in JSON.parse(String(init.body))) {
+  if (again(JSON.parse(String(init.body)))) {
     finished++;
     const h = holdCheck; holdCheck = null; await h;
     if (checkFails) return json({ error: "internal error" }, 500);

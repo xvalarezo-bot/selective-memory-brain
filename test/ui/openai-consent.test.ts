@@ -17,6 +17,9 @@ let refuse = false;
 /** Holds the next check, until it is let go. */
 let holdCheck: Promise<void> | null = null;
 const gate = () => { let open!: () => void; const p = new Promise<void>(r => { open = r; }); return { p, open: () => act(async () => { open(); await Promise.resolve(); }) }; };
+/** A no the page has sent before is that one being finished: it is the very same request. */
+const triedNos = new Set<string>();
+const again = (b: any) => b.agree === false && triedNos.size === triedNos.add(b.id).size;
 fake.api = async (path, init) => {
   if (path === "/me") return json(fakeMe(now ? { openai: openai(now) } : {}));
   if (path === "/disclaimer/accept") return json({}, 201);
@@ -24,7 +27,7 @@ fake.api = async (path, init) => {
   if (path !== "/openai-consent") return;
   if (init.body === undefined) return json(openai(now!));
   const b = JSON.parse(String(init.body));
-  if ("seen" in b) finished.push(b);
+  if (again(b)) finished.push(b);
   else { answers.push(b); if (refuse) return json({ error: "try later" }, 503); }
   now = b.agree ? "agreed" : now === "agreed" ? "withdrawn" : "declined"; open_ = false;
   return json(openai(now));
@@ -65,12 +68,12 @@ test("no is as easy as yes, and an answer that wasn't saved says so and stays as
   refuse = true;
   await click(byTest("openai-decline")!);
   await until("the note", () => /couldn't tell whether your answer about OpenAI was saved.*try later/.test(byTest("openai-not-saved")?.textContent ?? ""));
-  // The page finishes that very no by itself: the same id, and the last ticket it knew of.
+  // The page finishes that very no by itself: the very same request.
   await until("the question gone", () => !byTest("openai-question"));
   assert.equal(answers.length, 1);
   assert.match(answers[0].id, UUID);
   assert.deepEqual(answers[0], { account: USER_ID, agree: false, version: V, source: "notice", lang: "en", id: answers[0].id });
-  assert.deepEqual(finished, [{ ...answers[0], seen: 1 }], "once");
+  assert.deepEqual(finished, [answers[0]], "once");
   assert.equal(now, "declined");
   // A yes that wasn't saved stays asked: it is only looked for, never sent again.
   await open("https://brain.example.test/memories", { state: "none" });

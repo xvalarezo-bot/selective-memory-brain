@@ -80,7 +80,7 @@ for (const held of ["none", "agreed", "declined", "withdrawn"] as Held[])
       const has = await kept(me), changed = !a.agree || was !== "agreed";
       assert.deepEqual(r.body, { state: want, version: V, allowed: want === "agreed", ask: false, clearing: false, rev: has.now[0].rev, open: false }, a.name);
       assert.deepEqual([has.now[0].state, has.now[0].nos, has.nos.length], [want, had.nos.length + (a.agree ? 0 : 1), had.nos.length + (a.agree ? 0 : 1)], a.name);
-      assert.ok(has.nos.every(x => x.counts && x.cleared), a.name);
+      assert.ok(has.nos.every(x => x.cleared), a.name);
       if (a.agree && changed) assert.deepEqual([has.yes[0].version, has.yes[0].source, has.yes[0].lang, has.yes[0].ticket, has.yes[0].yes_nos], [V, a.source, "en", null, has.nos.length], a.name);
       if (a.agree && !changed) assert.deepEqual(has, had, a.name);
       const row = (x: any) => ({ owner_id: x.owner_id, state: x.state, version: x.version, source: x.source, lang: x.lang });

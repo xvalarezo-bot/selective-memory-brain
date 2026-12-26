@@ -41,13 +41,12 @@ test("it is asked again before every batch and before a retry", async () => {
 test("a yes must be to the current wording and carry a ticket; a no is always taken, with an id", () => {
   const id = "0b9f0d54-3c0e-4a34-9a53-0c1f6f0c7a11", both = { account: "a", version: OPENAI_CONSENT_VERSION, source: "notice", lang: "en" };
   const yes = { ...both, agree: true, ticket: id as unknown }, no = { ...both, agree: false, id: id as unknown };
-  for (const good of [yes, no, { ...no, version: "older" }, { ...no, version: undefined }, { ...no, seen: 0 }, { ...no, seen: 12 }]) assert.equal(answerProblem(good), null, JSON.stringify(good));
+  for (const good of [yes, no, { ...no, version: "older" }, { ...no, version: undefined }]) assert.equal(answerProblem(good), null, JSON.stringify(good));
   for (const bad of [{ agree: 1 }, { agree: undefined }, { source: "carried_over" }, { source: "signup" }, { lang: "fr" }, { account: undefined }, { account: "" }])
     for (const one of [yes, no]) assert.ok(answerProblem({ ...one, ...bad }), JSON.stringify(bad));
   assert.ok(answerProblem({ ...yes, version: "older" }));
   // Without them it can't be put in order, so it is no answer.
   for (const junk of [undefined, null, "", 1, [id], `${id} `, id.toUpperCase(), "x"]) { assert.ok(answerProblem({ ...yes, ticket: junk }), JSON.stringify(junk)); assert.ok(answerProblem({ ...no, id: junk }), JSON.stringify(junk)); }
-  for (const seen of [null, "1", -1, 1.5, Number.NaN, 2 ** 60]) assert.ok(answerProblem({ ...no, seen }), String(seen));
 });
 
 test("the server and the importer refuse the embedder that would send every account's text", t => {

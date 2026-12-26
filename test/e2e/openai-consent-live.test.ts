@@ -152,3 +152,42 @@ test("a stop that gets stuck on its way, is finished by the page, and arrives af
   await click(byTest("openai-stop")); await until("off", () => state() === W.isOff);
   assert.equal(await mayUseOpenAI(admin(), u.id), false);
 });
+
+for (const slow of [false, true]) test(`this window's number is older than the yes another one gave, and then its no gets stuck${slow ? ", with that yes held up at its commit for 5.8 s and the page's own 20 seconds" : ""}: the no counts, finished by the page and arriving late`, async () => {
+  const u = await person(); assert.equal((await web(h, u, "/memories", { body: { summary: "Synthetic: the copper kettle", cues: ["copper kettle"], type: "semantic" } })).status, 201);
+  const kept = () => psql(`select count(*) from public.memory_cues where owner_id = '${u.id}' and embedding_large is not null`);
+  // It shows the question, with the first ticket. Then the other window looks, and its owner agrees there.
+  await open(u); await until("the question", () => button("openai-agree"));
+  assert.equal(psql(`select rev from public.openai_consent where owner_id = '${u.id}'`), "1");
+  const { ticket, rev } = await other.check(u); assert.equal(rev, 2);
+  if (slow) slowCommits(u, 5.8);
+  const yes = other.yes(u, ticket);
+  if (slow) await saving(u); else { assert.equal((await yes).body.allowed, true); assert.equal(await vectorsTaken(u), 1); }
+  // Only now the no, here, where nothing tells of that yes yet.
+  const stuck = gate(), sent: any[] = [];
+  hold = r => { if (r.path === "/openai-consent" && r.body?.agree === false) { sent.push(r.body); if (sent.length === 1) return stuck.p; } };
+  if (!slow) consentClock.answerMs = 300;
+  await click(byTest("openai-decline"));
+  await until("the page to finish it", () => sent.length === 2, slow ? 25_000 : 5000);
+  // Its own window may have given up on that yes, and still it is saved by now.
+  await yes; assert.equal(psql(`select count(*) from public.openai_consent_log where owner_id = '${u.id}' and state = 'agreed'`), "1");
+  assert.equal(new Set(sent.map(b => b.id)).size, 1, "the very same no");
+  const off = async (when: string) => { await until(`off, ${when}`, () => state() === W.isOff && button("openai-agree"), 9000); assert.deepEqual([await mayUseOpenAI(admin(), u.id), await vectorsTaken(u), kept(), state()], [false, 0, "0", W.isOff], when); };
+  await off("finished"); stuck.open(); await act(() => sleep(600)); await off("and arrived late");
+});
+
+test("what that costs: a no that gets nowhere until its owner has agreed in another window since turns it off, both windows are told, and agreeing again holds", async () => {
+  const u = await person(); await other.yes(u, (await other.check(u)).ticket);
+  await open(u); await until("on", () => state() === W.isOn);
+  const stuck = gate(), sent: string[] = [];
+  hold = r => { if (r.path === "/openai-consent" && r.body?.agree === false) { sent.push(r.body.id); return stuck.p; } };
+  // Off in the other window too, and then a new yes there, all before this window's no gets through.
+  await click(byTest("openai-stop"));
+  await web(h, u, "/openai-consent", { body: { account: u.id, agree: false, version: V, source: "settings", lang: "en", id: "5d0f6a52-9d6a-4f0e-8a51-6d2b7c1e9f03" } });
+  assert.equal((await other.yes(u, (await other.check(u)).ticket)).body.allowed, true);
+  await act(async () => { stuck.open(); await sleep(1); });
+  await until("off here", () => state() === W.isOff && button("openai-agree"));
+  assert.deepEqual([sent.length, await mayUseOpenAI(admin(), u.id), (await web(h, u, "/openai-consent")).body.state], [1, false, "withdrawn"]);
+  await click(byTest("openai-agree")); await until("on again", () => state() === W.isOn);
+  assert.equal(await mayUseOpenAI(admin(), u.id), true);
+});

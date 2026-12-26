@@ -96,7 +96,7 @@ export async function consentStatus(db: SupabaseClient, ownerId: string): Promis
 }
 
 const isId = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
-type Sent = { account?: unknown; agree?: unknown; version?: unknown; source?: unknown; lang?: unknown; ticket?: unknown; id?: unknown; seen?: unknown };
+type Sent = { account?: unknown; agree?: unknown; version?: unknown; source?: unknown; lang?: unknown; ticket?: unknown; id?: unknown };
 /** Why an answer can't be recorded, or null when it can. */
 export function answerProblem(b: Sent): string | null {
   if (typeof b.account !== "string" || !b.account) return "send account: the id of the account that was asked";
@@ -107,7 +107,6 @@ export function answerProblem(b: Sent): string | null {
   if (b.lang !== "en" && b.lang !== "es") return "lang must be en or es";
   if (b.agree && !isId(b.ticket)) return "send ticket: the one this page was given when it checked";
   if (!b.agree && !isId(b.id)) return "send id: a new uuid for this no";
-  if (!b.agree && b.seen !== undefined && !(Number.isSafeInteger(b.seen) && (b.seen as number) >= 0)) return "seen must be a whole number, or left out";
   return null;
 }
 
@@ -120,10 +119,9 @@ async function call(db: SupabaseClient, fn: string, args: Record<string, unknown
 /** Saves a yes. False if its ticket is no longer good (a newer one, or a no, came since): then nothing was saved. */
 export const recordYes = async (db: SupabaseClient, ownerId: string, a: Answer & { ticket: string }): Promise<boolean> =>
   !(await call(db, "openai_consent_agree", { p_owner: ownerId, p_ticket: a.ticket, p_version: OPENAI_CONSENT_VERSION, p_source: a.source, p_lang: a.lang })).code;
-/** Saves a no. It waits for no yes, and the same `id` counts once. `seen`: only when a page finishes a no whose
- *  reply was lost, the last ticket it knew of; a yes given with a newer one stays. */
-export async function recordNo(db: SupabaseClient, ownerId: string, a: Answer & { id: string; seen?: number }): Promise<void> {
-  await call(db, "openai_consent_refuse", { p_owner: ownerId, p_id: a.id, p_version: OPENAI_CONSENT_VERSION, p_source: a.source, p_lang: a.lang, ...(a.seen === undefined ? {} : { p_seen: a.seen }) });
+/** Saves a no. It waits for no yes, and counts the first time it arrives, always; the same `id` again changes nothing. */
+export async function recordNo(db: SupabaseClient, ownerId: string, a: Answer & { id: string }): Promise<void> {
+  await call(db, "openai_consent_refuse", { p_owner: ownerId, p_id: a.id, p_version: OPENAI_CONSENT_VERSION, p_source: a.source, p_lang: a.lang });
 }
 /** How it is once whatever yes is being saved is over, for a page that keeps showing it. Throws if that takes too long. */
 export async function lookAtAnswers(db: SupabaseClient, ownerId: string): Promise<OpenAIConsent> {

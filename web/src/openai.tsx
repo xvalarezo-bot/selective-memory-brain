@@ -33,7 +33,7 @@ type Yes = { ticket: string; source: Stop["source"]; lang: string };
 async function sendAnswer(as: AnswerAs, what: { yes: Yes } | { no: Stop }, stopping: Stopping): Promise<boolean> {
   const account = as.as.userId;
   const answer = answerStarted(account, stopping, "no" in what ? what.no : undefined);
-  const body = "yes" in what ? { agree: true, ...what.yes } : { ...stopBody(what.no), seen: undefined };
+  const body = "yes" in what ? { agree: true, ...what.yes } : { agree: false, ...what.no };
   try { answer.saved(await api<OpenAIAnswer>("/openai-consent", { ...as, body: { ...body, version: openaiConsentVersion, account }, withinMs: consentClock.answerMs })); return true; }
   catch (e) {
     answer.failed(howItFailed(e), e instanceof ApiError ? e.message : null);
@@ -42,7 +42,6 @@ async function sendAnswer(as: AnswerAs, what: { yes: Yes } | { no: Stop }, stopp
     return false;
   }
 }
-const stopBody = ({ id, source, lang, seen }: Stop) => ({ agree: false, id, source, lang, seen });
 
 /** Asks the server whatever the page needs to tell how it is: after a lost
  *  reply on any screen, and with `offering` before it says off or offers a yes. */
@@ -54,7 +53,7 @@ export function useSettled(as: AnswerAs | null, offering: boolean) {
     const asked = askStarted(account, what);
     (what === "look" ? api<OpenAIAnswer>("/openai-consent", { ...as, withinMs: consentClock.lookMs })
       : what === "check" ? api<Checked>("/openai-consent/check", { ...as, body: { account }, withinMs: consentClock.answerMs })
-      : api<OpenAIAnswer>("/openai-consent", { ...as, body: { ...stopBody(what.stop), version: openaiConsentVersion, account }, withinMs: consentClock.answerMs })
+      : api<OpenAIAnswer>("/openai-consent", { ...as, body: { agree: false, ...what.stop, version: openaiConsentVersion, account }, withinMs: consentClock.answerMs })
     ).then(asked.done, asked.failed);
   }, [as, offering, version]);
 }
@@ -123,7 +122,7 @@ function useAnswer(source: "notice" | "settings", { as, onChange }: Asking) {
     const stopping = agree || !view ? false : view.unsure ? "unknown" : view.openai.allowed ? "on" : false;
     const ticket = view?.ticket;
     if (agree && !ticket) return;
-    if (await sendAnswer(as, agree ? { yes: { ticket: ticket!, source, lang } } : { no: { id: crypto.randomUUID(), source, lang, seen: view?.openai.rev ?? 0 } }, stopping)) await onChange();
+    if (await sendAnswer(as, agree ? { yes: { ticket: ticket!, source, lang } } : { no: { id: crypto.randomUUID(), source, lang } }, stopping)) await onChange();
   }
   return { view, answer };
 }

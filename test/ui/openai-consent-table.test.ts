@@ -66,6 +66,8 @@ let looked = new Set<string>();
 const view = (state: State, who: string) => ({ state, version: V, allowed: state === "agreed", ask: state === "none", clearing: false, rev: 1, open: state !== "agreed" && looked.has(who) });
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const unauthorized = () => json({ error: "unauthorized" }, 401);
+/** No's that got here, and were answered with anything but a 401: one that comes again is being finished by its page. */
+const triedNos = new Set<string>();
 fake.api = async (path, init) => {
   const auth = new Headers(init.headers).get("Authorization");
   const who = whoSent(auth);
@@ -80,7 +82,7 @@ fake.api = async (path, init) => {
   if (init.body === undefined) return who ? json(view(held[who.sub], who.sub)) : unauthorized();
   const body = JSON.parse(String(init.body));
   // A lost no being finished: here it only says how things are. That it is saved is openai-consent-page.test.ts's too.
-  if ("seen" in body) return who ? json(view(held[who.sub], who.sub)) : unauthorized();
+  if (who && triedNos.has(body.id)) return json(view(held[who.sub], who.sub));
   const entry = { sub: who?.sub, sid: who?.session_id, account: body.account, saved: false, body };
   arrived.push(entry);
   if (!who) return unauthorized();
@@ -92,7 +94,8 @@ fake.api = async (path, init) => {
     looked.delete(who.sub);
     if (lie !== "saves it for the other account" && entry.saved) held[who.sub] = after_(agree, held[who.sub]);
   };
-  const instead = await onArrival?.(auth, save);
+  let instead: Awaited<ReturnType<NonNullable<typeof onArrival>>>;
+  try { instead = await onArrival?.(auth, save); } finally { if (!body.agree && instead?.status !== 401) triedNos.add(body.id); }
   if (instead) return instead;
   save();
   return json(view(held[who.sub], who.sub));

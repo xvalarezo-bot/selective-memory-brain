@@ -6,7 +6,7 @@
 //
 // Three rules, worked out from the order alone:
 // - A yes is saved only with the last ticket handed out, and only if no no came since.
-// - A no counts at once, whatever a yes is doing, and once however often it arrives.
+// - A no counts the first time it arrives, whatever a yes is doing and whatever its window knew; the same one again changes nothing.
 // - What a check or a read says holds: if it is off and nobody else has a good
 //   ticket, no yes given so far turns it on.
 import { after, before, test } from "node:test";
@@ -53,7 +53,6 @@ const check = (u: User) => post(u, {}, "/check");
 const look = (u: User) => web(h, u, "/openai-consent");
 const me = async (u: User) => { const r = await web(h, u, "/me"); return { status: r.status, body: r.body.openai }; };
 const sendYes = (u: User, ticket: string | null) => post(u, { ...base, agree: true, ticket: ticket ?? randomUUID() });
-/** `seen`: a no whose reply was lost, finished by its page. */
 const sendNo = (u: User, id: string = randomUUID(), seen?: number) => post(u, { ...base, agree: false, id, seen });
 const agree = async (u: User) => assert.equal((await sendYes(u, (await check(u)).body.ticket)).status, 200);
 const log = async (u: User) => (await admin().from("openai_consent_log").select("state").eq("owner_id", u.id).order("decided_at").order("id")).data!.map(r => r.state);
@@ -61,52 +60,67 @@ const STARTS = ["none", "agreed", "declined", "withdrawn"] as const;
 type Start = typeof STARTS[number];
 const answersTo: Record<Start, boolean[]> = { none: [], agreed: [true], declined: [false], withdrawn: [true, false] };
 
-/** The yes's page looks before it can say yes. The no is given on a page that shows how things are then. It
- *  arrives as it was sent, and its page also finishes it, as after a lost reply: in either order. */
-const EVENTS = ["the yes's page looks", "yes arrives", "no given", "no arrives", "the no is finished", "Privacy opens"] as const;
+/** Two windows, each with the ticket it was given when it opened, however old that is by the time its person
+ *  answers. The no is given at a moment of its own: it arrives at some later one, and then the very same no a
+ *  second time (the page finishes it, or the lost one gets through after all; the server can't tell which). */
+const EVENTS = ["the yes's window opens", "yes arrives", "the no's window opens", "no given", "no arrives", "no arrives again", "Privacy opens"] as const;
 type Event = typeof EVENTS[number];
-const NEEDS: Partial<Record<Event, Event>> = { "yes arrives": "the yes's page looks", "no arrives": "no given", "the no is finished": "no given" };
+const NEEDS: Partial<Record<Event, Event>> = { "yes arrives": "the yes's window opens", "no given": "the no's window opens", "no arrives": "no given", "no arrives again": "no arrives" };
 /** Every order in which each thing comes after what it needs. */
 const orders = (events: Event[]): Event[][] => (events.length ? events.flatMap(e => (events.includes(NEEDS[e]!) ? [] : orders(events.filter(x => x !== e)).map(rest => [e, ...rest]))) : [[]]);
 const HISTORIES = orders([...EVENTS]);
-let cells = 0;
-for (const start of STARTS) test(`starting "${start}": a yes from one browser, a no from another that arrives twice, and Privacy opened in a third, in every order`, async () => {
+let cells = 0, stale = 0, olderYes = 0, cost = 0;
+/** One cue of theirs, and a vector that OpenAI sends back for it now: how many are kept after that. */
+async function remembers(u: User) {
+  assert.equal((await web(h, u, "/memories", { body: { summary: "Synthetic: the kettle", cues: ["copper kettle"], type: "semantic" } })).status, 201);
+  const cue = (await admin().from("memory_cues").select("id, cue_text").eq("owner_id", u.id).limit(1).single()).data!;
+  return async () => {
+    assert.ifError((await admin().rpc("brain_cue_large_set", { p_owner: u.id, p_rows: [{ id: cue.id, text: cue.cue_text, embedding: toPgVector(vector) }], p_version: V })).error);
+    return (await admin().from("memory_cues").select("id", { count: "exact", head: true }).eq("owner_id", u.id).not("embedding_large", "is", null)).count;
+  };
+}
+for (const start of STARTS) test(`starting "${start}": a yes from one window and a no from another, each opened at any time before, the no arriving twice, and Privacy opened in a third, in every order`, async () => {
   const bad: string[] = [], queue = [...HISTORIES];
   const lane = async () => {
     for (let events; (events = queue.shift());) {
       cells++;
-      const u = await signUp(), other = { ...u, jwt: await freshSignIn(u) }, model = new ConsentModel(V);
+      const u = await signUp(), other = { ...u, jwt: await freshSignIn(u) }, model = new ConsentModel(V), kept_ = await remembers(u);
       const no = (ok: unknown, what: string) => { if (!ok) bad.push(`${events!.join(" > ")}: ${what}`); };
       for (const yes of answersTo[start]) { if (yes) await agree(u); else await sendNo(u); model.answer(u.id, { ...base, agree: yes }); }
-      let ticket: { real: string | null; model: string | null } = { real: null, model: null }, seen = 0;
+      let ticket: { real: string | null; model: string | null } = { real: null, model: null }, number = 0;
       const id = randomUUID();
-      // Worked out from the order alone. good: the yes's ticket still is. open: somebody's is. newer: the yes that counts was given after the no.
-      let allowed = start === "agreed", good = false, open = false, noted = false, given = false, lookedAfterNo = false, newer = false;
-      const refuse = () => { allowed = good = open = false; noted = true; };
+      // Worked out from the order alone. good: the yes's ticket still is. open: somebody's is. given, came: the no.
+      let allowed = start === "agreed", good = false, open = false, given = false, came = false, before = allowed;
       for (const e of events) {
-        let r: { status: number; body: any }, m: any;
+        let r: { status: number; body: any } | null = null, m: any;
         switch (e) {
-          case "the yes's page looks":
+          case "the yes's window opens":
             r = await check(u); m = model.check(u.id); ticket = { real: r.body.ticket, model: m.ticket };
-            if (!allowed) { good = open = true; } lookedAfterNo = given;
+            if (!allowed) good = open = true;
             no(!!r.body.ticket === !allowed, `a ticket ${r.body.ticket ? "though it is on" : "missing"}`); break;
+          case "the no's window opens": r = await check(other); m = model.check(u.id); number = r.body.rev; if (!allowed) { good = false; open = true; } break;
           case "Privacy opens": r = await check(other); m = model.check(u.id); if (!allowed) { good = false; open = true; } break;
-          case "no given": r = await look(other); m = model.view(u.id); seen = r.body.rev; given = true; break;
+          // Nothing is sent yet. What its window knows may be old by now: `number` is the ticket it was given.
+          case "no given": given = true; before = allowed; if (model.view(u.id).rev > number) stale++; break;
           case "yes arrives": {
             r = await sendYes(u, ticket.real); m = model.answer(u.id, { ...base, agree: true, ticket: ticket.model ?? "none" });
             const saved = allowed || good;
             no(r.status === (saved ? 200 : 409) && (saved || r.body.code === "answer_outdated") && !!m === saved, `the yes came to ${r.status} ${r.body.code ?? ""}, wanted ${saved ? "saved" : "refused"}`);
-            if (good) { allowed = true; good = open = false; newer = lookedAfterNo; }
+            if (good) { allowed = true; good = open = false; }
             break;
           }
-          case "no arrives": r = await sendNo(other, id); m = model.answer(u.id, { ...base, agree: false, id }); if (!noted) refuse(); break;
-          case "the no is finished": r = await sendNo(other, id, seen); m = model.answer(u.id, { ...base, agree: false, id, seen });
-            if (!noted) { if (allowed && newer) noted = true; else refuse(); } break;
+          // `seen` is what the page of an earlier version sent with it, and what made this go wrong: it settles nothing.
+          case "no arrives": r = await sendNo(other, id, number); m = model.answer(u.id, { ...base, agree: false, id });
+            if (before) olderYes++; else if (allowed) cost++;
+            allowed = good = open = false; came = true; break;
+          case "no arrives again": r = await sendNo(other, id, number); m = model.answer(u.id, { ...base, agree: false, id }); break;
         }
-        if (r.status === 200) no(r.body.allowed === allowed && r.body.open === open && r.body.rev === m.rev && r.body.state === m.state, `after ${e}, told ${JSON.stringify(r.body)}, wanted ${allowed ? "on" : "off"}, ${open ? "" : "no "}ticket out, and ${JSON.stringify(m)}`);
-        const may = await mayUseOpenAI(admin(), u.id);
+        if (r?.status === 200) no(r.body.allowed === allowed && r.body.open === open && r.body.rev === m.rev && r.body.state === m.state, `after ${e}, told ${JSON.stringify(r.body)}, wanted ${allowed ? "on" : "off"}, ${open ? "" : "no "}ticket out, and ${JSON.stringify(m)}`);
+        const may = await mayUseOpenAI(admin(), u.id), vectors = await kept_();
         no(may === allowed && model.may(u.id) === allowed, `after ${e}: it is ${may ? "on" : "off"}, wanted ${allowed ? "on" : "off"}`);
+        no(vectors === (allowed ? 1 : 0), `after ${e}: ${vectors} vectors kept while it is ${allowed ? "on" : "off"}`);
       }
+      no(given && came, "the no was never given");
       const kept = await log(u);
       no(JSON.stringify(kept) === JSON.stringify(model.log.map(x => x.state)), `the record says ${kept}, wanted ${model.log.map(x => x.state)}`);
     }
@@ -147,8 +161,7 @@ const MEANWHILE: Record<string, { run: (u: User) => Promise<{ status: number; bo
   "Privacy looks again": { run: look, no: false, waits: true },
   "the app is opened": { run: me, no: false, waits: false },
   "a no in another window": { run: u => sendNo(u), no: true, waits: false },
-  "a no whose reply was lost is finished": { run: async u => sendNo(u, randomUUID(), (await me(u)).body.rev), no: true, waits: false },
-  "a no that arrives twice": { run: async u => { const id = randomUUID(); await sendNo(u, id); return sendNo(u, id, 0); }, no: true, waits: false },
+  "a no from a window that knows of nothing yet, arriving twice": { run: async u => { const id = randomUUID(); await sendNo(u, id, 0); return sendNo(u, id, 0); }, no: true, waits: false },
 };
 /** 1.5: everyone else waits it out. 5.8: longer than the 4 seconds anyone waits. */
 for (const secs of [1.5, 5.8]) for (const [where, stall] of Object.entries(STALLS)) test(`a yes held up for ${secs} s at ${where}: a no counts at once, and nobody is told it is off for certain while the yes can still land`, async () => {
@@ -192,6 +205,31 @@ for (const secs of [1.5, 5.8]) for (const [where, stall] of Object.entries(STALL
   assert.deepEqual(bad, []);
 });
 
+for (const secs of [1.5, 5.8]) test(`a no from a window with an older number than a yes held up for ${secs} s, first arriving once all that is over: it counts, and only once`, async () => {
+  const bad: string[] = [];
+  await Promise.all(Object.entries(STALLS).map(async ([where, stall]) => {
+    cells++;
+    const u = await signUp(), kept = await remembers(u), number = (await check(u)).body.rev, { ticket, rev } = (await check(u)).body;
+    const no = (ok: unknown, why: string) => { if (!ok) bad.push(`${where}: ${why}`); };
+    no(number === 1 && rev === 2, `numbers ${number} and ${rev}`);
+    const locks = await stall.start(u, secs), yes = sendYes(u, ticket); await reached(u, stall.holds);
+    // Here the no is given. It gets stuck, and so does its page's next try, until the yes is saved or given up on.
+    await yes; await Promise.all(locks.map(l => l.done));
+    const on = stall.holds ? lands(where, secs) : secs < 4;
+    no(await mayUseOpenAI(admin(), u.id) === on && await kept() === (on ? 1 : 0), `the yes should be ${on ? "saved" : "lost"}`);
+    const id = randomUUID(), first = await sendNo(u, id, number);
+    no(first.status === 200 && !first.body.allowed && !first.body.open && !first.body.clearing, `the no came to ${first.status} ${JSON.stringify(first.body)}`);
+    no(!await mayUseOpenAI(admin(), u.id) && await kept() === 0, "the older yes won");
+    await sendNo(u, id, number); await sendYes(u, ticket);
+    no(!await mayUseOpenAI(admin(), u.id) && await kept() === 0, "and later it did");
+    // Agreed again after that: the same no, later still, changes nothing.
+    psql(`delete from held_up.who where owner_id = '${u.id}'`);
+    await agree(u); const late = await sendNo(u, id, number);
+    no(late.body.allowed && await mayUseOpenAI(admin(), u.id) && await kept() === 1, "the same no counted twice");
+  }));
+  assert.deepEqual(bad, []);
+});
+
 test("any number of windows opening Privacy at once each get their own ticket, and only the last one's yes counts", async () => {
   const u = await signUp(); cells++;
   const all = (await Promise.all(Array.from({ length: 12 }, () => check(u)))).map(r => r.body);
@@ -221,10 +259,10 @@ test("a no that is itself held up at its commit: nobody is told it counts before
   const id = randomUUID(), first = sendNo(u, id); await sleep(500);
   // Its page gives up on it and finishes it: the same no, so it waits for the first, and can't tell either.
   assert.deepEqual([(await me(u)).body.allowed, (await look(u)).body.allowed], [true, true], "not before it is committed");
-  const again = await sendNo(u, id, 1); assert.equal(again.status, 500);
+  const again = await sendNo(u, id); assert.equal(again.status, 500);
   assert.equal((await first).status, 500);
   for (let i = 0; i < 100 && await mayUseOpenAI(admin(), u.id); i++) await sleep(50);
-  assert.deepEqual([await mayUseOpenAI(admin(), u.id), (await sendNo(u, id, 1)).body.state, await log(u)], [false, "withdrawn", ["agreed", "withdrawn"]], "once, however often it came");
+  assert.deepEqual([await mayUseOpenAI(admin(), u.id), (await sendNo(u, id)).body.state, await log(u)], [false, "withdrawn", ["agreed", "withdrawn"]], "once, however often it came");
   // And one held up while a yes is given and saved in another window: it still wins, because it came after that ticket.
   const v = await signUp(), ticket = (await check(v)).body.ticket; psql(`insert into held_up.who values ('${v.id}', 1.5, false)`);
   const slow = sendNo(v); await sleep(400);
@@ -255,10 +293,10 @@ test("a no that meets a yes also stops the sending and removes what OpenAI made,
     const hits = (await sweep()).body.hits.length;
     if (no.status !== 200 || no.body.allowed || no.body.clearing || await mayUseOpenAI(admin(), u.id) || await vectors() !== 0 || sent.includes(words) || hits !== 1)
       bad.push(`${where}: ${no.status} ${JSON.stringify(no.body)}, ${await vectors()} vectors, ${hits} hits`);
-    // A no whose reply was lost does all of that as it is finished.
+    // So does the next one, with vectors made since.
     await agree(u); await sweep();
-    const had = await vectors(), lost = await sendNo(u, randomUUID(), (await look(u)).body.rev);
-    if (had !== 2 || lost.body.state !== "withdrawn" || lost.body.clearing || await vectors() !== 0) bad.push(`${where}: finishing a lost no left ${await vectors()} of ${had} vectors, ${JSON.stringify(lost.body)}`);
+    const had = await vectors(), lost = await sendNo(u);
+    if (had !== 2 || lost.body.state !== "withdrawn" || lost.body.clearing || await vectors() !== 0) bad.push(`${where}: the next no left ${await vectors()} of ${had} vectors, ${JSON.stringify(lost.body)}`);
     // And the same yes again, later still.
     if ((await sendYes(u, ticket)).status !== 409 || await mayUseOpenAI(admin(), u.id)) bad.push(`${where}: the old yes was saved after all`);
   }));
@@ -291,8 +329,8 @@ test("carrying an account over never replaces its owner's no, in any order, and 
   await sendNo(u); got["after the no"] = [await carryOver(admin(), u.id), await now(u)];
   u = await old();
   got["before the no arrives"] = [await carryOver(admin(), u.id), (await sendNo(u)).body.state, await now(u)];
-  u = await old(); const { rev } = (await check(u)).body;
-  got["before a lost no is finished"] = [await carryOver(admin(), u.id), (await sendNo(u, randomUUID(), rev)).body.state, await now(u)];
+  u = await old(); await check(u);
+  got["before a no from a window that was open already"] = [await carryOver(admin(), u.id), (await sendNo(u)).body.state, await now(u)];
   // The no has everything but its commit.
   u = await old(); psql(`insert into held_up.who values ('${u.id}', 1.2, false)`);
   const no = sendNo(u); await sleep(400);
@@ -305,8 +343,7 @@ test("carrying an account over never replaces its owner's no, in any order, and 
   assert.deepEqual(got, {
     "after the no": ["already_answered", "declined"],
     "before the no arrives": ["carried_over", "withdrawn", "withdrawn"],
-    // Carrying over is nobody's yes, so it is never newer than the owner's own no.
-    "before a lost no is finished": ["carried_over", "withdrawn", "withdrawn"],
+    "before a no from a window that was open already": ["carried_over", "withdrawn", "withdrawn"],
     "while the no is being saved": ["carried_over", 200, "withdrawn"],
     "after Privacy was opened": ["carried_over", 200, "agreed", ["agreed"]],
     "and then a no, and that old yes": [409, "withdrawn"],
@@ -326,4 +363,8 @@ test("a check is for the signed-in account's own page, and answers for nobody", 
   assert.deepEqual([r.body.state, r.body.ask, r.body.rev, await log(u), await mayUseOpenAI(admin(), u.id)], ["none", true, 1, [], false], "whoever never answered is still asked");
   assert.deepEqual([(await look(u)).body.rev, (await look(other)).body.rev], [1, 0]);
 });
-test("the table is complete", () => { assert.equal(HISTORIES.length, 120); assert.equal(cells, 4 * 120 + 2 * 4 * 7 + 1 + 1 + 4 + 1 + 6); });
+test("the table is complete", () => { 
+  assert.equal(HISTORIES.length, 105); assert.equal(cells, 4 * 105 + 2 * 4 * 6 + 2 * 4 + 1 + 1 + 4 + 1 + 6);
+  // What it is about does happen: a no whose window knew less than there was, one that met a yes given before it, and one that met a newer yes.
+  assert.ok(stale > 50 && olderYes > 50 && cost > 5, `${stale}, ${olderYes}, ${cost}`);
+});

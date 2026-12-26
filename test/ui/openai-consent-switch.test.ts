@@ -28,6 +28,9 @@ let checks: { sub: string; account: string }[] = [];
 let lookedAs: string[] = [], finishedAs: string[] = [], checked: (() => void) | null = null;
 const view = (state: State, who: string) => ({ state, version: V, allowed: state === "agreed", ask: state === "none", clearing: false, rev: 1, open: state !== "agreed" && looked.has(who) });
 const authOf = (init: RequestInit) => new Headers(init.headers).get("Authorization");
+/** A no the page has sent before is that one being finished: it is the very same request. */
+const triedNos = new Set<string>();
+const again = (b: any) => b.agree === false && triedNos.size === triedNos.add(b.id).size;
 fake.api = async (path, init) => {
   if (path === "/disclaimer/accept") { return json({}, 201); }
   const who = whoSent(authOf(init));
@@ -39,7 +42,7 @@ fake.api = async (path, init) => {
   if (path !== "/openai-consent") return;
   if (init.body === undefined) { lookedAs.push(who!.sub); return json(view(held[who!.sub], who!.sub)); }
   const body = JSON.parse(String(init.body));
-  if ("seen" in body) { finishedAs.push(who!.sub); return json(view(held[who!.sub], who!.sub)); }
+  if (again(body)) { finishedAs.push(who!.sub); return json(view(held[who!.sub], who!.sub)); }
   const instead = await arriving?.(authOf(init));
   if (instead) return instead;
   sent.push({ ...who!, body });

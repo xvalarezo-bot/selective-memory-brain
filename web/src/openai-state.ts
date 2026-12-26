@@ -56,9 +56,9 @@ export interface ConsentView {
   /** The ticket a yes goes with; null until the page has one. */
   ticket: string | null;
 }
-/** A no as it was sent. `id` makes it count once however often it arrives; `seen` is the last ticket this page
- *  knew of, sent only when a lost no is finished later: a yes given with a newer one stays. */
-export interface Stop { id: string; source: "notice" | "settings"; lang: string; seen: number }
+/** A no as it was sent. It counts the first time it arrives; `id` makes sure that it counts only once, so a lost one
+ *  can be sent again. */
+export interface Stop { id: string; source: "notice" | "settings"; lang: string }
 
 /** back: when it may last have changed unseen, by someone coming back or a read that failed.
  *  mine: this page's own ticket. said: it was found to be off for certain, and every read since said off too.
