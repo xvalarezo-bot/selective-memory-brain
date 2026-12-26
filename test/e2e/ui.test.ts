@@ -187,7 +187,7 @@ test("the accept ticked at sign-up is recorded with its version, screen and lang
   // What another address ticked in this browser is never this account's, and it goes after a day.
   const legal = await import("../../web/src/legal-accept.tsx" as string);
   legal.rememberSignupLegal("someone-else@example.com", "es");
-  await legal.sendSignupLegal(exported.legal_acceptances[0].id, email);
+  await legal.sendSignupLegal((await get("/me")).id, email);
   assert.ok(localStorage.getItem("pending-legal-accept"), "it waits for its own address");
   assert.equal((await get("/export")).legal_acceptances.length, 1);
   await legal.sendSignupLegal("x", "someone-else@example.com", Date.now() + 25 * 3600_000);
