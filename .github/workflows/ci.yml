@@ -29,7 +29,7 @@ jobs:
   e2e:
     name: end-to-end tests (local Supabase)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       DO_NOT_TRACK: "1"
     steps:

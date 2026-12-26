@@ -14,7 +14,7 @@ import { AcceptCache, DISCLAIMER_REQUIRED, DISCLAIMER_VERSION, acceptProblem, ac
 import { DEFAULT_RATE_LIMITS, type AppConfig } from "./config.js";
 import { createEmbedder, createRecallEmbedder, type Embedder, type RecallEmbedder } from "./embeddings.js";
 import { Brain, BrainError } from "./brain.js";
-import { ReauthRequired } from "./brain-core.js";
+import { MemoryChanged, ReauthRequired, isUuid, type Seen } from "./brain-core.js";
 import { reviewBulk } from "./review.js";
 import { RateLimiter, SignInLookups, addressKey, limitWith, limiter } from "./limiter.js";
 import { BUSY_RETRY_SECONDS, BodyBudget, jsonBody, type WithBody } from "./bodies.js";
@@ -323,6 +323,20 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   const reauth = (req: Authed, _res: Response, next: NextFunction) => {
     confirmed(req).then(ok => next(ok ? undefined : new ReauthRequired()), next);
   };
+  /** The versions the page had on screen when the person decided, if it said:
+   *  [{id, version, status}], or just the one the request is about. */
+  const seenList = (body: any): Seen[] | undefined => {
+    if (body?.seen === undefined || body.seen === null) return undefined;
+    const list: any[] = Array.isArray(body.seen) ? body.seen : [body.seen];
+    if (list.length > 100 || !list.every(s => isUuid(s?.id) && Number.isInteger(s.version) && ["active", "archived", "staged"].includes(s.status)))
+      throw new BrainError("seen takes the id, version and status of each memory");
+    return list.map(s => ({ id: s.id.toLowerCase(), version: s.version, status: s.status }));
+  };
+  const seenOne = (req: Authed): Seen | undefined => {
+    const list = seenList(req.body);
+    if (list && (list.length !== 1 || list[0].id !== String(req.params.id).toLowerCase())) throw new BrainError("seen must name this memory");
+    return list?.[0];
+  };
   /** The signed-in person's brain, for the steps that can make or change a
    *  standing rule: only then does it ask for a recent sign-in. */
   const ownerBrain = (req: Authed) => new Brain(db, req.ownerId!, embedder, { ...opts, confirmRule: () => confirmed(req) });
@@ -549,7 +563,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     const [saved] = await ownerBrain(req).write("web", [{
       summary: String(b.summary ?? ""), body: b.body ?? null, type: b.type, salience: b.salience,
       cues: Array.isArray(b.cues) ? b.cues.map(String) : [], remind_at: b.remind_at ?? null,
-    }]);
+    }], { seen: seenList(b) ?? [] });
     res.status(saved.held_beside ? 202 : saved.merged ? 200 : 201).json({ ...saved, memory: await brainFor(req.ownerId!).get(saved.id) });
   }));
   // Active memories an app wrote that match one waiting in Review.
@@ -565,11 +579,11 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     const b = req.body ?? {};
     res.json(await ownerBrain(req).update(String(req.params.id), {
       summary: b.summary, body: b.body, type: b.type, salience: b.salience,
-      cues: Array.isArray(b.cues) ? b.cues.map(String) : undefined, status: b.status,
+      cues: Array.isArray(b.cues) ? b.cues.map(String) : undefined, status: b.status, seen: seenOne(req),
     }));
   }));
   api.delete("/memories/:id", h(async (req, res) => {
-    const ok = await brainFor(req.ownerId!).remove(String(req.params.id));
+    const ok = await brainFor(req.ownerId!).remove(String(req.params.id), seenOne(req));
     res.status(ok ? 204 : 404).end();
   }));
   api.get("/memories/:id/deep", h(async (req, res) => {
@@ -583,14 +597,14 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     res.json(await reviewBulk(db, req.ownerId!, req.body, cfg.maxLinks, () => confirmed(req)));
   }));
   api.post("/memories/:id/approve", h(async (req, res) => {
-    res.json(await ownerBrain(req).approve(String(req.params.id), { replaceDuplicate: req.body?.replace === true }));
+    res.json(await ownerBrain(req).approve(String(req.params.id), { replaceDuplicate: req.body?.replace === true, seen: seenList(req.body) }));
   }));
   // Only the owner makes a procedural memory a standing rule, here.
   api.post("/memories/:id/standing-rule", h(async (req, res) => {
-    res.json(await ownerBrain(req).setOwnerApproved(String(req.params.id), req.body?.approved !== false));
+    res.json(await ownerBrain(req).setOwnerApproved(String(req.params.id), req.body?.approved !== false, seenOne(req)));
   }));
   api.post("/memories/:id/reject", h(async (req, res) => {
-    const ok = await brainFor(req.ownerId!).reject(String(req.params.id));
+    const ok = await brainFor(req.ownerId!).reject(String(req.params.id), seenOne(req));
     res.status(ok ? 204 : 404).end();
   }));
 
@@ -918,6 +932,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   }
 
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof MemoryChanged) return void res.status(err.status).json({ error: err.message, code: err.code, memory_id: err.memoryId });
     if (err instanceof ReauthRequired) return void res.status(err.status).json({ error: err.message, code: err.code });
     if (err instanceof BrainError) return void res.status(err.status).json({ error: err.message });
     if ((err as any)?.type === "entity.parse.failed") return void res.status(400).json({ error: "invalid JSON" });

@@ -21,7 +21,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -49,7 +49,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -222,7 +222,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -346,7 +346,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -495,7 +495,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -613,7 +613,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -732,7 +732,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -849,7 +849,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -964,7 +964,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -992,7 +992,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -1108,7 +1108,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -1136,7 +1136,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -1164,7 +1164,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -1377,7 +1377,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -1523,7 +1523,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -1612,7 +1612,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -1702,7 +1702,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -1959,7 +1959,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -2074,7 +2074,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -2116,7 +2116,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -2290,7 +2290,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -2332,7 +2332,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -2508,7 +2508,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -2664,7 +2664,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -2846,7 +2846,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -2961,7 +2961,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -3076,7 +3076,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -3194,7 +3194,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -3236,7 +3236,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -3409,7 +3409,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -3451,7 +3451,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -3624,7 +3624,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -3777,7 +3777,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -3819,7 +3819,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -3989,7 +3989,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -4100,7 +4100,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -4211,7 +4211,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -4253,7 +4253,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -4295,7 +4295,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -4516,7 +4516,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -4636,7 +4636,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -4756,7 +4756,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -4876,7 +4876,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -4987,7 +4987,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -5098,7 +5098,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",
@@ -5158,7 +5158,7 @@
         "ops": [
           [
             "select",
-            "id, body, owner_approved"
+            "id, body, owner_approved, type, salience, version"
           ],
           [
             "eq",

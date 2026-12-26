@@ -12,8 +12,8 @@ import type { BrainOptions } from "./brain.js";
 import { clampUnit, cueProblem, normalizeText, oneLine } from "./text.js";
 import { CLAIM_KINDS, clampSigned, type UnmergedStep } from "./maintenance.js";
 import {
-  BrainError, MAX_CUES, ReauthRequired, cleanCues, fail, isUuid, pausedError,
-  type BrainSettings, type MemoryInput, type MemoryType, type SavedMemory,
+  BrainError, MAX_CUES, MemoryChanged, ReauthRequired, cleanCues, fail, isUuid, pausedError,
+  type BrainSettings, type MemoryInput, type MemoryType, type SavedMemory, type Seen,
 } from "./brain-core.js";
 import { ChunkStored, ClaimLost, type ChunkReceipt } from "./brain-restore.js";
 
@@ -34,6 +34,11 @@ export interface WriteOptions {
    *  summaries use it, so a project or meeting with a similar name can't
    *  overwrite an earlier one's outcome. */
   distinct?: boolean;
+  /** The owner's own save from the web app: the memories, by version, whose
+   *  details they looked at and mean to replace. One that would lose details
+   *  they haven't seen is refused, and what the save lands on is checked again
+   *  as it is saved (memory_write_seen). */
+  seen?: Seen[];
   /** A chunk of a restore piece: the write and its receipt are saved in one
    *  transaction (import_chunk_write), and only while the piece's claim holds.
    *  `map` turns what each written memory became into the chunk's receipt. */
@@ -130,7 +135,7 @@ export class BrainWrite {
       const reviewStaging = !!opts.fromApp && settings.review_writes;
       if (reviewStaging && opts.refuseIfStaged) throw new ReviewCameOn();
       const plan = await this.planWrite(items, { reviewStaging, ownerWrite, distinct: !!opts.distinct, stagedReason: opts.stagedReason,
-        supersedesOnlyIfStaged: !!opts.supersedesOnlyIfStaged });
+        supersedesOnlyIfStaged: !!opts.supersedesOnlyIfStaged, seen: opts.seen });
       let saved: { id: string; merged: boolean; superseded: string[] }[] = [];
       // A repeat of an earlier memory of this same write merged into it.
       const isRepeat = (r: (typeof plan.results)[number]) =>
@@ -141,7 +146,8 @@ export class BrainWrite {
         const { data, error } = c
           ? await this.db.rpc("import_chunk_write", { ...base, p_run: c.run, p_piece: c.piece, p_chunk: c.chunk, p_claim: c.claim,
               p_map: c.map(plan.results.map(r => r.op === undefined ? { id: r.fixed!.id } : { op: r.op, repeat: isRepeat(r) })) })
-          : await this.db.rpc(m ? "consolidate_merge" : "memory_write_batch", { ...base, p_app_review: opts.fromApp ? settings.review_writes : null,
+          : await this.db.rpc(m ? "consolidate_merge" : opts.seen ? "memory_write_seen" : "memory_write_batch", { ...base, p_app_review: opts.fromApp ? settings.review_writes : null,
+              ...(opts.seen ? { p_seen: plan.touched } : {}),
               ...(m ? { p_cycle: m.cycle, p_index: m.index, p_sources: m.sources, p_whole: true } : {}) });
         fail("save memories", error);
         const outcome = (data as { outcome?: string } | null)?.outcome;
@@ -204,15 +210,18 @@ export class BrainWrite {
    *  loop did: a later memory of the same write sees the earlier ones. Reads
    *  only; memory_write_batch saves the plan. */
   private async planWrite(items: ReturnType<typeof BrainWrite.checkInput>[],
-    o: { reviewStaging: boolean; ownerWrite: boolean; distinct: boolean; stagedReason?: "SUPERSEDED" | "MERGED"; supersedesOnlyIfStaged?: boolean }) {
+    o: { reviewStaging: boolean; ownerWrite: boolean; distinct: boolean; stagedReason?: "SUPERSEDED" | "MERGED"; supersedesOnlyIfStaged?: boolean; seen?: Seen[] }) {
+    const touched: { id: string; version: number }[] = [];
     type Planned = { status: "active" | "staged"; norm: string; body: string | null; approved: boolean; cues: Set<string> };
-    type Row = { id: string; body: string | null; owner_approved: boolean; ref?: number };
+    type Row = { id: string; body: string | null; owner_approved: boolean; ref?: number; type?: string; salience?: number; version?: number };
     const ops: Record<string, unknown>[] = [];
     const planned: Planned[] = []; // one per insert op, by op index (merges leave a hole)
     const archivedHere = new Set<string>();
     const results: { op?: number; fixed?: SavedMemory; summary: string; staged: boolean; heldBeside?: string; heldBesideRef?: number }[] = [];
     const fresh: { op: Record<string, unknown>; text: string; auto: boolean }[] = [];
 
+    // Read once: the plan rests on this read alone, and the save checks its
+    // version, so a change that comes after it is planned for again.
     const findSame = async (status: "active" | "staged", norm: string, body: string | null): Promise<Row | null> => {
       // An earlier memory of this write that will be saved under this summary.
       for (let k = 0; k < planned.length; k++) {
@@ -221,12 +230,12 @@ export class BrainWrite {
           return { id: "", body: p.body, owner_approved: p.approved, ref: k };
       }
       const { data, error } = await this.db.from("memories")
-        .select("id, body, owner_approved").eq("owner_id", this.ownerId)
+        .select("id, body, owner_approved, type, salience, version").eq("owner_id", this.ownerId)
         .eq("status", status).eq("summary_norm", norm).limit(o.distinct ? 50 : 1);
       fail("look for duplicate", error);
       // A distinct save is the same as another only when its body is the same too.
       const row = (data ?? []).find(r => !archivedHere.has(r.id as string) && (!o.distinct || (r.body ?? null) === body));
-      return row ? { id: row.id as string, body: row.body ?? null, owner_approved: !!row.owner_approved } : null;
+      return row ? { id: row.id as string, body: row.body ?? null, owner_approved: !!row.owner_approved, type: row.type, salience: Number(row.salience), version: row.version } : null;
     };
 
     for (const it of items) {
@@ -251,20 +260,24 @@ export class BrainWrite {
         approved = false;
         existing = await findSame("staged", norm, it.body);
       }
+      let landsOnRule = false;
+      const confirmRule = o.ownerWrite && !staging ? this.opts.confirmRule : undefined;
+      if ((o.seen || confirmRule) && existing?.id) {
+        const on = existing;
+        landsOnRule = on.type === "procedural";
+        // Saying it again adds to it. A save made on another version of it is refused, whatever it holds
+        // now: details taken out on purpose stay out. So is one that would replace details the owner may
+        // not have seen, or make a rule more important, which can start it opening every new chat unseen.
+        const seen = o.seen?.find(s => s.id === on.id);
+        if (o.seen && seen?.version !== on.version
+          && (seen || (it.body && on.body && on.body !== it.body) || (landsOnRule && it.salience > on.salience!)))
+          throw new MemoryChanged(on.id, "memory_exists");
+        touched.push({ id: on.id, version: on.version! });
+      }
       // What the owner writes is approved, so a procedural memory is a standing
       // rule at once, and saying a rule again can change its text: both need a
       // recent sign-in (BrainOptions.confirmRule).
-      const confirmRule = o.ownerWrite && !staging ? this.opts.confirmRule : undefined;
-      if (confirmRule) {
-        let rule = it.type === "procedural";
-        if (!rule && existing?.id) {
-          const { count, error } = await this.db.from("memories").select("id", { count: "exact", head: true })
-            .eq("owner_id", this.ownerId).eq("id", existing.id).eq("type", "procedural");
-          fail("look for a standing rule", error);
-          rule = !!count;
-        }
-        if (rule && !(await confirmRule())) throw new ReauthRequired();
-      }
+      if (confirmRule && (it.type === "procedural" || landsOnRule) && !(await confirmRule())) throw new ReauthRequired();
       // The same save made again: it is already here, exactly as it was saved.
       if (o.distinct && existing) {
         if (existing.ref === undefined)
@@ -321,7 +334,7 @@ export class BrainWrite {
     fresh.forEach((f, i) => (f.op.cues as Record<string, unknown>[]).unshift({
       kind: "semantic", auto: f.auto, cue_text: f.text, cue_norm: normalizeText(f.text), embedding: toPgVector(vectors[i]),
     }));
-    return { ops, results };
+    return { ops, results, touched };
   }
 
   /** The summary a distinct save uses: the first of "summary", "summary (2)",

@@ -19,12 +19,15 @@ let root: { render(n: unknown): void; unmount(): void };
 let appSupabase: any;
 /** Every change the page sent about a memory: whether it carried X-Reauth, and the status. */
 let sent: { path: string; reauth: boolean; status: number }[] = [];
+/** Set to answer the page's next approval in place of the server. */
+let answerOnce: (() => Response) | null = null;
 
 before(async () => {
   h = await startServer({ reauthWindowMs: STALE_AFTER_MS });
   GlobalRegistrator.register({ url: `${h.base}/`, settings: { navigation: { disableMainFrameNavigation: true } } });
   globalThis.fetch = (async (input: any, init?: any) => {
     const url = typeof input === "string" && input.startsWith("/") ? `${h.base}${input}` : input;
+    if (answerOnce && typeof input === "string" && input.endsWith("/approve")) { const answer = answerOnce; answerOnce = null; return answer(); }
     const res = await nodeFetch(url, init);
     if (typeof input === "string" && /^\/api\/(memories|review)/.test(input) && (init?.method ?? (init?.body ? "POST" : "GET")) !== "GET")
       sent.push({ path: input.replace(/[0-9a-f-]{36}/, ":id"), reauth: new Headers(init.headers).has("X-Reauth"), status: res.status });
@@ -255,4 +258,290 @@ test("a new rule and a restored one ask first too; leaving the editor drops the 
   await confirmPassword(a.password);
   await until("restored", () => byId("memory-list")?.textContent?.includes(r.summary) !== true);
   assert.equal((await row(r.id)).status, "active");
+});
+
+const changedNote = () => byId("memory-changed")?.textContent ?? "";
+const edited = async (id: string, body: string) => { assert.ifError((await admin().from("memories").update({ body }).eq("id", id)).error); };
+
+test("Review shows a memory that changed meanwhile, approves nothing, and approves it once it was read", async () => {
+  const a = await account();
+  const r = await seed(a.id, { body: "Synthetic: as it was" }), rule = await seed(a.id, { status: "active", owner_approved: true, body: "Synthetic: the rule now" });
+  await signInApp(a);
+  await go("/review");
+  await until("the waiting rule", () => picks() === 1);
+  await edited(r.id, "Synthetic: changed meanwhile");
+  await click("Approve");
+  await until("the note", () => /This memory changed while you were deciding, so nothing was approved, rejected or saved\..*Synthetic: changed meanwhile/.test(changedNote()));
+  assert.equal(byId("memory-changed")!.getAttribute("role"), "alert");
+  assert.match(byId("review-item")!.textContent!, /Synthetic: changed meanwhile/, "the item itself is up to date too");
+  assert.equal((await row(r.id)).status, "staged");
+  // The one it matches changed: that one is shown, and this one keeps waiting.
+  answerOnce = () => Response.json({ error: "that memory changed a moment ago; reload and try again", code: "memory_changed", memory_id: rule.id }, { status: 409 });
+  await click("Approve");
+  await until("the other one", () => /The memory this one matches or replaces changed.*Synthetic: the rule now/.test(changedNote()));
+  assert.equal(picks(), 1);
+  await click("Approve");
+  await until("nothing waiting", () => picks() === 0);
+  assert.equal(byId("memory-changed"), null);
+  assert.equal((await row(r.id)).status, "active");
+});
+
+test("a selection with a memory that changed is refused, says which, in Spanish too", async () => {
+  const a = await account();
+  const one = await seed(a.id, { type: "semantic" }), two = await seed(a.id, { type: "semantic" });
+  await signInApp(a);
+  await click("ES");
+  try {
+    await go("/review");
+    await until("the waiting memories", () => picks() === 2);
+    await click("Acciones en grupo");
+    for (const box of await until("the boxes", () => { const b = [...document.querySelectorAll<HTMLInputElement>(".batch-check input")]; return b.length === 2 && b; })) await act(async () => { box.click(); });
+    await edited(two.id, "Sintético: cambiado");
+    await click("Aprobar selección (2)");
+    await until("the note", () => /no se aprobó ni se rechazó nada de la selección.*Sintético: cambiado/.test(changedNote()));
+    assert.deepEqual([(await row(one.id)).status, (await row(two.id)).status], ["staged", "staged"]);
+  } finally { await click("EN"); }
+});
+
+test("the editor shows the newer text beside what was typed, for saving or taking it", async () => {
+  const a = await account();
+  const r = await seed(a.id, { status: "active", body: "Synthetic: as it was" });
+  await signInApp(a);
+  await go("/privacy"); await go("/memories");
+  await click("List");
+  await openEditor(r.summary);
+  const details = () => drawer()!.querySelector("textarea")!;
+  await edited(r.id, "Synthetic: from another tab");
+  await click("Approve as a standing rule");
+  await until("the note", () => changedNote().includes("Synthetic: from another tab"));
+  assert.equal((await row(r.id)).owner_approved, false, "unseen words aren't approved");
+  assert.equal(details().value, "Synthetic: as it was", "the form is left alone");
+  await click("Use this text instead");
+  assert.equal(details().value, "Synthetic: from another tab");
+  await edited(r.id, "Synthetic: changed once more");
+  await setValue(drawer()!.querySelector("input")!, "Synthetic rule, my words");
+  await click("Save");
+  await until("the note again", () => changedNote().includes("Synthetic: changed once more"));
+  assert.equal((await row(r.id)).summary, r.summary, "nothing was saved");
+  assert.equal(drawer()!.querySelector("input")!.value, "Synthetic rule, my words");
+  await click("Save");
+  await until("saved", () => !drawer());
+  assert.equal((await row(r.id)).summary, "Synthetic rule, my words");
+});
+
+// The four findings on the first version of this change, each made on the real
+// screens while something else changes the memory at the database.
+const cues = async (id: string) => (await admin().from("memory_cues").select("cue_text").eq("memory_id", id).eq("auto", false)).data!.map(c => c.cue_text).sort();
+const addCue = async (owner: string, id: string, cue: string) => {
+  assert.ifError((await admin().from("memory_cues").insert({ owner_id: owner, memory_id: id, cue_text: cue, cue_norm: cue, kind: "semantic" })).error);
+};
+const full = async (id: string) => (await admin().from("memories").select("summary, body, status, archive_reason, superseded_by").eq("id", id).maybeSingle()).data as any;
+const setMemory = async (id: string, fields: Record<string, unknown>) => { assert.ifError((await admin().from("memories").update(fields).eq("id", id)).error); };
+const plain = { type: "semantic", status: "active", owner_approved: true };
+
+test("a merge source restored while Review is open isn't merged away again unseen", async () => {
+  const a = await account();
+  const one = await seed(a.id, { ...plain, status: "archived", archive_reason: "FORGOTTEN", archived_at: new Date().toISOString() }), two = await seed(a.id, plain);
+  const merge = await seed(a.id, { type: "semantic", staged_supersedes: [one.id, two.id], staged_reason: "MERGED" });
+  await signInApp(a);
+  await go("/review");
+  await until("the merge", () => picks() === 1);
+  await setMemory(one.id, { status: "active", archive_reason: null, archived_at: null });
+  await click("Approve");
+  await until("the restored one", () => changedNote().includes(one.summary));
+  assert.deepEqual([(await full(one.id)).status, (await full(two.id)).status, (await full(merge.id)).status], ["active", "active", "staged"]);
+  await click("Approve");
+  await until("nothing waiting", () => picks() === 0);
+  assert.deepEqual([(await full(one.id)).archive_reason, (await full(two.id)).archive_reason, (await full(merge.id)).status], ["MERGED", "MERGED", "active"]);
+});
+
+test("a merge whose source was deleted meanwhile says so once, and can then be approved", async () => {
+  const a = await account();
+  const one = await seed(a.id, plain), two = await seed(a.id, plain);
+  const merge = await seed(a.id, { type: "semantic", staged_supersedes: [one.id, two.id], staged_reason: "MERGED" });
+  await signInApp(a);
+  await go("/review");
+  await until("the merge", () => picks() === 1);
+  assert.ifError((await admin().from("memories").delete().eq("id", one.id)).error);
+  await click("Approve");
+  await until("what happened", () => text().includes("that memory changed a moment ago"));
+  assert.deepEqual([(await full(two.id)).status, (await full(merge.id)).status], ["active", "staged"]);
+  await click("Approve");
+  await until("nothing waiting", () => picks() === 0);
+  assert.deepEqual([(await full(two.id)).archive_reason, (await full(merge.id)).status], ["MERGED", "active"]);
+});
+
+test("cues added elsewhere are never written over by an editor opened before", async () => {
+  const a = await account();
+  const r = await seed(a.id, { ...plain, body: "Synthetic: details" });
+  await signInApp(a);
+  await go("/privacy"); await go("/memories");
+  await click("List");
+  await openEditor(r.summary);
+  await addCue(a.id, r.id, "pistachio");
+  await setValue(drawer()!.querySelector("input")!, "Synthetic: my words");
+  await click("Save");
+  await until("the note, with the new cue", () => changedNote().includes("pistachio"));
+  assert.deepEqual([(await full(r.id)).summary, await cues(r.id)], [r.summary, ["pistachio", "synthetic"]]);
+  await click("Use this text instead");
+  await setValue(drawer()!.querySelector("input")!, "Synthetic: my words");
+  await click("Save");
+  await until("saved", () => !drawer());
+  assert.deepEqual([(await full(r.id)).summary, await cues(r.id)], ["Synthetic: my words", ["pistachio", "synthetic"]]);
+});
+
+for (const [name, label, status] of [["approved", "Approve selected (2)", "active"], ["rejected", "Reject selected (2)", undefined]] as const) test(`a selection with a cue changed meanwhile isn't ${name} unseen`, async () => {
+  const a = await account();
+  const one = await seed(a.id, { type: "semantic" }), two = await seed(a.id, { type: "semantic" });
+  await signInApp(a);
+  await go("/review");
+  const select = async () => {
+    await click("Bulk actions");
+    for (const box of await until("the boxes", () => { const b = [...document.querySelectorAll<HTMLInputElement>(".batch-check input")]; return b.length === 2 && b; })) await act(async () => { box.click(); });
+  };
+  await until("the waiting memories", () => picks() === 2);
+  await select();
+  await addCue(a.id, two.id, "pistachio");
+  await click(label);
+  await until("the note", () => changedNote().includes(two.summary) && changedNote().includes("pistachio"));
+  assert.deepEqual([(await full(one.id))?.status, (await full(two.id))?.status], ["staged", "staged"]);
+  for (const box of [...document.querySelectorAll<HTMLInputElement>(".batch-check input")]) await act(async () => { box.click(); });
+  await click(label);
+  await until("nothing waiting", () => picks() === 0);
+  assert.deepEqual([(await full(one.id))?.status, (await full(two.id))?.status], [status, status]);
+});
+
+test("an edit of a memory that was merged meanwhile says so, and goes on in the merged one", async () => {
+  const a = await account();
+  const r = await seed(a.id, { ...plain, body: "Synthetic: source" }), merged = await seed(a.id, { ...plain, body: "Synthetic: the merged one" });
+  await signInApp(a);
+  await go("/privacy"); await go("/memories");
+  await click("List");
+  await openEditor(r.summary);
+  await setMemory(r.id, { status: "archived", archive_reason: "MERGED", superseded_by: merged.id, archived_at: new Date().toISOString() });
+  await setValue(drawer()!.querySelector("input")!, "Synthetic: lost words");
+  await click("Save");
+  await until("the note", () => /merged into or replaced by another one.*Synthetic: the merged one/.test(changedNote()));
+  assert.deepEqual([(await full(r.id)).summary, (await full(merged.id)).summary], [r.summary, merged.summary]);
+  assert.equal(drawer()!.querySelector("input")!.value, "Synthetic: lost words", "what was typed is still there");
+  await click("Save");
+  await until("the note again", () => /merged into or replaced by/.test(changedNote()));
+  assert.equal((await full(r.id)).summary, r.summary, "asking twice doesn't push it through");
+  await click("Edit this one instead");
+  await setValue(drawer()!.querySelector("input")!, "Synthetic: found words");
+  await click("Save");
+  await until("saved", () => !drawer());
+  assert.deepEqual([(await full(r.id)).summary, (await full(merged.id)).summary], [r.summary, "Synthetic: found words"]);
+});
+
+test("Replace leaves the one beside it alone when that was edited after it was shown", async () => {
+  const a = await account();
+  const old = await seed(a.id, { type: "semantic", status: "active", body: "Synthetic: as shown" });
+  const next = await seed(a.id, { type: "semantic", summary: old.summary, summary_norm: normalizeText(old.summary), body: "Synthetic: the new one" });
+  await signInApp(a);
+  await go("/review");
+  await until("both beside each other", () => byId("review-duplicate")?.textContent?.includes("Synthetic: as shown"));
+  await edited(old.id, "Synthetic: edited since");
+  await act(async () => { (byId("review-replace") as HTMLButtonElement).click(); });
+  await until("the note", () => changedNote().includes("Synthetic: edited since"));
+  assert.deepEqual([(await full(old.id)).status, (await full(next.id)).status], ["active", "staged"]);
+  assert.match(byId("review-duplicate")!.textContent!, /Synthetic: edited since/);
+  await act(async () => { (byId("review-replace") as HTMLButtonElement).click(); });
+  await until("nothing waiting", () => picks() === 0);
+  assert.deepEqual([(await full(old.id)).superseded_by, (await full(next.id)).status], [next.id, "active"]);
+});
+
+test("rejecting, archiving, restoring and deleting are about the version on screen too", async () => {
+  const a = await account();
+  const waiting = await seed(a.id, { type: "semantic" });
+  const r = await seed(a.id, { ...plain, body: "Synthetic: as it was" });
+  await signInApp(a);
+  await go("/review");
+  await until("the waiting one", () => picks() === 1);
+  await edited(waiting.id, "Synthetic: worth keeping");
+  await click("Reject");
+  await until("the note", () => changedNote().includes("Synthetic: worth keeping"));
+  assert.equal((await full(waiting.id)).status, "staged");
+  const menu = async (label: string) => { await act(async () => { document.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click(); }); await click(label); };
+  await go("/privacy"); await go(`/memories?m=${r.id}`);
+  let n = 0;
+  for (const [label, to] of [["Archive", "archived"], ["Restore", "active"], ["Delete", null]] as const) {
+    const was = (await full(r.id)).status, body = `Synthetic: edit ${++n}`;
+    await until("the memory", () => byId("memory-reader")?.textContent?.includes(n > 1 ? `Synthetic: edit ${n - 1}` : "Synthetic: as it was"));
+    await edited(r.id, body);
+    await menu(label);
+    await until(`the note before ${label}`, () => changedNote().includes(body));
+    assert.deepEqual([(await full(r.id)).status, (await full(r.id)).body], [was, body]);
+    await until("the memory as it is now", () => byId("memory-reader")?.textContent?.includes(body));
+    await menu(label);
+    await until(label, () => !byId("memory-changed"));
+    for (let i = 0; i < 40 && ((await full(r.id))?.status ?? null) !== to; i++) await act(async () => { await sleep(50); });
+    assert.equal((await full(r.id))?.status ?? null, to, label);
+  }
+});
+
+for (const [saw, now, shows] of [["archived", "active", "Active"], ["active", "archived", "Archived"]] as const) test(`Delete on a memory open as ${saw} deletes nothing once it is ${now} elsewhere, and says so`, async () => {
+  const a = await account();
+  const as = (status: string) => ({ status, archive_reason: status === "archived" ? "FORGOTTEN" : null, archived_at: status === "archived" ? new Date().toISOString() : null });
+  const r = await seed(a.id, { ...plain, ...as(saw), body: "Synthetic: to keep" });
+  await signInApp(a);
+  await go("/privacy"); await go(`/memories?m=${r.id}`);
+  const open = () => until("the memory", () => byId("memory-reader")?.textContent?.includes("Synthetic: to keep"));
+  const menu = async () => { await act(async () => { document.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click(); }); return byId("menu-pop")!.textContent!; };
+  await open();
+  assert.match(await menu(), saw === "archived" ? /Restore/ : /Archive/);
+  await setMemory(r.id, as(now));
+  await click("Delete");
+  await until("the note", () => changedNote().includes("Synthetic: to keep"));
+  assert.match(changedNote(), new RegExp(shows), "says what it is now");
+  assert.equal((await full(r.id))?.status, now);
+  await open();
+  assert.match(await menu(), now === "archived" ? /Restore/ : /Archive/, "the page is up to date too");
+  await click("Delete");
+  for (let i = 0; i < 40 && await full(r.id); i++) await act(async () => { await sleep(50); });
+  assert.equal(await full(r.id), null, "decided again, it is deleted");
+});
+
+test("an archived rule brought back elsewhere while its editor is open shows that it is live before the edit is saved", async () => {
+  const a = await account();
+  const r = await seed(a.id, { status: "archived", archive_reason: "FORGOTTEN", archived_at: new Date().toISOString(), owner_approved: true });
+  await signInApp(a);
+  await go("/privacy"); await go(`/memories?m=${r.id}`);
+  await until("the memory", () => byId("memory-reader")?.textContent?.includes(r.summary));
+  await click("Edit");
+  await until("the editor", () => drawer());
+  await setMemory(r.id, { status: "active", archive_reason: null, archived_at: null });
+  await setValue(drawer()!.querySelector("input")!, "Synthetic: for a sleeping rule");
+  await click("Save");
+  await until("the note", () => /Active now/.test(changedNote()));
+  assert.equal((await full(r.id)).summary, r.summary);
+  await click("Save");
+  await until("saved", () => !drawer());
+  assert.equal((await full(r.id)).summary, "Synthetic: for a sleeping rule", "decided again, knowing it is live");
+});
+
+test("a new memory that would replace details already here shows them first", async () => {
+  const a = await account();
+  const r = await seed(a.id, { ...plain, body: "Synthetic: details to keep" });
+  await signInApp(a);
+  await go("/privacy"); await go("/memories");
+  await click("New memory");
+  const fill = async () => {
+    await setValue(drawer()!.querySelector("input")!, r.summary);
+    const area = drawer()!.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(area, "Synthetic: other details");
+      area.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    const box = drawer()!.querySelectorAll<HTMLInputElement>("input")[1];
+    await setValue(box, "cashew");
+    await act(async () => { box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  };
+  await fill();
+  await click("Save");
+  await until("the note", () => /You already have a memory with this summary.*Synthetic: details to keep/.test(changedNote()));
+  assert.equal((await full(r.id)).body, "Synthetic: details to keep");
+  await click("Save");
+  await until("saved", () => !drawer());
+  assert.equal((await full(r.id)).body, "Synthetic: other details");
 });
