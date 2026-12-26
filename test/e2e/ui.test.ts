@@ -9,6 +9,7 @@ import { createElement, act } from "react";
 import { startServer, type Harness } from "./harness.js";
 import { pkceChallenge } from "../../src/oauth.js";
 import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
+import { PRIVACY_VERSION, TERMS_VERSION } from "../../src/legal-consent.js";
 
 const nodeFetch = globalThis.fetch;
 let h: Harness;
@@ -23,7 +24,7 @@ before(async () => {
     nodeFetch(typeof input === "string" && input.startsWith("/") ? `${h.base}${input}` : input, init)) as typeof fetch;
   (window as any).fetch = globalThis.fetch;
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-  (window as any).__BRAIN_CONFIG__ = { supabaseUrl: h.cfg.supabaseUrl, supabaseAnonKey: h.cfg.supabaseAnonKey, publicUrl: h.base, disclaimerVersion: DISCLAIMER_VERSION };
+  (window as any).__BRAIN_CONFIG__ = { supabaseUrl: h.cfg.supabaseUrl, supabaseAnonKey: h.cfg.supabaseAnonKey, publicUrl: h.base, disclaimerVersion: DISCLAIMER_VERSION, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION };
   const appPath = "../../web/src/App.tsx";
   const { App } = await import(appPath);
   appSupabase = (await import("../../web/src/api.ts" as string)).supabase;
@@ -141,16 +142,22 @@ test("a new person signs up and is walked through onboarding", async () => {
   assert.match(document.querySelector('[data-testid="beta-signin"]')?.textContent ?? "", /Privacy Policy/);
   assert.equal(document.querySelector('[data-testid="beta-signin"] a[href="/legal/privacy?lang=en"]')?.textContent, "Privacy Policy");
   assert.ok(document.querySelector('[data-testid="beta-signin"] a[href="/legal/terms?lang=en"]'));
-  await see("You must be at least 13 years old to create an account.");
+  await see("I'm 13 or older, and I agree to the Terms");
   assert.equal((document.querySelector('[data-testid="beta-accept"]') as HTMLInputElement).required, true, "the form can't be sent without the accept");
+  for (const id of ["accept-terms", "accept-privacy"]) {
+    const box = document.querySelector(`[data-testid="${id}"]`) as HTMLInputElement;
+    assert.deepEqual([box.checked, box.required], [false, true], `${id} starts empty and is needed`);
+    assert.ok(box.closest("label")!.querySelector('a[href^="/legal/"]'), `${id} has its link`);
+    await act(async () => { box.click(); });
+  }
   await tick();
   await submit("Create account");
-  await see("A memory that wakes up when it's relevant");
+  await see("A 20-second tour");
   assert.equal(window.location.pathname, "/welcome");
   // Onboarding says which account the first memory and app tokens go to.
   assert.equal(document.querySelector('[data-testid="signed-in-email"]')?.textContent, email);
   assert.ok(button("Sign out"));
-  await click("Next");
+  for (const card of ["Your memories sleep", "A cue wakes one", "All your apps share it", "You're in charge"]) { await see(card); await click("Next"); }
   await type("Memory", "My favourite beach snack is salt water taffy");
   await addCue("salt water taffy");
   await submit("Save it");
@@ -172,7 +179,20 @@ test("the accept ticked at sign-up is recorded with its version, screen and lang
   const me = await get("/me");
   assert.equal(me.disclaimer.version, DISCLAIMER_VERSION);
   assert.equal(me.disclaimer.accepted, true);
-  const rows = (await get("/export")).disclaimer_acceptances;
+  const exported = await get("/export");
+  // The two boxes from the sign-up form, recorded for this account; nothing of them stays in the browser.
+  assert.deepEqual(exported.legal_acceptances.map((r: any) => [r.screen, r.lang, r.age_confirmed, !!r.ip]), [["signup", "en", true, true]]);
+  assert.equal(localStorage.getItem("pending-legal-accept"), null);
+  assert.equal(document.querySelector('[data-testid="legal-note"]'), null, "not asked again");
+  // What another address ticked in this browser is never this account's, and it goes after a day.
+  const legal = await import("../../web/src/legal-accept.tsx" as string);
+  legal.rememberSignupLegal("someone-else@example.com", "es");
+  await legal.sendSignupLegal(exported.legal_acceptances[0].id, email);
+  assert.ok(localStorage.getItem("pending-legal-accept"), "it waits for its own address");
+  assert.equal((await get("/export")).legal_acceptances.length, 1);
+  await legal.sendSignupLegal("x", "someone-else@example.com", Date.now() + 25 * 3600_000);
+  assert.equal(localStorage.getItem("pending-legal-accept"), null);
+  const rows = exported.disclaimer_acceptances;
   assert.equal(rows.length, 1);
   assert.deepEqual({ version: rows[0].version, screen: rows[0].screen, lang: rows[0].lang, client_id: rows[0].client_id }, { version: DISCLAIMER_VERSION, screen: "signin", lang: "en", client_id: null });
   assert.ok(rows[0].accepted_at);

@@ -1,18 +1,20 @@
 # Terms
 
-Last updated: 2026-12-13
+Last updated: 2026-12-26
 
 These terms are the agreement between you and the people who run this Selective Memory service
-("we"). By creating an account or using the service you accept them, together with the
-[Privacy Policy](PRIVACY.md). You can reach us at [xavierv@pantheonai.app](mailto:xavierv@pantheonai.app).
+("we"). You accept them by ticking their box when you create an account; the
+[Privacy Policy](PRIVACY.md) has a box of its own. We keep a record of which versions you accepted, when and from which address.
+If your account is from before there was a box, using the service accepts them, as it did then, and the app asks you to tick it. You can reach us at [xavierv@pantheonai.app](mailto:xavierv@pantheonai.app).
 
 ## A beta service
 
 Selective Memory is in beta. It may change, break, lose data or stop, and it comes with no
 guarantees: it is provided "as is" and "as available", without warranties of any kind, to the
 extent the law allows. You use it at your own risk. Keep your own copy of anything important:
-Export in the app gives you your memories and everything else you keep in it, as a file, at any time. During the beta there are no
-automatic backups of the database, so we can't restore data lost in a failure.
+Export in the app gives you your memories and everything else you keep in it, as a file, at any time. We back up the
+database every night and keep each backup for 35 days, only to rebuild the service after a failure. We can't bring back a
+single memory from one, and something saved since the last backup can be lost.
 
 ## AI apps can make mistakes
 
@@ -44,6 +46,7 @@ Don't use Selective Memory to:
 - store or share content that harms or harasses others, or that you aren't allowed to share;
 - get into another person's account or data, or try to;
 - probe, overload or attack the service, or get round its limits or security;
+- copy or pass on work that belongs to someone else without the right to (see [Copyright](COPYRIGHT.md));
 - send spam, or friend requests or shares people don't want.
 
 To report a security problem, write to us instead (see `/.well-known/security.txt`).
@@ -57,10 +60,17 @@ what they read. You can disconnect any of them at any time.
 When you share a memory with a friend and they accept it, their copy is theirs. You can't take it
 back.
 
+## Price
+
+Selective Memory is free during the beta. There is no paid plan, we don't ask for a card, and nothing
+you do in the app can charge you. If we ever offer a paid plan, it will be your choice, and you will see the
+price, how often it renews and how to cancel before you pay. See [Refunds and cancelling](REFUNDS.md).
+
 ## Ending
 
 You can stop at any time: delete your account in the app and your data is gone from the live
-service at once. There are no backups that keep a copy.
+service at once. Copies stay in the backups made before that until those are deleted, as the
+[Privacy Policy](PRIVACY.md) says.
 
 We may suspend or close an account that breaks these terms, after telling you why when we can. If
 we end the beta or the service, we will tell you in the app first and give you time to export your
@@ -83,6 +93,10 @@ accept it.
 
 These terms are in English and Spanish. Both say the same thing; if you find a difference, tell us
 and we will fix it.
+
+## Business details
+
+Business name and postal address: not published yet. Until they are, write to the address below.
 
 ## Contact
 

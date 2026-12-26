@@ -31,6 +31,7 @@ import { FriendsPage } from "./pages/Friends";
 import { SharedPage } from "./pages/Shared";
 import { clearInvite, pendingInvite } from "./invite";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
+import { LegalBoxes, LegalNote, NO_TICKS, acceptLegal, sendSignupLegal } from "./legal-accept";
 import { AnswerNotSaved, OpenAIQuestion, useConsent, useSettled, type AnswerAs } from "./openai";
 import { cameBack, readConsentWith, readFailed, readFinished, readStarted, startConsent } from "./openai-state";
 
@@ -213,7 +214,8 @@ function Shell() {
   useEffect(() => {
     setMeError(null);
     if (!signedInAs) { setMeOf(null); setProfile(null); return; }
-    accepting.current = sendPendingAccept();
+    // So is what was ticked on the sign-up form, for that same address only.
+    accepting.current = Promise.all([sendPendingAccept(), session ? sendSignupLegal(session.user.id, session.user.email) : null]);
     void refreshMe();
   }, [signedInAs, refreshMe]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -253,7 +255,9 @@ function Shell() {
     onSaved={() => recoveryDone(session.user.id)} onDone={() => setRecoveringForState(null)} />;
 
   // The OAuth consent screen works signed in or out.
-  if (path === "/connect") return <ConsentPage session={session} />;
+  // A new account that hasn't accepted the Terms and the Privacy Policy does that first.
+  if (path === "/connect") return session && me?.legal?.blocked
+    ? <AcceptGate me={me} beta={false} onAccepted={() => refreshMe({ rethrow: true })} /> : <ConsentPage session={session} />;
 
   if (!session) {
     const invite = !!pendingInvite();
@@ -266,8 +270,9 @@ function Shell() {
     return <main className="center-page"><p className="muted" role="status">{t.shell.loadingBrain}</p></main>;
   }
 
-  // Nothing in the app opens until the current beta notice is accepted.
-  if (me.disclaimer && !me.disclaimer.accepted) return <AcceptGate version={me.disclaimer.version} onAccepted={() => refreshMe({ rethrow: true })} />;
+  // Nothing in the app opens until the current beta notice is accepted and, for
+  // a new account, the Terms and the Privacy Policy: one screen for both.
+  if ((me.disclaimer && !me.disclaimer.accepted) || me.legal?.blocked) return <AcceptGate me={me} beta={!!me.disclaimer && !me.disclaimer.accepted} onAccepted={() => refreshMe({ rethrow: true })} />;
 
   if (!me.settings.onboarded && path !== "/welcome") { navigate("/welcome", { replace: true }); return null; }
   // A new account is asked about OpenAI on its first screen. It can go on without answering; the app then asks.
@@ -359,6 +364,7 @@ function Shell() {
             text={t.beta.recall(new Date(me.recall_notice.from).toLocaleString(lang, { dateStyle: "long", timeStyle: "short", timeZone: "UTC" }) + " UTC",
               Date.parse(me.recall_notice.from) <= Date.now())}
             privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>}
+          {path !== "/admin" && me.legal?.ask && <LegalNote key={me.id} account={me.id} onAccepted={() => refreshMe()} />}
           {path !== "/admin" && question()}
           {path !== "/admin" && problem && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
           {path === "/add" && <AddFriendPage />}
@@ -394,28 +400,39 @@ function Shell() {
 }
 
 /** Shown once after sign-in when the current beta notice hasn't been
- *  accepted yet (a sign-in from another tab, a magic link, or a new wording). */
-function AcceptGate({ version, onAccepted }: { version: string; onAccepted: () => Promise<void> }) {
+ *  accepted yet (a sign-in from another tab, a magic link, or a new wording),
+ *  or when a new account has no acceptance of the Terms and the Privacy Policy. */
+function AcceptGate({ me, beta, onAccepted }: { me: Me; beta: boolean; onAccepted: () => Promise<void> }) {
   const { t, lang } = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The accept was saved but the app didn't load after it: the next press only loads the app again.
   const [saved, setSaved] = useState(false);
+  // Kept as it was when the screen opened, so a half-saved accept is finished, not asked again.
+  const [legal] = useState(!!me.legal?.blocked);
+  const [ticks, setTicks] = useState(NO_TICKS);
   return (
     <main className="center-page">
       <div className="card narrow stack" data-testid="beta-gate">
         <div className="card-top"><Brand /><LangToggle /></div>
         <h1>{t.beta.gateTitle}</h1>
-        <p className="lead">{t.beta.gateLead}</p>
-        <section className="beta-note" aria-label={t.beta.region}>
+        <p className="lead">{beta ? t.beta.gateLead : t.legal.gateLead}</p>
+        {beta && <section className="beta-note" aria-label={t.beta.region}>
           <p><DisclaimerText text={t.beta.main} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
-        </section>
+        </section>}
+        {legal && <LegalBoxes ticks={ticks} onChange={setTicks} />}
         {error && <p className="error" role="alert">{error}</p>}
         <div className="actions">
           <button className="btn primary" disabled={busy} data-testid="beta-accept" onClick={async () => {
+            if (legal && !(ticks.terms && ticks.privacy)) { setError(t.legal.tickBoth); return; }
             setBusy(true); setError(null);
             try {
-              if (!saved) { await acceptOnMain(lang, version); setSaved(true); }
+              if (!saved) {
+                // Sending either again is safe: the first one saved stays.
+                if (legal) await acceptLegal(me.id, "gate", lang, me.legal!.terms, me.legal!.privacy);
+                if (beta) await acceptOnMain(lang, me.disclaimer!.version);
+                setSaved(true);
+              }
               await onAccepted();
             } catch (e: any) { setError(e?.message ?? t.failed); }
             // Whatever happened, Accept and Sign out work again; on success this screen closes.

@@ -1,0 +1,45 @@
+# Cookies y almacenamiento del navegador
+
+Última actualización: 2026-12-26
+
+Selective Memory no usa cookies. Por eso no ves un aviso de cookies: no hay nada que aceptar ni
+rechazar.
+
+## Lo que no usamos
+
+- Ni cookies de seguimiento o publicidad, ni píxeles, ni huellas del navegador.
+- Ninguna analítica, nuestra o de otros, en tu navegador. El servidor guarda totales diarios sin
+  ninguna cuenta en ellos, como dice la [Política de privacidad](PRIVACY.es.md).
+- Nada incrustado de otro sitio: ni videos, ni mapas, ni botones de redes sociales, ni chats, ni fuentes externas.
+  Tu navegador solo habla con este sitio y con Supabase, que inicia tu sesión.
+
+## Lo que se queda en tu navegador
+
+La app guarda estos pocos elementos en el almacenamiento de tu navegador para funcionar. Ninguno te rastrea
+y ninguno se comparte con nadie.
+
+| Nombre | Dónde | Para qué sirve | Cuánto dura |
+|---|---|---|---|
+| `lang` | Almacenamiento local | El idioma que elegiste | Hasta que lo borres |
+| `memoriesView` | Almacenamiento local | Si Recuerdos muestra una lista o un grafo | Hasta que lo borres |
+| `memoriesGraphSize` | Almacenamiento local | Cuántos recuerdos muestra el grafo (200, 500 o todos) | Hasta que lo borres |
+| `theme` | Almacenamiento local | Aspecto claro u oscuro, si elegiste uno en vez del ajuste de tu dispositivo | Hasta que lo borres, o elijas Como el dispositivo |
+| `pending-invite` | Almacenamiento local | El código de un amigo abierto antes de iniciar sesión | Hasta que se usa, o 24 horas |
+| `sb-<project>-auth-token` | Almacenamiento local | Mantiene tu sesión iniciada (Supabase Auth; `<project>` es el id del proyecto) | Hasta que cierres sesión |
+| `sb-<project>-auth-token-code-verifier` | Almacenamiento local | Una comprobación de un solo uso mientras se usa un enlace de inicio de sesión | Hasta que termina ese inicio de sesión |
+| `sb-<project>-auth-token-flow-<id>-code-verifier` | Almacenamiento local | La misma comprobación, para un inicio de sesión concreto | Hasta que termina ese inicio de sesión |
+| `pending-disclaimer-accept` | Almacenamiento de sesión | El aviso de beta que aceptaste en el formulario de inicio de sesión, hasta que se registra | Hasta que se envía, o se cierra la pestaña |
+| `pending-legal-accept` | Almacenamiento local | Las casillas que marcaste al crear la cuenta: el correo que escribiste, las versiones, el idioma y la hora, hasta que se registran con tu cuenta | Hasta tu primer inicio de sesión, o 24 horas |
+| `openai-answers` | Almacenamiento de sesión | Una respuesta sobre OpenAI que va en camino o falló: el identificador de tu cuenta, si estabas deteniendo el envío, lo necesario para terminar una detención que se perdió, si aún podría guardarse y por qué falló | Hasta que se guarda, o pulsas Entendido en el aviso, o se cierra la pestaña |
+
+Puedes borrarlos cuando quieras en los ajustes de tu navegador para este sitio. Se cerrará tu sesión, y la app
+volverá a su idioma y aspecto iniciales.
+
+## Si esto cambia
+
+Si algún día queremos algo que la app no necesite para funcionar, te preguntaremos antes, y decir que no
+será tan fácil como decir que sí.
+
+## Contacto
+
+[xavierv@pantheonai.app](mailto:xavierv@pantheonai.app)

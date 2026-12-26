@@ -4,15 +4,30 @@
 // screen and in which language.
 import type { ReactNode } from "react";
 import { api, disclaimerVersion } from "./api";
-import type { Lang } from "./i18n";
+import { useT, type Lang } from "./i18n";
 import { savedTheme, useTheme } from "./theme";
 
 export const PRIVACY_PATH = "/legal/privacy";
 export const TERMS_PATH = "/legal/terms";
 export const ACCESSIBILITY_PATH = "/legal/accessibility";
+export const COOKIES_PATH = "/legal/cookies";
+export const REFUNDS_PATH = "/legal/refunds";
+export const SUPPORT_PATH = "/legal/support";
+export const COPYRIGHT_PATH = "/legal/copyright";
 /** A legal page in the language and look the app shows now (the server renders it). */
 export const legalHref = (path: string, lang: Lang, theme = savedTheme()) =>
   `${path}?lang=${lang}${theme === "system" ? "" : `&theme=${theme}`}`;
+
+/** Every legal page, for the foot of the landing page and of Privacy & data. */
+export function LegalLinks() {
+  const { t, lang } = useT();
+  const [theme] = useTheme();
+  const pages: [string, string][] = [[PRIVACY_PATH, t.beta.privacy], [TERMS_PATH, t.beta.terms], [COOKIES_PATH, t.legal.cookies],
+    [REFUNDS_PATH, t.legal.refunds], [SUPPORT_PATH, t.legal.support], [COPYRIGHT_PATH, t.legal.copyright], [ACCESSIBILITY_PATH, t.legal.accessibility]];
+  return <nav className="landing-legal small" aria-label={t.legal.nav}>
+    {pages.map(([path, name]) => <a key={path} href={legalHref(path, lang, theme)}>{name}</a>)}
+  </nav>;
+}
 
 /** The disclaimer text with the privacy and terms names turned into links.
  *  The words stay exactly as approved; only the last mention of each name

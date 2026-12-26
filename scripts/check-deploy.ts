@@ -29,6 +29,7 @@ async function main() {
   ok("health check answers", h.ok === true, `status ${health.status}`);
   ok("meaning-based recall uses a real model", typeof h.embeddings === "string" && h.embeddings !== "hash", h.embeddings ?? "unknown");
   ok("recall setting and answers about OpenAI readable (migrations 20270111000000, 20270120000000)", h.recall_ready === true);
+  ok("legal acceptances readable (migration 20270121000000)", h.legal_ready === true);
   ok("configured recall space", h.recall_embeddings !== "hash-large", h.recall_embeddings ?? "off");
 
   const home = await get("/");
@@ -54,6 +55,12 @@ async function main() {
   ok("memory endpoint refuses strangers", mcp.status === 401, `status ${mcp.status}`);
   ok("and points them to sign in", (mcp.headers.get("www-authenticate") ?? "").includes(`${base}/.well-known/oauth-protected-resource`));
 
+  for (const p of ["privacy", "terms", "cookies", "refunds", "support", "copyright", "accessibility"]) {
+    const [en, es] = [await get(`/legal/${p}?lang=en`), await get(`/legal/${p}?lang=es`)];
+    ok(`legal page ${p}, English and Spanish`, en.status === 200 && es.status === 200, `status ${en.status}, ${es.status}`);
+  }
+  const map = await get("/sitemap.xml");
+  ok("sitemap lists this address", map.status === 200 && (await map.text()).includes(`<loc>${base}/</loc>`), `status ${map.status}`);
   const deep = await get("/memories");
   ok("deep links load the app", deep.status === 200, `status ${deep.status}`);
 

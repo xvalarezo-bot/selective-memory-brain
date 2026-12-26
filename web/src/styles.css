@@ -537,6 +537,8 @@ label.inline input, label.inline select { width: auto; }
 .qr { width: min(240px, 70vw); height: auto; border-radius: var(--r-control); border: 1px solid var(--line); }
 label.check { display: flex; flex-direction: row; gap: .6rem; align-items: flex-start; font-weight: 400; }
 label.check > input { margin-top: .25rem; flex: none; }
+.legal-boxes { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
+.legal-boxes a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .shared-body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow-y: auto; }
 /* A friend's summary or cue can be one long unbroken word; it wraps rather than widening a phone screen. */
 [data-testid="share-preview"] *, [data-testid="shares-sent"] .row-title,

@@ -14,6 +14,8 @@ test("the privacy policy, terms and accessibility statement are public pages, in
     ["privacy", "en", /<h1[^>]*>Privacy Policy<\/h1>/], ["privacy", "es", /<h1[^>]*>Política de privacidad<\/h1>/i],
     ["terms", "en", /<h1[^>]*>Terms<\/h1>/], ["terms", "es", /<h1[^>]*>Términos<\/h1>/],
     ["accessibility", "en", /<h1[^>]*>Accessibility/i], ["accessibility", "es", /<h1[^>]*>(Declaración de )?accesibilidad/i],
+    ["cookies", "en", /<h1[^>]*>Cookies and/], ["cookies", "es", /<h1[^>]*>Cookies y/], ["refunds", "en", /<h1[^>]*>Refunds/], ["refunds", "es", /<h1[^>]*>Reembolsos/],
+    ["support", "en", /<h1[^>]*>Support/], ["support", "es", /<h1[^>]*>Ayuda/], ["copyright", "en", /<h1[^>]*>Copyright/], ["copyright", "es", /<h1[^>]*>Derechos de autor/],
   ];
   for (const [doc, lang, h1] of pages) {
     const r = await fetch(`${h.base}/legal/${doc}?lang=${lang}`);
@@ -26,6 +28,10 @@ test("the privacy policy, terms and accessibility statement are public pages, in
     assert.match(html, /xavierv@pantheonai\.app/, `${doc} ${lang} gives the contact`);
     assert.doesNotMatch(html, /<script/i, "no scripts on a legal page");
   }
+  const map = await fetch(`${h.base}/sitemap.xml`);
+  assert.match(map.headers.get("content-type") ?? "", /xml/);
+  assert.match(await map.text(), /\/legal\/refunds\?lang=es<\/loc>/);
+  assert.match(await (await fetch(`${h.base}/robots.txt`)).text(), /^Sitemap: http.*\/sitemap\.xml$/m);
   // The browser's language picks the version when the link doesn't.
   const es = await fetch(`${h.base}/legal/privacy`, { headers: { "Accept-Language": "es-MX,es;q=0.9" } });
   assert.equal(es.headers.get("content-language"), "es");
@@ -35,10 +41,10 @@ test("the privacy policy, terms and accessibility statement are public pages, in
 
 test("the privacy policy covers what the go-live rules ask for", async () => {
   const en = await (await fetch(`${h.base}/legal/privacy?lang=en`)).text();
-  for (const re of [/never sell/i, /share/i, /train/i, /13/, /1 day/, /pending-disclaimer-accept/, /sb-&lt;project&gt;-auth-token|sb-<project>-auth-token/])
+  for (const re of [/never sell/i, /share/i, /train/i, /13/, /Supabase\): 7 days/, /Resend/, /pending-legal-accept/, /pending-disclaimer-accept/, /sb-&lt;project&gt;-auth-token|sb-<project>-auth-token/])
     assert.match(en, re, `privacy policy mentions ${re}`);
   const es = await (await fetch(`${h.base}/legal/privacy?lang=es`)).text();
-  for (const re of [/nunca vendemos/i, /1 día/])
+  for (const re of [/nunca vendemos/i, /Supabase\): 7 días/, /Resend/])
     assert.match(es, re, `política de privacidad menciona ${re}`);
   // Honest about backups (docs/BACKUP.md): one every night, each kept 35 days, said in both places that speak of them.
   for (const [html, says, never] of [[en, /back(?:ed)? up[^.]{0,30}every\s+night[^.]{0,40}35\s+days/gi, /no automatic backups|backups[^.]{0,12}none/i],

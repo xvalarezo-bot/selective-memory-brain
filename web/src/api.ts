@@ -6,7 +6,7 @@ import type { OpenAIAnswer } from "./openai-state";
 import { serverError } from "./server-errors";
 
 declare global {
-  interface Window { __BRAIN_CONFIG__?: { supabaseUrl: string; supabaseAnonKey: string; publicUrl: string; disclaimerVersion?: string; openaiConsentVersion?: string } }
+  interface Window { __BRAIN_CONFIG__?: { supabaseUrl: string; supabaseAnonKey: string; publicUrl: string; disclaimerVersion?: string; termsVersion?: string; privacyVersion?: string; openaiConsentVersion?: string } }
 }
 
 const cfg = window.__BRAIN_CONFIG__;
@@ -14,6 +14,9 @@ export const configured = !!cfg?.supabaseUrl && !!cfg?.supabaseAnonKey;
 export const publicUrl = cfg?.publicUrl ?? window.location.origin;
 /** The version of the beta disclaimer the server asks people to accept now. */
 export const disclaimerVersion = cfg?.disclaimerVersion ?? "";
+/** The Terms and the Privacy Policy the server asks people to accept now. */
+export const termsVersion = cfg?.termsVersion ?? "";
+export const privacyVersion = cfg?.privacyVersion ?? "";
 /** The wording to agree to before any text goes to OpenAI; empty when this server never uses it. */
 export const openaiConsentVersion = cfg?.openaiConsentVersion ?? "";
 /** Cancels the email link check in flight (see verifyEmailLink). */
@@ -488,6 +491,8 @@ export interface Me {
   sharing?: boolean; friend_request_count?: number; share_waiting_count?: number;
   friend_held_count?: number; share_held_count?: number;
   disclaimer?: { version: string; accepted: boolean; accepted_at: string | null };
+  /** Whether the Terms and the Privacy Policy still have to be accepted (blocked), or are only asked for (ask). */
+  legal?: { blocked: boolean; ask: boolean; terms: string; privacy: string };
 }
 /** Another account, named only by its handle: the server never sends their account id. */
 export interface Person { username: string | null; previous_username: string | null }

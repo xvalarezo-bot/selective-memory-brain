@@ -9,11 +9,13 @@
 // machine without Chrome it is skipped and says so.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { createClient } from "@supabase/supabase-js";
-import { acceptDisclaimer, admin, handle, personalToken, signUp, startServer, web, withUsername, type Harness } from "./harness.js";
+import { acceptDisclaimer, acceptTerms, admin, handle, personalToken, signUp, startServer, web, withUsername, type Harness } from "./harness.js";
 import { pkceChallenge } from "../../src/oauth.js";
 import { normalizeText } from "../../src/text.js";
 
@@ -136,10 +138,16 @@ test("sign up, onboarding and a first recall work in Chrome", { skip }, async ()
   await field("Email").fill(email);
   await field("Password").fill(password);
   await page.getByTestId("beta-accept").check();
+  await page.getByTestId("accept-terms").check();
+  await page.getByTestId("accept-privacy").check();
   await page.locator('button[type="submit"]', { hasText: "Create account" }).click();
-  await see("A memory that wakes up when it's relevant");
+  await see("A 20-second tour");
   assert.equal(new URL(page.url()).pathname, "/welcome");
-  await button("Next").click();
+  // The tour by keyboard: Enter on Next moves to the next card's heading.
+  await button("Next").focus(); await page.keyboard.press("Enter");
+  await see("A cue wakes one");
+  assert.equal(await page.evaluate(() => document.activeElement?.tagName), "H2");
+  await page.getByTestId("tour-skip").click();
   await field("Memory").fill("My favourite beach snack is salt water taffy");
   await page.getByLabel("New cue").fill("salt water taffy");
   await page.getByLabel("New cue").press("Enter");
@@ -155,6 +163,56 @@ test("sign up, onboarding and a first recall work in Chrome", { skip }, async ()
   await page.waitForURL(/\/memories$/);
   await see("1 active memory");
   assert.deepEqual(problems, []);
+});
+
+test("the sign-up form, the accept screen, the tour, the note and every legal page pass axe, light and dark", { skip }, async () => {
+  const axeSource = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
+  const found: string[] = [];
+  const check = async (p: Page, where: string) => {
+    await p.evaluate(axeSource);
+    found.push(...await p.evaluate(async w => (await (window as any).axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] }, resultTypes: ["violations"] }))
+      .violations.map((v: any) => `${w}: ${v.id} at ${v.nodes[0]?.target?.join(" ")}`), where));
+  };
+  for (const colorScheme of ["light", "dark"] as const) {
+    const ctx = await browser.newContext({ colorScheme, viewport: { width: 390, height: 844 } });
+    const p = await ctx.newPage();
+    for (const d of ["privacy", "terms", "cookies", "refunds", "support", "copyright", "accessibility"]) {
+      await p.goto(`${h.base}/legal/${d}?lang=es`);
+      await check(p, `${colorScheme} ${d}`);
+      assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${d} fits a phone`);
+    }
+    // A new account made without the form: the accept screen, by keyboard alone, then the tour.
+    const u = await signUp({ disclaimer: "none", legal: "none" });
+    await p.goto(`${h.base}/`);
+    await p.getByRole("tab", { name: "Create account" }).click();
+    await check(p, `${colorScheme} sign-up`);
+    await p.getByRole("tab", { name: "Sign in" }).click();
+    await p.getByLabel("Email").first().fill(u.email);
+    await p.getByLabel("Password").first().fill(u.password!);
+    await p.getByTestId("beta-accept").check();
+    await p.locator('button[type="submit"]', { hasText: "Sign in" }).click();
+    await p.getByTestId("beta-gate").waitFor();
+    await check(p, `${colorScheme} accept screen`);
+    await p.getByTestId("beta-accept").click();
+    await p.getByText("Tick both boxes first.").waitFor();
+    for (const id of ["accept-terms", "accept-privacy"]) { await p.getByTestId(id).focus(); await p.keyboard.press("Space"); }
+    await p.getByTestId("beta-accept").focus(); await p.keyboard.press("Enter");
+    await p.getByTestId("tour").waitFor();
+    await check(p, `${colorScheme} tour`);
+    // An older account that never accepted sees the note over the app, and can put it aside.
+    execFileSync("psql", [process.env.LOCAL_DB_URL!, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c",
+      `delete from public.legal_acceptances where owner_id = '${u.id}'; update auth.users set created_at = '2026-12-01' where id = '${u.id}'; update public.brain_settings set onboarded = true where owner_id = '${u.id}'`]);
+    await p.goto(`${h.base}/connect-apps`);
+    await p.getByTestId("legal-note").waitFor();
+    await check(p, `${colorScheme} note and Connect apps`);
+    await p.getByRole("button", { name: "Not now" }).click();
+    await p.getByTestId("legal-note").waitFor({ state: "detached" });
+    // The introduction doesn't come back.
+    await p.goto(`${h.base}/welcome`);
+    await p.waitForURL(/\/memories$/);
+    await ctx.close();
+  }
+  assert.deepEqual(found, []);
 });
 
 test("deep links survive a reload and the session survives a new tab", { skip }, async () => {
@@ -204,6 +262,7 @@ async function account(label: string) {
   const password = `pw-${randomUUID()}`;
   const { data, error } = await admin().auth.admin.createUser({ email, password, email_confirm: true });
   if (error) throw error;
+  await acceptTerms(data.user.id);
   const node = createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, { auth: { persistSession: false, autoRefreshToken: false } });
   const s = await node.auth.signInWithPassword({ email, password });
   if (s.error || !s.data.session) throw s.error ?? new Error("no session");
@@ -705,8 +764,10 @@ test("a friend's QR code opened signed out waits through sign-up, then makes fri
   await p.getByLabel("Email").first().fill(`chrome-friend-${randomUUID()}@example.com`);
   await p.getByLabel("Password").first().fill(password);
   await p.getByTestId("beta-accept").check();
+  await p.getByTestId("accept-terms").check();
+  await p.getByTestId("accept-privacy").check();
   await p.locator('button[type="submit"]', { hasText: "Create account" }).click();
-  await p.getByRole("button", { name: "Next", exact: true }).first().click();
+  await p.getByTestId("tour-skip").click();
   await p.getByRole("button", { name: "Skip", exact: true }).first().click();
   await p.getByRole("button", { name: "Go to my brain", exact: true }).first().click();
   await p.waitForURL(/\/add$/);

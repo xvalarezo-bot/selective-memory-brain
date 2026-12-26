@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { createClient } from "@supabase/supabase-js";
 import { createElement, act } from "react";
-import { startServer, admin, type Harness } from "./harness.js";
+import { startServer, acceptTerms, admin, type Harness } from "./harness.js";
 import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
 
 const nodeFetch = globalThis.fetch;
@@ -88,6 +88,11 @@ async function tick() {
   const box = await until("beta accept box", () => byTestId("beta-accept") as HTMLInputElement | null);
   if (!box.checked) await act(async () => { box.click(); });
   assert.ok(box.checked);
+  // The sign-up form has two more: the Terms and the Privacy Policy.
+  for (const id of ["accept-terms", "accept-privacy"]) {
+    const b = byTestId(id) as HTMLInputElement | null;
+    if (b && !b.checked) await act(async () => { b.click(); });
+  }
 }
 async function go(path: string) {
   await act(async () => { window.history.pushState({}, "", path); window.dispatchEvent(new window.PopStateEvent("popstate")); });
@@ -142,6 +147,7 @@ async function existingAccount(password: string, opts: { onboarded?: boolean } =
   const email = syntheticEmail("acct");
   const { data, error } = await admin().auth.admin.createUser({ email, password, email_confirm: true });
   if (error) throw new Error(`create user: ${error.message}`);
+  await acceptTerms(data.user.id);
   if (opts.onboarded) {
     const { error: e } = await admin().from("brain_settings").upsert({ owner_id: data.user.id, onboarded: true }, { onConflict: "owner_id" });
     if (e) throw new Error(`onboarded: ${e.message}`);
@@ -215,6 +221,7 @@ test("sign-up with an address that already has an account says so and sends noth
   assert.equal(byTestId("confirm-note"), null, "no 'check your email' when no email went out");
   assert.doesNotMatch(text(), /confirmation link to|is on its way/);
   assert.equal((await appSupabase.auth.getSession()).data.session, null, "nobody was signed in");
+  assert.equal(localStorage.getItem("pending-legal-accept"), null, "boxes ticked for an account that wasn't made are nobody's");
   // The way out: sign in instead, with the address kept.
   await click("Sign in instead");
   assert.equal(button("Sign in", 'button[role="tab"]')?.getAttribute("aria-selected"), "true");

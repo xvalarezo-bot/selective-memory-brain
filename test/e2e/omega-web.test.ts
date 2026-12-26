@@ -89,6 +89,8 @@ test("a signed-in person picks a username on the Friends screen", async () => {
   await act(async () => { await appSupabase.auth.setSession({ access_token: data.session!.access_token, refresh_token: data.session!.refresh_token }); });
   // Signed in without the sign-in form's accept, the app asks once before opening.
   const gate = await until("beta notice gate", () => $("beta-gate"));
+  // A new account ticks the Terms and the Privacy Policy on the same screen.
+  await press(() => $("accept-terms") as HTMLElement); await press(() => $("accept-privacy") as HTMLElement);
   assert.match(gate.textContent ?? "", /Privacy Policy/);
   await press(() => gate.querySelector('[data-testid="beta-accept"]') as HTMLElement);
   await until("memories page", () => window.location.pathname === "/memories" && !$("beta-gate"));

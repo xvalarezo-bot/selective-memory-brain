@@ -12,6 +12,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { createApp } from "../../src/app.js";
 import type { AppConfig } from "../../src/config.js";
 import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
+import { recordLegal } from "../../src/legal-consent.js";
 import { checkAnswers, recordYes } from "../../src/openai-consent.js";
 import { hashToken, newToken } from "../../src/auth.js";
 
@@ -58,7 +59,7 @@ export interface User { id: string; email: string; jwt: string; password?: strin
  * the API and MCP until the current beta notice is accepted, so this records
  * that accept too, unless the test asks for none.
  */
-export async function signUp(opts: { review?: "default"; disclaimer?: "none" } = {}): Promise<User> {
+export async function signUp(opts: { review?: "default"; disclaimer?: "none"; legal?: "none" } = {}): Promise<User> {
   const sb = createClient(env("SUPABASE_URL"), env("SUPABASE_ANON_KEY"), { auth: { persistSession: false } });
   const email = `e2e-${randomUUID()}@example.com`;
   const password = `pw-${randomUUID()}`;
@@ -68,6 +69,7 @@ export async function signUp(opts: { review?: "default"; disclaimer?: "none" } =
     const { error: e } = await admin().from("brain_settings").upsert({ owner_id: data.user!.id, review_writes: false }, { onConflict: "owner_id" });
     if (e) throw new Error(`review off: ${e.message}`);
   }
+  if (opts.legal !== "none") await acceptTerms(data.user!.id);
   if (opts.disclaimer !== "none") await acceptDisclaimer(data.user!.id);
   return { id: data.user!.id, email, jwt: data.session.access_token, password };
 }
@@ -76,6 +78,12 @@ export async function signUp(opts: { review?: "default"; disclaimer?: "none" } =
 export async function acceptDisclaimer(ownerId: string) {
   const { error } = await admin().from("disclaimer_acceptances").insert({ owner_id: ownerId, version: DISCLAIMER_VERSION, screen: "main", lang: "en" });
   if (error) throw new Error(`accept disclaimer: ${error.message}`);
+  await acceptTerms(ownerId);
+}
+
+/** Records the Terms and the Privacy Policy as accepted, so a new account isn't asked first. Safe to repeat. */
+export async function acceptTerms(ownerId: string) {
+  await recordLegal(admin(), ownerId, { screen: "gate", lang: "en", ip: "127.0.0.1" });
 }
 
 /** Agrees to OpenAI for an account, as its owner would under Privacy & data. */

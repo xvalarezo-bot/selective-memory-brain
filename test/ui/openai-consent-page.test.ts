@@ -171,7 +171,7 @@ const ACTIONS = {
 } as const;
 type Action = keyof typeof ACTIONS;
 /** Where the person goes. On the first screen that is the introduction's own steps. */
-const next = () => click(button(STRINGS.en.onboarding.next) ?? button(STRINGS.en.onboarding.skip));
+const next = () => click(byTest("tour-skip") ?? button(STRINGS.en.onboarding.next) ?? button(STRINGS.en.onboarding.skip));
 const WAYS: Record<string, { app: (at: string) => Promise<void>; first: () => Promise<void> }> = {
   "stays": { app: async () => {}, first: async () => {} },
   "goes to another screen": { app: () => go("/todos"), first: next },
@@ -394,6 +394,7 @@ async function signUp(reply: object) {
     el.dispatchEvent(new window.Event("input", { bubbles: true }) as any);
   });
   await click(byTest("beta-accept"));
+  await click(byTest("accept-terms")); await click(byTest("accept-privacy"));
   await click(document.querySelector('button[type="submit"]'));
 }
 const NEW = { ...fakeSession().user, identities: [{ id: "x" }] };

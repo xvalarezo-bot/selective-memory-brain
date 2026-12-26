@@ -1,5 +1,5 @@
-// The public legal pages: privacy policy, terms and accessibility statement,
-// in English and Spanish. They are the Markdown files in docs/, rendered here
+// The public legal pages (privacy, terms, cookies, refunds, support, copyright
+// and accessibility), in English and Spanish. They are the Markdown files in docs/, rendered here
 // so they open without signing in and without JavaScript.
 //
 // The renderer understands only what those files use (headings, paragraphs,
@@ -11,6 +11,10 @@ import path from "node:path";
 export const LEGAL_DOCS = {
   privacy: { file: "PRIVACY", title: { en: "Privacy Policy", es: "Política de privacidad" } },
   terms: { file: "TERMS", title: { en: "Terms", es: "Términos" } },
+  cookies: { file: "COOKIES", title: { en: "Cookies and browser storage", es: "Cookies y almacenamiento del navegador" } },
+  refunds: { file: "REFUNDS", title: { en: "Refunds and cancelling", es: "Reembolsos y cancelación" } },
+  support: { file: "SUPPORT", title: { en: "Support", es: "Ayuda" } },
+  copyright: { file: "COPYRIGHT", title: { en: "Copyright", es: "Derechos de autor" } },
   accessibility: { file: "ACCESSIBILITY", title: { en: "Accessibility statement", es: "Declaración de accesibilidad" } },
 } as const;
 export type LegalDoc = keyof typeof LEGAL_DOCS;
@@ -131,6 +135,21 @@ const UI = {
   en: { back: "Back to Selective Memory", other: "Leer en español", docs: "Legal pages" },
   es: { back: "Volver a Selective Memory", other: "Read in English", docs: "Páginas legales" },
 } as const;
+
+/** The public pages, for search engines: the front page and each legal page in
+ *  both languages. Nothing that needs a sign-in is listed. */
+export function sitemapXml(publicUrl: string): string {
+  const base = publicUrl.replace(/\/+$/, "");
+  const url = (d: string, l: LegalLang) => esc(`${base}/legal/${d}?lang=${l}`);
+  const entry = (d: string, l: LegalLang) => `<url><loc>${url(d, l)}</loc>${(["en", "es"] as const).map(x =>
+    `<xhtml:link rel="alternate" hreflang="${x}" href="${url(d, x)}"/>`).join("")}</url>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+<url><loc>${esc(base)}/</loc></url>
+${Object.keys(LEGAL_DOCS).flatMap(d => [entry(d, "en"), entry(d, "es")]).join("\n")}
+</urlset>
+`;
+}
 
 export function legalPage(docsDir: string, doc: LegalDoc, lang: LegalLang, theme: LegalTheme = null): string {
   const ui = UI[lang];

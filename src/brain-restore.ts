@@ -664,6 +664,11 @@ export class BrainRestore {
       .select("id, version, screen, lang, client_id, accepted_at")
       .eq("owner_id", this.ownerId).order("accepted_at", { ascending: true }).order("id", { ascending: true })
       .range(from, to), "export disclaimer acceptances");
+    // Each time they accepted the Terms and the Privacy Policy. Import never reads it.
+    const legal_acceptances = await pageAll<Record<string, unknown>>((from, to) => this.db.from("legal_acceptances")
+      .select("id, terms_version, privacy_version, age_confirmed, screen, lang, ip, accepted_at")
+      .eq("owner_id", this.ownerId).order("accepted_at", { ascending: true }).order("id", { ascending: true })
+      .range(from, to), "export legal acceptances");
     // Every answer they gave about OpenAI. A record only: import never reads it, so a file can't agree for anyone.
     const openai_consent_log = await pageAll<Record<string, unknown>>((from, to) => this.db.from("openai_consent_log")
       .select("id, state, version, source, lang, decided_at")
@@ -688,7 +693,7 @@ export class BrainRestore {
     fail("export profile", profileErr);
     return {
       exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories, todos, projects, project_log,
-      memory_links, dream_proposals, shared, disclaimer_acceptances, openai_consent_log, rooms, room_turns, brain_settings: settings ?? [], profiles: profile ?? [],
+      memory_links, dream_proposals, shared, disclaimer_acceptances, legal_acceptances, openai_consent_log, rooms, room_turns, brain_settings: settings ?? [], profiles: profile ?? [],
     };
   }
 }

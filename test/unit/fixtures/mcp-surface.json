@@ -7,7 +7,7 @@
     "SERVER_NAME": "selective-memory-brain",
     "SERVER_VERSION": "2.0.0"
   },
-  "instructions_sha256": "6e31f6346f5671d2feee3f22df5647d629729434d9074044f276473c091ac062",
+  "instructions_sha256": "5e998ef13c5ebe2e9d16d7a0e5437fefec5bdcebad558cff0af7b40dcee62f97",
   "instructions_match_export": true,
   "tools": {
     "write_sharing_admin": [
@@ -119,7 +119,7 @@
       {
         "name": "brain_write",
         "title": "Save memories",
-        "description": "Save one or more durable memories, each with its own cues. A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.",
+        "description": "Save one or more durable memories, one per fact, each with its own cues. Call it in the same reply in which the user shares something lasting, without being asked; if unsure, save. A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -134,10 +134,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 500,
-                    "description": "One line that states the memory on its own."
+                    "description": "One line that states one fact on its own, with its details (names, numbers, dates), not a headline."
                   },
                   "body": {
-                    "description": "Optional detail.",
+                    "description": "The rest of the detail: the reason, what changed, what was said. Optional.",
                     "type": "string",
                     "maxLength": 20000
                   },
@@ -159,7 +159,7 @@
                       "minLength": 1,
                       "maxLength": 200
                     },
-                    "description": "2 to 6 distinctive words or phrases that should wake this memory later. A cue made only of common words (the, you, de, que...) is refused."
+                    "description": "4 to 6 distinctive words or phrases the user would really say when this matters: slang, Spanish or any other language they use, and half-sentences. A cue made only of common words (the, you, de, que...) is refused."
                   },
                   "salience": {
                     "description": "How important it is, 0 to 1 (default 0.5).",
@@ -226,7 +226,7 @@
       {
         "name": "brain_checkpoint",
         "title": "Checkpoint mid-chat",
-        "description": "Save memories in the middle of a chat, as soon as a decision, correction, finished task or new durable fact comes up; don't wait for the end. Same fields as brain_write. Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
+        "description": "Save where a long chat stands. You choose the moment, such as when a topic ends or a decision lands, and ask the user once, in plain words, first. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -241,10 +241,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 500,
-                    "description": "One line that states the memory on its own."
+                    "description": "One line that states one fact on its own, with its details (names, numbers, dates), not a headline."
                   },
                   "body": {
-                    "description": "Optional detail.",
+                    "description": "The rest of the detail: the reason, what changed, what was said. Optional.",
                     "type": "string",
                     "maxLength": 20000
                   },
@@ -266,7 +266,7 @@
                       "minLength": 1,
                       "maxLength": 200
                     },
-                    "description": "2 to 6 distinctive words or phrases that should wake this memory later. A cue made only of common words (the, you, de, que...) is refused."
+                    "description": "4 to 6 distinctive words or phrases the user would really say when this matters: slang, Spanish or any other language they use, and half-sentences. A cue made only of common words (the, you, de, que...) is refused."
                   },
                   "salience": {
                     "description": "How important it is, 0 to 1 (default 0.5).",
@@ -410,7 +410,7 @@
       {
         "name": "brain_sleep",
         "title": "Sleep: decay and consolidate",
-        "description": "Run upkeep, usually at the end of a long chat. Decay weakens memories unused for a week, by the real time since the last sleep. It never archives anything: strength stops at a floor (higher for painful lessons) and faded memories can still wake. Decay runs only here and from the owner's Run sleep, never on its own. Returns a sleep cycle id and the recent memories to review: send merges and contradictions back with brain_consolidate_commit.",
+        "description": "Run upkeep, only after the user says yes in this chat. Never on your own: brain_wake says when the last sleep was over a day ago, and then you suggest it once. Decay weakens memories unused for a week, by the real time since the last sleep. It never archives anything: strength stops at a floor (higher for painful lessons) and faded memories can still wake. Decay runs only here and from the owner's Run sleep, never on its own. Returns a sleep cycle id and the recent memories to review: send merges and contradictions back with brain_consolidate_commit.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1498,7 +1498,7 @@
       {
         "name": "brain_write",
         "title": "Save memories",
-        "description": "Save one or more durable memories, each with its own cues. A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.",
+        "description": "Save one or more durable memories, one per fact, each with its own cues. Call it in the same reply in which the user shares something lasting, without being asked; if unsure, save. A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1513,10 +1513,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 500,
-                    "description": "One line that states the memory on its own."
+                    "description": "One line that states one fact on its own, with its details (names, numbers, dates), not a headline."
                   },
                   "body": {
-                    "description": "Optional detail.",
+                    "description": "The rest of the detail: the reason, what changed, what was said. Optional.",
                     "type": "string",
                     "maxLength": 20000
                   },
@@ -1538,7 +1538,7 @@
                       "minLength": 1,
                       "maxLength": 200
                     },
-                    "description": "2 to 6 distinctive words or phrases that should wake this memory later. A cue made only of common words (the, you, de, que...) is refused."
+                    "description": "4 to 6 distinctive words or phrases the user would really say when this matters: slang, Spanish or any other language they use, and half-sentences. A cue made only of common words (the, you, de, que...) is refused."
                   },
                   "salience": {
                     "description": "How important it is, 0 to 1 (default 0.5).",
@@ -1605,7 +1605,7 @@
       {
         "name": "brain_checkpoint",
         "title": "Checkpoint mid-chat",
-        "description": "Save memories in the middle of a chat, as soon as a decision, correction, finished task or new durable fact comes up; don't wait for the end. Same fields as brain_write. Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
+        "description": "Save where a long chat stands. You choose the moment, such as when a topic ends or a decision lands, and ask the user once, in plain words, first. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1620,10 +1620,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 500,
-                    "description": "One line that states the memory on its own."
+                    "description": "One line that states one fact on its own, with its details (names, numbers, dates), not a headline."
                   },
                   "body": {
-                    "description": "Optional detail.",
+                    "description": "The rest of the detail: the reason, what changed, what was said. Optional.",
                     "type": "string",
                     "maxLength": 20000
                   },
@@ -1645,7 +1645,7 @@
                       "minLength": 1,
                       "maxLength": 200
                     },
-                    "description": "2 to 6 distinctive words or phrases that should wake this memory later. A cue made only of common words (the, you, de, que...) is refused."
+                    "description": "4 to 6 distinctive words or phrases the user would really say when this matters: slang, Spanish or any other language they use, and half-sentences. A cue made only of common words (the, you, de, que...) is refused."
                   },
                   "salience": {
                     "description": "How important it is, 0 to 1 (default 0.5).",
@@ -1789,7 +1789,7 @@
       {
         "name": "brain_sleep",
         "title": "Sleep: decay and consolidate",
-        "description": "Run upkeep, usually at the end of a long chat. Decay weakens memories unused for a week, by the real time since the last sleep. It never archives anything: strength stops at a floor (higher for painful lessons) and faded memories can still wake. Decay runs only here and from the owner's Run sleep, never on its own. Returns a sleep cycle id and the recent memories to review: send merges and contradictions back with brain_consolidate_commit.",
+        "description": "Run upkeep, only after the user says yes in this chat. Never on your own: brain_wake says when the last sleep was over a day ago, and then you suggest it once. Decay weakens memories unused for a week, by the real time since the last sleep. It never archives anything: strength stops at a floor (higher for painful lessons) and faded memories can still wake. Decay runs only here and from the owner's Run sleep, never on its own. Returns a sleep cycle id and the recent memories to review: send merges and contradictions back with brain_consolidate_commit.",
         "inputSchema": {
           "type": "object",
           "properties": {

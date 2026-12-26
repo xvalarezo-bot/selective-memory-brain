@@ -182,7 +182,7 @@ test("a brain full of synthetic accounts: memories, cues, links, friends, projec
   assert.ok(resetLinkHash);
 
   for (const t of ["memories", "memory_cues", "memory_links", "friendships", "profiles", "todos", "projects", "project_log",
-                   "rooms", "room_turns", "access_tokens", "friend_invites", "brain_settings", "disclaimer_acceptances", "openai_consent", "openai_consent_nos", "openai_consent_log", "brain_sessions", "session_recalls"])
+                   "rooms", "room_turns", "access_tokens", "friend_invites", "brain_settings", "disclaimer_acceptances", "legal_acceptances", "openai_consent", "openai_consent_nos", "openai_consent_log", "brain_sessions", "session_recalls"])
     assert.ok(rows(`public.${t}`) > 0, `seeded rows in ${t}`);
 });
 

@@ -1,0 +1,87 @@
+// Accepting the Terms and the Privacy Policy: two separate boxes, each with
+// its link, on the sign-up form, on the screen a new account sees when nothing
+// was recorded yet, and in the note an older account sees.
+import { useState } from "react";
+import { api, privacyVersion, termsVersion } from "./api";
+import { PRIVACY_PATH, TERMS_PATH, legalHref } from "./disclaimer";
+import { useT, type Lang } from "./i18n";
+import { useTheme } from "./theme";
+
+export interface Ticks { terms: boolean; privacy: boolean }
+export const NO_TICKS: Ticks = { terms: false, privacy: false };
+
+/** The two boxes. Both start empty, each is ticked by itself, and the links open beside the form. */
+export function LegalBoxes({ ticks, onChange }: { ticks: Ticks; onChange: (t: Ticks) => void }) {
+  const { t, lang } = useT();
+  const [theme] = useTheme();
+  const link = (path: string, words: string) =>
+    <a href={legalHref(path, lang, theme)} target="_blank" rel="noopener">{words}<span className="sr-only"> {t.legal.newTab}</span></a>;
+  return <fieldset className="legal-boxes">
+    <legend className="sr-only">{t.legal.boxes}</legend>
+    <label className="check">
+      <input type="checkbox" required checked={ticks.terms} onChange={e => onChange({ ...ticks, terms: e.target.checked })} data-testid="accept-terms" />
+      <span>{t.legal.agreeTerms} {link(TERMS_PATH, t.beta.terms)}.</span>
+    </label>
+    <label className="check">
+      <input type="checkbox" required checked={ticks.privacy} onChange={e => onChange({ ...ticks, privacy: e.target.checked })} data-testid="accept-privacy" />
+      <span>{t.legal.agreePrivacy} {link(PRIVACY_PATH, t.beta.privacy)}.</span>
+    </label>
+  </fieldset>;
+}
+
+export function acceptLegal(account: string, screen: "signup" | "gate" | "notice", lang: Lang, terms = termsVersion, privacy = privacyVersion) {
+  return api("/legal/accept", { body: { account, terms, privacy, age_ok: true, screen, lang } });
+}
+
+// The boxes are ticked before the account has a session, so what was ticked
+// waits in this browser for the first sign-in of that same address: the
+// confirmation email usually opens another tab. It is never used for anyone
+// else, and goes after a day.
+const PENDING = "pending-legal-accept";
+const KEEP_MS = 24 * 3600_000;
+const same = (a: string, b: string | null | undefined) => a.trim().toLowerCase() === (b ?? "").trim().toLowerCase();
+
+export function rememberSignupLegal(email: string, lang: Lang, now = Date.now()) {
+  try { localStorage.setItem(PENDING, JSON.stringify({ email: email.trim(), terms: termsVersion, privacy: privacyVersion, lang, at: now })); }
+  catch { /* no storage: the first screen asks */ }
+}
+export function forgetSignupLegal() { try { localStorage.removeItem(PENDING); } catch { /* nothing kept */ } }
+
+/** Records what this address ticked at sign-up, if anything. If it can't, the first screen asks. */
+export async function sendSignupLegal(account: string, email: string | null | undefined, now = Date.now()): Promise<void> {
+  let p: { email?: string; terms?: string; privacy?: string; lang?: Lang; at?: number } | null = null;
+  try { p = JSON.parse(localStorage.getItem(PENDING) ?? "null"); } catch { forgetSignupLegal(); }
+  if (!p) return;
+  if (typeof p.at !== "number" || now - p.at > KEEP_MS || p.at > now + 60_000) return forgetSignupLegal();
+  if (typeof p.email !== "string" || !same(p.email, email)) return;   // ticked for another address: not this account's
+  // Older wording was on the form: it counts for nothing now.
+  if (p.terms !== termsVersion || p.privacy !== privacyVersion) return forgetSignupLegal();
+  try { await acceptLegal(account, "signup", p.lang === "es" ? "es" : "en"); forgetSignupLegal(); } catch { /* the first screen asks */ }
+}
+
+/** For an account from before the boxes, or after the documents changed: the
+ *  same two boxes in a note that can be put aside. Nothing is blocked. */
+export function LegalNote({ account, onAccepted }: { account: string; onAccepted: () => Promise<void> | void }) {
+  const { t, lang } = useT();
+  const [ticks, setTicks] = useState(NO_TICKS);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [later, setLater] = useState(false);
+  if (later) return null;
+  return <form className="notice stack" aria-label={t.legal.noteTitle} data-testid="legal-note" onSubmit={async e => {
+    e.preventDefault();
+    if (!ticks.terms || !ticks.privacy) { setError(t.legal.tickBoth); return; }
+    setBusy(true); setError(null);
+    try { await acceptLegal(account, "notice", lang); await onAccepted(); }
+    catch (err: any) { setError(err?.message ?? t.failed); }
+    setBusy(false);
+  }}>
+    <p><strong>{t.legal.noteTitle}</strong> {t.legal.noteBody}</p>
+    <LegalBoxes ticks={ticks} onChange={setTicks} />
+    {error && <p className="error" role="alert">{error}</p>}
+    <div className="actions">
+      <button className="btn small primary" type="submit" disabled={busy}>{t.beta.accept}</button>
+      <button className="btn small ghost" type="button" disabled={busy} onClick={() => setLater(true)}>{t.legal.later}</button>
+    </div>
+  </form>;
+}

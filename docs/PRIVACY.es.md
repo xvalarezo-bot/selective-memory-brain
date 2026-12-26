@@ -1,6 +1,6 @@
 # Política de privacidad
 
-Última actualización: 2026-12-25
+Última actualización: 2026-12-26
 
 Selective Memory es un servicio de memoria para tus apps de IA, ahora en beta. Esta política
 explica qué guardamos, para qué, quién más lo trata, cuánto tiempo lo conservamos y qué puedes
@@ -29,7 +29,9 @@ no coincidieran, escríbenos y lo corregimos.
   Los contadores no incluyen identificadores de cuenta, correos, nombres de apps,
   mensajes ni texto de los recuerdos. Cada actualización correcta de los contadores
   elimina los totales anteriores a los últimos 30 días UTC.
-- Si borras un recuerdo o toda tu cuenta en la app, desaparece en ese mismo momento. Hacemos
+- Pedimos solo lo que el servicio necesita: un correo y una contraseña. Ni nombre, ni fecha de
+  nacimiento, ni teléfono, ni datos de pago.
+- Si borras un recuerdo o toda tu cuenta en la app, desaparece del servicio en ese mismo momento. Hacemos
   una copia de seguridad de la base de datos cada noche y guardamos cada una 35 días, así que puede
   quedar una copia en ellas hasta entonces.
 - Debes tener al menos 13 años para usar Selective Memory.
@@ -46,6 +48,7 @@ no coincidieran, escríbenos y lo corregimos.
 | Tu nombre de usuario, tus amigos, los apodos que les pusiste, a quién bloqueaste, solicitudes y códigos | Tu correo, que nadie ve: tus amigos te encuentran por tu nombre de usuario; una solicitud por correo nunca dice si tienes cuenta |
 | Recuerdos compartidos: una copia del texto tal como se envió y, en los tuyos, quién lo compartió y cuándo | Códigos QR y enlaces para compartir legibles. Solo se guarda un hash de cada uno |
 | Cada vez que aceptaste el aviso de beta: qué versión, cuándo, en qué pantalla y en qué idioma | |
+| Tu aceptación de los Términos y de esta política: qué versiones, cuándo, que dijiste tener 13 años o más, en qué pantalla, en qué idioma y la dirección desde la que te conectaste | Tu fecha de nacimiento, que nunca pedimos |
 | Cada respuesta que diste sobre OpenAI: sí o no, a qué texto, cuándo y en qué idioma | |
 | Registros del servidor: la dirección desde la que te conectas, la hora y la página o herramienta pedida | |
 
@@ -79,7 +82,8 @@ no coincidieran, escríbenos y lo corregimos.
   recuerdos, despertarlos para las apps que conectes, tus amigos y lo que compartes, la exportación
   y el borrado.
 - **Para mantenerlo seguro y funcionando** (nuestro interés legítimo): el inicio de sesión, los
-  límites de uso y los registros. Los mantenemos lo más breves posible y nunca los usamos para
+  límites de uso, los registros y la constancia de que aceptaste los Términos y esta política, con la hora y la
+  dirección, para poder mostrarla si alguna vez se cuestiona. Los mantenemos lo más breves posible y nunca los usamos para
   perfilarte.
 - **Para cumplir la ley** (obligación legal): por ejemplo, responder a una petición legal válida.
 
@@ -91,8 +95,9 @@ incluso en Estados Unidos.
 
 | Proveedor | Qué hace | Qué trata |
 |---|---|---|
-| Supabase | Base de datos e inicio de sesión | Todo lo que aparece en "Qué se guarda" |
-| Google Cloud | Ejecuta el servidor (Cloud Run) y guarda sus registros | Las peticiones mientras se atienden, y los registros del servidor |
+| Supabase | Base de datos, inicio de sesión y sus propias copias diarias | Todo lo que aparece en "Qué se guarda" |
+| Google Cloud | Ejecuta el servidor (Cloud Run), guarda sus registros y nuestras copias de cada noche | Las peticiones mientras se atienden, los registros del servidor y una copia de la base de datos en cada copia de seguridad |
+| Resend | Envía los correos de inicio de sesión, confirmación y contraseña | Tu correo, y el mensaje con su enlace de un solo uso |
 | OpenAI | Convierte texto en embeddings para recordar (text-embedding-3-large), a través de su API, solo si lo aceptaste y desde la fecha que indica el aviso de la app | El texto de las pistas de tus recuerdos activos, que incluye el resumen de cada recuerdo (hasta 200 caracteres, guardado como pista automáticamente), y el de cada mensaje o búsqueda con el que se busca, para convertirlo en embeddings |
 
 El texto de pistas y mensajes se envía a OpenAI solo para convertirlo en embeddings; lo que
@@ -128,19 +133,24 @@ condiciones y tu configuración en ellas.
 
 - **Tu cuenta y tus recuerdos**: hasta que los borres, o borres tu cuenta. Los recuerdos que
   archivas se conservan hasta que los borres.
-- **Borrado**: cuando borras un recuerdo o tu cuenta en la app, desaparece en ese mismo momento.
+- **Borrado**: cuando borras un recuerdo o tu cuenta en la app, desaparece del servicio en ese mismo momento.
+  Puede quedar una copia en las copias de seguridad por un tiempo, como dicen las líneas siguientes.
 - **Copias de seguridad**: hacemos una copia de la base de datos cada noche y guardamos cada una 35
   días. Lo que borras queda en las copias hechas antes hasta que se eliminan. Solo las usamos para
   reconstruir el servicio después de una falla, así que no podemos recuperarte un solo elemento:
-  Exportar en la app es la forma de guardar tu propia copia.
-- **Registros de la base de datos y del inicio de sesión** (en Supabase): 1 día.
+  Exportar en la app es la forma de guardar tu propia copia. Google Cloud puede conservar un archivo de copia borrado
+  alrededor de una semana más.
+- **Copias propias de Supabase**: Supabase también hace una copia diaria de la base de datos y guarda cada una 7 días.
+- **Registros de la base de datos y del inicio de sesión** (en Supabase): 7 días.
 - **Registros del servidor** (en Google Cloud): hasta 30 días.
 - **Turnos de las salas de reunión**: hasta que la sala se cierra.
+- **Tu aceptación de los Términos y de esta política, con su dirección**: mientras exista tu cuenta.
 - **Aceptaciones del aviso de beta y tus respuestas sobre OpenAI**: mientras exista tu cuenta.
 
 ## Cookies y almacenamiento del navegador
 
-Selective Memory no usa cookies. Guarda estos pocos elementos en el almacenamiento de tu navegador
+Selective Memory no usa cookies, no muestra anuncios y no tiene analítica ni nada incrustado de otro
+sitio: ni videos, ni mapas, ni botones de redes sociales, ni fuentes externas. La [página de cookies](COOKIES.es.md) dice lo mismo por separado. Guarda estos pocos elementos en el almacenamiento de tu navegador
 para que la app funcione; ninguno te rastrea y ninguno se comparte con nadie.
 
 | Nombre | Dónde | Para qué sirve | Cuánto dura |
@@ -154,6 +164,7 @@ para que la app funcione; ninguno te rastrea y ninguno se comparte con nadie.
 | `sb-<project>-auth-token-code-verifier` | Almacenamiento local | Una comprobación de un solo uso mientras se usa un enlace de inicio de sesión | Hasta que termina ese inicio de sesión |
 | `sb-<project>-auth-token-flow-<id>-code-verifier` | Almacenamiento local | La misma comprobación, para un inicio de sesión concreto | Hasta que termina ese inicio de sesión |
 | `pending-disclaimer-accept` | Almacenamiento de sesión | El aviso de beta que aceptaste en el formulario de inicio de sesión, hasta que se registra | Hasta que se envía, o se cierra la pestaña |
+| `pending-legal-accept` | Almacenamiento local | Las casillas que marcaste al crear la cuenta: el correo que escribiste, las versiones, el idioma y la hora, hasta que se registran con tu cuenta | Hasta tu primer inicio de sesión, o 24 horas |
 | `openai-answers` | Almacenamiento de sesión | Una respuesta sobre OpenAI que va en camino o falló: el identificador de tu cuenta, si estabas deteniendo el envío, lo necesario para terminar una detención que se perdió, si aún podría guardarse y por qué falló | Hasta que se guarda, o pulsas Entendido en el aviso, o se cierra la pestaña |
 
 ## Tus derechos
@@ -225,17 +236,17 @@ decimos en la app antes de que se aplique.
 - **Exportar** todo como JSON, e **importarlo** en otro servidor. La exportación incluye tus
   recuerdos y sus pistas, pendientes, tableros de proyecto, enlaces entre recuerdos, sueños, salas
   de reunión y sus turnos, tus ajustes, tu nombre de usuario, cada vez que aceptaste el aviso de
-  beta y cada respuesta sobre OpenAI. Deja fuera lo técnico del inicio de sesión y del mantenimiento (los hashes de tus tokens
+  beta, los Términos y esta política, y cada respuesta sobre OpenAI. Deja fuera lo técnico del inicio de sesión y del mantenimiento (los hashes de tus tokens
   de acceso, los códigos de corta duración, las sesiones y los ciclos de sueño) y, por ahora, tus
   amigos, solicitudes de amistad, bloqueos y lo compartido que está en camino, porque eso también
   guarda datos de otras personas. Todo eso lo ves en la app. La importación trae de vuelta los recuerdos,
   los enlaces entre los recuerdos que trae y los sueños que rechazaste entre ellos, y enumera lo que
-  no trae. Nunca copia un nombre de usuario, los ajustes, una aceptación del aviso de beta ni una respuesta sobre OpenAI: la
+  no trae. Nunca copia un nombre de usuario, los ajustes, una aceptación ni una respuesta sobre OpenAI: la
   cuenta nueva pone los suyos.
 - **Los sueños** son suposiciones sobre qué recuerdos van juntos. Se quedan en tu bandeja de
   revisión hasta que los apruebes o rechaces, y ninguna app puede aprobar uno.
 - **Borrar la cuenta**: elimina tu cuenta y, mediante borrados en cascada de la base de datos,
-  cada recuerdo, pista, sesión, sala, token, ajuste, aceptación del aviso de beta y respuesta sobre OpenAI, y tus
+  cada recuerdo, pista, sesión, sala, token, ajuste, aceptación y respuesta sobre OpenAI, y tus
   amistades, solicitudes y lo que compartiste. Las copias que un amigo ya aceptó siguen siendo
   suyas, marcadas como de una cuenta eliminada.
 
@@ -269,6 +280,10 @@ decimos en la app antes de que se aplique.
 
 Para reportar un problema de seguridad, escribe a [xavierv@pantheonai.app](mailto:xavierv@pantheonai.app)
 (también aparece en `/.well-known/security.txt`) en lugar de abrir un issue público.
+
+## Datos del negocio
+
+Nombre del negocio y dirección postal: aún no publicados. Mientras tanto, escribe a la dirección de abajo.
 
 ## Contacto
 

@@ -5,7 +5,8 @@ import { Brand, ErrorNote, LangToggle, PasswordField } from "../ui";
 import { NEW_PASSWORD_MIN, authKind, hidesAccount, noAnswer, returnUrl, signUpOutcome, suggestEmail } from "../account";
 import { MemoryGraph } from "../MemoryGraph";
 import { useT } from "../i18n";
-import { ACCESSIBILITY_PATH, DisclaimerText, PRIVACY_PATH, TERMS_PATH, legalHref, rememberSigninAccept } from "../disclaimer";
+import { DisclaimerText, LegalLinks, rememberSigninAccept } from "../disclaimer";
+import { LegalBoxes, NO_TICKS, forgetSignupLegal, rememberSignupLegal } from "../legal-accept";
 
 type Mode = "signin" | "signup" | "reset";
 /** What the form says after it was sent, and the buttons that go with it. */
@@ -28,6 +29,7 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [problem, setProblem] = useState<LinkProblem | null>(null);
   const [accepted, setAccepted] = useState(false);
+  const [ticks, setTicks] = useState(NO_TICKS);
   // The address the person said to keep although it looks mistyped.
   const [keptAsTyped, setKeptAsTyped] = useState<string | null>(null);
   const { t, lang } = useT();
@@ -57,6 +59,7 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
     e.preventDefault();
     if (mode === "reset") return sendReset();
     if (!accepted) { setError(t.beta.acceptFirst); return; }
+    if (mode === "signup" && !(ticks.terms && ticks.privacy)) { setError(t.legal.tickBoth); return; }
     if (suggestion) { setError(t.auth.typoFirst); return; }
     if (mode === "signup" && password.length < NEW_PASSWORD_MIN) { setError(t.auth.tooShort(NEW_PASSWORD_MIN)); return; }
     setBusy(true); setError(null); setOutcome(null);
@@ -64,9 +67,13 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
     rememberSigninAccept(lang);
     try {
       if (mode === "signup") {
+        // Kept before the request: an account that needs no confirmation is signed in before the answer is back.
+        rememberSignupLegal(typed, lang);
         const { data, error } = await supabase.auth.signUp({
           email: typed, password, options: { emailRedirectTo: returnUrl(window.location.href) },
         });
+        // No new account came of it, so what was ticked here is nobody's.
+        if (error || signUpOutcome(data) === "exists") forgetSignupLegal();
         if (error) {
           if (authKind(error) === "exists") { setOutcome({ kind: "exists", email: typed }); return; }
           throw error;
@@ -193,7 +200,6 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
         {/* Sign-in takes a password of any length, so an older, shorter one still works. */}
         <PasswordField label={t.password} value={password} onChange={setPassword}
           autoComplete={mode === "signup" ? "new-password" : "current-password"} minLength={mode === "signup" ? NEW_PASSWORD_MIN : undefined} />
-        {mode === "signup" && <p className="muted small" data-testid="min-age">{t.beta.minAge}</p>}
         <section className="beta-note" aria-label={t.beta.region} data-testid="beta-signin">
           <p><DisclaimerText text={t.beta.signin} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
           <label className="check">
@@ -201,6 +207,7 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
             <span>{t.beta.acceptSignin}</span>
           </label>
         </section>
+        {mode === "signup" && <LegalBoxes ticks={ticks} onChange={setTicks} />}
         <ErrorNote error={error} />
         {resultNote}
         <button className="btn primary" disabled={busy} type="submit">{mode === "signup" ? t.createAccount : t.signIn}</button>
@@ -237,11 +244,7 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
       </div>
       <div className="landing-apps">
       <p className="muted small">{t.apps}</p>
-      <nav className="landing-legal small" aria-label={t.legal.nav}>
-        <a href={legalHref(PRIVACY_PATH, lang)}>{t.beta.privacy}</a>
-        <a href={legalHref(TERMS_PATH, lang)}>{t.beta.terms}</a>
-        <a href={legalHref(ACCESSIBILITY_PATH, lang)}>{t.legal.accessibility}</a>
-      </nav>
+      <LegalLinks />
       </div>
     </main>
   );

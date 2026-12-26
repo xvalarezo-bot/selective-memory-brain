@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
-import { admin } from "./harness.js";
+import { acceptTerms, admin } from "./harness.js";
 
 const URL_ = process.env.SUPABASE_URL!;
 const ANON = process.env.SUPABASE_ANON_KEY!;
@@ -28,6 +28,7 @@ async function account(label: string) {
   const password = `pw-${randomUUID()}`;
   const { data, error } = await admin().auth.admin.createUser({ email, password, email_confirm: true });
   if (error) throw error;
+  await acceptTerms(data.user.id);
   const node = createClient(URL_, ANON, { auth: { persistSession: false, autoRefreshToken: false } });
   const s = await node.auth.signInWithPassword({ email, password });
   if (s.error || !s.data.session) throw s.error ?? new Error("no session");

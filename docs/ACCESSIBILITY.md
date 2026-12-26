@@ -1,6 +1,6 @@
 # Accessibility statement
 
-Last updated: 2026-12-13
+Last updated: 2026-12-26
 
 We want everyone to be able to use Selective Memory, including people who use a screen reader,
 a keyboard only, magnification or other assistive technology.
@@ -16,6 +16,8 @@ has checked this yet, so we don't claim full conformance.
   automated tests that run on each change: the sign-in page and legal pages signed out, and the
   main screens signed in.
 - Everything can be used with a keyboard, and focus is always visible.
+- Every field and box has a label, and pictures that carry meaning have words that say the same.
+- The short tour a new account sees never moves by itself: you go at your own pace, or skip it.
 - The app works in English and Spanish, and tells your browser which language each page is in.
 - It follows your device's light or dark setting and its reduced-motion setting.
 - We don't use accessibility overlay widgets; we fix the pages themselves.

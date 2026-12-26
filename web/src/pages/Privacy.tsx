@@ -5,6 +5,7 @@ import { finishDeletion } from "../goodbye";
 import { ErrorNote } from "../ui";
 import { OpenAICard, type AnswerAs } from "../openai";
 import { useT } from "../i18n";
+import { LegalLinks } from "../disclaimer";
 import { RestoreCancelled, restoreFile, type RestoreTransport } from "../restore";
 
 /** A restore in pieces, through the web app's own requests, every one of them
@@ -29,6 +30,7 @@ export function PrivacyPage({ me, as, onChange }: { me: Me; as: AnswerAs | null;
       {as && <OpenAICard key={`${as.as.userId}:${as.as.sessionId}`} as={as} onChange={onChange} />}
       <DataCard onChange={onChange} />
       <DeleteCard />
+      <LegalLinks />
     </section>
   );
 }
