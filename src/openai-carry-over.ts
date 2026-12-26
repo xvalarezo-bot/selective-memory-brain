@@ -34,7 +34,7 @@ export async function listAccounts(db: SupabaseClient): Promise<AccountLine[]> {
     for (const u of data.users) {
       const [memories, answer, vectors] = await Promise.all([
         db.from("memories").select("id", { count: "exact", head: true }).eq("owner_id", u.id).eq("status", "active"),
-        db.from("openai_consent").select("state, source, version").eq("owner_id", u.id).limit(1),
+        db.from("openai_consent_now").select("state, source, version").eq("owner_id", u.id).limit(1),
         db.from("memory_cues").select("id").eq("owner_id", u.id).not("embedding_large", "is", null).limit(1),
       ]);
       const failed = memories.error ?? answer.error ?? vectors.error;
@@ -42,7 +42,7 @@ export async function listAccounts(db: SupabaseClient): Promise<AccountLine[]> {
       const a = answer.data?.[0];
       out.push({
         id: u.id, email: maskEmail(u.email), made: u.created_at, memories: memories.count ?? 0,
-        answer: !a || a.state === "none" ? "none" : `${a.state}${a.source === "carried_over" ? " (carried over)" : ""}${a.version === OPENAI_CONSENT_VERSION ? "" : ", to an older wording"}`,
+        answer: a?.state !== "agreed" ? a?.state ?? "none" : `agreed${a.source === "carried_over" ? " (carried over)" : ""}${a.version === OPENAI_CONSENT_VERSION ? "" : ", to an older wording"}`,
         vectors: !!vectors.data?.length,
       });
     }

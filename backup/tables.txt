@@ -64,6 +64,7 @@ public.import_run_chunks     skip
 # who may have text sent to OpenAI now: after a rebuild everyone is asked again,
 # so a yes taken back since the backup never returns (the log above is kept)
 public.openai_consent        skip
+public.openai_consent_nos    skip
 # Aggregate service counters restart after a rebuild.
 public.admin_daily           skip
 public.admin_embedding_daily skip

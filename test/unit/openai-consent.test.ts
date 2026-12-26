@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ConsentMissing, OPENAI_BATCH, OpenAILargeEmbedder, RECALL_DIM } from "../../src/embeddings.js";
-import { OPENAI_CONSENT_VERSION, answerProblem, settleProblem } from "../../src/openai-consent.js";
+import { OPENAI_CONSENT_VERSION, answerProblem } from "../../src/openai-consent.js";
 import { loadConfig, migrationEmbedProvider } from "../../src/config.js";
 import { STRINGS } from "../../web/src/i18n.js";
 
@@ -38,18 +38,16 @@ test("it is asked again before every batch and before a retry", async () => {
   assert.equal(b.calls.length, 1, "no retry");
 });
 
-test("a yes must be to the current wording; a no is always taken", () => {
-  const ok = { account: "a", agree: true, version: OPENAI_CONSENT_VERSION, source: "notice", lang: "en", mark: null as unknown };
-  const mark = "0b9f0d54-3c0e-4a34-9a53-0c1f6f0c7a11";
-  assert.equal(answerProblem(ok), null);
-  assert.equal(answerProblem({ ...ok, mark }), null);
-  assert.equal(answerProblem({ ...ok, agree: false, version: "older" }), null);
-  for (const bad of [{ version: "older" }, { agree: 1 }, { agree: undefined }, { source: "carried_over" }, { source: "signup" }, { lang: "fr" }, { account: undefined }, { account: "" },
-    // A yes that doesn't say what its page showed can't be put in order, so it is none.
-    { mark: undefined }, { mark: "" }, { mark: 1 }, { mark: [mark] }, { mark: `${mark} ` }]) assert.ok(answerProblem({ ...ok, ...bad }), JSON.stringify(bad));
-  // Settling takes a lost no with all that came with it, or nothing.
-  for (const good of [{}, { stop: { source: "settings", lang: "es", mark } }, { stop: { source: "notice", lang: "en", mark: null } }]) assert.equal(settleProblem({ account: "a", ...good }), null);
-  for (const bad of [{ account: "" }, { stop: null }, { stop: true }, { stop: {} }, { stop: { source: "settings", lang: "en" } }, { stop: { source: "carried_over", lang: "en", mark } }]) assert.ok(settleProblem({ account: "a", ...bad }), JSON.stringify(bad));
+test("a yes must be to the current wording and carry a ticket; a no is always taken, with an id", () => {
+  const id = "0b9f0d54-3c0e-4a34-9a53-0c1f6f0c7a11", both = { account: "a", version: OPENAI_CONSENT_VERSION, source: "notice", lang: "en" };
+  const yes = { ...both, agree: true, ticket: id as unknown }, no = { ...both, agree: false, id: id as unknown };
+  for (const good of [yes, no, { ...no, version: "older" }, { ...no, version: undefined }, { ...no, seen: 0 }, { ...no, seen: 12 }]) assert.equal(answerProblem(good), null, JSON.stringify(good));
+  for (const bad of [{ agree: 1 }, { agree: undefined }, { source: "carried_over" }, { source: "signup" }, { lang: "fr" }, { account: undefined }, { account: "" }])
+    for (const one of [yes, no]) assert.ok(answerProblem({ ...one, ...bad }), JSON.stringify(bad));
+  assert.ok(answerProblem({ ...yes, version: "older" }));
+  // Without them it can't be put in order, so it is no answer.
+  for (const junk of [undefined, null, "", 1, [id], `${id} `, id.toUpperCase(), "x"]) { assert.ok(answerProblem({ ...yes, ticket: junk }), JSON.stringify(junk)); assert.ok(answerProblem({ ...no, id: junk }), JSON.stringify(junk)); }
+  for (const seen of [null, "1", -1, 1.5, Number.NaN, 2 ** 60]) assert.ok(answerProblem({ ...no, seen }), String(seen));
 });
 
 test("the server and the importer refuse the embedder that would send every account's text", t => {

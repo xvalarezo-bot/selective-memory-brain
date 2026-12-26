@@ -61,7 +61,10 @@ type Lie = "saves it for the other account" | "saves it for both" | "saves nothi
 let lie: Lie | null = null;
 const after_ = (a: boolean, was: State): State => (a ? "agreed" : was === "agreed" ? "withdrawn" : "declined");
 let onArrival: ((auth: string | null, save: () => void) => Response | Promise<Response> | undefined) | null = null;
-const view = (state: State) => ({ state, version: V, allowed: state === "agreed", ask: state === "none", clearing: false, mark: "a mark" });
+/** Whoever looked has a ticket until an answer is saved. What becomes of tickets between windows is openai-consent-page.test.ts's. */
+let looked = new Set<string>();
+const view = (state: State, who: string) => ({ state, version: V, allowed: state === "agreed", ask: state === "none", clearing: false, rev: 1, open: state !== "agreed" && looked.has(who) });
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const unauthorized = () => json({ error: "unauthorized" }, 401);
 fake.api = async (path, init) => {
   const auth = new Headers(init.headers).get("Authorization");
@@ -70,12 +73,14 @@ fake.api = async (path, init) => {
   if (path === "/me") {
     if (!who) return unauthorized();
     const told = lie === "saves nothing and says it did" && arrived.length ? after_(arrived[0].body.agree, held[who.sub]) : held[who.sub];
-    return json(fakeMe({ id: who.sub, email: who.sub === USER_ID ? EMAIL : OTHER_EMAIL, openai: view(told) }));
+    return json(fakeMe({ id: who.sub, email: who.sub === USER_ID ? EMAIL : OTHER_EMAIL, openai: view(told, who.sub) }));
   }
-  // It says how things are; the marks themselves are openai-consent-page.test.ts's.
-  if (path === "/openai-consent/settle") return who ? json(view(held[who.sub])) : unauthorized();
+  if (path === "/openai-consent/check") { if (!who) return unauthorized(); looked.add(who.sub); return json({ ...view(held[who.sub], who.sub), ticket: held[who.sub] === "agreed" ? null : `ticket of ${who.sub}` }); }
   if (path !== "/openai-consent") return;
+  if (init.body === undefined) return who ? json(view(held[who.sub], who.sub)) : unauthorized();
   const body = JSON.parse(String(init.body));
+  // A lost no being finished: here it only says how things are. That it is saved is openai-consent-page.test.ts's too.
+  if ("seen" in body) return who ? json(view(held[who.sub], who.sub)) : unauthorized();
   const entry = { sub: who?.sub, sid: who?.session_id, account: body.account, saved: false, body };
   arrived.push(entry);
   if (!who) return unauthorized();
@@ -84,12 +89,13 @@ fake.api = async (path, init) => {
     entry.saved = lie !== "saves nothing and says it did";
     const agree = lie === "saves the opposite answer" ? !body.agree : body.agree;
     if (lie === "saves it for the other account" || lie === "saves it for both") held[theOther] = after_(agree, held[theOther]);
+    looked.delete(who.sub);
     if (lie !== "saves it for the other account" && entry.saved) held[who.sub] = after_(agree, held[who.sub]);
   };
   const instead = await onArrival?.(auth, save);
   if (instead) return instead;
   save();
-  return json(view(held[who.sub]));
+  return json(view(held[who.sub], who.sub));
 };
 
 const auth = () => fake.apiModule.supabase.auth;
@@ -172,7 +178,7 @@ let refusal: { status: number; body: object } | null = null;
 
 async function cell(name: Action, moment: Moment, change: Change, heard: boolean, refused = false): Promise<string[]> {
   const a = ACTIONS[name];
-  held = { [USER_ID]: a.from, [OTHER_USER_ID]: a.from }; arrived = []; onArrival = null;
+  held = { [USER_ID]: a.from, [OTHER_USER_ID]: a.from }; arrived = []; onArrival = null; looked = new Set();
   const to = CHANGES[change]();
   let pending: Promise<void> | null = null;
   const turn = () => {
@@ -188,9 +194,9 @@ async function cell(name: Action, moment: Moment, change: Change, heard: boolean
   // Up to the moment of the press.
   await openAt(a.path, A);
   shown = A;
-  await until("the button", () => byTest(a.button));
+  await until("the button", () => byTest(a.button) && !(byTest(a.button) as HTMLButtonElement).disabled);
   if (moment === "before the press") await act(async () => { turn(); await pending; });
-  if (moment === "before the press" && heard && to) await until("the button for whoever is here now", () => byTest(a.button));
+  if (moment === "before the press" && heard && to) await until("the button for whoever is here now", () => byTest(a.button) && !(byTest(a.button) as HTMLButtonElement).disabled);
 
   const target = idOf(shown);
   const before = { ...held };
@@ -202,7 +208,7 @@ async function cell(name: Action, moment: Moment, change: Change, heard: boolean
   switch (moment) {
     case "between the press and the sign-in being read": atNextRead(true, turn); break;
     case "after the sign-in is read, before it is sent": atNextRead(false, turn); break;
-    case "while it is on its way": if (!refused) onArrival = (_, save) => new Promise(r => { reply = () => { reply = () => {}; save(); r(json(view(held[target!.sub]))); }; }); break;
+    case "while it is on its way": if (!refused) onArrival = (_, save) => new Promise(r => { reply = () => { reply = () => {}; save(); r(json(view(held[target!.sub], target!.sub))); }; }); break;
     case "while it is on its way, and the reply is lost": onArrival = (_, save) => new Promise((_r, no) => { reply = () => { reply = () => {}; save(); no(new TypeError("fetch failed")); }; }); break;
     case "after a 401, before the refresh": onArrival = h => (whoSent(h)!.n === 0 ? (turn(), unauthorized()) : undefined); break;
     case "during the refresh after a 401":
@@ -238,7 +244,7 @@ async function cell(name: Action, moment: Moment, change: Change, heard: boolean
     for (const x of arrived) {
       no(target && x.sub === target.sub && x.sid === target.sid, `${when}: sent as a sign-in that wasn't asked`);
       no(x.account === x.sub, `${when}: names another account`);
-      try { assert.deepEqual(x.body, { account: target?.sub, agree: a.agree, version: V, source: a.path === "/privacy" ? "settings" : "notice", lang: "en", mark: "a mark" }); }
+      try { assert.deepEqual({ ...x.body, id: undefined }, { account: target?.sub, agree: a.agree, version: V, source: a.path === "/privacy" ? "settings" : "notice", lang: "en", id: undefined, ...(a.agree ? { ticket: `ticket of ${target?.sub}` } : {}) }); assert.ok(a.agree ? !("id" in x.body) : ID.test(x.body.id)); }
       catch { no(false, `${when}: the answer sent isn't exactly the one given`); }
     }
     no(arrived.filter(x => x.saved).length <= presses, `${when}: saved more than once`);

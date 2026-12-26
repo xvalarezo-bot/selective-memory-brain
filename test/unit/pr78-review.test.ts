@@ -37,7 +37,7 @@ function fixture(n = 1) {
         created_at: "2026-01-01", strength: 0.5, salience: 0.9, similarity: 0.8, exact: false }]);
     }
     if (endpoint === "memories") return Response.json([]);
-    if (endpoint === "openai_consent") return Response.json([{ owner_id: owner, state: "agreed", version: OPENAI_CONSENT_VERSION }]
+    if (endpoint === "openai_consent_now") return Response.json([{ owner_id: owner, state: "agreed", version: OPENAI_CONSENT_VERSION }]
       .filter(r => url.searchParams.get("owner_id") !== `gt.${r.owner_id}`));
     throw new Error("Unexpected synthetic database request " + endpoint);
   } } });

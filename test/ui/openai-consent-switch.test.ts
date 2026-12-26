@@ -8,6 +8,8 @@ import assert from "node:assert/strict";
 import { act } from "react";
 import { fake, fakeMe, fakeSession, go, json, sleep, startApp, stopApp, until, click, byTest, whoSent, EMAIL, OTHER_EMAIL, OTHER_USER_ID, STORAGE_KEY, USER_ID } from "../e2e/fake-app.js";
 
+const { consentClock } = await import("../../web/src/openai-state.ts" as string);
+consentClock.pollMs = 1e9;
 const V = "test-openai";
 type State = "none" | "agreed" | "declined" | "withdrawn";
 /** What the made-up server holds, by account. */
@@ -18,25 +20,34 @@ let sent: Sent[] = [];
 /** Runs as an answer arrives, before it is dealt with; may answer in its place. */
 let arriving: ((auth: string | null) => Response | undefined | Promise<Response | undefined>) | null = null;
 let meAs: string | null = null;
-const view = (state: State) => ({ state, version: V, allowed: state === "agreed", ask: state === "none", clearing: false, mark: "a mark" });
+/** Whoever looked has a ticket, until an answer is saved. */
+let looked = new Set<string>();
+/** Every check: whose token it came with, and which account it named. */
+let checks: { sub: string; account: string }[] = [];
+/** Whose token every look came with, and every lost no that was finished; and what happens once a check is done. */
+let lookedAs: string[] = [], finishedAs: string[] = [], checked: (() => void) | null = null;
+const view = (state: State, who: string) => ({ state, version: V, allowed: state === "agreed", ask: state === "none", clearing: false, rev: 1, open: state !== "agreed" && looked.has(who) });
 const authOf = (init: RequestInit) => new Headers(init.headers).get("Authorization");
 fake.api = async (path, init) => {
   if (path === "/disclaimer/accept") { return json({}, 201); }
   const who = whoSent(authOf(init));
   if (path === "/me") {
     const id = meAs ?? who!.sub;
-    return json(fakeMe({ id, email: id === USER_ID ? EMAIL : OTHER_EMAIL, openai: view(held[id]) }));
+    return json(fakeMe({ id, email: id === USER_ID ? EMAIL : OTHER_EMAIL, openai: view(held[id], id) }));
   }
-  if (path === "/openai-consent/settle") return json(view(held[who!.sub]));
+  if (path === "/openai-consent/check") { checks.push({ sub: who!.sub, account: JSON.parse(String(init.body)).account }); looked.add(who!.sub); const then = checked; checked = null; then?.(); return json({ ...view(held[who!.sub], who!.sub), ticket: held[who!.sub] === "agreed" ? null : `ticket of ${who!.sub}` }); }
   if (path !== "/openai-consent") return;
+  if (init.body === undefined) { lookedAs.push(who!.sub); return json(view(held[who!.sub], who!.sub)); }
   const body = JSON.parse(String(init.body));
+  if ("seen" in body) { finishedAs.push(who!.sub); return json(view(held[who!.sub], who!.sub)); }
   const instead = await arriving?.(authOf(init));
   if (instead) return instead;
   sent.push({ ...who!, body });
   held[who!.sub] = body.agree ? "agreed" : held[who!.sub] === "agreed" ? "withdrawn" : "declined";
-  return json(view(held[who!.sub]));
+  looked.delete(who!.sub);
+  return json(view(held[who!.sub], who!.sub));
 };
-beforeEach(() => { held = { [USER_ID]: "none", [OTHER_USER_ID]: "none" }; sent = []; arriving = null; meAs = null; fake.refresh = () => json(fakeSession({ n: 1 })); });
+beforeEach(() => { held = { [USER_ID]: "none", [OTHER_USER_ID]: "none" }; sent = []; looked = new Set(); checks = []; lookedAs = []; finishedAs = []; checked = null; arriving = null; meAs = null; fake.refresh = () => json(fakeSession({ n: 1 })); });
 
 let started = false;
 /** The auth client's own storage: one for the whole file, as the client is. */
@@ -44,6 +55,7 @@ const stored = (s: object | null) => {
   const storage = fake.apiModule.supabase.auth.storage;
   if (s) storage.setItem(STORAGE_KEY, JSON.stringify(s)); else storage.removeItem(STORAGE_KEY);
 };
+const ready = (id: string) => { const b = byTest(id) as HTMLButtonElement | null; return b && !b.disabled && b; };
 async function open(path: string, session: object | null, before?: () => void) {
   // The client stays for the whole file; its channel to other tabs was closed with the page.
   // A note left by the test before is dismissed: it must not pass for this one's.
@@ -63,7 +75,7 @@ const note = () => byTest("openai-not-saved");
 for (const [name, press, agree] of [["agree", "openai-agree", true], ["no", "openai-decline", false]] as const) {
   test(`the question (${name}): another account signs in before the press, so nothing is saved for either`, async () => {
     await open("/memories", fakeSession());
-    await until("the question", () => byTest("openai-question"));
+    await until("the question", () => byTest("openai-question") && ready("openai-agree"));
     stored(other());
     await click(byTest(press)!);
     await settled();
@@ -72,7 +84,7 @@ for (const [name, press, agree] of [["agree", "openai-agree", true], ["no", "ope
     await until("told it wasn't saved", note);
     // The page moves to the other account: still told, and that account gets its own question.
     await heard(other());
-    await until("the other account's question", () => byTest("openai-question"));
+    await until("the other account's question", () => byTest("openai-question") && ready("openai-agree"));
     assert.match(note()!.textContent!, /not saved/);
     await click(byTest("openai-agree")!);
     await until("answered", () => !byTest("openai-question"));
@@ -101,14 +113,14 @@ test("stopping: another account signs in before the press, so neither is changed
 
 test("a new sign-in of the same account, or none at all, stops the answer too", async () => {
   await open("/memories", fakeSession());
-  await until("the question", () => byTest("openai-question"));
+  await until("the question", () => byTest("openai-question") && ready("openai-agree"));
   stored(fakeSession({ sid: "sid-2", n: 2 }));
   await click(byTest("openai-agree")!);
   await until("told it wasn't saved", note);
   assert.deepEqual(sent, []);
   // Given again on the sign-in that is there now, it is saved, and the note goes.
   await heard(fakeSession({ sid: "sid-2", n: 2 }));
-  await click(await until("the question", () => byTest("openai-question") && byTest("openai-agree")));
+  await click(await until("the question", () => byTest("openai-question") && ready("openai-agree")));
   await until("answered", () => !byTest("openai-question"));
   assert.deepEqual((sent as Sent[]).map(x => x.session_id), ["sid-2"]);
   assert.ok(!note());
@@ -130,7 +142,7 @@ test("a new sign-in of the same account, or none at all, stops the answer too", 
 test("a token refresh carries the answer over only on the same sign-in", async () => {
   // The token is refused once, then refreshed for the same sign-in: saved, once.
   await open("/memories", fakeSession());
-  await until("the question", () => byTest("openai-question"));
+  await until("the question", () => byTest("openai-question") && ready("openai-agree"));
   arriving = auth => (whoSent(auth)!.n === 0 ? json({ error: "unauthorized" }, 401) : undefined);
   await click(byTest("openai-agree")!);
   await until("answered", () => !byTest("openai-question"));
@@ -139,7 +151,7 @@ test("a token refresh carries the answer over only on the same sign-in", async (
   for (const when of ["the first try", "the refresh"]) {
     held = { [USER_ID]: "none", [OTHER_USER_ID]: "none" }; sent = [];
     await open("/memories", fakeSession());
-    await until("the question", () => byTest("openai-question"));
+    await until("the question", () => byTest("openai-question") && ready("openai-agree"));
     arriving = () => { if (when === "the first try") stored(other()); return json({ error: "unauthorized" }, 401); };
     fake.refresh = () => { stored(other()); return json(fakeSession({ other: true, n: 1 })); };
     await click(byTest("openai-agree")!);
@@ -157,7 +169,7 @@ test("a token refresh carries the answer over only on the same sign-in", async (
 
 test("a page that has moved on sends nothing, even while the old sign-in can still be read", async () => {
   await open("/memories", fakeSession());
-  await until("the question", () => byTest("openai-question"));
+  await until("the question", () => byTest("openai-question") && ready("openai-agree"));
   const storage = fake.apiModule.supabase.auth.storage, inner = storage.getItem;
   // Between the press and the send, the page hears of another account; storage still has the first.
   Object.defineProperty(storage, "getItem", { configurable: true, writable: true, value: async () => {
@@ -171,9 +183,44 @@ test("a page that has moved on sends nothing, even while the old sign-in can sti
   assert.deepEqual(sent, []);
 });
 
+test("a page asks for its ticket, and looks again, only as the account it shows", async () => {
+  held = { [USER_ID]: "declined", [OTHER_USER_ID]: "agreed" };
+  await open("/todos", fakeSession());
+  await until("the app", () => document.querySelector(".shell"));
+  assert.deepEqual(checks, [], "nobody is offered anything here");
+  // Another account signs in, and this page hasn't heard of it as it opens the card.
+  stored(other());
+  await go("/privacy"); await settled();
+  assert.deepEqual(checks, [], "not with the other one's sign-in");
+  assert.ok(!byTest("openai-agree") || (byTest("openai-agree") as HTMLButtonElement).disabled);
+  stored(fakeSession()); await go("/todos"); await go("/privacy");
+  await until("a ticket", () => ready("openai-agree"));
+  assert.deepEqual(checks, [{ sub: USER_ID, account: USER_ID }]);
+  // The card reading again and again.
+  consentClock.pollMs = 10;
+  try {
+    await go("/todos"); await go("/privacy"); await until("some looks", () => lookedAs.length > 2);
+    stored(other()); lookedAs = []; await settled();
+    assert.ok(!lookedAs.includes(OTHER_USER_ID), "the other one's answer was read for this one's card");
+    assert.ok(!/You agreed/.test(byTest("openai-state")!.textContent!));
+  } finally { consentClock.pollMs = 1e9; }
+  // Another account signs in just as the check is done: this page doesn't look as that one.
+  await open("/todos", fakeSession()); await until("the app", () => document.querySelector(".shell"));
+  looked.add(USER_ID); lookedAs = []; checked = () => stored(other());
+  await go("/privacy"); await settled();
+  assert.deepEqual(lookedAs, []);
+  // And as a no gets lost: it isn't finished as that one either.
+  held = { [USER_ID]: "agreed", [OTHER_USER_ID]: "agreed" };
+  await open("/privacy", fakeSession()); await until("the card", () => ready("openai-stop"));
+  arriving = () => { stored(other()); return json({ error: "try later" }, 503); };
+  await click(byTest("openai-stop")!); await settled();
+  assert.deepEqual([finishedAs, held], [[], { [USER_ID]: "agreed", [OTHER_USER_ID]: "agreed" }]);
+  await until("told it can't tell", note);
+});
+
 test("the server refusing it for another account is not saved either", async () => {
   await open("/memories", fakeSession());
-  await until("the question", () => byTest("openai-question"));
+  await until("the question", () => byTest("openai-question") && ready("openai-agree"));
   arriving = () => json({ error: "this answer was given for another account, so it was not saved", code: "account_changed" }, 409);
   await click(byTest("openai-agree")!);
   await until("told it wasn't saved", note);
@@ -181,7 +228,7 @@ test("the server refusing it for another account is not saved either", async () 
 
 test("an answer already on its way when the page moves on: it counts for its own account, and a lost one says it can't tell", async () => {
   await open("/memories", fakeSession());
-  await until("the question", () => byTest("openai-question"));
+  await until("the question", () => byTest("openai-question") && ready("openai-agree"));
   let release!: (r?: Response) => void;
   arriving = () => new Promise(r => { release = r; });
   await click(byTest("openai-agree")!);

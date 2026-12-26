@@ -53,11 +53,11 @@ restored setting. Older backups have no switch history and use the environment d
 
 Format 4 adds the record of who answered what about OpenAI (`openai_consent_log`). Rebuild the backup
 job after applying migration `20270120000000`. Whether an account's text may go to OpenAI **now**
-(`openai_consent`) is left out on purpose: someone may have said no since the backup, so after a
-rebuild nobody's text is sent until they agree again in the web app. The larger vectors in the backup
-come back unused; `npm run openai:carry-over -- --clear-others` removes them for accounts without a
+(`openai_consent` and `openai_consent_nos`) is left out on purpose: someone may have said no since the
+backup, so after a rebuild nobody's text is sent until they agree again in the web app. The larger
+vectors in the backup come back unused; `npm run openai:carry-over -- --clear-others` removes them for accounts without a
 yes. A copy of the whole database made another way (Supabase's own backups) brings old answers back
-with it: empty `openai_consent` after restoring one.
+with it: empty both tables after restoring one.
 
 The file holds every email address, hashed password and memory in the brain. Treat it like the
 database itself: keep it in the bucket and in Cloud Shell only, never on a laptop or in a chat, and

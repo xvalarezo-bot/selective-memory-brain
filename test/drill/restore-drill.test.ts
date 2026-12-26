@@ -23,7 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { admin, agreeToOpenAI, freshSignIn, handle, idsIn, mcp, personalToken, signUp, startServer, web, withUsername, type Harness, type User } from "../e2e/harness.js";
-import { mayUseOpenAI } from "../../src/openai-consent.js";
+import { consentStatus, mayUseOpenAI, recordNo } from "../../src/openai-consent.js";
 
 const run = promisify(execFile);
 const root = join(import.meta.dirname, "..", "..");
@@ -170,6 +170,8 @@ test("a brain full of synthetic accounts: memories, cues, links, friends, projec
   // Ana agreed to OpenAI. The record is backed up; the yes itself is not.
   await agreeToOpenAI(ana.id);
   assert.equal(await mayUseOpenAI(admin(), ana.id), true);
+  // Ben said no.
+  await recordNo(admin(), ben.id, { source: "settings", lang: "en", id: randomUUID() });
   // Ben pauses his brain: a restore must bring the pause back, never drop it.
   assert.equal((await web(h, ben, "/settings", { method: "PATCH", body: { paused: true } })).status, 200);
   assert.equal(sql(`select paused from public.brain_settings where owner_id = '${ben.id}'`), "t");
@@ -180,7 +182,7 @@ test("a brain full of synthetic accounts: memories, cues, links, friends, projec
   assert.ok(resetLinkHash);
 
   for (const t of ["memories", "memory_cues", "memory_links", "friendships", "profiles", "todos", "projects", "project_log",
-                   "rooms", "room_turns", "access_tokens", "friend_invites", "brain_settings", "disclaimer_acceptances", "openai_consent", "openai_consent_log", "brain_sessions", "session_recalls"])
+                   "rooms", "room_turns", "access_tokens", "friend_invites", "brain_settings", "disclaimer_acceptances", "openai_consent", "openai_consent_nos", "openai_consent_log", "brain_sessions", "session_recalls"])
     assert.ok(rows(`public.${t}`) > 0, `seeded rows in ${t}`);
 });
 
@@ -306,6 +308,8 @@ test("on the rebuilt brain people sign in with their old passwords and reconnect
   // Nobody's yes to OpenAI comes back from a backup: ana may have taken hers back since. Her record does.
   assert.equal(await mayUseOpenAI(admin(), ana.id), false);
   assert.equal(rows(`public.openai_consent_log where owner_id = '${ana.id}' and state = 'agreed'`), 1);
+  // And whoever said no is asked again too, with nothing sent until they answer.
+  assert.deepEqual([(await consentStatus(admin(), ben.id)).state, rows(`public.openai_consent_log where owner_id = '${ben.id}' and state = 'declined'`)], ["none", 1]);
 
   // The app's token from the backup, and the invite link, no longer work.
   const old = await fetch(`${h.base}/mcp`, { method: "POST", headers: { Authorization: `Bearer ${anaToken}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },

@@ -31,7 +31,7 @@ function fixture() {
     if (name === "brain_cue_large_set") { state.saved += JSON.parse(String(init?.body)).p_rows.length; return Response.json(state.saved); }
     if (name === "brain_match_cues_large" || name === "brain_match_cues") return Response.json([]);
     if (name === "brain_sessions") return Response.json([]);
-    if (name === "openai_consent") return Response.json(u.searchParams.get("owner_id") === `gt.${owner}` ? [] : [{ owner_id: owner, state: "agreed", version: OPENAI_CONSENT_VERSION }]);
+    if (name === "openai_consent_now") return Response.json(u.searchParams.get("owner_id") === `gt.${owner}` ? [] : [{ owner_id: owner, state: "agreed", version: OPENAI_CONSENT_VERSION }]);
     throw new Error("unexpected request " + name);
   } } });
   return { db, state, rows };

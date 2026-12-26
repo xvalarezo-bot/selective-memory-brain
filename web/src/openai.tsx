@@ -11,7 +11,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { ApiError, api, openaiConsentVersion, type Dispatch, type OpenAIAnswer } from "./api";
 import { DisclaimerText } from "./disclaimer";
 import { useT } from "./i18n";
-import { acknowledge, answerStarted, cameBack, checkConsent, consentClock, consentOf, consentVersion, noticesNow, settleStarted, subscribeConsent, toSettle, type HowItFailed, type Notice, type Stop, type Stopping } from "./openai-state";
+import { acknowledge, answerStarted, cameBack, checkConsent, consentClock, consentOf, consentVersion, noticesNow, askStarted, readFailed, readFinished, readStarted, subscribeConsent, toAsk, type Checked, type HowItFailed, type Notice, type Stop, type Stopping } from "./openai-state";
 
 /** The account and sign-in session a screen is showing. `live` says whether the
  *  app still shows them; moving to another screen doesn't stop an answer. */
@@ -25,13 +25,16 @@ function howItFailed(e: unknown): HowItFailed {
   return e.kind === "http" && e.status >= 400 && e.status < 500 ? "refused" : "lost";
 }
 
-/** Sends one answer for the account in `as`, or nothing at all, with the mark
- *  the page showed: the server refuses a yes given before something changed.
- *  Whatever comes of it goes to openai-state.ts, wherever the page is by then. */
-async function sendAnswer(as: AnswerAs, body: Stop & { agree: boolean; version: string }, stopping: Stopping): Promise<boolean> {
-  const account = as.as.userId, { source, lang, mark } = body;
-  const answer = answerStarted(account, stopping, body.agree ? undefined : { source, lang, mark });
-  try { answer.saved(await api<OpenAIAnswer>("/openai-consent", { ...as, body: { ...body, account }, withinMs: consentClock.answerMs })); return true; }
+type Yes = { ticket: string; source: Stop["source"]; lang: string };
+/** Sends one answer for the account in `as`, or nothing at all: a yes with the
+ *  page's ticket, which the server refuses once something changed since, or a
+ *  no with an id of its own. Whatever comes of it goes to openai-state.ts,
+ *  wherever the page is by then. */
+async function sendAnswer(as: AnswerAs, what: { yes: Yes } | { no: Stop }, stopping: Stopping): Promise<boolean> {
+  const account = as.as.userId;
+  const answer = answerStarted(account, stopping, "no" in what ? what.no : undefined);
+  const body = "yes" in what ? { agree: true, ...what.yes } : { ...stopBody(what.no), seen: undefined };
+  try { answer.saved(await api<OpenAIAnswer>("/openai-consent", { ...as, body: { ...body, version: openaiConsentVersion, account }, withinMs: consentClock.answerMs })); return true; }
   catch (e) {
     answer.failed(howItFailed(e), e instanceof ApiError ? e.message : null);
     // What the page showed was out of date.
@@ -39,17 +42,38 @@ async function sendAnswer(as: AnswerAs, body: Stop & { agree: boolean; version: 
     return false;
   }
 }
+const stopBody = ({ id, source, lang, seen }: Stop) => ({ agree: false, id, source, lang, seen });
 
-/** Has the server settle this account's answers whenever that is needed:
- *  after a lost reply on any screen, and with `off` before saying it is off. */
-export function useSettled(as: AnswerAs | null, off: boolean) {
+/** Asks the server whatever the page needs to tell how it is: after a lost
+ *  reply on any screen, and with `offering` before it says off or offers a yes. */
+export function useSettled(as: AnswerAs | null, offering: boolean) {
   const version = useSyncExternalStore(subscribeConsent, consentVersion);
   useEffect(() => {
-    const account = as?.as.userId, what = account && toSettle(account, off);
+    const account = as?.as.userId, what = account && toAsk(account, offering);
     if (!what) return;
-    const settling = settleStarted(account);
-    api<OpenAIAnswer>("/openai-consent/settle", { ...as, body: { account, ...what }, withinMs: consentClock.answerMs }).then(settling.done, settling.failed);
-  }, [as, off, version]);
+    const asked = askStarted(account, what);
+    (what === "look" ? api<OpenAIAnswer>("/openai-consent", { ...as, withinMs: consentClock.lookMs })
+      : what === "check" ? api<Checked>("/openai-consent/check", { ...as, body: { account }, withinMs: consentClock.answerMs })
+      : api<OpenAIAnswer>("/openai-consent", { ...as, body: { ...stopBody(what.stop), version: openaiConsentVersion, account }, withinMs: consentClock.answerMs })
+    ).then(asked.done, asked.failed);
+  }, [as, offering, version]);
+}
+
+/** While the card is on screen it is read again and again: an answer given in
+ *  another window or on another device shows here within seconds. */
+function useKeptFresh(as: AnswerAs) {
+  useEffect(() => {
+    let waiting = false;
+    const timer = setInterval(async () => {
+      if (waiting || document.visibilityState !== "visible" || !as.live()) return;
+      waiting = true;
+      const read = readStarted(as.as.userId, true);
+      try { readFinished(read, as.as.userId, await api<OpenAIAnswer>("/openai-consent", { ...as, withinMs: consentClock.lookMs })); }
+      catch { readFailed(read); }
+      waiting = false;
+    }, consentClock.pollMs);
+    return () => clearInterval(timer);
+  }, [as]);
 }
 
 /** Failed answers, over every screen, the sign-in form included: the account on
@@ -97,7 +121,9 @@ function useAnswer(source: "notice" | "settings", { as, onChange }: Asking) {
   async function answer(agree: boolean) {
     // Stopping, or possibly: what the person wants to hear about if it fails.
     const stopping = agree || !view ? false : view.unsure ? "unknown" : view.openai.allowed ? "on" : false;
-    if (await sendAnswer(as, { agree, version: openaiConsentVersion, source, lang, mark: view?.openai.mark ?? null }, stopping)) await onChange();
+    const ticket = view?.ticket;
+    if (agree && !ticket) return;
+    if (await sendAnswer(as, agree ? { yes: { ticket: ticket!, source, lang } } : { no: { id: crypto.randomUUID(), source, lang, seen: view?.openai.rev ?? 0 } }, stopping)) await onChange();
   }
   return { view, answer };
 }
@@ -108,6 +134,7 @@ function useAnswer(source: "notice" | "settings", { as, onChange }: Asking) {
 export function OpenAIQuestion({ inside, ...p }: Asking & { inside?: boolean }) {
   const { t } = useT();
   const { view, answer } = useAnswer("notice", p);
+  useSettled(p.as, !!view?.openai.ask);
   if (!view?.openai.ask || (view.unsure && !view.busy)) return null;
   const off = !!view.busy;
   return (
@@ -115,7 +142,7 @@ export function OpenAIQuestion({ inside, ...p }: Asking & { inside?: boolean }) 
       <h2 id="openai-question">{t.openai.title}</h2>
       <OpenAIWords />
       <div className="actions">
-        <button className="btn" disabled={off} data-testid="openai-agree" onClick={() => void answer(true)}>{t.openai.agree}</button>
+        <button className="btn" disabled={off || !view.ticket} data-testid="openai-agree" onClick={() => void answer(true)}>{t.openai.agree}</button>
         <button className="btn" disabled={off} data-testid="openai-decline" onClick={() => void answer(false)}>{t.openai.decline}</button>
       </div>
     </section>
@@ -128,10 +155,9 @@ export function OpenAICard(p: Asking) {
   const { t } = useT();
   const { view, answer } = useAnswer("settings", p);
   useSettled(p.as, true);
+  useKeptFresh(p.as);
   if (!view) return null;
-  const { openai: o, unsure } = view;
-  // Off is said only once the server ruled out any yes still on its way.
-  const busy = view.busy ?? (!unsure && !o.ask && !o.allowed && !view.off ? "checking" : null);
+  const { openai: o, unsure, busy } = view;
   // While the question is on the page, it is the place to answer.
   if (o.ask && (busy || !unsure)) return null;
   const known = !busy && !unsure;
@@ -147,7 +173,7 @@ export function OpenAICard(p: Asking) {
         {unsure && !busy && <button className="btn" data-testid="openai-check" onClick={() => checkConsent(p.as.as.userId)}>{t.openai.checkAgain}</button>}
         {o.allowed || unsure
           ? <button className="btn" disabled={!!busy} data-testid="openai-stop" onClick={() => void answer(false)}>{t.openai.stop}</button>
-          : <button className="btn" disabled={!!busy} data-testid="openai-agree" onClick={() => void answer(true)}>{t.openai.agree}</button>}
+          : <button className="btn" disabled={!!busy || !view.ticket} data-testid="openai-agree" onClick={() => void answer(true)}>{t.openai.agree}</button>}
         {known && o.clearing && <button className="btn" data-testid="openai-finish" onClick={() => void answer(false)}>{t.openai.finish}</button>}
       </div>
     </div>

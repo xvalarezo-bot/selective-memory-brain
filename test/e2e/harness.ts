@@ -12,7 +12,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { createApp } from "../../src/app.js";
 import type { AppConfig } from "../../src/config.js";
 import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
-import { OPENAI_CONSENT_VERSION, consentStatus } from "../../src/openai-consent.js";
+import { checkAnswers, recordYes } from "../../src/openai-consent.js";
 import { hashToken, newToken } from "../../src/auth.js";
 
 const env = (k: string) => {
@@ -80,8 +80,8 @@ export async function acceptDisclaimer(ownerId: string) {
 
 /** Agrees to OpenAI for an account, as its owner would under Privacy & data. */
 export async function agreeToOpenAI(ownerId: string) {
-  const { error } = await admin().rpc("openai_consent_set", { p_owner: ownerId, p_agree: true, p_version: OPENAI_CONSENT_VERSION, p_source: "settings", p_lang: "en", p_mark: (await consentStatus(admin(), ownerId)).mark });
-  if (error) throw new Error(`agree to OpenAI: ${error.message}`);
+  const { ticket } = await checkAnswers(admin(), ownerId);
+  if (ticket && !await recordYes(admin(), ownerId, { ticket, source: "settings", lang: "en" })) throw new Error("agree to OpenAI: refused");
 }
 
 /** A fresh sign-in for the user, apart from the one they have: what the web

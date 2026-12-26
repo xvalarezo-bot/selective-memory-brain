@@ -127,19 +127,30 @@ recall to them at once, with nothing to re-embed.
     after the last thing that may have changed it. A slower, older read of `/me` never replaces
     something newer. While an answer is on its way, after its outcome was lost, after someone comes
     back to the tab, and after a read that failed, the page says neither on nor off.
-  - Answers have one order, and no clock decides it. `openai_consent.mark` changes with every answer.
-    A yes carries the mark its page showed, and `openai_consent_set` refuses it once the mark has
-    changed (409, `answer_outdated`). A no is always taken and changes the mark, so it cancels every
-    yes still on its way, from any window.
-  - Before Privacy & data says off, and after a reply was lost, the page has the server settle
-    (`POST /api/openai-consent/settle`): `openai_consent_settle` waits for the account's lock, which an
-    answer holds until its commit is done, and changes the mark. From then on no yes given earlier can
-    be saved. A no whose reply was lost is saved then, if nothing happened since. If the lock can't be
-    had in time the page says it can't tell. So opening Privacy & data while it is off refuses a yes
-    that another window showed the question for before that; the person is told and can answer again.
+  - Answers have one order, and no clock decides it. A yes needs a ticket, which a page gets when it
+    looks (`POST /api/openai-consent/check`, `openai_consent_check`); a new ticket cancels the one
+    before, and each is good for one yes. A no is a row of its own (`openai_consent_nos`) and needs
+    nothing: `openai_consent_refuse` takes no lock that a yes holds, so it counts at once even while a
+    yes is stuck half saved. A yes counts only while there are exactly as many no's as when its ticket
+    was handed out (the view `openai_consent_now`, which everything reads). So a no cancels every yes
+    given on an earlier ticket, saved, on its way or held up. A yes whose ticket is no longer good is
+    refused (409, `answer_outdated`).
+  - Each no carries an id from the page, so one that arrives twice counts once. A page whose no got no
+    reply sends the same one again by itself, with the number of the last ticket it knew of: if the
+    account is on by a newer one, the person agreed since, and that no is only noted as used up. A no
+    that its page never got to finish, arriving after a newer yes, still counts: nothing tells it from
+    one given now, and off is the safe side.
+  - Privacy & data says off only when a read shows that no good ticket is out, or that the last one is
+    this page's own. Otherwise it checks, which waits for a yes that is being saved, and looks once
+    more. If the wait takes over 4 seconds it says it can't tell. While the card is on screen it looks
+    again every 5 seconds (`GET /api/openai-consent`, `openai_consent_look`), so what is done in
+    another window shows here within seconds. That is also the limit of it: a yes given in another
+    window after this page last looked is on before this page says so. Opening Privacy & data while it
+    is off refuses a yes that another window offered before that; the person is told and can answer
+    again.
   - A failed answer is told over every screen, one note per account, until it is acknowledged or a later answer is saved, in this tab, reloads included.
-  - A no locks nothing. It counts from the next request on, and `openai_consent_clear` then empties
-    the account's larger vectors a batch at a time. Agreeing again fills them again.
+  - A no counts from the next request on, and `openai_consent_clear` then empties the account's larger
+    vectors a batch at a time, after any that are being saved. Agreeing again fills them again.
   - People told before this existed are carried over by hand, one account at a time
     (`npm run openai:carry-over`, DEPLOY.md). The migration itself agrees for nobody.
 - **Only active memories:** cues of archived memories and of memories waiting for review are never
