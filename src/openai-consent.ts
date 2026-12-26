@@ -29,20 +29,15 @@ export interface OpenAIConsent {
   ask: boolean;
   /** After a no: vectors made by OpenAI are still being removed. */
   clearing: boolean;
+  /** What this was read at; null when there is nothing yet, or it couldn't be read.
+   *  A yes sends back the one its page showed, and is refused once it has changed. */
+  mark: string | null;
 }
 
 const READ_MS = 2000;
-/** Saving an answer is given up after this long, and the database waits for a
- *  lock less long than that (openai_consent_set). */
+/** Saving an answer, or settling, is given up after this long. The database may
+ *  still finish it later; the page then has it settled (openai_consent_settle). */
 const RECORD_MS = 5000;
-/** An answer counts only until this long after the web app asked to give one.
- *  The server names that moment, the app sends it back with the answer, and the
- *  database refuses the answer after it, wherever it was held up. So once the
- *  time is over the app can read how things are, and nothing older changes it
- *  (consentClock in web/src/openai-state.ts). */
-export const ANSWER_MS = 20_000;
-export const answerBy = () => Date.now() + ANSWER_MS;
-
 /** Whether every one of these accounts has agreed, read now. Anything but a
  *  clear yes for each of them is a no. Never cached: a withdrawal counts from
  *  the next request to OpenAI on. */
@@ -82,40 +77,59 @@ export async function consentReadable(db: SupabaseClient): Promise<boolean> {
 
 /** What the web app shows about it. */
 export async function consentStatus(db: SupabaseClient, ownerId: string): Promise<OpenAIConsent> {
-  const none = { version: OPENAI_CONSENT_VERSION, allowed: false, clearing: false };
+  const none = { version: OPENAI_CONSENT_VERSION, allowed: false, clearing: false, mark: null };
   try {
-    const { data, error } = await db.from("openai_consent").select("owner_id, state, version, clearing")
+    const { data, error } = await db.from("openai_consent").select("owner_id, state, version, clearing, mark")
       .eq("owner_id", ownerId).limit(1).abortSignal(AbortSignal.timeout(READ_MS));
     if (error || !Array.isArray(data)) return { ...none, state: "unknown", ask: false };
     const row = data[0];
     if (row && row.owner_id !== ownerId) return { ...none, state: "unknown", ask: false };
-    if (!row) return { ...none, state: "none", ask: true };
+    if (!row || row.state === "none") return { ...none, state: "none", ask: true, mark: row?.mark ?? null };
     const agreed = row.state === "agreed", current = row.version === OPENAI_CONSENT_VERSION;
-    return { ...none, state: row.state as ConsentState, allowed: agreed && current, ask: agreed && !current, clearing: !!row.clearing };
+    return { ...none, state: row.state as ConsentState, allowed: agreed && current, ask: agreed && !current, clearing: !!row.clearing, mark: row.mark };
   } catch { return { ...none, state: "unknown", ask: false }; }
 }
 
+const isMark = (v: unknown) => v === null || (typeof v === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v));
+type Sent = { account?: unknown; agree?: unknown; version?: unknown; source?: unknown; lang?: unknown; mark?: unknown };
 /** Why an answer can't be recorded, or null when it can. */
-export function answerProblem(b: { account?: unknown; agree?: unknown; version?: unknown; source?: unknown; lang?: unknown; by?: unknown }): string | null {
+export function answerProblem(b: Sent): string | null {
   if (typeof b.account !== "string" || !b.account) return "send account: the id of the account that was asked";
   if (typeof b.agree !== "boolean") return "send agree: true or false";
   // A no is taken whatever wording it was given to; a yes only to the current one.
   if (b.agree && b.version !== OPENAI_CONSENT_VERSION) return `agree to the current wording, version ${OPENAI_CONSENT_VERSION}`;
   if (typeof b.source !== "string" || !(CONSENT_SOURCES as readonly string[]).includes(b.source)) return `source must be one of ${CONSENT_SOURCES.join(", ")}`;
   if (b.lang !== "en" && b.lang !== "es") return "lang must be en or es";
-  // A little over, for two servers' clocks; no app can give itself more time.
-  if (typeof b.by !== "number" || !Number.isInteger(b.by) || b.by <= 0 || b.by > answerBy() + 2000) return "send by: the time the server gave for this answer";
+  if (!isMark(b.mark)) return "send mark: the one the page showed, or null if there was none";
   return null;
 }
+/** The same for settling: `stop` is a no whose reply was lost, with all that came with it, or left out. */
+export function settleProblem(b: { account?: unknown; stop?: unknown }): string | null {
+  if (typeof b.account !== "string" || !b.account) return "send account: the id of the account on the page";
+  if (b.stop === undefined) return null;
+  if (typeof b.stop !== "object" || b.stop === null) return "stop must be the answer that was lost";
+  return answerProblem({ ...b.stop, account: b.account, agree: false });
+}
 
-/** Saves one answer. False if it came after its time, which the database checks as it saves: then nothing was saved. */
-export async function recordAnswer(db: SupabaseClient, ownerId: string, a: { agree: boolean; source: ConsentSource; lang: "en" | "es"; by: number }): Promise<boolean> {
+export interface Answer { source: ConsentSource; lang: "en" | "es"; mark: string | null }
+/** Saves one answer. False if it was a yes and something changed since its page showed the mark: then nothing was saved. */
+export async function recordAnswer(db: SupabaseClient, ownerId: string, a: Answer & { agree: boolean }): Promise<boolean> {
   const { error } = await db.rpc("openai_consent_set", {
-    p_owner: ownerId, p_agree: a.agree, p_version: OPENAI_CONSENT_VERSION, p_source: a.source, p_lang: a.lang, p_by: new Date(a.by).toISOString(),
+    p_owner: ownerId, p_agree: a.agree, p_version: OPENAI_CONSENT_VERSION, p_source: a.source, p_lang: a.lang, p_mark: a.mark,
   }).abortSignal(AbortSignal.timeout(RECORD_MS));
   if (error?.code === "SMBLA") return false;
   if (error) throw new Error(`record the answer about OpenAI: ${error.message}`);
   return true;
+}
+
+/** Once this is done, no yes given before it can be saved any more, so what is
+ *  read after it can be told as it is. `stop`: a no whose reply was lost, saved
+ *  now if nothing happened since. Throws if the database couldn't do it in time. */
+export async function settleAnswers(db: SupabaseClient, ownerId: string, stop?: Answer): Promise<void> {
+  const { error } = await db.rpc("openai_consent_settle", {
+    p_owner: ownerId, p_version: OPENAI_CONSENT_VERSION, p_stop: !!stop, p_mark: stop?.mark ?? null, p_source: stop?.source ?? null, p_lang: stop?.lang ?? null,
+  }).abortSignal(AbortSignal.timeout(RECORD_MS));
+  if (error) throw new Error(`settle the answers about OpenAI: ${error.message}`);
 }
 
 /** Removes the vectors OpenAI made for an account that has not agreed, a

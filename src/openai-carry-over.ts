@@ -42,7 +42,7 @@ export async function listAccounts(db: SupabaseClient): Promise<AccountLine[]> {
       const a = answer.data?.[0];
       out.push({
         id: u.id, email: maskEmail(u.email), made: u.created_at, memories: memories.count ?? 0,
-        answer: !a ? "none" : `${a.state}${a.source === "carried_over" ? " (carried over)" : ""}${a.version === OPENAI_CONSENT_VERSION ? "" : ", to an older wording"}`,
+        answer: !a || a.state === "none" ? "none" : `${a.state}${a.source === "carried_over" ? " (carried over)" : ""}${a.version === OPENAI_CONSENT_VERSION ? "" : ", to an older wording"}`,
         vectors: !!vectors.data?.length,
       });
     }

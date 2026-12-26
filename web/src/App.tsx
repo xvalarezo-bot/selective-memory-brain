@@ -31,7 +31,7 @@ import { FriendsPage } from "./pages/Friends";
 import { SharedPage } from "./pages/Shared";
 import { clearInvite, pendingInvite } from "./invite";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
-import { AnswerNotSaved, OpenAIQuestion, useConsent, type AnswerAs } from "./openai";
+import { AnswerNotSaved, OpenAIQuestion, useConsent, useSettled, type AnswerAs } from "./openai";
 import { cameBack, readConsentWith, readFailed, readFinished, readStarted, startConsent } from "./openai-state";
 
 type NavKey = "memories" | "todos" | "projects" | "friends" | "shared" | "review" | "status" | "recall" | "rooms" | "connect" | "privacy" | "admin";
@@ -226,6 +226,7 @@ function Shell() {
     return () => { readConsentWith(() => {}); document.removeEventListener("visibilitychange", seen); };
   }, [refreshMe]);
   const consent = useConsent(session?.user.id);
+  useSettled(answerAs, false);
   // Friends and their shares arrive from outside: read the counts again on each screen change.
   const first = useRef(true);
   useEffect(() => { if (first.current) { first.current = false; return; } if (session) void refreshMe(); }, [path]); // eslint-disable-line react-hooks/exhaustive-deps

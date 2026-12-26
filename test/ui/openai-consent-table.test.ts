@@ -21,8 +21,6 @@ import { act } from "react";
 import { fake, fakeMe, fakeSession, json, mount, sleep, startApp, stopApp, unmount, until, click, byTest, whoSent, EMAIL, OTHER_EMAIL, OTHER_USER_ID, STORAGE_KEY, USER_ID } from "../e2e/fake-app.js";
 
 const V = "test-openai";
-const { consentClock } = await import("../../web/src/openai-state.ts" as string);
-consentClock.settleMs = 15;
 const { STRINGS } = await import("../../web/src/i18n.ts" as string) as { STRINGS: any };
 const WORDS = STRINGS.en;
 type State = "none" | "agreed" | "declined" | "withdrawn";
@@ -63,7 +61,7 @@ type Lie = "saves it for the other account" | "saves it for both" | "saves nothi
 let lie: Lie | null = null;
 const after_ = (a: boolean, was: State): State => (a ? "agreed" : was === "agreed" ? "withdrawn" : "declined");
 let onArrival: ((auth: string | null, save: () => void) => Response | Promise<Response> | undefined) | null = null;
-const view = (state: State) => ({ state, version: V, allowed: state === "agreed", ask: state === "none", clearing: false });
+const view = (state: State) => ({ state, version: V, allowed: state === "agreed", ask: state === "none", clearing: false, mark: "a mark" });
 const unauthorized = () => json({ error: "unauthorized" }, 401);
 fake.api = async (path, init) => {
   const auth = new Headers(init.headers).get("Authorization");
@@ -74,7 +72,8 @@ fake.api = async (path, init) => {
     const told = lie === "saves nothing and says it did" && arrived.length ? after_(arrived[0].body.agree, held[who.sub]) : held[who.sub];
     return json(fakeMe({ id: who.sub, email: who.sub === USER_ID ? EMAIL : OTHER_EMAIL, openai: view(told) }));
   }
-  if (path === "/openai-consent/by") return json({ by: 1 });
+  // It says how things are; the marks themselves are openai-consent-page.test.ts's.
+  if (path === "/openai-consent/settle") return who ? json(view(held[who.sub])) : unauthorized();
   if (path !== "/openai-consent") return;
   const body = JSON.parse(String(init.body));
   const entry = { sub: who?.sub, sid: who?.session_id, account: body.account, saved: false, body };
@@ -100,12 +99,12 @@ const inStorage = () => JSON.parse(auth().storage.getItem(STORAGE_KEY) ?? "null"
 let shown: SignedIn;
 const hear = async (s: SignedIn, event = s ? "SIGNED_IN" : "SIGNED_OUT") => { shown = s; await auth()._notifyAllSubscribers(event, s, false); };
 /** Runs `then` around the read of the stored sign-in that the answer goes out on.
- *  The one before it is for asking by when it has to arrive. */
+  */
 let readHook = 0;
-function atNextRead(before: boolean, then: () => void, skip = 1) {
+function atNextRead(before: boolean, then: () => void) {
   const storage = auth().storage, inner = storage.getItem;
   Object.defineProperty(storage, "getItem", { configurable: true, writable: true, value: (k: string) => {
-    if (k !== STORAGE_KEY || skip-- > 0) return inner.call(storage, k);
+    if (k !== STORAGE_KEY) return inner.call(storage, k);
     readHook++;
     Object.defineProperty(storage, "getItem", { configurable: true, writable: true, value: inner });
     if (before) { then(); return inner.call(storage, k); }
@@ -239,7 +238,7 @@ async function cell(name: Action, moment: Moment, change: Change, heard: boolean
     for (const x of arrived) {
       no(target && x.sub === target.sub && x.sid === target.sid, `${when}: sent as a sign-in that wasn't asked`);
       no(x.account === x.sub, `${when}: names another account`);
-      try { assert.deepEqual(x.body, { account: target?.sub, agree: a.agree, version: V, source: a.path === "/privacy" ? "settings" : "notice", lang: "en", by: 1 }); }
+      try { assert.deepEqual(x.body, { account: target?.sub, agree: a.agree, version: V, source: a.path === "/privacy" ? "settings" : "notice", lang: "en", mark: "a mark" }); }
       catch { no(false, `${when}: the answer sent isn't exactly the one given`); }
     }
     no(arrived.filter(x => x.saved).length <= presses, `${when}: saved more than once`);

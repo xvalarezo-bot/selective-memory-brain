@@ -6,29 +6,29 @@ import assert from "node:assert/strict";
 import { act } from "react";
 import { fake, fakeMe, fakeSession, json, startApp, stopApp, until, click, byTest, USER_ID } from "../e2e/fake-app.js";
 
-const { consentClock } = await import("../../web/src/openai-state.ts" as string);
-consentClock.settleMs = 15;
 const V = "test-openai";
 type State = "none" | "agreed" | "declined" | "withdrawn" | "unknown";
-const openai = (state: State, over = {}) => ({ state, version: V, allowed: state === "agreed", ask: state === "none", clearing: false, ...over });
+let marks = 0;
+const openai = (state: State, over = {}) => ({ state, version: V, allowed: state === "agreed", ask: state === "none", clearing: false, mark: state === "unknown" ? null : `mark-${marks}`, ...over });
 let now: ReturnType<typeof openai> | undefined;
-const answers: any[] = [];
+const answers: any[] = [], settled: any[] = [];
 let refuse = false;
 fake.api = (path, init) => {
   if (path === "/me") return json(fakeMe(now ? { openai: now } : {}));
   if (path === "/disclaimer/accept") return json({}, 201);
-  if (path === "/openai-consent/by") return json({ by: 1 });
+  if (path === "/openai-consent/settle") { settled.push(JSON.parse(String(init.body))); marks++; now = openai(now!.state); return json(now); }
   if (path !== "/openai-consent") return;
   const b = JSON.parse(String(init.body));
   answers.push(b);
   if (refuse) return json({ error: "try later" }, 503);
+  marks++;
   now = openai(b.agree ? "agreed" : now?.state === "agreed" ? "withdrawn" : "declined");
   return json(now);
 };
 let started = false;
 /** Opens the app fresh at `url`, signed in. */
 async function open(url: string, o: { state?: State } = {}) {
-  now = o.state ? openai(o.state) : undefined; answers.length = 0; refuse = false;
+  answers.length = settled.length = marks = 0; now = o.state ? openai(o.state) : undefined; refuse = false;
   const session = fakeSession();
   if (started) await stopApp();
   started = true;
@@ -45,7 +45,7 @@ test("someone who hasn't answered is asked, in full, while the app works; agreei
   assert.ok(document.querySelector(".shell"), "the app is open behind no gate");
   await click(byTest("openai-agree")!);
   await until("the question gone", () => !byTest("openai-question"));
-  assert.deepEqual(answers, [{ account: USER_ID, agree: true, version: V, source: "notice", lang: "en", by: 1 }]);
+  assert.deepEqual(answers, [{ account: USER_ID, agree: true, version: V, source: "notice", lang: "en", mark: "mark-0" }]);
 });
 
 test("no is as easy as yes, and an answer that wasn't saved says so and stays asked", async () => {
@@ -60,6 +60,7 @@ test("no is as easy as yes, and an answer that wasn't saved says so and stays as
   await click(byTest("openai-decline")!);
   await until("the question gone", () => !byTest("openai-question"));
   assert.deepEqual(answers.map(a => a.agree), [false, false]);
+  assert.deepEqual(settled, [{ account: USER_ID, stop: { source: "notice", lang: "en", mark: "mark-0" } }], "the lost no was settled as it was given, once");
 });
 
 test("Privacy & data shows the answer and changes it; a server without OpenAI shows nothing", async () => {
@@ -68,7 +69,7 @@ test("Privacy & data shows the answer and changes it; a server without OpenAI sh
   assert.match(byTest("openai-state")!.textContent!, /You agreed/);
   await click(byTest("openai-stop")!);
   await until("off", () => /None of your text is sent/.test(byTest("openai-state")?.textContent ?? ""));
-  assert.deepEqual(answers, [{ account: USER_ID, agree: false, version: V, source: "settings", lang: "en", by: 1 }]);
+  assert.deepEqual(answers, [{ account: USER_ID, agree: false, version: V, source: "settings", lang: "en", mark: "mark-0" }]);
   await click(byTest("openai-agree")!);
   await until("on again", () => /You agreed/.test(byTest("openai-state")?.textContent ?? ""));
 

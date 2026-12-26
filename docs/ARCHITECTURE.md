@@ -127,10 +127,16 @@ recall to them at once, with nothing to re-embed.
     after the last thing that may have changed it. A slower, older read of `/me` never replaces
     something newer. While an answer is on its way, after its outcome was lost, after someone comes
     back to the tab, and after a read that failed, the page says neither on nor off.
-  - An answer counts for 20 seconds (`ANSWER_MS`). The page asks for the time it has to arrive by
-    (`GET /api/openai-consent/by`), sends it back with the answer and gives up on the whole request
-    within it; `openai_consent_set` refuses the answer after it, wherever it was held up. After a
-    lost reply the page reads again once 26 seconds have passed, when nothing older can be saved.
+  - Answers have one order, and no clock decides it. `openai_consent.mark` changes with every answer.
+    A yes carries the mark its page showed, and `openai_consent_set` refuses it once the mark has
+    changed (409, `answer_outdated`). A no is always taken and changes the mark, so it cancels every
+    yes still on its way, from any window.
+  - Before Privacy & data says off, and after a reply was lost, the page has the server settle
+    (`POST /api/openai-consent/settle`): `openai_consent_settle` waits for the account's lock, which an
+    answer holds until its commit is done, and changes the mark. From then on no yes given earlier can
+    be saved. A no whose reply was lost is saved then, if nothing happened since. If the lock can't be
+    had in time the page says it can't tell. So opening Privacy & data while it is off refuses a yes
+    that another window showed the question for before that; the person is told and can answer again.
   - A failed answer is told over every screen, one note per account, until it is acknowledged or a later answer is saved, in this tab, reloads included.
   - A no locks nothing. It counts from the next request on, and `openai_consent_clear` then empties
     the account's larger vectors a batch at a time. Agreeing again fills them again.

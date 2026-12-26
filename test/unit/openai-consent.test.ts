@@ -2,9 +2,8 @@
 // and asks before every request. No network; the API is a stand-in.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { consentClock } from "../../web/src/openai-state.js";
 import { ConsentMissing, OPENAI_BATCH, OpenAILargeEmbedder, RECALL_DIM } from "../../src/embeddings.js";
-import { OPENAI_CONSENT_VERSION, ANSWER_MS, answerBy, answerProblem } from "../../src/openai-consent.js";
+import { OPENAI_CONSENT_VERSION, answerProblem, settleProblem } from "../../src/openai-consent.js";
 import { loadConfig, migrationEmbedProvider } from "../../src/config.js";
 import { STRINGS } from "../../web/src/i18n.js";
 
@@ -40,11 +39,17 @@ test("it is asked again before every batch and before a retry", async () => {
 });
 
 test("a yes must be to the current wording; a no is always taken", () => {
-  const ok = { account: "a", agree: true, version: OPENAI_CONSENT_VERSION, source: "notice", lang: "en", by: answerBy() };
+  const ok = { account: "a", agree: true, version: OPENAI_CONSENT_VERSION, source: "notice", lang: "en", mark: null as unknown };
+  const mark = "0b9f0d54-3c0e-4a34-9a53-0c1f6f0c7a11";
   assert.equal(answerProblem(ok), null);
+  assert.equal(answerProblem({ ...ok, mark }), null);
   assert.equal(answerProblem({ ...ok, agree: false, version: "older" }), null);
   for (const bad of [{ version: "older" }, { agree: 1 }, { agree: undefined }, { source: "carried_over" }, { source: "signup" }, { lang: "fr" }, { account: undefined }, { account: "" },
-    { by: undefined }, { by: "soon" }, { by: Infinity }, { by: -9e15 }, { by: answerBy() + 60_000 }]) assert.ok(answerProblem({ ...ok, ...bad }), JSON.stringify(bad));
+    // A yes that doesn't say what its page showed can't be put in order, so it is none.
+    { mark: undefined }, { mark: "" }, { mark: 1 }, { mark: [mark] }, { mark: `${mark} ` }]) assert.ok(answerProblem({ ...ok, ...bad }), JSON.stringify(bad));
+  // Settling takes a lost no with all that came with it, or nothing.
+  for (const good of [{}, { stop: { source: "settings", lang: "es", mark } }, { stop: { source: "notice", lang: "en", mark: null } }]) assert.equal(settleProblem({ account: "a", ...good }), null);
+  for (const bad of [{ account: "" }, { stop: null }, { stop: true }, { stop: {} }, { stop: { source: "settings", lang: "en" } }, { stop: { source: "carried_over", lang: "en", mark } }]) assert.ok(settleProblem({ account: "a", ...bad }), JSON.stringify(bad));
 });
 
 test("the server and the importer refuse the embedder that would send every account's text", t => {
@@ -61,10 +66,4 @@ test("the wording names what is sent, that it is optional and where to change it
     for (const re of res) assert.match(STRINGS[lang].openai.what, re);
   assert.match(STRINGS.en.openai.otherwise, /none of this goes to OpenAI.*everything else works the same.*Privacy & data/);
   assert.match(STRINGS.en.openai.title, /optional/);
-});
-
-test("the page waits out the time the server gives an answer, and gives up on the request within it", () => {
-  assert.ok(consentClock.answerMs <= ANSWER_MS);
-  // 4 seconds is the most the database waits for a lock once it has checked the time; the rest is for the clocks.
-  assert.ok(consentClock.settleMs >= ANSWER_MS + 4000 + 2000);
 });

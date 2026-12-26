@@ -18,7 +18,7 @@ let sent: Sent[] = [];
 /** Runs as an answer arrives, before it is dealt with; may answer in its place. */
 let arriving: ((auth: string | null) => Response | undefined | Promise<Response | undefined>) | null = null;
 let meAs: string | null = null;
-const view = (state: State) => ({ state, version: V, allowed: state === "agreed", ask: state === "none", clearing: false });
+const view = (state: State) => ({ state, version: V, allowed: state === "agreed", ask: state === "none", clearing: false, mark: "a mark" });
 const authOf = (init: RequestInit) => new Headers(init.headers).get("Authorization");
 fake.api = async (path, init) => {
   if (path === "/disclaimer/accept") { return json({}, 201); }
@@ -27,7 +27,7 @@ fake.api = async (path, init) => {
     const id = meAs ?? who!.sub;
     return json(fakeMe({ id, email: id === USER_ID ? EMAIL : OTHER_EMAIL, openai: view(held[id]) }));
   }
-  if (path === "/openai-consent/by") return json({ by: 1 });
+  if (path === "/openai-consent/settle") return json(view(held[who!.sub]));
   if (path !== "/openai-consent") return;
   const body = JSON.parse(String(init.body));
   const instead = await arriving?.(authOf(init));

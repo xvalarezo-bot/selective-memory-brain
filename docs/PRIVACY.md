@@ -142,7 +142,7 @@ works; none of them tracks you, and none is shared with anyone.
 | `sb-<project>-auth-token-code-verifier` | Local storage | A one-time check while a sign-in link is used | Until that sign-in finishes |
 | `sb-<project>-auth-token-flow-<id>-code-verifier` | Local storage | The same check, for one sign-in flow | Until that sign-in finishes |
 | `pending-disclaimer-accept` | Session storage | The beta notice you accepted on the sign-in form, until it is recorded | Until it is sent, or the tab closes |
-| `openai-answers` | Session storage | An answer about OpenAI that is on its way or failed: your account's id, whether you were stopping, whether it might still be saved, and why it failed | Until it is saved, or you press OK on the note about it, or the tab closes |
+| `openai-answers` | Session storage | An answer about OpenAI that is on its way or failed: your account's id, whether you were stopping, what is needed to finish a stop that got lost, whether it might still be saved, and why it failed | Until it is saved, or you press OK on the note about it, or the tab closes |
 
 ## Your rights
 

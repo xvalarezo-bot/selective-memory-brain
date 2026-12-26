@@ -15,23 +15,23 @@ const V = "test-openai";
 const { STRINGS } = await import("../../web/src/i18n.ts" as string) as { STRINGS: any };
 const W = STRINGS.en.openai, ERR = STRINGS.en.errors;
 const { consentClock, consentOf } = await import("../../web/src/openai-state.ts" as string);
-/** The page's and the server's clock, moved by hand: `due` is what waits for it, on either side. */
-let T = 0, due: { at: number; fn: () => void }[] = [];
-const ANSWER = 80, SETTLE = 100, REAL = 20_000;
-Object.assign(consentClock, { answerMs: REAL, settleMs: SETTLE, now: () => T, later: (fn: () => void, ms: number) => { due.push({ at: T + ms, fn }); } });
-/** Moves on to the next thing that waits. */
-const next_ = () => { due.sort((a, b) => a.at - b.at); const d = due.shift(); if (d) { T = Math.max(T, d.at); d.fn(); } return !!d; };
+const REAL = 20_000;
+consentClock.answerMs = REAL;
 
 let db = new ConsentModel(V);
 /** Only an answer that is never replied to runs into this, in real time. */
 const answerIn = async (ms: number, fn: () => Promise<void>) => { consentClock.answerMs = ms; try { await fn(); } finally { consentClock.answerMs = REAL; } };
 /** What the server does with the next answer, and when. */
-type Fate = "saved" | "not even asked" | "refused" | "fails, not saved" | "fails, but saved" | "fails, saved at the last moment" | "reply lost, not saved" | "reply lost, but saved" | "reply lost, saved at the last moment" | "reply lost, arrives after its time" | "no reply in time, but saved";
+type Fate = "saved" | "refused" | "fails, not saved" | "fails, but saved" | "fails, held up in the database" | "reply lost, not saved" | "reply lost, but saved" | "reply lost, held up in the database" | "reply lost, arrives after all" | "no reply in time, but saved";
 let fate: Fate = "saved";
 /** Holds the next answer, or the next /me, until it is let go. */
-let holdAnswer: Promise<void> | null = null, holdMe: Promise<void> | null = null, holdBy: Promise<void> | null = null;
-/** Reading /me fails until this is put back. */
-let meFails = false;
+let holdAnswer: Promise<void> | null = null, holdMe: Promise<void> | null = null, holdSettle: Promise<void> | null = null;
+/** An answer held up in the database has the account's lock: settling waits for it, or gives up. Null when nothing is. */
+let inDb: (() => void) | null = null;
+/** Answers still on their way when the page has long gone on: they arrive at the end of quiet(). */
+let stragglers: (() => void)[] = [];
+/** Reading /me, or settling, fails until this is put back. */
+let meFails = false, settleFails = false, settles = 0;
 let answers = 0, onboarded = true;
 const gate = () => { let open!: () => void; const p = new Promise<void>(r => { open = r; }); return { p, open }; };
 fake.api = async (path, init) => {
@@ -45,37 +45,44 @@ fake.api = async (path, init) => {
     if (meFails) throw new TypeError("fetch failed");
     return reply;
   }
-  if (path === "/openai-consent/by") { const h = holdBy; holdBy = null; const by = T + ANSWER; await h; if (fate === "not even asked") throw new TypeError("fetch failed"); return json({ by }); }
+  if (path === "/openai-consent/settle") {
+    settles++;
+    const b = JSON.parse(String(init.body)), h = holdSettle; holdSettle = null; await h;
+    if (b.account !== who) return json({ error: "this page shows another account", code: "account_changed" }, 409);
+    if (settleFails) return json({ error: "internal error" }, 500);
+    const held = inDb; inDb = null; held?.();
+    return json(db.settle(who!, b.stop));
+  }
   if (path !== "/openai-consent") return;
   answers++;
   const b = JSON.parse(String(init.body)), mine = fate, h = holdAnswer;
   holdAnswer = null;
   await h;
-  const save = () => db.answer(who!, b, T), saveAt = (at: number) => { due.push({ at, fn: save }); };
+  const save = () => db.answer(who!, b);
   switch (mine) {
-    case "saved": return json(save());
+    case "saved": { const v = save(); return v ? json(v) : json({ error: OUTDATED, code: "answer_outdated" }, 409); }
     case "refused": return json({ error: "too many requests" }, 429);
     case "fails, not saved": return json({ error: "internal error" }, 500);
     case "fails, but saved": save(); return json({ error: "internal error" }, 500);
-    case "fails, saved at the last moment": saveAt(b.by - 1); return json({ error: "internal error" }, 500);
+    case "fails, held up in the database": inDb = save; return json({ error: "internal error" }, 500);
     case "reply lost, not saved": throw new TypeError("fetch failed");
     case "reply lost, but saved": save(); throw new TypeError("fetch failed");
-    case "reply lost, saved at the last moment": saveAt(b.by - 1); throw new TypeError("fetch failed");
-    case "reply lost, arrives after its time": saveAt(T + 3 * SETTLE); throw new TypeError("fetch failed");
+    case "reply lost, held up in the database": inDb = save; throw new TypeError("fetch failed");
+    case "reply lost, arrives after all": stragglers.push(save); throw new TypeError("fetch failed");
     case "no reply in time, but saved": save(); return new Promise((_, no) => { (init.signal as AbortSignal).addEventListener("abort", () => no(new Error("aborted"))); });
   }
 };
 const FATES: Record<Fate, { how: "ok" | "refused" | "unsure"; saves: boolean; why: string | null }> = {
   "saved": { how: "ok", saves: true, why: null },
-  "not even asked": { how: "refused", saves: false, why: ERR.network },
   "refused": { how: "refused", saves: false, why: "too many requests" },
   "fails, not saved": { how: "unsure", saves: false, why: "internal error" },
   "fails, but saved": { how: "unsure", saves: true, why: "internal error" },
-  "fails, saved at the last moment": { how: "unsure", saves: true, why: "internal error" },
+  "fails, held up in the database": { how: "unsure", saves: true, why: "internal error" },
   "reply lost, not saved": { how: "unsure", saves: false, why: ERR.network },
   "reply lost, but saved": { how: "unsure", saves: true, why: ERR.network },
-  "reply lost, saved at the last moment": { how: "unsure", saves: true, why: ERR.network },
-  "reply lost, arrives after its time": { how: "unsure", saves: false, why: ERR.network },
+  "reply lost, held up in the database": { how: "unsure", saves: true, why: ERR.network },
+  // A yes is ruled out by then; a no was saved as it was settled.
+  "reply lost, arrives after all": { how: "unsure", saves: false, why: ERR.network },
   "no reply in time, but saved": { how: "unsure", saves: true, why: ERR.timeout },
 };
 const noteFor = (f: Fate, stopping: boolean, why = FATES[f].why): string | null => FATES[f].how === "ok" ? null
@@ -89,7 +96,7 @@ let here = A;
 let started = false;
 /** The app opened afresh, nothing kept from before. */
 async function open(path: string, s: object | null = fakeSession()) {
-  fate = "saved"; holdAnswer = holdMe = holdBy = null; meFails = false; answers = 0; here = A; T = 0; due = [];
+  fate = "saved"; holdAnswer = holdMe = holdSettle = null; inDb = null; stragglers = []; meFails = settleFails = false; answers = settles = 0; here = A;
   if (!started) { started = true; await startApp({ url: `https://brain.example.test${path}`, session: s, openaiConsentVersion: V }); }
   else { await unmount(); store(s); sessionStorage.clear(); window.history.replaceState(null, "", path); await mount(); }
 }
@@ -110,19 +117,17 @@ function rule() {
   no(!may || !(t.includes(W.isOff) || t.includes(W.leftover)), "says off, and it is on");
   no(new Set(said()).size === said().length, "says a failure twice");
 }
-/** Waits until the page has gone quiet, moving the clock on as long as anything waits for it. The rule holds at each of those moments too. */
+/** Waits until the page has gone quiet, and then lets what was still on its way arrive. The rule holds after that too. */
 const quiet = async () => {
-  for (;;) {
-    await act(async () => {
-      const now = () => `${fake.calls.length} ${answers} ${document.body.textContent}`, from = Date.now();
-      for (let was = now(), still = 0; still < 4 || consentOf(here)?.busy === "saving";) {
-        if (Date.now() - from > 3000) { no(false, "never goes quiet"); return; }
-        await sleep(1); const n = now(); still = n === was ? still + 1 : 0; was = n;
-      }
-    });
-    if (!due.length) return;
-    rule(); await act(async () => { next_(); });
-  }
+  await act(async () => {
+    const now = () => `${fake.calls.length} ${answers} ${document.body.textContent}`, from = Date.now();
+    for (let was = now(), still = 0; still < 4 || consentOf(here)?.busy === "saving";) {
+      if (Date.now() - from > 3000) { no(false, "never goes quiet"); return; }
+      await sleep(1); const n = now(); still = n === was ? still + 1 : 0; was = n;
+    }
+  });
+  rule();
+  for (const arrives of stragglers.splice(0)) { arrives(); rule(); }
 };
 /** Exactly this, in the end. */
 function exactly(want: { notes: (string | null)[]; shown?: "card" | "question" | "nothing" }) {
@@ -154,6 +159,7 @@ const setUp = (from: boolean | null, owners = [A]) => {
   db = new ConsentModel(V);
   for (const o of owners) if (from !== null) { db.answer(o, { agree: from, source: "settings", lang: "en" }); }
 };
+const OUTDATED = "this was answered or checked somewhere else after the page showed it, so this yes was not saved";
 let cells = 0;
 for (const name of Object.keys(ACTIONS) as Action[]) for (const when of ["while it is on its way", "after the reply"])
   test(`${name}, and going somewhere ${when}`, async () => {
@@ -165,7 +171,7 @@ for (const name of Object.keys(ACTIONS) as Action[]) for (const when of ["while 
       const kept = db.log.length;
       await open(a.at);
       await until("the button", () => byTest(a.press)); step("open");
-      const held = gate(); fate = f; if (f === "not even asked") holdBy = held.p; else holdAnswer = held.p;
+      const held = gate(), settledBefore = settles; fate = f; holdAnswer = held.p;
       await answerIn(f === "no reply in time, but saved" ? 60 : 20_000, () => click(byTest(a.press))); step("press");
       const move = () => (first ? WAYS[way].first() : WAYS[way].app(a.at));
       const loadedWhileOut = when === "while it is on its way" && way.startsWith("leaves");
@@ -177,10 +183,15 @@ for (const name of Object.keys(ACTIONS) as Action[]) for (const when of ["while 
       const note = loadedWhileOut ? (stopping ? W.notSureStop : W.notSure)("") : noteFor(f, stopping);
       const elsewhere = window.location.pathname === "/admin";
       exactly({ notes: [note], ...(elsewhere ? { shown: "nothing" as const } : {}) });
-      const want = FATES[f].saves ? (a.agree ? "agreed" : a.from ? "withdrawn" : "declined") : a.from === null ? null : a.from ? "agreed" : "declined";
+      // A no whose reply was lost is saved in the end, however it was lost: the page settles it.
+      // Opened again while it was still on its way: settled then, so a yes is ruled out and a no is saved, whatever came of it after that.
+      const saves = loadedWhileOut ? !a.agree : FATES[f].saves || (!a.agree && FATES[f].how === "unsure");
+      const want = saves ? (a.agree ? "agreed" : a.from ? "withdrawn" : "declined") : a.from === null ? null : a.from ? "agreed" : "declined";
       no((db.rows.get(A)?.state ?? null) === want && db.may(A) === (want === "agreed"), `the row, wanted ${want}`);
-      no(JSON.stringify(db.log.slice(kept)) === JSON.stringify(FATES[f].saves ? [{ owner: A, state: want, version: V, source: a.source, lang: "en" }] : []), "the record");
-      no(answers === (f === "not even asked" ? 0 : 1), `${answers} answers sent`);
+      no(JSON.stringify(db.log.slice(kept)) === JSON.stringify(saves ? [{ owner: A, state: want, version: V, source: a.source, lang: "en" }] : []), "the record");
+      no(answers === 1, `${answers} answers sent`);
+      // A no that was saved rules out everything before it by itself; only a lost reply is settled.
+      if (!way.startsWith("leaves") && f !== "reply lost, arrives after all") no(settles - settledBefore === (FATES[f].how === "unsure" ? 1 : 0), `settled ${settles - settledBefore} times`);
       // Then Privacy & data says how it is, and once acknowledged the note is gone for good.
       onboarded = true;
       if (first) await reload("/privacy"); else await go("/privacy");
@@ -192,7 +203,7 @@ for (const name of Object.keys(ACTIONS) as Action[]) for (const when of ["while 
     assert.deepEqual(bad, []);
   });
 
-const ANSWERS: Fate[] = ["saved", "refused", "reply lost, arrives after its time", "reply lost, but saved"];
+const ANSWERS: Fate[] = ["saved", "refused", "reply lost, arrives after all", "reply lost, but saved"];
 for (const from of [true, false]) test(`a slow, older /me against newer answers, starting ${from ? "on" : "off"}`, async () => {
   bad.length = 0;
   for (const one of ANSWERS) for (const two of [null, ...ANSWERS]) for (const arrives of ["while the first is on its way", "after the first", "after the second is sent", "in the end"]) {
@@ -209,7 +220,9 @@ for (const from of [true, false]) test(`a slow, older /me against newer answers,
       await click(stop ?? agree); step(`press ${stop ? "stop" : "yes"}`);
       await arrive(i ? "after the second is sent" : "while the first is on its way");
       await act(async () => { held.open(); await sleep(1); }); step("reply");
-      await quiet(); step("quiet"); note = noteFor(f, !!stop);
+      await quiet(); step("quiet");
+      // The first no got there a second time after it was settled, and a no rules out every yes before it: this one is given again.
+      note = i && from && one === "reply lost, arrives after all" && f === "saved" ? W.refused(OUTDATED) : noteFor(f, !!stop);
       if (!i) await arrive("after the first");
     }
     await arrive("in the end"); await quiet(); step("quiet");
@@ -242,8 +255,10 @@ test("two accounts' failures: both stay, in order, until each is acknowledged, w
     await reload(); await quiet(); step("opened again"); exactly({ notes: left });
     await switchTo(fakeSession({ sid: "sid-3", n: 3 })); here = A; await quiet(); step("A is back"); exactly({ notes: left });
     // A's next answer that is saved settles A's, and only A's.
-    fate = "saved"; await go("/privacy"); await quiet(); await click(byTest("openai-stop")); await quiet(); step("A stops"); exactly({ notes: [null, left[1]] });
-    no(db.may(A) === false && db.may(B) === (two === "saved"), "who may");
+    // A stop whose reply was lost was saved once A was back here, so the next answer is a yes; after the others it is the stop again.
+    fate = "saved"; await go("/privacy"); await quiet(); const again = FATES[one as Fate]?.how === "unsure";
+    await click(byTest(again ? "openai-agree" : "openai-stop")); await quiet(); step("A answers again"); exactly({ notes: [null, left[1]] });
+    no(db.may(A) === again && db.may(B) === (two === "saved"), "who may");
   }
   assert.deepEqual(bad, []);
 });
@@ -292,20 +307,14 @@ for (const from of [true, false]) test(`another window ${from ? "stops it" : "ag
 
 test("one limit for the whole answer: held up anywhere, the page gives up in time, and nothing goes out after that", async () => {
   bad.length = 0;
-  for (const where of ["asking by when", "reading the sign-in", "sending it", "refreshing the sign-in", "reading the reply"]) {
+  for (const where of ["reading the sign-in", "sending it", "refreshing the sign-in", "reading the reply"]) {
     cells++; cellName = where; trail = [];
     setUp(false); onboarded = true;
     await open("/privacy"); await until("the card", () => byTest("openai-agree"));
     const held = gate(), storage = auth().storage, read = storage.getItem, wasApi = fake.api, wasRefresh = fake.refresh;
     let went = 0;
-    if (where === "asking by when") holdBy = held.p;
     fake.api = async (path, init) => {
-      if (path !== "/openai-consent") {
-        const reply = await wasApi(path, init);
-        // The next sign-in to be read is the one the answer goes out on.
-        if (path === "/openai-consent/by" && where === "reading the sign-in") Object.defineProperty(storage, "getItem", { configurable: true, writable: true, value: (k: string) => (k === STORAGE_KEY ? held.p.then(() => read.call(storage, k)) : read.call(storage, k)) });
-        return reply;
-      }
+      if (path !== "/openai-consent") return wasApi(path, init);
       went++;
       if (where === "sending it") { await held.p; throw new TypeError("fetch failed"); }
       if (where === "refreshing the sign-in") return json({ error: "unauthorized" }, 401);
@@ -313,6 +322,12 @@ test("one limit for the whole answer: held up anywhere, the page gives up in tim
       return new Response(new ReadableStream({ start(c) { void held.p.then(async () => { c.enqueue(new Uint8Array(await reply.arrayBuffer())); c.close(); }); } }), { status: 200, headers: { "Content-Type": "application/json" } });
     };
     if (where === "refreshing the sign-in") { auth().lastRefreshFailure = null; fake.refresh = async () => { await held.p; return json(fakeSession({ n: 1 })); }; }
+    // The sign-in the answer goes out on is the next one to be read, once.
+    if (where === "reading the sign-in") Object.defineProperty(storage, "getItem", { configurable: true, writable: true, value: (k: string) => {
+      if (k !== STORAGE_KEY) return read.call(storage, k);
+      Object.defineProperty(storage, "getItem", { configurable: true, writable: true, value: read });
+      return held.p.then(() => read.call(storage, k));
+    } });
     const from = Date.now();
     try {
       await answerIn(60, () => click(byTest("openai-agree")));
@@ -320,10 +335,12 @@ test("one limit for the whole answer: held up anywhere, the page gives up in tim
       no(Date.now() - from < 1500, "it took too long to give up");
       const sentBy = went;
       await act(async () => { held.open(); await sleep(15); }); step("let go");
-      no(went === sentBy && went === (where === "asking by when" || where === "reading the sign-in" ? 0 : 1), `${went} went out`);
+      no(went === sentBy && went === (where === "reading the sign-in" ? 0 : 1), `${went} went out`);
     } finally { Object.defineProperty(storage, "getItem", { configurable: true, writable: true, value: read }); fake.api = wasApi; fake.refresh = wasRefresh; }
     await quiet(); step("quiet");
-    exactly({ notes: [where === "asking by when" ? W.refused(ERR.timeout) : W.notSure(ERR.timeout)] });
+    // Settling was held up with it: it can't tell until asked again.
+    if (byTest("openai-check")) { no(state() === W.unknown, "it should say it can't tell"); await click(byTest("openai-check")); await quiet(); step("Check again"); }
+    exactly({ notes: [W.notSure(ERR.timeout)] });
     no(db.may(A) === (where === "reading the reply"), "who may");
   }
   assert.deepEqual(bad, []);
@@ -390,20 +407,82 @@ for (const start of Object.keys(STARTS)) test(`a new account, its first session 
 });
 test("opened again while the server may still be saving: the card says it is checking, and then how it is", async () => {
   bad.length = 0; cellName = "opened again too soon"; trail = [];
-    setUp(true); onboarded = true;
-    await open("/privacy"); await until("the card", () => byTest("openai-stop"));
-    const held = gate(); holdAnswer = held.p;
-    await click(byTest("openai-stop")); await reload();
-    await until("the card again", () => state());
-    assert.equal(state(), W.checking);
-    assert.equal((byTest("openai-stop") as HTMLButtonElement).disabled, true);
-    assert.deepEqual(said(), [W.notSureStop("")]);
-    await act(async () => { held.open(); await sleep(3); });
-    await go("/todos"); await go("/privacy"); await act(() => sleep(5));
-    assert.equal(state(), W.checking, "a read that came too soon settles nothing");
-    await quiet();
-    exactly({ notes: [W.notSureStop("")] });
-    assert.equal(state(), W.isOff);
-    assert.deepEqual(bad, []);
+  setUp(true); onboarded = true;
+  await open("/privacy"); await until("the card", () => byTest("openai-stop"));
+  const held = gate(), settling = gate(); holdAnswer = held.p; holdSettle = settling.p;
+  await click(byTest("openai-stop")); await reload();
+  await until("the card again", () => state());
+  assert.equal(state(), W.checking);
+  assert.equal((byTest("openai-stop") as HTMLButtonElement).disabled, true);
+  assert.deepEqual(said(), [W.notSureStop("")]);
+  await go("/todos"); await go("/privacy"); await act(() => sleep(5));
+  assert.equal(state(), W.checking, "a read alone settles nothing");
+  await act(async () => { settling.open(); await sleep(3); });
+  await quiet(); exactly({ notes: [W.notSureStop("")] });
+  assert.equal(state(), W.isOff, "the lost no was saved as it was settled");
+  // The first one gets there after all: the same no, so nothing changes.
+  await act(async () => { held.open(); await sleep(3); }); await quiet();
+  exactly({ notes: [W.notSureStop("")] });
+  assert.deepEqual([db.log.length, bad], [2, []]);
 });
-test("the table is complete", () => { assert.equal(cells, 6 * 2 * 11 * 5 + 2 * (4 * 5 * 4 - 4) + 4 * 4 * 4 + 4 * 5 + 2 * 4 * 2 + 2 + 5); });
+
+const older = () => db.mark(A);
+/** Another window's answer, or another window opening Privacy & data. Nothing tells this page. */
+const OTHERS: Record<string, () => void> = {
+  "a no in another tab": () => { db.answer(A, { agree: false, source: "settings", lang: "en" }); },
+  "a yes and then a no in another tab": () => { db.answer(A, { agree: true, source: "settings", lang: "en" }); db.answer(A, { agree: false, source: "settings", lang: "en" }); },
+  "Privacy opened in another tab": () => { db.settle(A); },
+};
+for (const name of ["the question, yes", "the first screen, yes", "settings, yes"] as Action[]) test(`${name}: refused when something newer happened in another tab, and the page then says how it is`, async () => {
+  bad.length = 0;
+  for (const [what, happens] of Object.entries(OTHERS)) for (const when of ["before the press", "while it is on its way"]) {
+    cells++; cellName = `${what}, ${when}`; trail = [];
+    const a = ACTIONS[name]; setUp(a.from); onboarded = a.at !== "/welcome";
+    await open(a.at); await until("the button", () => byTest(a.press)); await quiet(); step("open");
+    if (when === "before the press") happens();
+    const held = gate(); holdAnswer = held.p; await click(byTest(a.press)); step("press");
+    if (when !== "before the press") happens();
+    const kept = db.log.length;
+    await act(async () => { held.open(); await sleep(1); }); await quiet(); step("reply");
+    exactly({ notes: [W.refused(OUTDATED)] });
+    no(!db.may(A) && db.log.length === kept, "the older yes was saved");
+    // Given again on what the page shows now, it is saved, and the note goes.
+    onboarded = true; if (a.at === "/welcome") await reload("/privacy"); else await go("/privacy");
+    await quiet(); await click(byTest("openai-agree")); await quiet(); step("yes again");
+    exactly({ notes: [] }); no(db.may(A), "the new yes counts");
+  }
+  assert.deepEqual(bad, []);
+});
+
+test("Privacy says off only once the server has settled it: a yes given before in another tab can't land after that, and with settling failing it says it can't tell", async () => {
+  bad.length = 0;
+  for (const how of ["settles", "fails, then Check again", "fails to reply in time, then Check again", "fails, then the person leaves and comes back", "fails, then another screen and back", "the yes is held up in the database"]) {
+    cells++; cellName = how; trail = [];
+    setUp(false); onboarded = true;
+    await open("/todos"); await until("the app", () => document.querySelector(".shell")); await quiet();
+    no(settles === 0, "settled with nobody looking");
+    const was = older(), yes = () => db.answer(A, { agree: true, source: "settings", lang: "en", mark: was });
+    if (how === "the yes is held up in the database") inDb = yes;
+    const held = gate(); holdSettle = held.p; settleFails = how.startsWith("fails");
+    if (how.includes("in time")) { settleFails = false; consentClock.answerMs = 60; }
+    await go("/privacy"); await act(() => sleep(3)); step("privacy");
+    no(state() === W.checking && (byTest("openai-agree") as HTMLButtonElement)?.disabled, "it should be checking");
+    if (how.includes("in time")) { await until("given up", () => state() === W.unknown); consentClock.answerMs = REAL; }
+    else await act(async () => { held.open(); await sleep(1); });
+    await quiet(); step("settled or not");
+    if (how.startsWith("fails")) {
+      no(state() === W.unknown && !!byTest("openai-check") && !byTest("openai-agree"), "it should say it can't tell");
+      yes(); rule(); settleFails = false;
+      if (how.endsWith("Check again")) await click(byTest("openai-check"));
+      else if (how.endsWith("comes back")) await back();
+      else { await go("/todos"); await go("/privacy"); }
+      await quiet(); step("tried again"); exactly({ notes: [] }); no(db.may(A), "the yes came first, and counts"); continue;
+    }
+    exactly({ notes: [] }); no(db.may(A) === (how !== "settles"), "who may");
+    if (how === "settles") { no(yes() === null, "the older yes was saved after the page said off"); rule(); exactly({ notes: [] }); }
+    // It isn't settled again while nothing changes.
+    const n = settles; await go("/todos"); await go("/privacy"); await quiet(); step("away and back"); no(settles === n, "settled again for nothing"); exactly({ notes: [] });
+  }
+  assert.deepEqual(bad, []);
+});
+test("the table is complete", () => { assert.equal(cells, 6 * 2 * 10 * 5 + 2 * (4 * 5 * 4 - 4) + 4 * 4 * 4 + 4 * 5 + 2 * 4 * 2 + 2 + 4 + 3 * 3 * 2 + 6); });
