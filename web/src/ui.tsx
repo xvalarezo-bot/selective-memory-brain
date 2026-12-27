@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type AnchorHTMLAttributes, type Rea
 import { LANGS, useT } from "./i18n";
 import { Icon } from "./icons";
 import { THEMES, useTheme } from "./theme";
+import { LOGO_BOX, LOGO_DOT, LOGO_NAME, LOGO_PATHS } from "../../src/logo";
 
 /** Go to another screen. `replace` is for a redirect the person didn't ask for
  *  (an unknown address, the welcome screen, a code waiting to be added): it takes
@@ -148,20 +149,15 @@ export function Loading() {
   return <p className="loading" role="status"><span className="loading-dots" aria-hidden="true"><i /><i /><i /></span>{t.shell.loading}</p>;
 }
 
-/** The brand mark: three memories on a thread, one awake. */
-export function Logo() {
-  return (
-    <svg className="logo" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false">
-      <path d="M4 17 L11 6 L20 13 L4 17" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" opacity=".55" />
-      <circle cx="4" cy="17" r="2.4" fill="currentColor" />
-      <circle cx="11" cy="6" r="2.4" fill="currentColor" />
-      <circle className="logo-wake" cx="20" cy="13" r="3.2" />
-    </svg>
-  );
-}
-
+/** The logo: the brain and the stacked name in one drawing, so its name is spoken once. */
 export function Brand({ big }: { big?: boolean }) {
-  return <div className={big ? "brand big" : "brand"}><Logo /> Selective Memory</div>;
+  return (
+    <div className={big ? "brand big" : "brand"}>
+      <svg className="logo" viewBox={LOGO_BOX} role="img" aria-label={LOGO_NAME} focusable="false">
+        <path fill="currentColor" d={LOGO_PATHS[0]} /><circle {...LOGO_DOT} /><path fill="currentColor" d={LOGO_PATHS[1]} />
+      </svg>
+    </div>
+  );
 }
 
 /** `onPending` hears the cue still being typed (not yet added with Enter),

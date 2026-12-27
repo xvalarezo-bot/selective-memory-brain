@@ -116,6 +116,31 @@ test("the landing page fits a phone screen", { skip }, async () => {
   assert.deepEqual(problems, []);
 });
 
+test("the logo heads the page once, whole and in view on a phone, navy by day and cream by night, and the icons load", { skip }, async () => {
+  for (const [colorScheme, color] of [["light", "rgb(23, 10, 79)"], ["dark", "rgb(255, 246, 232)"]] as const) for (const width of [320, 390, 1280]) {
+    const ctx = await browser.newContext({ colorScheme, viewport: { width, height: 760 } });
+    const p = await ctx.newPage();
+    watch(p);
+    for (const [path, head] of [["/", ".landing-top"], ["/legal/terms?lang=es", "header"]]) {
+      await p.goto(`${h.base}${path}`);
+      await p.locator(`${head} .logo`).waitFor();
+      const seen = await p.evaluate(at => {
+        const all = [...document.querySelectorAll(".logo")], el = all[0], r = el.getBoundingClientRect(), root = document.documentElement;
+        return { n: all.length, inHead: !!el.closest(at), color: getComputedStyle(el).color, left: r.left, right: r.right, top: r.top, ratio: r.width / r.height, height: r.height, fits: root.scrollWidth <= innerWidth + 1 };
+      }, head);
+      const at = `${colorScheme} ${width}px ${path}: ${JSON.stringify(seen)}`;
+      assert.ok(seen.n === 1 && seen.inHead && seen.color === color && seen.fits, at);
+      assert.ok(seen.left >= 0 && seen.right <= width / 2 + 40 && seen.top >= 0 && seen.top < 60 && seen.height >= 40 && Math.abs(seen.ratio - 1007 / 420) < 0.05, at);
+      for (const icon of await p.locator('link[rel="icon"], link[rel="apple-touch-icon"]').evaluateAll(ls => ls.map(l => (l as HTMLLinkElement).href))) {
+        const r = await p.request.get(icon);
+        assert.match(r.headers()["content-type"] ?? "", /^image\/(png|svg\+xml)/, icon);
+      }
+    }
+    await ctx.close();
+  }
+  assert.deepEqual(problems, []);
+});
+
 test("the landing page switches to Spanish and remembers it", { skip }, async () => {
   const ctx = await browser.newContext();
   const p = await ctx.newPage();

@@ -7,6 +7,7 @@
 // document can never put markup or script on the page.
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { logoSvg } from "./logo.js";
 
 export const LEGAL_DOCS = {
   privacy: { file: "PRIVACY", title: { en: "Privacy Policy", es: "Política de privacidad" } },
@@ -113,13 +114,14 @@ export function renderMarkdown(md: string): string {
 }
 
 const STYLE = `
-:root{color-scheme:light dark;--bg:#eef1f2;--panel:#fbfcfc;--ink:#172338;--muted:#4d5a6e;--line:#d3dade}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#111b2b;--panel:#172437;--ink:#e8edf4;--muted:#a6b3c6;--line:#2a3a52}}
-:root[data-theme=dark]{color-scheme:dark;--bg:#111b2b;--panel:#172437;--ink:#e8edf4;--muted:#a6b3c6;--line:#2a3a52}
+:root{color-scheme:light dark;--bg:#eef1f2;--panel:#fbfcfc;--ink:#172338;--muted:#4d5a6e;--line:#d3dade;--logo:#170a4f}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#111b2b;--panel:#172437;--ink:#e8edf4;--muted:#a6b3c6;--line:#2a3a52;--logo:#fff6e8}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#111b2b;--panel:#172437;--ink:#e8edf4;--muted:#a6b3c6;--line:#2a3a52;--logo:#fff6e8}
 :root[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
 header,main,footer{max-width:46rem;margin:0 auto;padding:1rem 1.25rem}
 header{display:flex;flex-wrap:wrap;gap:.75rem 1.25rem;justify-content:space-between;align-items:center}
+.home{display:flex;align-items:center;gap:.75rem}.logo{display:block;flex:none;height:3rem;width:auto;aspect-ratio:1007/420;color:var(--logo)}
 nav{display:flex;flex-wrap:wrap;gap:.5rem 1rem}
 a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 a[aria-current]{font-weight:700;text-decoration:none}
@@ -132,8 +134,8 @@ footer{color:var(--muted);font-size:.875rem}
 `;
 
 const UI = {
-  en: { back: "Back to Selective Memory", other: "Leer en español", docs: "Legal pages" },
-  es: { back: "Volver a Selective Memory", other: "Read in English", docs: "Páginas legales" },
+  en: { back: "Home", other: "Leer en español", docs: "Legal pages" },
+  es: { back: "Inicio", other: "Read in English", docs: "Páginas legales" },
 } as const;
 
 /** The public pages, for search engines: the front page and each legal page in
@@ -166,11 +168,14 @@ export function legalPage(docsDir: string, doc: LegalDoc, lang: LegalLang, theme
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(LEGAL_DOCS[doc].title[lang])} · Selective Memory</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>${STYLE}</style>
 </head>
 <body>
 <header>
-<a href="/">${esc(ui.back)}</a>
+<a class="home" href="/">${logoSvg()}${esc(ui.back)}</a>
 <a href="/legal/${doc}?lang=${other}${keep}" lang="${other}" hreflang="${other}">${esc(ui.other)}</a>
 </header>
 <main>

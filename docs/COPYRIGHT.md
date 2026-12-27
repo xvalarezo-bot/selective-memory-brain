@@ -34,7 +34,7 @@ every notice.
 
 ## Pictures, icons and fonts in the app
 
-- The icons and the picture of the memory graph are drawn by the app's own code. The app uses no stock photos.
+- The logo was made for this app. The icons and the picture of the memory graph are drawn by the app's own code. The app uses no stock photos.
 - The fonts are Atkinson Hyperlegible Next and Mono, by the Braille Institute of America, under the SIL Open Font License.
   They are served from this site.
 - Claude, ChatGPT, Gemini, Grok, Muse and other names belong to their owners. We use them only to say

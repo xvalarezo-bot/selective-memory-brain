@@ -34,7 +34,7 @@ la dirección de arriba recibe todos los avisos.
 
 ## Imágenes, iconos y fuentes de la app
 
-- Los iconos y la imagen del grafo de recuerdos los dibuja el propio código de la app. La app no usa fotos de archivo.
+- El logotipo se hizo para esta app. Los iconos y la imagen del grafo de recuerdos los dibuja el propio código de la app. La app no usa fotos de archivo.
 - Las fuentes son Atkinson Hyperlegible Next y Mono, del Braille Institute of America, con la licencia SIL Open Font License.
   Se sirven desde este sitio.
 - Claude, ChatGPT, Gemini, Grok, Muse y otros nombres son de sus dueños. Los usamos solo para decir
