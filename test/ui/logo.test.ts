@@ -2,7 +2,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { act } from "react";
-import { fake, fakeMe, fakeSession, json, startApp, stopApp, until } from "../e2e/fake-app.js";
+import { STORAGE_KEY, fake, fakeMe, fakeSession, json, startApp, stopApp, until } from "../e2e/fake-app.js";
 
 fake.api = path => path === "/me" ? json(fakeMe()) : undefined;
 after(stopApp);
@@ -14,6 +14,8 @@ test("the sign-in page has the logo in its header only; signed in, it heads the 
   assert.equal(logos().length, 1);
   assert.ok(logos()[0].closest(".landing-top"));
   assert.equal(document.querySelectorAll(".landing-copy svg, .landing-copy img, .memory-graph svg.logo").length, 0, "the hero stays clean");
+  // Another window signs in: it writes the browser's storage, and says so.
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(fakeSession()));
   await act(async () => { await fake.apiModule.supabase.auth._notifyAllSubscribers("SIGNED_IN", fakeSession(), false); });
   await until("the app", () => document.querySelector(".topbar"));
   assert.deepEqual(logos().map(l => !!l.closest(".sidebar") || !!l.closest(".topbar-brand")), [true, true]);

@@ -857,6 +857,8 @@ test("two windows: a sign-in answered after the other window signed in as someon
 test("two windows: one that hears of a confirmation link or a plain sign-in before it can read it follows, with no error", { skip }, async () => {
   const a = await signUp(), email = `e2e-link-${randomUUID()}@example.com`, ctx = await browser.newContext();
   const { data, error } = await admin().auth.admin.generateLink({ type: "signup", email, password: `pw-${randomUUID()}` }); assert.ifError(error);
+  // Past the accept screen, which doesn't name the account.
+  await acceptDisclaimer(data.user!.id);
   try {
     const [one, two] = [await ctx.newPage(), await ctx.newPage()];
     // The first window reads what the other one wrote half a second late, as Firefox can: what it writes itself, at once.
