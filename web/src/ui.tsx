@@ -149,13 +149,15 @@ export function Loading() {
   return <p className="loading" role="status"><span className="loading-dots" aria-hidden="true"><i /><i /><i /></span>{t.shell.loading}</p>;
 }
 
-/** The logo: the brain and the stacked name in one drawing, so its name is spoken once. */
+/** The logo: the brain and the stacked name in one drawing. Its name is spoken from
+ *  hidden text, not a label, so nothing looking for a field named "Memory" finds it. */
 export function Brand({ big }: { big?: boolean }) {
   return (
     <div className={big ? "brand big" : "brand"}>
-      <svg className="logo" viewBox={LOGO_BOX} role="img" aria-label={LOGO_NAME} focusable="false">
+      <svg className="logo" viewBox={LOGO_BOX} aria-hidden="true" focusable="false">
         <path fill="currentColor" d={LOGO_PATHS[0]} /><circle {...LOGO_DOT} /><path fill="currentColor" d={LOGO_PATHS[1]} />
       </svg>
+      <span className="sr-only">{LOGO_NAME}</span>
     </div>
   );
 }

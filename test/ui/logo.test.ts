@@ -6,7 +6,7 @@ import { fake, fakeMe, fakeSession, json, startApp, stopApp, until } from "../e2
 
 fake.api = path => path === "/me" ? json(fakeMe()) : undefined;
 after(stopApp);
-const logos = () => [...document.querySelectorAll('svg[aria-label="Selective Memory Brain"]')];
+const logos = () => [...document.querySelectorAll("svg.logo")];
 
 test("the sign-in page has the logo in its header only; signed in, it heads the sidebar and the phone's top bar", async () => {
   await startApp({ url: "https://brain.example.test/", session: null });
@@ -19,6 +19,8 @@ test("the sign-in page has the logo in its header only; signed in, it heads the 
   assert.deepEqual(logos().map(l => !!l.closest(".sidebar") || !!l.closest(".topbar-brand")), [true, true]);
   // The link's name says what it shows, then where it goes.
   const link = document.querySelector(".topbar-brand")!;
-  assert.equal(`${link.querySelector("svg")!.getAttribute("aria-label")} ${link.textContent!.trim()}`, "Selective Memory Brain Memories");
+  assert.deepEqual([...link.querySelectorAll(".sr-only")].map(x => x.textContent), ["Selective Memory Brain", "Memories"]);
+  // Spoken from text: a label here would answer to "Memory" before the field of that name does.
+  assert.ok(logos().every(l => l.getAttribute("aria-hidden") === "true" && !l.hasAttribute("aria-label") && l.parentElement!.textContent === "Selective Memory Brain"));
   assert.equal(document.querySelectorAll(".logo-wake").length, 0, "the old mark is gone");
 });
