@@ -150,12 +150,14 @@ function Shell() {
   // Whether this page has had a session, so a sign-out (not a stale one at start) clears what waits on this device.
   const hadSession = useRef(false);
   const lastUser = useRef<string | null>(null);
+  /** The sign-in this page last heard of or showed. */
+  const lastKey = useRef<string | null | undefined>(undefined);
   const setSession = useCallback((s: Session | null) => {
     observeDeletionSession(s?.user.id ?? null);
     // The account that was here is gone: what this page said to it goes too, and what waited on this
     // device for it, also when another one comes straight after it with no sign-out between.
     if (lastUser.current && lastUser.current !== s?.user.id) { setProblem(null); if (s) clearInvite(); }
-    lastUser.current = s?.user.id ?? null;
+    lastUser.current = s?.user.id ?? null; lastKey.current = signInKey(s);
     if (s) { hadSession.current = true; forgetSignInEnded(); }
     awaiting.current = null; setStalled(false); setSwitching(false); setSessionState(s);
   }, []);
@@ -203,7 +205,7 @@ function Shell() {
     return () => { live = false; };
   }, [startTry, setRecoveringFor, setSession]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    let before: { who: string; at: number } | null = null;   // the last news that somebody is signed in
+    let before: { who: string; at: number } | null = null;   // the last new sign-in heard of
     let timer: ReturnType<typeof setTimeout> | undefined, look = () => {};
     const readNow = (turn: number) => {
       const newest = () => news.current === turn;
@@ -232,7 +234,9 @@ function Shell() {
       if (s && !hearSignIn(s)) return reread();
       // Two sign-ins at almost the same moment: either may be the one that stays.
       const now = performance.now(), near = !!s && ((!!before && before.who !== s.user.id && now - before.at < NEAR_MS) || (own !== null && own < NEAR_MS && was !== key));
-      if (s) before = { who: s.user.id, at: now };
+      // A window that opens says again who is signed in: that is no new sign-in.
+      if (s && key !== lastKey.current) before = { who: s.user.id, at: now };
+      lastKey.current = key;
       const turn = ++news.current;
       clearTimeout(timer); look = () => {};
       if (was === undefined || was === key) return show(e, s);

@@ -208,6 +208,12 @@ for (const [what, n] of Object.entries(NEWS)) for (const from of [null, first]) 
     });
   });
 
+test("a window that opens says again who is signed in, and another account signs in there at once: the page never goes back to the account before", async () => hurried(async () => {
+  await open("/todos", first()); fake.calls = [];
+  await act(async () => { await auth()._notifyAllSubscribers("SIGNED_IN", first(), false); await auth()._notifyAllSubscribers("SIGNED_IN", second(), false); });
+  await settle(500); assert.ok(byTest("catching-up")); assert.deepEqual(fake.calls, []); put(second()); await settle(150); assert.equal(shows(), OTHER_EMAIL); assert.deepEqual(notB(), []);
+}));
+
 test("newer news ends the wait for older, and a sign-in that came and left again leaves the form", async () => hurried(async () => {
   await open("/todos", first()); await elsewhere("SIGNED_IN", second()); await elsewhere("SIGNED_IN", third()); put(third()); await settle(400); assert.equal(shows(), EMAIL); assert.deepEqual(kept(), [A, "sid-elsewhere"]);
   await open("/"); await elsewhere("SIGNED_IN", second()); await elsewhere("SIGNED_OUT", null); await settle(400); assert.equal(shows(), null);
