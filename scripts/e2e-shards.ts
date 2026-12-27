@@ -17,6 +17,14 @@ import { pathToFileURL } from "node:url";
 export const UNTIMED = 20;
 /** The restore drill wipes the database, so it runs once, last, on this shard. */
 export const DRILL_SHARD = 1;
+/** Files that run after another one, on the same shard, because they need the rows it leaves.
+ *  The stale-page table saves and vacuums without pause. On a nearly empty memory_cues that meets
+ *  a bug in pgvector 0.8.2, fixed in 0.8.4 ("inserts during HNSW vacuuming"): a save now and then
+ *  fails with "different vector dimensions 384 and 0". The 10,000 cues of the import file, there
+ *  before it in a full run too, keep the two apart. */
+export const AFTER: Record<string, string> = { "test/e2e/stale-page-table.test.ts": "test/e2e/edits-imports-exports.test.ts" };
+/** And the file whose rows the drill backs up and restores: 5,000 memories, as in a full run. */
+export const DRILL_AFTER = "test/e2e/restore-pieces.test.ts";
 
 export type Timings = Record<string, number>;
 export interface Ran { file: string; ok: boolean; seconds: number; tests: number; passed: number; failed: number; cancelled: number; skipped: number; todo: number }
@@ -24,15 +32,25 @@ export interface Ran { file: string; ok: boolean; seconds: number; tests: number
 const byName = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const known = (timings: Timings, file: string) => Object.hasOwn(timings, file) ? timings[file] : UNTIMED;
 
-/** The longest files first, each to the shard with the least to do. The same input always gives the same split. */
-export function split(files: string[], shards: number, timings: Timings, drill: string[] = []): string[][] {
+/** The longest first, each to the shard with the least to do. The same input always gives the same split. */
+export function split(files: string[], shards: number, timings: Timings, drill: string[] = [], after = AFTER, drillAfter = DRILL_AFTER): string[][] {
   if (!Number.isInteger(shards) || shards < 1) throw new Error(`not a number of shards: ${shards}`);
   const out: string[][] = Array.from({ length: shards }, () => []), load = out.map(() => 0);
-  for (const f of drill) load[DRILL_SHARD - 1] += known(timings, f);
-  for (const f of [...files].sort((a, b) => known(timings, b) - known(timings, a) || byName(a, b))) {
-    const to = load.indexOf(Math.min(...load));
-    out[to].push(f); load[to] += known(timings, f);
+  const give = (to: number, unit: string[]) => { for (const f of unit) { out[to].push(f); load[to] += known(timings, f); } };
+  const joined = new Set<string>(), units: string[][] = [], time = (u: string[]) => u.reduce((n, f) => n + known(timings, f), 0);
+  for (const [then, first] of Object.entries(after)) {
+    for (const f of [first, then]) if (!files.includes(f)) throw new Error(`${f} is named in AFTER, but isn't on disk`);
+    // Each shard runs its files by name.
+    if (byName(first, then) >= 0) throw new Error(`${first} doesn't come before ${then}`);
+    units.push([first, then]); joined.add(first).add(then);
   }
+  if (drill.length) {
+    if (!files.includes(drillAfter) || joined.has(drillAfter)) throw new Error(`${drillAfter} can't go before the drill`);
+    give(DRILL_SHARD - 1, [drillAfter]); joined.add(drillAfter);
+    load[DRILL_SHARD - 1] += time(drill);
+  }
+  units.push(...files.filter(f => !joined.has(f)).map(f => [f]));
+  for (const u of units.sort((a, b) => time(b) - time(a) || byName(a[0], b[0]))) give(load.indexOf(Math.min(...load)), u);
   return out.map(l => l.sort(byName));
 }
 

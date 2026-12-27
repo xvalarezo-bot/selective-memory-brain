@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { problems, split, type Ran } from "../../scripts/e2e-shards.js";
+import { AFTER, DRILL_AFTER, DRILL_SHARD, problems, split, type Ran } from "../../scripts/e2e-shards.js";
 
 const timings = JSON.parse(readFileSync("scripts/e2e-timings.json", "utf8")) as Record<string, number>;
 const onDisk = readdirSync("test/e2e").filter(f => f.endsWith(".test.ts")).map(f => `test/e2e/${f}`).sort();
@@ -27,7 +27,21 @@ test("the split doesn't depend on the order the files are listed in", () => {
 });
 
 test("a file nobody has timed is still given to a shard, and the drill's time counts for the first", () => {
-  assert.deepEqual(split(["a", "b", "c", "new"], 3, { a: 50, b: 40, c: 5, drill: 45, gone: 900 }, ["drill"]), [["c"], ["a"], ["b", "new"]]);
+  assert.deepEqual(split(["a", "b", "c", "new"], 3, { a: 50, b: 40, c: 5, drill: 45, gone: 900 }, ["drill"], {}, "c"), [["c"], ["a"], ["b", "new"]]);
+});
+
+test("a file that needs the rows of another runs after it, on the same shard", () => {
+  const t = { a: 10, b: 60, c: 50, d: 45, z: 40 };
+  assert.deepEqual(split(["a", "b", "c", "d", "z"], 3, t, [], { z: "a" }), [["b"], ["a", "d", "z"], ["c"]]);
+  assert.throws(() => split(["a", "b"], 2, t, [], { b: "gone" }), /gone is named in AFTER, but isn't on disk/);
+  assert.throws(() => split(["a", "b"], 2, t, [], { a: "b" }), /b doesn't come before a/);
+  assert.throws(() => split(["a", "b"], 2, t, ["drill"], {}, "gone"), /gone can't go before the drill/);
+  const plan = split(onDisk, 4, timings, drillOnDisk);
+  for (const [then, first] of Object.entries(AFTER)) {
+    const l = plan.find(l => l.includes(then))!;
+    assert.ok(l.includes(first) && l.indexOf(first) < l.indexOf(then), `${then} after ${first}`);
+  }
+  assert.ok(plan[DRILL_SHARD - 1].includes(DRILL_AFTER));
 });
 
 const ran = (file: string, over: Partial<Ran> = {}): Ran => ({ file, ok: true, seconds: 1, tests: 2, passed: 2, failed: 0, cancelled: 0, skipped: 0, todo: 0, ...over });
