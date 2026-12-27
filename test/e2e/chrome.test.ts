@@ -904,7 +904,7 @@ for (const lag of [500, 4500]) test(`two windows: one that hears of a confirmati
   } finally { await ctx.close(); }
 });
 
-test("two windows: two sign-ins answered at the same moment end on one account in both, and nothing is accepted for the other", { skip }, async () => {
+test("two windows: simultaneous sign-ins converge automatically or through Reload, with no acceptance for the loser", { skip }, async () => {
   const users = [await signUp(), await signUp()], ctx = await browser.newContext();
   try {
     const pages = [await ctx.newPage(), await ctx.newPage()], accepted: (string | null)[] = [];
@@ -922,8 +922,17 @@ test("two windows: two sign-ins answered at the same moment end on one account i
     const stored = (p: Page) => p.evaluate(() => { const k = Object.keys(localStorage).find(k => k.endsWith("-auth-token")); return k ? JSON.parse(localStorage.getItem(k)!).user.email as string : null; });
     for (const p of pages) {
       // The window whose own sign-in went asks for the other account's yes, unless the other window has sent it by then.
-      const gate = p.getByTestId("beta-gate"), app = p.getByTestId("signed-in-email");
-      await app.or(gate).first().waitFor({ timeout: 15_000 }); if (await gate.isVisible()) await p.getByTestId("beta-accept").click();
+      const gate = p.getByTestId("beta-gate"), app = p.getByTestId("signed-in-email"), waiting = p.getByTestId("catching-up");
+      await app.or(gate).or(waiting).first().waitFor({ timeout: 15_000 });
+      if (await waiting.isVisible()) {
+        // Conflicting announcements never authorize a timed fallback. Explicit
+        // Reload recovers from the actual shared storage, without accepting the loser.
+        const winner = await stored(p);
+        assert.deepEqual(accepted.filter(x => x !== winner), []);
+        await waiting.getByRole("button", { name: "Reload", exact: true }).click();
+        await app.or(gate).first().waitFor({ timeout: 15_000 });
+      }
+      if (await gate.isVisible()) await p.getByTestId("beta-accept").click();
       await app.filter({ hasText: (await stored(p))! }).waitFor({ timeout: 15_000 });
     }
     const [one, two] = [await stored(pages[0]), await stored(pages[1])]; assert.equal(one, two);

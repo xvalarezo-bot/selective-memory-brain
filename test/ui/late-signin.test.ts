@@ -329,7 +329,7 @@ test("after C is announced, intermediate storage B never sends requests", async 
   await open("/todos", first()); fake.calls = [];
   await elsewhere("SIGNED_IN", second()); await elsewhere("SIGNED_IN", third());
   put(second()); await storageEvent(); await settle(300);
-  assert.deepEqual(fake.calls, [], "B is superseded even though it just became readable");
+  assert.equal(fake.calls.length, 0, "B is superseded even though it just became readable");
   assert.ok(byTest("catching-up"));
   put(third()); await storageEvent(); await settle(100);
   assert.equal(shows(), EMAIL);
