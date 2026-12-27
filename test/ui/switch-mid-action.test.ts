@@ -163,7 +163,7 @@ test(`${way}, while the first step's answer${fails ? ", a failure," : ""} is on 
   for (const [what, p] of Object.entries(PRESSES)) {
     await open(p.at, p.me, p.answers ?? (() => undefined), p.before); mes[B] = p.other ?? {};
     holdNext(p.first, fails); await p.press().catch(e => { bad.push(`${what}: ${String(e.message).slice(0, 300)}`); });
-    try { await until(`${what}: the first step`, () => held!.hit, 1500); } catch { bad.push(`${what}: never sent ${p.first}`); continue; }
+    try { await until(`${what}: the first step`, () => held!.hit, what === "signing in, with a box ticked on the form" ? fake.apiModule.switchSettings.waitMs + 1500 : 1500); } catch { bad.push(`${what}: never sent ${p.first}`); continue; }
     await change(); await settle(90);
     // Something of their own that the next account left in this browser meanwhile.
     if (!p.noInvite) localStorage.setItem("pending-invite", JSON.stringify({ code: "B".repeat(43), until: Date.now() + 3_600_000 }));
@@ -190,7 +190,7 @@ test("the same presses, with nobody else signing in, go through to the end", asy
   const bad: string[] = [];
   for (const [what, p] of Object.entries(PRESSES)) {
     await open(p.at, p.me, p.answers ?? (() => undefined), p.before);
-    holdNext(p.first); await p.press(); await until(`${what}: the first step`, () => held!.hit, 1500);
+    holdNext(p.first); await p.press(); await until(`${what}: the first step`, () => held!.hit, what === "signing in, with a box ticked on the form" ? fake.apiModule.switchSettings.waitMs + 1500 : 1500);
     const then = world(); held!.go(); await settle(90); const now = world();
     // It reads again, goes on, hands over a file or says how it went.
     if (JSON.stringify({ ...then, kept: "" }) === JSON.stringify({ ...now, kept: "" })) bad.push(`${what}: stopped after its first step`);

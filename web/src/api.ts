@@ -52,7 +52,7 @@ const auth = startAuth(options => {
 });
 export const supabase = auth.client;
 /** How long the page waits for the browser's storage to say what another window's news says, before it says that it
- *  is waiting (or, when it can't tell which of two came last, goes by the storage). It looks on after that. Tests shorten it. */
+ *  is waiting. A deadline never authorizes a conflicting session. Tests shorten it. */
 export const switchSettings = { waitMs: 3_000, everyMs: 50, laterMs: 500 };
 /** The sign-in that requests go out as, as this page reads the browser's storage; undefined when there is no storage. */
 export function storedSignIn(): string | null | undefined {

@@ -238,31 +238,31 @@ for (const lag of [0, 120, 700]) test(`another window's sign-in lands just after
   const answer = await signsUp(), unwatch = await watched(async () => {
     await act(async () => { answer(); while (kept()?.[0] !== A) await sleep(1); await sleep(5); });
     if (!lag) put(second()); await elsewhere("SIGNED_IN", second());
-    // Longer than the wait: the page can't tell, and that is the known limit. Shorter: nobody is accepted for.
-    if (lag) { await settle(lag); if (lag < 200) assert.deepEqual(accepts(), []); put(second()); }
+    // Once B is announced, no deadline allows acceptance for A.
+    if (lag) { await settle(lag); assert.deepEqual(accepts(), []); put(second()); }
     await settle(400);
   });
   assert.deepEqual(unwatch, []); assert.equal(shows(), OTHER_EMAIL); assert.deepEqual(kept(), [B, "sid-other"]); assert.equal(!!byTest("beta-gate"), false);
-  if (lag < 200) { assert.deepEqual(accepts(), []); assert.equal(JSON.parse(localStorage.getItem("pending-legal-accept")!).email, EMAIL, "what was ticked waits for its own account"); }
+  { assert.deepEqual(accepts(), []); assert.equal(JSON.parse(localStorage.getItem("pending-legal-accept")!).email, EMAIL, "what was ticked waits for its own account"); }
 }));
 
-test("another window's news just before this one's is in place, but this one stays: after the wait it goes on, and is accepted for once", async () => hurried(async () => {
+test("a conflicting announcement never matching storage stays blocked after the deadline", async () => hurried(async () => {
   const answer = await signsUp();
   await act(async () => { answer(); while (kept()?.[0] !== A) await sleep(1); }); await elsewhere("SIGNED_IN", second()); await settle(900);
-  assert.equal(shows(), EMAIL); assert.deepEqual(kept(), [A, "sid-late"]); assert.deepEqual(accepts().map(a => a[1]), [A, A]); assert.equal(!!byTest("catching-up"), false);
+  assert.equal(shows(), "nothing known"); assert.deepEqual(kept(), [A, "sid-late"]); assert.deepEqual(accepts(), []); assert.ok(byTest("catching-up"));
 }));
 
-test("another window's news that comes between this one's writing and its own news: this one stays, and goes on after the wait", async () => hurried(async () => {
+test("conflicting news between a local write and its notification stays blocked", async () => hurried(async () => {
   const answer = await signsUp(), { subscribeKept } = await import("../../web/src/late-signin.ts" as string); let told = false;
   // Said as the sign-in is written, before the auth client says anything of it.
   const stop = subscribeKept(() => { if (!told && kept()?.[0] === A) { told = true; void auth()._notifyAllSubscribers("SIGNED_IN", second(), false); } });
   try { answer(); await until("the writing", () => told); await settle(900); } finally { stop(); }
-  assert.equal(shows(), EMAIL); assert.deepEqual(kept(), [A, "sid-late"]); assert.deepEqual(accepts().map(a => a[1]), [A, A]);
+  assert.equal(shows(), "nothing known"); assert.deepEqual(kept(), [A, "sid-late"]); assert.deepEqual(accepts(), []); assert.ok(byTest("catching-up"));
 }));
 
-test("two other windows sign in at almost the same moment, and the one heard of first stays: this page goes on with it", async () => hurried(async () => {
+test("two conflicting remote sign-ins do not authorize a fallback to the first", async () => hurried(async () => {
   await open("/"); await act(async () => { put(second()); await auth()._notifyAllSubscribers("SIGNED_IN", second(), false); await auth()._notifyAllSubscribers("SIGNED_IN", first(), false); });
-  await settle(500); assert.equal(shows(), OTHER_EMAIL); assert.equal(!!byTest("catching-up"), false);
+  await settle(500); assert.equal(shows(), "nothing known"); assert.ok(byTest("catching-up"));
 }));
 
 test("another account takes this one's place, and no news comes: nothing is accepted for this one, and the page follows with no error", async () => {
@@ -314,3 +314,41 @@ test("what a new account ticked waits for its own first sign-in when another acc
   await comes(second()); mine.go(); await settle(120);
   assert.equal(JSON.parse(localStorage.getItem("pending-legal-accept")!).email, EMAIL);
 });
+
+// PR103 review: independently delayed notifications and storage visibility.
+test("acceptance waits beyond a 425 ms broadcast and 500 ms storage delay", async () => {
+  const answer = await signsUp();
+  answer(); await until("A stored", () => kept()?.[0] === A);
+  await settle(425); await elsewhere("SIGNED_IN", second());
+  assert.deepEqual(accepts(), [], "the losing sign-in must not accept before hearing B");
+  await settle(75); put(second()); await settle(200);
+  assert.deepEqual(accepts(), []); assert.equal(shows(), OTHER_EMAIL);
+});
+
+test("after C is announced, intermediate storage B never sends requests", async () => hurried(async () => {
+  await open("/todos", first()); fake.calls = [];
+  await elsewhere("SIGNED_IN", second()); await elsewhere("SIGNED_IN", third());
+  put(second()); await storageEvent(); await settle(300);
+  assert.deepEqual(fake.calls, [], "B is superseded even though it just became readable");
+  assert.ok(byTest("catching-up"));
+  put(third()); await storageEvent(); await settle(100);
+  assert.equal(shows(), EMAIL);
+  assert.equal(fake.calls.some(c => whoSent(c.auth)?.sub === B), false);
+}));
+
+test("a confirming window ignores the previous session rebroadcast on visibility", async () => hurried(async () => {
+  await open("/todos", first()); await comes(second()); await settle(350); fake.calls = [];
+  await act(async () => { document.dispatchEvent(new window.Event("visibilitychange") as any); });
+  await elsewhere("SIGNED_IN", first()); await settle(400);
+  assert.equal(shows(), OTHER_EMAIL); assert.equal(!!byTest("catching-up"), false);
+  assert.deepEqual(notB(), []);
+}));
+
+test("duplicate announcements preserve the original waiting deadline", async () => hurried(async () => {
+  await open("/todos", first()); fake.calls = [];
+  await elsewhere("SIGNED_IN", second()); await settle(100);
+  await elsewhere("SIGNED_IN", second()); await settle(100);
+  assert.ok(byTest("catching-up"), "the original deadline exposes Reload");
+  assert.deepEqual(fake.calls, []);
+  put(second()); await storageEvent(); assert.equal(shows(), OTHER_EMAIL);
+}));

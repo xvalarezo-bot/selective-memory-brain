@@ -8,15 +8,12 @@
 // refreshed token), so it is stopped there: the check and the write are one
 // step, with no wait between them.
 //
-// Two windows whose sign-ins are answered at almost the same moment each write
-// theirs before they hear of the other, and the one written last stays. A window
-// whose own sign-in met another's like that shows nobody until the storage tells
-// which one stayed (App.tsx), and what was ticked for an account goes out only once
-// that moment has passed.
-//
-// Known limit: a window reads its own writing at once, so when both are answered at
-// almost the same moment and the storage also takes longer than
-// `switchSettings.waitMs` to show the other's, the page goes by its own until it does.
+// Form acceptance waits for the full storage-settling interval (App.tsx).
+// Once a conflicting sign-in is announced, the page waits for that exact session;
+// elapsed time never authorizes a session that conflicts with the announcement.
+// Without any notification, a competing write hidden beyond that interval cannot
+// be distinguished from an uncontested sign-in. Reload is the explicit recovery
+// for conflicting announcements that never converge.
 import { AuthError, type Session } from "@supabase/supabase-js";
 import { SIGNED_IN_ELSEWHERE } from "./auth-url";
 
@@ -25,8 +22,6 @@ interface Flight { from: string | null; overtaken: boolean; refresh: boolean; li
 type Kept = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 const read = (raw: string | null): Partial<Session> | null => { try { return JSON.parse(raw ?? "null"); } catch { return null; } };
-/** So close together, two sign-ins may have been written before either window heard of the other. */
-export const NEAR_MS = 250;
 const userOf = (raw: string | null) => read(raw)?.user?.id ?? null;
 
 /** `onRefused`: one came too late. `onKept`: one that was asked for here is in place now. */
