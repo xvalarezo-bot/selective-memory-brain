@@ -28,11 +28,14 @@ export const UNTIMED = 20;
 export const DRILL_SHARD = 1;
 /** Files that run after another one, on the same shard.
  *  A workaround; its cause is not proven. First on an empty database, the stale-page table failed 3
- *  times out of 3 with "different vector dimensions 384 and 0". After the import file, which leaves
- *  10,000 cues and came before it in a full run too, it has passed. The local database has pgvector
- *  0.8.2, and 0.8.4 lists a fix for "inserts during HNSW vacuuming", which would fit. To settle it:
- *  run the table alone on 0.8.2 and on 0.8.4. */
-export const AFTER: Record<string, string> = { "test/e2e/stale-page-table.test.ts": "test/e2e/edits-imports-exports.test.ts" };
+ *  times out of 3 with "different vector dimensions 384 and 0". After a file that leaves 10,000 cues
+ *  or more, as in a full run, it has passed. The local database has pgvector 0.8.2, and 0.8.4 lists a fix for
+ *  "inserts during HNSW vacuuming", which would fit. To settle it: run the table alone on 0.8.2 and
+ *  on 0.8.4. */
+export const AFTER: Record<string, string> = {
+  "test/e2e/stale-page-table.test.ts": "test/e2e/edits-imports-exports.test.ts",
+  "test/e2e/stale-page-table-saving.test.ts": "test/e2e/restore-pieces.test.ts",
+};
 /** And the file whose rows the drill backs up and restores: 5,000 memories, as in a full run. */
 export const DRILL_AFTER = "test/e2e/restore-pieces.test.ts";
 
@@ -55,14 +58,16 @@ export function split(files: string[], shards: number, timings: Timings, drill: 
     for (const f of [first, then]) if (!files.includes(f)) throw new Error(`${f} is named in AFTER, but isn't on disk`);
     // Each shard runs its files by name.
     if (byName(first, then) >= 0) throw new Error(`${first} doesn't come before ${then}`);
+    if (joined.has(first) || joined.has(then)) throw new Error(`${first} or ${then} is in AFTER twice`);
     units.push([first, then]); joined.add(first).add(then);
   }
+  units.push(...files.filter(f => !joined.has(f)).map(f => [f]));
   if (drill.length) {
-    if (!files.includes(drillAfter) || joined.has(drillAfter)) throw new Error(`${drillAfter} can't go before the drill`);
-    give(DRILL_SHARD - 1, [drillAfter]); joined.add(drillAfter);
+    const at = units.findIndex(u => u.includes(drillAfter));
+    if (at < 0) throw new Error(`${drillAfter} can't go before the drill: it isn't on disk`);
+    give(DRILL_SHARD - 1, units.splice(at, 1)[0]);
     load[DRILL_SHARD - 1] += time(drill);
   }
-  units.push(...files.filter(f => !joined.has(f)).map(f => [f]));
   for (const u of units.sort((a, b) => time(b) - time(a) || byName(a[0], b[0]))) give(load.indexOf(Math.min(...load)), u);
   return out.map(l => l.sort(byName));
 }

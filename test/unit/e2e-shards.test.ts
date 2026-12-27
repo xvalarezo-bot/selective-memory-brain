@@ -38,13 +38,29 @@ test("a file that runs after another is on the same shard, later", () => {
   assert.deepEqual(split(["a", "b", "c", "d", "z"], 3, t, [], { z: "a" }), [["b"], ["a", "d", "z"], ["c"]]);
   assert.throws(() => split(["a", "b"], 2, t, [], { b: "gone" }), /gone is named in AFTER, but isn't on disk/);
   assert.throws(() => split(["a", "b"], 2, t, [], { a: "b" }), /b doesn't come before a/);
+  assert.throws(() => split(["a", "b", "c"], 2, t, [], { b: "a", c: "a" }), /a or c is in AFTER twice/);
   assert.throws(() => split(["a", "b"], 2, t, ["drill"], {}, "gone"), /gone can't go before the drill/);
+  // What the drill follows can itself be followed: all of it goes to the first shard.
+  assert.deepEqual(split(["a", "b", "c", "z"], 2, { ...t, drill: 70 }, ["drill"], { z: "a" }, "a"), [["a", "z"], ["b", "c"]]);
   const plan = split(onDisk, 4, timings, drillOnDisk);
   for (const [then, first] of Object.entries(AFTER)) {
     const l = plan.find(l => l.includes(then))!;
     assert.ok(l.includes(first) && l.indexOf(first) < l.indexOf(then), `${then} after ${first}`);
   }
   assert.ok(plan[DRILL_SHARD - 1].includes(DRILL_AFTER));
+});
+
+test("the stale-page table's two files hold the same rules, word for word, and all seven tests between them", () => {
+  const [all, saving] = ["stale-page-table", "stale-page-table-saving"].map(f => readFileSync(`test/e2e/${f}.test.ts`, "utf8"));
+  const between = (s: string, from: string, to: string) => { const a = s.indexOf(from), b = s.indexOf(to, a); assert.ok(a >= 0 && b > a, `${from} … ${to}`); return s.slice(a, b); };
+  const start = "import { before, after, test }", skipped = "/** Cells whose history can't happen";
+  assert.equal(between(saving, start, skipped), between(all, start, "// ---------------------------------------------------------------- wrong decisions"));
+  const counts = (s: string) => between(s, skipped, "};\n") + "};\n";
+  assert.equal(counts(saving), counts(all));
+  const tests = (s: string) => [...s.matchAll(/^test\("(.*)", /gm)].map(m => m[1]);
+  assert.deepEqual(tests(saving), ["two changes, the second still being saved, wherever the first or the second moves a status"]);
+  assert.deepEqual(tests(all), ["wrong decisions are caught, in every action", "the versions Review sends are the ones the page was given", "one change in between, or none",
+    "one change still being saved as the decision arrives", "one change landing in the middle of the owner's save, between what it reads", "every two changes in between, in either order"]);
 });
 
 // ---------------------------------------------------------------- finding the files
