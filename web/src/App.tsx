@@ -1,6 +1,6 @@
 import { SkyCameras, newCameras } from "./skyCamera";
 import { useMemo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { api, configured, hearSignIn, linkAccount, press, showing, forgetSignInEnded, rereadSignInWith, showAccount, linkProblem, openaiConsentVersion, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
+import { aboutSignIn, api, configured, storageAgrees, storageSettles, hearSignIn, linkAccount, press, showing, forgetSignInEnded, rereadSignInWith, showAccount, linkProblem, openaiConsentVersion, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
 import { ErrorBoundary, CrashNote, CrashPage } from "./ErrorBoundary";
 import { LinkProblemNote, NewPasswordPage } from "./pages/Password";
 import { ConfirmPage } from "./pages/Confirm";
@@ -30,7 +30,7 @@ import { AddFriendPage } from "./pages/AddFriend";
 import { FriendsPage } from "./pages/Friends";
 import { SharedPage } from "./pages/Shared";
 import { clearInvite, pendingInvite } from "./invite";
-import { otherKept, subscribeKept, tellKept } from "./late-signin";
+import { nobodyHere, otherKept, subscribeKept, tellKept } from "./late-signin";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
 import { LegalBoxes, LegalNote, NO_TICKS, acceptLegal, expireSignupLegal, forgetSignupLegal, sendSignupLegal } from "./legal-accept";
 import { forgetTour, keepSavingTour } from "./tour";
@@ -119,9 +119,10 @@ function DeletionCheck() {
 /** Someone pressed Sign in or opened an email link, and another account signed in here before it was answered. */
 function OtherKept() {
   const { t } = useT();
-  if (!useSyncExternalStore(subscribeKept, otherKept)) return null;
+  const other = useSyncExternalStore(subscribeKept, otherKept);
+  if (!other) return null;
   return <div className="notice warn deletion-check" role="alert" data-testid="other-kept">
-    <p>{t.auth.otherKept}</p>
+    <p>{other === "left" ? t.auth.otherLeft : t.auth.otherKept}</p>
     <div className="actions"><button className="btn small" onClick={() => tellKept(false)}>{t.openai.understood}</button></div>
   </div>;
 }
@@ -134,7 +135,11 @@ function Shell() {
   // Read as a store, so the sign-in screen redraws when a deletion finishes after it is already showing.
   const showDeleted = useSyncExternalStore(subscribeDeletion, accountDeleted);
   const path = usePath();
-  const [session, setSessionState] = useState<Session | null | undefined>(undefined);
+  const [signedIn, setSessionState] = useState<Session | null | undefined>(undefined);
+  // Another window changed the sign-in, and this page can't read the change yet: nobody is shown until it can,
+  // so nothing goes out as the account before, or fails as the next one.
+  const [switching, setSwitching] = useState(false);
+  const session = switching ? undefined : signedIn;
   // The sign-in couldn't be read (offline, no answer): say so, with a way to try again.
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [startTry, setStartTry] = useState(0);
@@ -148,8 +153,9 @@ function Shell() {
     if (lastUser.current && lastUser.current !== s?.user.id) { setProblem(null); if (s) clearInvite(); }
     lastUser.current = s?.user.id ?? null;
     if (s) { hadSession.current = true; forgetSignInEnded(); }
-    setSessionState(s);
+    setSwitching(false); setSessionState(s);
   }, []);
+  useEffect(() => { nobodyHere(session === null); }, [session === null]); // eslint-disable-line react-hooks/exhaustive-deps
   const cameras = useMemo(newCameras, [session?.user.id]);
   // /me for the account signed in now: never another account's, after a switch.
   const [meOf, setMeOf] = useState<{ uid: string; me: Me } | null>(null);
@@ -170,6 +176,8 @@ function Shell() {
   }, []);
   // A link the page was opened from that didn't work, shown to a signed-in person too.
   const [problem, setProblem] = useState<LinkProblem | null>(null);
+  // Counts the news of the sign-in: only the newest is shown.
+  const news = useRef(0);
   useEffect(() => {
     let live = true;
     setSessionError(null);
@@ -189,21 +197,36 @@ function Shell() {
     return () => { live = false; };
   }, [startTry, setRecoveringFor, setSession]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    const { data } = supabase.auth.onAuthStateChange((e, s) => {
-      // The first session comes through the line above, together with what the link was.
-      if (e === "INITIAL_SESSION") return;
-      // Told late: another account signed in here since, so that is the one to show.
-      if (s && !hearSignIn(s)) { void readSession().then(setSession, () => {}); return; }
+    /** The storage never said what the news said: shown is what requests go by, and again once that changes. */
+    let unsettled = false;
+    const readNow = () => { void readSession().then(setSession, (e: unknown) => { setSwitching(false); setSessionState(undefined); setSessionError(e instanceof Error ? e.message : t.failed); }); };
+    const changedLate = (e: StorageEvent) => { if (unsettled && aboutSignIn(e)) readNow(); };
+    window.addEventListener("storage", changedLate);
+    const show = (e: string, s: Session | null) => {
       if (e === "PASSWORD_RECOVERY" && s) setRecoveringFor(s.user.id);
       else if (e === "SIGNED_OUT" || (s && recoveringAccount() && recoveringAccount() !== s.user.id)) setRecoveringFor(null);
       // Signed out (here or in another tab): a friend's code waiting on this device goes too.
       if (e === "SIGNED_OUT" && hadSession.current) clearInvite();
       if (s) setSessionError(null);
       setSession(s);
+    };
+    const { data } = supabase.auth.onAuthStateChange((e, s) => {
+      // The first session comes through the line above, together with what the link was.
+      if (e === "INITIAL_SESSION") return;
+      // Told late: another account signed in here since, so that is the one to show.
+      if (s && !hearSignIn(s)) { void readSession().then(setSession, () => {}); return; }
+      const turn = ++news.current;
+      unsettled = false;
+      if (storageAgrees(s)) return show(e, s);
+      setSwitching(true);
+      void storageSettles(s, () => news.current !== turn).then(agrees => {
+        if (news.current !== turn) return;
+        if (agrees) show(e, s); else { unsettled = true; readNow(); }
+      });
     });
     // The new password was saved in another tab: this one stops asking for it.
     const stop = onRecoveryDoneElsewhere(() => setRecoveringForState(null));
-    return () => { data.subscription.unsubscribe(); stop(); };
+    return () => { news.current++; data.subscription.unsubscribe(); window.removeEventListener("storage", changedLate); stop(); };
   }, [setRecoveringFor, setSession]);
 
   // A beta-notice accept ticked on the sign-in form is sent once the session
@@ -315,8 +338,10 @@ function Shell() {
         <code> SUPABASE_SERVICE_ROLE_KEY</code>; {t.setup.after}</p>
     </div></main>;
   }
+  // An email's link stays on the page through a switch: it may be on its way already.
+  if (switching && isConfirmPath(path)) return <ConfirmPage session={signedIn ?? null} onRecovery={setRecoveringFor} />;
   if (session === undefined) {
-    if (sessionError) return <StartProblem title={t.errors.sessionTitle} error={sessionError}
+    if (sessionError && !switching) return <StartProblem title={t.errors.sessionTitle} error={sessionError}
       onRetry={() => setStartTry(n => n + 1)} onSignOut={() => { void signOut("local").then(() => setStartTry(n => n + 1)); }} />;
     return <main className="center-page"><p className="muted" role="status">{t.shell.loading}</p></main>;
   }

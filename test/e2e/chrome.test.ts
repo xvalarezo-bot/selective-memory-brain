@@ -854,6 +854,40 @@ test("two windows: a sign-in answered after the other window signed in as someon
   } finally { await ctx.close(); }
 });
 
+test("two windows: one that hears of a confirmation link or a plain sign-in before it can read it follows, with no error", { skip }, async () => {
+  const a = await signUp(), email = `e2e-link-${randomUUID()}@example.com`, ctx = await browser.newContext();
+  const { data, error } = await admin().auth.admin.generateLink({ type: "signup", email, password: `pw-${randomUUID()}` }); assert.ifError(error);
+  try {
+    const [one, two] = [await ctx.newPage(), await ctx.newPage()];
+    // The first window reads what the other one wrote half a second late, as Firefox can: what it writes itself, at once.
+    await one.addInitScript({ content: `(() => {
+      const { getItem, setItem, removeItem } = Storage.prototype, known = {}, mine = k => k.endsWith("-auth-token");
+      Storage.prototype.getItem = function (k) {
+        const v = getItem.call(this, k); if (!mine(k)) return v;
+        const s = known[k] ??= { v, since: 0 }; if (v === s.v) return v;
+        if (s.next !== v) { s.next = v; s.since = performance.now(); }
+        if (performance.now() - s.since < 500) return s.v;
+        s.v = v; return v;
+      };
+      Storage.prototype.setItem = function (k, v) { setItem.call(this, k, v); if (mine(k)) known[k] = { v: String(v), since: 0 }; };
+      Storage.prototype.removeItem = function (k) { removeItem.call(this, k); if (mine(k)) known[k] = { v: null, since: 0 }; };
+    })();` });
+    const signIn = async (p: Page) => {
+      await p.getByLabel("Email").first().fill(a.email); await p.getByLabel("Password").first().fill(a.password!);
+      await p.getByTestId("beta-accept").check(); await p.locator('form button[type="submit"]').first().click();
+    };
+    const shows = (p: Page, who: string) => p.getByTestId("signed-in-email").filter({ hasText: who }).waitFor({ timeout: 15_000 });
+    await one.goto(`${h.base}/`); await signIn(one); await shows(one, a.email);
+    await one.evaluate(() => { (window as any).problems = 0; new MutationObserver(() => { if (document.querySelector('[data-testid="start-problem"]')) (window as any).problems++; }).observe(document.body, { childList: true, subtree: true }); });
+    // A confirmation link in the second window, over the first account; then a sign-out and a plain sign-in there.
+    await two.goto(`${h.base}/auth/confirm?token_hash=${data.properties!.hashed_token}&type=signup`); await two.getByTestId("confirm-button").click();
+    await shows(two, email); await shows(one, email);
+    await two.getByRole("button", { name: "Sign out", exact: true }).first().click(); await one.getByRole("tab", { name: "Sign in" }).waitFor();
+    await signIn(two); await shows(two, a.email); await shows(one, a.email);
+    assert.equal(await one.evaluate(() => (window as any).problems), 0, "no error, not even for a moment");
+  } finally { await ctx.close(); }
+});
+
 test("a friend's QR code opened signed out waits through sign-up, then makes friends on one press", { skip }, async () => {
   const ana = await signUp();
   const anaName = await withUsername(h, ana);

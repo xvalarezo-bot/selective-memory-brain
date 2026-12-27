@@ -44,13 +44,29 @@ const signIns = guardSignIns(({ token, refresh }) => {
   // One nobody will use doesn't stay open on the auth server. A refreshed one is an older sign-in, which may still be open elsewhere.
   if (!refresh) { void supabase.auth.admin.signOut(token, "local").catch(() => {}); tellKept(true); }
   readAgain();
-});
+}, () => tellKept(false));
 const auth = startAuth(options => {
   const client = createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: { ...options, ...(signIns.storage ? { storage: signIns.storage } : {}) }, global: { fetch: authFetch } });
   signIns.keepsUnder((client.auth as unknown as { storageKey: string }).storageKey);
   return client;
 });
 export const supabase = auth.client;
+/** How long the page waits for the browser's storage to say what another window's news says. Tests shorten it. */
+export const switchSettings = { waitMs: 3_000, everyMs: 50 };
+/** The browser's storage says the same as this news: requests go out as whoever is stored there. */
+export function storageAgrees(s: Session | null): boolean {
+  const held = signIns.held();
+  return held === undefined || signInKey(held?.user && held.access_token ? held as Session : null) === signInKey(s);
+}
+/** Waits, not for long, until it does. False if it never did, or `off()` says the news is old. */
+export async function storageSettles(s: Session | null, off: () => boolean): Promise<boolean> {
+  for (const end = Date.now() + switchSettings.waitMs; !off() && Date.now() < end;) {
+    await new Promise(r => setTimeout(r, switchSettings.everyMs));
+    if (storageAgrees(s)) return !off();
+  }
+  return false;
+}
+export const aboutSignIn = signIns.about;
 /** What the page is told of a sign-in: whether it is still news, or another account has come since. */
 export function hearSignIn(s: Session): boolean { if (signIns.replaced(s.access_token)) return false; signIns.seen(s.user.id); return true; }
 /** The account that the email link this page was opened from signed in. */

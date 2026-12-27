@@ -6,9 +6,10 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { act } from "react";
 import { fake, fakeMe, fakeSession, json, mount, unmount, sleep, startApp, stopApp, until, click, byTest, whoSent, EMAIL, OTHER_EMAIL, OTHER_USER_ID as B, STORAGE_KEY, SUPABASE, USER_ID as A } from "../e2e/fake-app.js";
+import { STRINGS } from "../../web/src/i18n.js";
 
 /** The sign-in that answers late, as A, in a session of its own. */
-const late = () => fakeSession({ n: 7, sid: "sid-late" }), second = () => fakeSession({ other: true }), third = () => fakeSession({ n: 3, sid: "sid-elsewhere" });
+const late = () => fakeSession({ n: 7, sid: "sid-late" }), first = () => fakeSession({ sid: "sid-first" }), second = () => fakeSession({ other: true }), third = () => fakeSession({ n: 3, sid: "sid-elsewhere" });
 const HASH = "a".repeat(56), VERIFIER = `${STORAGE_KEY}-code-verifier`;
 type Held = { is: RegExp; hit: boolean; go: () => void; wait: Promise<void> };
 /** The link the page was opened from. */
@@ -22,11 +23,12 @@ const elsewhere = async (e: string, s: object | null) => { const c = new Broadca
 const comes = async (s: object, heard = true) => { localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); if (heard) await elsewhere("SIGNED_IN", s); };
 const leaves = async () => { localStorage.removeItem(STORAGE_KEY); await elsewhere("SIGNED_OUT", null); };
 
+let failing = false;
 let inner: typeof fetch;
 const wrapped = (async (input: any, init: any = {}) => {
   const url = String(input?.url ?? input), what = url.replace(`${SUPABASE}/auth/v1`, "");
   let answer: Response | null = null;
-  if (/^\/(?:token|signup|verify)/.test(what)) { answer = json(late()); if (held && !held.hit && held.is.test(what)) { const h = held; h.hit = true; await h.wait; } return answer; }
+  if (/^\/(?:token|signup|verify)/.test(what)) { answer = failing ? json({ code: 403, error_code: "otp_expired", msg: "expired" }, 403) : json(late()); if (held && !held.hit && held.is.test(what)) { const h = held; h.hit = true; await h.wait; } return answer; }
   return inner(input, init);
 }) as typeof fetch;
 
@@ -81,6 +83,7 @@ const COMES: Record<string, { change: () => Promise<void>; now: unknown[] | null
 };
 /** Who the page shows: the account's name on it, or the sign-in form. */
 const shows = () => /sam[_.]example/.test(document.body.textContent!) ? OTHER_EMAIL : /pat[_.]example/.test(document.body.textContent!) ? EMAIL : document.querySelector(".auth-card") ? null : "nothing known";
+const W = STRINGS.en.auth, note = () => byTest("other-kept")?.querySelector("p")!.textContent ?? null;
 const ended = () => fake.logoutCalls.map(c => [whoSent(c.auth)!.session_id, c.scope]);
 
 test("a reset link's code answered after another account signed in: that account stays, and is not asked for a new password", async () => {
@@ -100,7 +103,7 @@ for (const [what, w] of Object.entries(WAYS)) for (const [how, c] of Object.entr
     // A page that hasn't heard of the other account still shows its own, and sends nothing for either (account-switch.test.ts).
     assert.equal(shows(), w.refresh && /hasn't heard/.test(how) ? EMAIL : c.email, "the page");
     assert.deepEqual(ended(), w.refresh ? [] : [["sid-late", "local"]], "only the late sign-in is closed");
-    assert.equal(!!byTest("other-kept"), !w.refresh, "said, when somebody pressed for it");
+    assert.equal(note(), w.refresh ? null : c.now ? W.otherKept : W.otherLeft, "said, when somebody pressed for it, and true of who is here now");
     assert.deepEqual(fake.calls.filter(x => whoSent(x.auth)?.sub !== B), [], "nothing is sent for the late one");
     assert.equal(sessionStorage.getItem("password-recovery"), null);
   });
@@ -140,6 +143,69 @@ test("a sign-in the client writes twice never takes the place of an account that
   const put = (s: object) => g.storage.setItem("k", JSON.stringify(s)), at = () => JSON.parse(localStorage.getItem("k")!).user.id;
   put(second()); await g.watch(`${SUPABASE}/auth/v1/verify`, B, async () => json(late())); put(late()); assert.equal(at(), A, "opened over another account: it switches"); put(late());
   put(second()); assert.throws(() => put(late()), /first/); assert.equal(at(), B); assert.deepEqual(refused, [late().access_token]);
+});
+
+// ------------------------------------------------ the news comes before the storage
+// In Firefox a window can hear of a sign-in before it can read it: its storage still says what was there before.
+/** What the other window did, and what this browser holds once it can be read. */
+const NEWS: Record<string, { event: string; s: () => object | null; email: string | null }> = {
+  "a plain sign-in": { event: "SIGNED_IN", s: second, email: OTHER_EMAIL },
+  "a confirmation link": { event: "SIGNED_IN", s: () => fakeSession({ other: true, n: 4, sid: "sid-link" }), email: OTHER_EMAIL },
+  "a reset link": { event: "PASSWORD_RECOVERY", s: second, email: OTHER_EMAIL },
+  "a sign-out": { event: "SIGNED_OUT", s: () => null, email: null },
+};
+const PAGES: Record<string, { at: string; s: () => object | null }> = {
+  "the sign-in form": { at: "/", s: () => null }, "another account's app": { at: "/todos", s: first }, "a link's page, signed out": { at: `/auth/confirm?token_hash=${HASH}&type=email`, s: () => null },
+  "a link's page, over another account": { at: `/auth/confirm?token_hash=${HASH}&type=email`, s: first },
+};
+const put = (s: object | null) => { if (s) localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); else localStorage.removeItem(STORAGE_KEY); };
+/** Watches the page all along: an error that comes and goes counts too. */
+async function watched(run: () => Promise<void>) {
+  const seen = new Set<string>(), look = () => { if (byTest("start-problem") || /Couldn't check your sign-in|signed in to another account|sign-in ended/i.test(document.body.textContent!)) seen.add(document.body.textContent!.slice(0, 200)); };
+  const o = new window.MutationObserver(look as any); o.observe(document.body as any, { childList: true, subtree: true, characterData: true });
+  try { await run(); look(); } finally { o.disconnect(); }
+  return [...seen];
+}
+for (const [what, n] of Object.entries(NEWS)) for (const [where, p] of Object.entries(PAGES))
+  test(`${what} in another window, heard on ${where} before the storage says so: no error, and the page follows`, async () => {
+    if (!n.s() && !p.s()) return;   // nobody was signed in
+    await open(p.at, p.s()); const s = n.s(); fake.calls = []; fake.logoutCalls = [];
+    const errors = await watched(async () => { await elsewhere(n.event, s); await settle(150); put(s); await settle(200); });
+    assert.deepEqual(errors, []); assert.deepEqual(fake.logoutCalls, []);
+    // Nothing goes out for the account before, or for nobody.
+    assert.deepEqual(fake.calls.map(c => whoSent(c.auth)?.sub).filter(x => x !== (s ? B : "")), []);
+    if (p.at === "/" || p.at === "/todos") assert.equal(shows(), n.email); else { assert.ok(byTest("confirm-button")); assert.equal(byTest("confirm-signed-in")?.textContent?.includes(OTHER_EMAIL) ?? false, !!s); }
+    assert.equal(sessionStorage.getItem("password-recovery"), what === "a reset link" ? B : null);
+  });
+
+test("news the storage never confirms: the page goes by the storage, with no error, and follows it when it changes", async () => {
+  const usual = { ...fake.apiModule.switchSettings }; Object.assign(fake.apiModule.switchSettings, { waitMs: 200, everyMs: 20 });
+  try {
+    for (const from of [null, first()]) {
+      await open("/todos", from); const errors = await watched(async () => {
+        await elsewhere("SIGNED_IN", second()); await settle(400); assert.equal(shows(), from ? EMAIL : null, "as stored");
+        put(second()); await act(async () => { window.dispatchEvent(new window.StorageEvent("storage", { key: STORAGE_KEY }) as any); await sleep(80); }); assert.equal(shows(), OTHER_EMAIL, "once it says so");
+      });
+      assert.deepEqual(errors, []);
+    }
+    // Newer news ends the wait for older: the last one counts.
+    await open("/todos", first()); await elsewhere("SIGNED_IN", second()); await elsewhere("SIGNED_IN", third()); put(third()); await settle(300); assert.equal(shows(), EMAIL); assert.deepEqual(kept(), [A, "sid-elsewhere"]);
+  } finally { Object.assign(fake.apiModule.switchSettings, usual); }
+});
+
+test("a link pressed here while the news waits for the storage still gets its answer on its own page", async () => {
+  await open(`/auth/confirm?token_hash=${HASH}&type=email`); hold(/^\/verify/); const mine = held!; failing = true;
+  try {
+    await click(byTest("confirm-button")); await until("the request", () => mine.hit); await elsewhere("SIGNED_IN", second());
+    mine.go(); await settle(120); assert.equal(byTest("confirm-problem")?.dataset.problem, "expired"); put(second()); await settle(150);
+    assert.equal(byTest("confirm-problem")?.dataset.problem, "expired", "and it stays"); assert.deepEqual(kept(), [B, "sid-other"]);
+  } finally { failing = false; }
+});
+
+test("the notice follows who is here, and goes once a sign-in here goes through", async () => {
+  hold(/grant_type=password/); const mine = held!; await WAYS.password.start(); await until("the request", () => mine.hit); await comes(second()); mine.go(); await settle(120);
+  assert.equal(note(), W.otherKept); await leaves(); await settle(); assert.equal(note(), W.otherLeft);
+  held = null; await form("Sign in"); await until("the sign-in", () => kept()?.[1] === "sid-late"); await settle(); assert.equal(note(), null);
 });
 
 test("what a new account ticked waits for its own first sign-in when another account stayed", async () => {

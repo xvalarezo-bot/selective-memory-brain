@@ -7,6 +7,11 @@
 // whichever way it was made (password, new account, email link, reset link,
 // refreshed token), so it is stopped there: the check and the write are one
 // step, with no wait between them.
+//
+// Known limit: two windows whose sign-ins are answered at almost the same moment.
+// Until one can read or has heard what the other wrote, neither knows, and the one
+// written last stays. Every window then shows that account, and nothing is sent as
+// the other.
 import { AuthError, type Session } from "@supabase/supabase-js";
 import { SIGNED_IN_ELSEWHERE } from "./auth-url";
 
@@ -17,7 +22,8 @@ type Kept = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 const read = (raw: string | null): Partial<Session> | null => { try { return JSON.parse(raw ?? "null"); } catch { return null; } };
 const userOf = (raw: string | null) => read(raw)?.user?.id ?? null;
 
-export function guardSignIns(onRefused: (late: { token: string; refresh: boolean }) => void) {
+/** `onRefused`: one came too late. `onKept`: one that was asked for here is in place now. */
+export function guardSignIns(onRefused: (late: { token: string; refresh: boolean }) => void, onKept: () => void = () => {}) {
   const flights = new Set<Flight>(), answered = new Map<string, Flight>();
   let kept: Kept | null = null, key = "", linked: string | null = null;
   try { kept = window.localStorage; } catch { /* no storage: the auth client keeps the sign-in in this page alone */ }
@@ -38,6 +44,7 @@ export function guardSignIns(onRefused: (late: { token: string; refresh: boolean
         if (flight.link) linked = mine;
       }
       kept!.setItem(k, value);
+      if (flight && !flight.refresh) onKept();
     },
   } : undefined;
 
@@ -45,6 +52,11 @@ export function guardSignIns(onRefused: (late: { token: string; refresh: boolean
     storage,
     /** Where the auth client keeps the sign-in; known once it is made. */
     keepsUnder(k: string) { key = k; },
+    /** What this browser holds now, as this page reads it; undefined when it keeps nothing. News from another window can come
+     *  before the page reads what that window wrote (Firefox does this). */
+    held: (): Partial<Session> | null | undefined => kept ? read(kept.getItem(key)) : undefined,
+    /** Whether a change to the browser's storage is about the sign-in. */
+    about: (e: StorageEvent) => e.key === null || e.key === key,
     /** This sign-in was answered here, and another account's has taken its place since: news of it is old. */
     replaced(token: string): boolean {
       const flight = answered.get(token), now = flight ? userOf(kept!.getItem(key)) : null;
@@ -70,9 +82,12 @@ export function guardSignIns(onRefused: (late: { token: string; refresh: boolean
   };
 }
 
-// Said over every screen, until it is read: whoever pressed Sign in now sees another account's app.
-let told = false;
+// Said over every screen, until it is read or a sign-in here goes through: whoever pressed Sign in now sees
+// another account's app, or the sign-in form again if that account has left already.
+let told = false, out = false;
 const hearing = new Set<() => void>();
 export const subscribeKept = (f: () => void) => { hearing.add(f); return () => { hearing.delete(f); }; };
-export const otherKept = () => told;
+export const otherKept = (): false | "stays" | "left" => told && (out ? "left" : "stays");
+/** The page shows the sign-in form: nobody is signed in here now. */
+export function nobodyHere(on: boolean) { if (out === on) return; out = on; for (const f of hearing) f(); }
 export function tellKept(on: boolean) { told = on; for (const f of hearing) f(); }
