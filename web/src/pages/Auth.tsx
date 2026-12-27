@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { linkProblem, supabase } from "../api";
 import type { LinkProblem } from "../auth-url";
 import { Brand, ErrorNote, LangToggle, PasswordField } from "../ui";
-import { NEW_PASSWORD_MIN, authKind, hidesAccount, noAnswer, returnUrl, signUpOutcome, suggestEmail } from "../account";
+import { NEW_PASSWORD_MIN, authKind, hidesAccount, noAnswer, returnUrl, sameEmail, signUpOutcome, suggestEmail } from "../account";
 import { MemoryGraph } from "../MemoryGraph";
 import { useT } from "../i18n";
 import { DisclaimerText, LegalLinks, rememberSigninAccept } from "../disclaimer";
@@ -30,6 +30,8 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
   const [problem, setProblem] = useState<LinkProblem | null>(null);
   const [accepted, setAccepted] = useState(false);
   const [ticks, setTicks] = useState(NO_TICKS);
+  // The boxes were emptied because the email changed: said beside them until one is ticked again.
+  const [cleared, setCleared] = useState(false);
   // The address the person said to keep although it looks mistyped.
   const [keptAsTyped, setKeptAsTyped] = useState<string | null>(null);
   const { t, lang } = useT();
@@ -42,7 +44,20 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
     window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
   }, []);
 
-  const setMode = (m: Mode) => { setModeState(m); setError(null); setOutcome(null); };
+  // A tick is about the address and the form it was made on (the Terms box says
+  // "I'm 13 or older"): with another address, or another form, every box starts empty.
+  const emptyBoxes = () => { setAccepted(false); setTicks(NO_TICKS); };
+  const changeEmail = (to: string) => {
+    if (!sameEmail(to, email)) {
+      if (accepted || ticks.terms || ticks.privacy) setCleared(true);
+      emptyBoxes();
+    }
+    setEmail(to);
+  };
+  const setMode = (m: Mode) => {
+    if (m !== mode) { emptyBoxes(); setCleared(false); }
+    setModeState(m); setError(null); setOutcome(null);
+  };
   const typed = email.trim();
   const suggestion = mode === "signup" && keptAsTyped !== typed ? suggestEmail(typed) : null;
   /** The words for an auth error, from its code; the server's own words only when nothing fits. */
@@ -64,7 +79,7 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
     if (mode === "signup" && password.length < NEW_PASSWORD_MIN) { setError(t.auth.tooShort(NEW_PASSWORD_MIN)); return; }
     setBusy(true); setError(null); setOutcome(null);
     // The accept is recorded once the session starts (the server needs to know who accepted).
-    rememberSigninAccept(lang);
+    rememberSigninAccept(lang, typed);
     try {
       if (mode === "signup") {
         // Kept before the request: an account that needs no confirmation is signed in before the answer is back.
@@ -99,7 +114,7 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
     if (!typed) { setError(t.emailFirst); return; }
     if (!accepted) { setError(t.beta.acceptFirst); return; }
     setBusy(true); setError(null); setOutcome(null);
-    rememberSigninAccept(lang);
+    rememberSigninAccept(lang, typed);
     // A sign-in link never makes an account: a mistyped address must not become a new, empty one.
     const { error } = await supabase.auth.signInWithOtp({
       email: typed, options: { shouldCreateUser: false, emailRedirectTo: returnUrl(window.location.href) },
@@ -143,7 +158,7 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
           <p>{outcome.kind === "confirm" ? t.auth.confirmSent(outcome.email) : outcome.kind === "resent" ? t.auth.resent(outcome.email) : t.auth.unconfirmed}</p>
           <div className="actions">
             <button type="button" className="btn" disabled={busy} onClick={() => resend(outcome.email)}>{t.auth.resend}</button>
-            {outcome.kind !== "unconfirmed" && <button type="button" className="btn ghost" onClick={() => { setOutcome(null); setPassword(""); }}>{t.auth.changeEmail}</button>}
+            {outcome.kind !== "unconfirmed" && <button type="button" className="btn ghost" onClick={() => { setOutcome(null); setPassword(""); emptyBoxes(); }}>{t.auth.changeEmail}</button>}
           </div>
         </div>);
       case "invalid": return (
@@ -158,7 +173,7 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
 
   const emailField = (
     <label>{t.email}<input type="email" required autoComplete="email" value={email}
-      onChange={e => { setEmail(e.target.value); setOutcome(null); }} /></label>
+      onChange={e => { changeEmail(e.target.value); setOutcome(null); }} /></label>
   );
 
   const form = mode === "reset" ? (
@@ -191,7 +206,7 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
           <div className="notice warn" role="status" data-testid="email-suggestion">
             <p>{t.auth.typo(suggestion)}</p>
             <div className="actions">
-              <button type="button" className="btn" onClick={() => { setEmail(suggestion); setError(null); }}>{t.auth.useSuggestion(suggestion)}</button>
+              <button type="button" className="btn" onClick={() => { changeEmail(suggestion); setError(null); }}>{t.auth.useSuggestion(suggestion)}</button>
               <button type="button" className="btn ghost" onClick={() => { setKeptAsTyped(typed); setError(null); }}>{t.auth.keepTyped}</button>
             </div>
           </div>
@@ -203,11 +218,12 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
         <section className="beta-note" aria-label={t.beta.region} data-testid="beta-signin">
           <p><DisclaimerText text={t.beta.signin} privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>
           <label className="check">
-            <input type="checkbox" required checked={accepted} onChange={e => setAccepted(e.target.checked)} data-testid="beta-accept" />
+            <input type="checkbox" required checked={accepted} onChange={e => { setAccepted(e.target.checked); setCleared(false); }} data-testid="beta-accept" />
             <span>{t.beta.acceptSignin}</span>
           </label>
         </section>
-        {mode === "signup" && <LegalBoxes ticks={ticks} onChange={setTicks} />}
+        {mode === "signup" && <LegalBoxes ticks={ticks} onChange={to => { setTicks(to); setCleared(false); }} />}
+        {cleared && <p className="muted small" role="status" data-testid="boxes-cleared">{t.legal.cleared}</p>}
         <ErrorNote error={error} />
         {resultNote}
         <button className="btn primary" disabled={busy} type="submit">{mode === "signup" ? t.createAccount : t.signIn}</button>

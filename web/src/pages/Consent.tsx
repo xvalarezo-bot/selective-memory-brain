@@ -15,7 +15,7 @@ interface ClientInfo {
 
 const PARAMS = ["client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope", "response_type"];
 
-export function ConsentPage({ session }: { session: Session | null }) {
+export function ConsentPage({ session, note }: { session: Session | null; note?: string }) {
   const { t, lang } = useT();
   const params = useMemo(() => {
     const q = new URLSearchParams(window.location.search);
@@ -36,7 +36,7 @@ export function ConsentPage({ session }: { session: Session | null }) {
       .then(setClient).catch(e => setError(e.message));
   }, [session, params]);
 
-  if (!session) return <AuthPage intro />;
+  if (!session) return <AuthPage intro note={note} />;
 
   async function decide(approve: boolean, access: "write" | "read" = "read") {
     // Approving needs the beta notice accepted; saying no never does.

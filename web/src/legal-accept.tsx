@@ -6,6 +6,7 @@ import { api, privacyVersion, termsVersion } from "./api";
 import { PRIVACY_PATH, TERMS_PATH, legalHref } from "./disclaimer";
 import { useT, type Lang } from "./i18n";
 import { useTheme } from "./theme";
+import { sameEmail } from "./account";
 
 export interface Ticks { terms: boolean; privacy: boolean }
 export const NO_TICKS: Ticks = { terms: false, privacy: false };
@@ -36,27 +37,53 @@ export function acceptLegal(account: string, screen: "signup" | "gate" | "notice
 // The boxes are ticked before the account has a session, so what was ticked
 // waits in this browser for the first sign-in of that same address: the
 // confirmation email usually opens another tab. It is never used for anyone
-// else, and goes after a day.
+// else. After a day it counts for nothing and is erased: by a page that is
+// open, or as soon as the app opens again, signed in or not.
 const PENDING = "pending-legal-accept";
 const KEEP_MS = 24 * 3600_000;
-const same = (a: string, b: string | null | undefined) => a.trim().toLowerCase() === (b ?? "").trim().toLowerCase();
+interface Waiting { email?: unknown; terms?: unknown; privacy?: unknown; lang?: unknown; at: number }
+let over: ReturnType<typeof setTimeout> | undefined;
 
+/** What waits in this browser, erased first if its day is over or it can't be read. */
+function waiting(now: number): Waiting | null {
+  let raw: string | null;
+  try { raw = localStorage.getItem(PENDING); } catch { return null; }
+  if (raw === null) return null;
+  try {
+    const p = JSON.parse(raw) as Waiting | null;
+    if (p && typeof p.at === "number" && now - p.at < KEEP_MS && p.at <= now + 60_000) return p;
+  } catch { /* unreadable: erased below */ }
+  forgetSignupLegal();
+  return null;
+}
+/** Erases what has waited a day, and comes back by itself for what hasn't yet. Run as the app opens and whenever it is looked at again. */
+export function expireSignupLegal(now = Date.now()) {
+  clearTimeout(over);
+  const p = waiting(now);
+  if (!p) return;
+  over = setTimeout(expireSignupLegal, Math.max(0, p.at + KEEP_MS - now) + 1);
+  (over as { unref?: () => void }).unref?.();   // a test's process doesn't wait for it
+}
 export function rememberSignupLegal(email: string, lang: Lang, now = Date.now()) {
   try { localStorage.setItem(PENDING, JSON.stringify({ email: email.trim(), terms: termsVersion, privacy: privacyVersion, lang, at: now })); }
   catch { /* no storage: the first screen asks */ }
+  expireSignupLegal();
 }
-export function forgetSignupLegal() { try { localStorage.removeItem(PENDING); } catch { /* nothing kept */ } }
+/** With `email`, only what that address ticked. */
+export function forgetSignupLegal(email?: string | null) {
+  try {
+    if (email !== undefined && !sameEmail(String(waiting(Date.now())?.email ?? ""), email)) return;
+    localStorage.removeItem(PENDING);
+  } catch { /* nothing kept */ }
+}
 
 /** Records what this address ticked at sign-up, if anything. If it can't, the first screen asks. */
 export async function sendSignupLegal(account: string, email: string | null | undefined, now = Date.now()): Promise<void> {
-  let p: { email?: string; terms?: string; privacy?: string; lang?: Lang; at?: number } | null = null;
-  try { p = JSON.parse(localStorage.getItem(PENDING) ?? "null"); } catch { forgetSignupLegal(); }
-  if (!p) return;
-  if (typeof p.at !== "number" || now - p.at > KEEP_MS || p.at > now + 60_000) return forgetSignupLegal();
-  if (typeof p.email !== "string" || !same(p.email, email)) return;   // ticked for another address: not this account's
+  const p = waiting(now);
+  if (!p || typeof p.email !== "string" || !sameEmail(p.email, email)) return;   // ticked for another address: not this account's
   // Older wording was on the form: it counts for nothing now.
   if (p.terms !== termsVersion || p.privacy !== privacyVersion) return forgetSignupLegal();
-  try { await acceptLegal(account, "signup", p.lang === "es" ? "es" : "en"); forgetSignupLegal(); } catch { /* the first screen asks */ }
+  try { await acceptLegal(account, "signup", p.lang === "es" ? "es" : "en"); forgetSignupLegal(email); } catch { /* the first screen asks */ }
 }
 
 /** For an account from before the boxes, or after the documents changed: the

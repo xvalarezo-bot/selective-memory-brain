@@ -152,6 +152,7 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); padding: 1.25rem 1.35rem; box-shadow: var(--shadow); margin-bottom: 1rem; }
 .card.narrow { width: min(440px, 100%); }
 .card.wide { width: min(760px, 100%); }
+.gate { width: min(440px, 100%); min-width: 0; }
 .brand { display: flex; align-items: center; gap: .55rem; font-weight: 750; letter-spacing: -0.01em; color: var(--ink); }
 .brand.big { font-size: 1.25rem; }
 .logo { flex: none; color: var(--ink); }

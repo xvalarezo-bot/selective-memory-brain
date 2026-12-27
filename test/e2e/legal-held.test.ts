@@ -1,0 +1,290 @@
+// What a ticked box, the tour and the accept screen may never do, in the real
+// app (simulated browser) on a real server and database: count for another
+// address, outlive a day, come back after they were done, or stand between a
+// person and their own data. Synthetic accounts only.
+import { test, before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { createElement, act } from "react";
+import { admin, signUp, startServer, web, type Harness, type User } from "./harness.js";
+import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
+import { PRIVACY_VERSION, TERMS_VERSION } from "../../src/legal-consent.js";
+
+const nodeFetch = globalThis.fetch;
+/** The server asks for the password again this long after a sign-in. */
+const STALE_MS = 3000;
+let h: Harness, App: any, createRoot: any, auth: any, legal: any, disclaimer: any;
+let root: { render(n: unknown): void; unmount(): void } | null = null;
+/** Requests the page sent, as "METHOD path"; and the paths that are answered with a failure instead. */
+let sent: string[] = [], broken: string[] = [];
+
+before(async () => {
+  h = await startServer({ reauthWindowMs: STALE_MS });
+  GlobalRegistrator.register({ url: `${h.base}/`, settings: { navigation: { disableMainFrameNavigation: true } } });
+  globalThis.fetch = ((input: any, init?: any) => {
+    const url = String(input?.url ?? input), path = url.replace(h.base, "").replace(h.cfg.supabaseUrl, "");
+    sent.push(`${(init?.method ?? "GET").toUpperCase()} ${path}`);
+    if (broken.some(b => path.startsWith(b))) return Promise.reject(new TypeError("synthetic: no connection"));
+    return nodeFetch(url.startsWith("/") ? `${h.base}${url}` : input, init);
+  }) as typeof fetch;
+  (window as any).fetch = globalThis.fetch;
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  (window as any).__BRAIN_CONFIG__ = { supabaseUrl: h.cfg.supabaseUrl, supabaseAnonKey: h.cfg.supabaseAnonKey, publicUrl: h.base, disclaimerVersion: DISCLAIMER_VERSION, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION };
+  ({ App } = await import("../../web/src/App.tsx" as string));
+  auth = (await import("../../web/src/api.ts" as string)).supabase.auth;
+  legal = await import("../../web/src/legal-accept.tsx" as string);
+  disclaimer = await import("../../web/src/disclaimer.tsx" as string);
+  ({ createRoot } = await import("react-dom/client"));
+  document.body.innerHTML = '<div id="root"></div>';
+});
+after(async () => {
+  await close();
+  await sleep(300);   // what the last screen had asked for comes back first
+  await auth.stopAutoRefresh(); auth.broadcastChannel?.close();
+  globalThis.fetch = nodeFetch;
+  await GlobalRegistrator.unregister();
+  await h.stop();
+});
+beforeEach(async () => { broken = []; await close(); await auth.signOut({ scope: "local" }); localStorage.clear(); sessionStorage.clear(); });
+
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+async function until<T>(what: string, fn: () => T | null | undefined | false, ms = 8000): Promise<T> {
+  for (const end = Date.now() + ms; ;) {
+    const v = fn(); if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}\n---\n${document.body.textContent?.slice(0, 1200)}`);
+    await act(async () => { await sleep(30); });
+  }
+}
+async function close() { if (root) await act(async () => root!.unmount()); root = null; }
+/** The page opened again: everything the app kept in memory is drawn from nothing. */
+async function load(path = "/") {
+  await close();
+  window.history.replaceState({}, "", path);
+  root = createRoot(document.getElementById("root")!);
+  await act(async () => { root!.render(createElement(App)); });
+}
+const $ = (id: string) => document.querySelector(`[data-testid="${id}"]`) as any;
+const button = (label: string) => [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === label) as HTMLButtonElement | undefined;
+const click = async (el: any) => { assert.ok(el, "nothing to press"); await act(async () => { el.click(); }); };
+const press = async (label: string) => click(await until(`button ${label}`, () => { const b = button(label); return b && !b.disabled && b; }));
+async function type(el: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new window.Event("input", { bubbles: true }) as any);
+  });
+}
+const emailBox = () => document.querySelector('input[type="email"]') as HTMLInputElement;
+const signInAs = async (u: User) => { const { error } = await auth.signInWithPassword({ email: u.email, password: u.password }); assert.ifError(error); };
+const accepts = async (u: User) => (await admin().from("legal_acceptances").select("id").eq("owner_id", u.id)).data!.length;
+const betaAccepts = async (u: User) => (await admin().from("disclaimer_acceptances").select("id").eq("owner_id", u.id)).data!.length;
+
+// ------------------------------------------------ boxes belong to one address
+const BOXES = ["beta-accept", "accept-terms", "accept-privacy"];
+const ticked = () => BOXES.map(id => ($(id) ? !!$(id).checked : null));
+const tab = (label: string) => click([...document.querySelectorAll('[role="tab"]')].find(b => b.textContent === label));
+/** What a person can do between ticking and sending, and whether the boxes may still be ticked after it. */
+const CHANGES: Record<string, { keep: boolean; said?: boolean; run: () => Promise<void> }> = {
+  "nothing": { keep: true, run: async () => {} },
+  "another email": { keep: false, said: true, run: () => type(emailBox(), "second@example.com") },
+  "one letter more": { keep: false, said: true, run: () => type(emailBox(), "first@example.comm") },
+  "another email and back": { keep: false, said: true, run: async () => { await type(emailBox(), "second@example.com"); await type(emailBox(), "first@example.com"); } },
+  "an empty email and back": { keep: false, said: true, run: async () => { await type(emailBox(), ""); await type(emailBox(), "first@example.com"); } },
+  "the same email in capitals and with a space": { keep: true, run: () => type(emailBox(), "First@Example.com ") },
+  "another password": { keep: true, run: () => type(document.querySelector('input[autocomplete="new-password"]') as HTMLInputElement, "another long password") },
+  "Sign in and back": { keep: false, run: async () => { await tab("Sign in"); await tab("Create account"); } },
+  "Forgot password and back": { keep: false, run: async () => { await tab("Sign in"); await press("Forgot your password?"); await press("Back to sign in"); await tab("Create account"); } },
+};
+for (const path of ["/", "/connect?client_id=x"]) test(`boxes ticked for one address never stand for another (${path})`, async () => {
+  for (const [what, { keep, said, run }] of Object.entries(CHANGES)) {
+    localStorage.clear(); await load(path);
+    await until("the form", () => $("beta-signin")); await tab("Create account");
+    await type(emailBox(), "first@example.com");
+    await type(document.querySelector('input[autocomplete="new-password"]') as HTMLInputElement, "correct horse battery staple");
+    assert.deepEqual(ticked(), [false, false, false], "they start empty");
+    for (const id of BOXES) await click($(id));
+    assert.deepEqual(ticked(), [true, true, true]);
+    await run();
+    assert.deepEqual(ticked(), [keep, keep, keep], what);
+    assert.equal(!!$("boxes-cleared"), !!said, `${what}: said why`);
+    if (keep) continue;
+    // Sent like this, no account is made and nothing waits for one.
+    sent = []; await act(async () => { document.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as any); });
+    assert.deepEqual(sent.filter(s => s.includes("/auth/v1/")), [], `${what}: nothing was sent`);
+    assert.equal(localStorage.getItem("pending-legal-accept"), null, what);
+  }
+});
+
+test("on the sign-in form too: another email or another form empties the beta box", async () => {
+  for (const change of [() => type(emailBox(), "second@example.com"), async () => { await tab("Create account"); await tab("Sign in"); }]) {
+    await load(); await until("the form", () => $("beta-signin"));
+    await type(emailBox(), "first@example.com"); await click($("beta-accept"));
+    await change();
+    assert.equal($("beta-accept").checked, false);
+  }
+});
+
+test("a corrected typo asks again, and says why", async () => {
+  await load(); await until("the form", () => $("beta-signin")); await tab("Create account");
+  await type(emailBox(), "first@gmial.com");
+  for (const id of BOXES) await click($(id));
+  await click($("email-suggestion").querySelector("button"));
+  assert.equal(emailBox().value, "first@gmail.com");
+  assert.deepEqual(ticked(), [false, false, false]);
+  assert.match($("boxes-cleared").textContent, /The email changed/);
+  await click($("accept-terms"));
+  assert.equal($("boxes-cleared"), null, "gone once they tick again");
+});
+
+test("a beta notice accepted for one address in this tab isn't recorded for whoever signs in next", async () => {
+  const u = await signUp({ disclaimer: "none", legal: "none" });
+  disclaimer.rememberSigninAccept("en", "someone-else@example.com");
+  await signInAs(u); await load();
+  await until("the accept screen", () => $("beta-gate"));
+  assert.equal(await betaAccepts(u), 0);
+  assert.equal(sessionStorage.getItem("pending-disclaimer-accept"), null, "and it is dropped");
+  // The person's own still counts, however they wrote their address.
+  disclaimer.rememberSigninAccept("en", ` ${u.email.toUpperCase()}`);
+  await load();
+  await until("only the two boxes are left", () => $("beta-gate") && !document.querySelector(".beta-note"));
+  assert.equal(await betaAccepts(u), 1);
+});
+
+// ------------------------------------------------ what waits, waits a day at most
+const DAY = 24 * 3600_000;
+const pending = (age: number, email = "first@example.com") => legal.rememberSignupLegal(email, "en", Date.now() - age);
+const waits = (key = "pending-legal-accept") => localStorage.getItem(key) !== null;
+
+test("ticks and a friend's code that wait in the browser are erased after a day, signed out, without a sign-in", async () => {
+  for (const path of ["/", "/connect?client_id=x", "/auth/confirm?token_hash=x&type=email"]) for (const [age, kept] of [[DAY + 1000, false], [DAY, false], [DAY - 60_000, true], [-3600_000, false]] as const) {
+    localStorage.clear(); pending(age);
+    localStorage.setItem("pending-invite", JSON.stringify({ code: "A".repeat(43), until: Date.now() - age + DAY }));
+    await load(path);
+    assert.equal(waits(), kept, `${path}, ${age / 3600_000} h old`);
+    if (age >= 0) assert.equal(waits("pending-invite"), kept, `${path}, a code ${age / 3600_000} h old`);
+  }
+  for (const junk of ["", "{", "null", "[]", "{}", '{"at":"yesterday"}']) {
+    localStorage.setItem("pending-legal-accept", junk); await load();
+    assert.equal(waits(), false, `unreadable: ${junk}`);
+  }
+});
+
+test("a page left open past the day erases them by itself, and so does coming back to it", async () => {
+  pending(DAY - 400); await load();
+  assert.ok(waits());
+  await until("the day is over", () => !waits(), 3000);
+  // Asleep in a drawer, its timer never ran: the next look at the page does it.
+  pending(0); await load();
+  localStorage.setItem("pending-legal-accept", JSON.stringify({ ...JSON.parse(localStorage.getItem("pending-legal-accept")!), at: Date.now() - DAY }));
+  await act(async () => { document.dispatchEvent(new window.Event("visibilitychange") as any); });
+  assert.equal(waits(), false);
+});
+
+test("another account's sign-in leaves a fresh one waiting for its own address, and erases an old one", async () => {
+  const u = await signUp();
+  await signInAs(u);
+  const before_ = await accepts(u);
+  for (const [age, kept] of [[1000, true], [DAY + 1000, false]] as const) {
+    pending(age, "someone-else@example.com"); await load();
+    await until("the app", () => $("tour") || document.querySelector(".shell"));
+    assert.equal(waits(), kept);
+  }
+  assert.equal(await accepts(u), before_);
+});
+
+// ------------------------------------------------ the tour, once per account
+const onTour = () => until("the introduction", () => ($("tour") ? "tour" : document.body.textContent!.includes("Your first memory") && document.querySelector(".progress") && document.querySelector('form input') ? "memory" : null));
+test("the tour, finished or skipped, doesn't come back for that account: not on a reload, not in another browser", async () => {
+  for (const how of ["skipped", "finished"]) {
+    const u = await signUp(), other = await signUp();
+    await signInAs(u); await load();
+    assert.equal(await onTour(), "tour");
+    await press("Next");
+    // Left halfway: it is not done yet.
+    await load(); assert.equal(await onTour(), "tour", "left halfway, it is still there");
+    if (how === "skipped") await click($("tour-skip")); else for (let i = 0; i < 4; i++) await press("Next");
+    await until("the first memory", () => !$("tour"));
+    // At once, with nothing else done: the introduction itself isn't finished.
+    await load(); assert.equal(await onTour(), "memory", `${how}, then a reload`);
+    assert.equal((await web(h, u, "/me")).body.settings.onboarded, false);
+    await load("/memories"); assert.equal(await onTour(), "memory", "from another address of the app");
+    localStorage.clear(); await signInAs(u); await load(); assert.equal(await onTour(), "memory", "in another browser");
+    await auth.signOut({ scope: "local" }); await signInAs(other); await load();
+    assert.equal(await onTour(), "tour", "another account in this browser still gets its own");
+    // Skipping it changes no other setting: Review stays as it was.
+    assert.deepEqual((await web(h, other, "/me")).body.settings, (await web(h, u, "/me")).body.settings);
+  }
+});
+
+test("a new account's review stays on when the tour is the first thing saved, and the tour never traps anyone offline", async () => {
+  const u = await signUp({ review: "default" });
+  await signInAs(u); await load(); await onTour();
+  broken = ["/api/onboarding"];
+  await click($("tour-skip")); await until("on to the first memory anyway", () => !$("tour"));
+  broken = [];
+  await load(); assert.equal(await onTour(), "tour", "it couldn't be saved, so it shows again");
+  await click($("tour-skip")); await until("the first memory", () => !$("tour"));
+  await load(); assert.equal(await onTour(), "memory");
+  assert.equal((await web(h, u, "/me")).body.settings.review_writes, true);
+  // The page of another account can't mark this one's.
+  const other = await signUp();
+  assert.equal((await web(h, other, "/onboarding/tour", { body: { account: u.id } })).status, 409);
+  assert.equal((await web(h, other, "/me")).body.tour_done, false);
+  assert.equal((await web(h, u, "/export")).body.brain_settings[0].tour_done, true, "the export has it");
+});
+
+// ------------------------------------------------ the ways out, without accepting
+for (const [what, path, opts] of [
+  ["a new account that accepted nothing", "/", { disclaimer: "none", legal: "none" }],
+  ["the same, opened by an app's request", "/connect?client_id=x", { disclaimer: "none", legal: "none" }],
+  ["an account that only has the beta notice left", "/", { disclaimer: "none", legal: "none", terms: true }],
+] as const) test(`${what} can export and delete from the accept screen, and nothing is accepted by it`, async () => {
+  const u = await signUp({ disclaimer: opts.disclaimer, legal: opts.legal });
+  if ("terms" in opts) await (await import("./harness.js")).acceptTerms(u.id);
+  const had = await accepts(u);
+  await signInAs(u); await load(path);
+  await until("the accept screen", () => $("beta-gate"));
+  // Someone who comes back later: the server wants the password first, on this same screen.
+  if (what.startsWith("a new")) await act(async () => { await sleep(STALE_MS + 1500); });
+  let asked = 0;
+  const finish = async (result: string, done: () => unknown) => {
+    await until(`${result}, or the password`, () => done() || $("reauth"));
+    if ($("reauth")) { asked++; await type($("reauth-password"), u.password!); await click($("reauth-confirm")); }
+    await until(result, done);
+  };
+  let file: Blob | null = null, name = "";
+  const make = URL.createObjectURL, tap = window.HTMLAnchorElement.prototype.click;
+  URL.createObjectURL = ((b: Blob) => { file = b; return "blob:x"; }) as any;
+  window.HTMLAnchorElement.prototype.click = function (this: any) { name = this.download; };
+  try {
+    await press("Export JSON");
+    await finish("the file", () => file);
+  } finally { URL.createObjectURL = make; window.HTMLAnchorElement.prototype.click = tap; }
+  assert.match(name, /^brain-export-.*\.json$/);
+  assert.equal(JSON.parse(await (file as any).text()).format, "selective-memory-brain/v2");
+  assert.deepEqual([await accepts(u), await betaAccepts(u)], [had, 0], "exporting accepted nothing");
+  assert.ok($("beta-gate"), "and opened nothing");
+
+  localStorage.setItem("pending-legal-accept", JSON.stringify({ email: u.email, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, lang: "en", at: Date.now() }));
+  const gone = button("Delete everything")!;
+  assert.equal(gone.disabled, true, "not before the phrase");
+  await type(document.querySelector('input[aria-label="Type to confirm"], .danger-zone input') as HTMLInputElement, "delete my brain");
+  await press("Delete everything");
+  await finish("signed out", () => $("beta-signin"));
+  if (what.startsWith("a new")) assert.equal(asked, 2, "the password was asked for each, on the accept screen");
+  assert.ok((await admin().auth.admin.getUserById(u.id)).error, "the account is gone");
+  assert.match($("auth-waiting").textContent, /Your account is deleted/);
+  assert.equal(waits(), false, "nothing of it waits in the browser");
+});
+
+test("accepting on the screen itself leaves nothing waiting for that address", async () => {
+  const u = await signUp({ disclaimer: "none", legal: "none" });
+  broken = ["/api/legal/accept"]; pending(0, u.email);
+  await signInAs(u); await load(); await until("the accept screen", () => $("beta-gate"));
+  assert.ok(waits(), "it couldn't be sent, so it still waits");
+  broken = [];
+  await click($("accept-terms")); await click($("accept-privacy")); await click($("beta-accept"));
+  await onTour();
+  assert.equal(waits(), false);
+  assert.equal(await accepts(u), 1);
+});

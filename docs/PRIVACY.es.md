@@ -159,12 +159,12 @@ para que la app funcione; ninguno te rastrea y ninguno se comparte con nadie.
 | `memoriesView` | Almacenamiento local | Si Recuerdos muestra una lista o un grafo | Hasta que lo borres |
 | `memoriesGraphSize` | Almacenamiento local | Cuántos recuerdos muestra el grafo (200, 500 o todos) | Hasta que lo borres |
 | `theme` | Almacenamiento local | Aspecto claro u oscuro, si elegiste uno en vez del ajuste de tu dispositivo | Hasta que lo borres, o elijas Como el dispositivo |
-| `pending-invite` | Almacenamiento local | El código de un amigo abierto antes de iniciar sesión | Hasta que se usa, o 24 horas |
+| `pending-invite` | Almacenamiento local | El código de un amigo abierto antes de iniciar sesión | Hasta que se usa, o 24 horas. Después ya no cuenta, y la app lo borra la próxima vez que la abras o vuelvas a ella |
 | `sb-<project>-auth-token` | Almacenamiento local | Mantiene tu sesión iniciada (Supabase Auth; `<project>` es el id del proyecto) | Hasta que cierres sesión |
 | `sb-<project>-auth-token-code-verifier` | Almacenamiento local | Una comprobación de un solo uso mientras se usa un enlace de inicio de sesión | Hasta que termina ese inicio de sesión |
 | `sb-<project>-auth-token-flow-<id>-code-verifier` | Almacenamiento local | La misma comprobación, para un inicio de sesión concreto | Hasta que termina ese inicio de sesión |
-| `pending-disclaimer-accept` | Almacenamiento de sesión | El aviso de beta que aceptaste en el formulario de inicio de sesión, hasta que se registra | Hasta que se envía, o se cierra la pestaña |
-| `pending-legal-accept` | Almacenamiento local | Las casillas que marcaste al crear la cuenta: el correo que escribiste, las versiones, el idioma y la hora, hasta que se registran con tu cuenta | Hasta tu primer inicio de sesión, o 24 horas |
+| `pending-disclaimer-accept` | Almacenamiento de sesión | El aviso de beta que aceptaste en el formulario de inicio de sesión y el correo que escribiste allí, hasta que se registra | Hasta que se envía, o se cierra la pestaña |
+| `pending-legal-accept` | Almacenamiento local | Las casillas que marcaste al crear la cuenta: el correo que escribiste, las versiones, el idioma y la hora, hasta que se registran con tu cuenta | Hasta que tu primer inicio de sesión con ese correo las registra, o 24 horas. Después ya no cuentan, y la app las borra mientras está abierta o la próxima vez que la abras |
 | `openai-answers` | Almacenamiento de sesión | Una respuesta sobre OpenAI que va en camino o falló: el identificador de tu cuenta, si estabas deteniendo el envío, lo necesario para terminar una detención que se perdió, si aún podría guardarse y por qué falló | Hasta que se guarda, o pulsas Entendido en el aviso, o se cierra la pestaña |
 
 ## Tus derechos

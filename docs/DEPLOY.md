@@ -275,7 +275,8 @@ uniqueness rule still applies.
 
 ## Legal pages and who accepted them
 
-1. `npx --yes supabase db push --remote` applies `20270121000000_legal_acceptances`.
+1. `npx --yes supabase db push --remote` applies `20270121000000_legal_acceptances` and
+   `20270122000000_tour_done`, both before the server.
 2. Deploy the server, then run `npm run check:deploy`. It reads every legal page and the sitemap.
 3. Rebuild the backup job ([BACKUP.md](BACKUP.md)), so the record of who accepted is backed up.
 

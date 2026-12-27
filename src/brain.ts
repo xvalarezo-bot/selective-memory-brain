@@ -155,6 +155,21 @@ export class Brain {
     return next;
   }
 
+  /** Whether the short tour was finished or skipped. Read only where the web app
+   *  needs it, not with the settings every request reads. */
+  async tourDone(): Promise<boolean> {
+    const { data, error } = await this.db.from("brain_settings").select("tour_done").eq("owner_id", this.ownerId).maybeSingle();
+    fail("read tour", error);
+    return !!data?.tour_done;
+  }
+
+  /** Only this is written: a first row made by it starts with Review on, like any other. */
+  async finishTour(): Promise<void> {
+    const { error } = await this.db.from("brain_settings").upsert(
+      { owner_id: this.ownerId, tour_done: true, updated_at: new Date().toISOString() }, { onConflict: "owner_id" });
+    fail("save tour", error);
+  }
+
   /** Refuses a step that makes or changes a standing rule without a recent sign-in. */
   private async confirmRule() {
     if (this.opts.confirmRule && !(await this.opts.confirmRule())) throw new ReauthRequired();

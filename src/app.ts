@@ -435,7 +435,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
       ...(openai ? { openai } : {}),
       // Whoever hasn't agreed is asked instead: nothing of theirs is sent.
       ...(openai?.allowed && recallNotice() ? { recall_notice: recallNotice() } : {}),
-      settings: await brain.settings(), memory_count: count ?? 0, memory_limit: cfg.maxMemories || null,
+      settings: await brain.settings(), tour_done: await brain.tourDone(), memory_count: count ?? 0, memory_limit: cfg.maxMemories || null,
       staged_count: await brain.stagedCount(),
       todo_open_count: await todos.openCount(), todo_staged_count: await todos.stagedCount(),
       project_active_count: await projects.activeCount(), project_staged_count: await projects.stagedCount(),
@@ -514,6 +514,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     res.json(await brainFor(req.ownerId!).updateSettings({
       paused: req.body?.paused, onboarded: req.body?.onboarded, review_writes: req.body?.review_writes,
     }));
+  }));
+  // The short tour was finished or skipped: it isn't shown to this account again.
+  api.post("/onboarding/tour", h(async (req, res) => {
+    if (req.body?.account !== req.ownerId) return void res.status(409).json({ error: "this page shows another account", code: "account_changed" });
+    await brainFor(req.ownerId!).finishTour();
+    res.json({ tour_done: true });
   }));
   // Omega: the account's public username. Nothing else about the account is
   // ever shown to anyone else.

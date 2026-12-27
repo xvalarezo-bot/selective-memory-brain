@@ -686,7 +686,7 @@ export class BrainRestore {
     // The account's settings and its username profile: at most one row each.
     // Import keeps the new account's own settings and never copies a username.
     const { data: settings, error: settingsErr } = await this.db.from("brain_settings")
-      .select("paused, onboarded, review_writes, updated_at").eq("owner_id", this.ownerId);
+      .select("paused, onboarded, tour_done, review_writes, updated_at").eq("owner_id", this.ownerId);
     fail("export settings", settingsErr);
     const { data: profile, error: profileErr } = await this.db.from("profiles")
       .select("username, username_changed_at, previous_username, previous_until, requests_qr_only, created_at, updated_at").eq("owner_id", this.ownerId);

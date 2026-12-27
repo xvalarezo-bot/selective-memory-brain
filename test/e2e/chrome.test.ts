@@ -186,6 +186,13 @@ test("the sign-up form, the accept screen, the tour, the note and every legal pa
     await p.goto(`${h.base}/`);
     await p.getByRole("tab", { name: "Create account" }).click();
     await check(p, `${colorScheme} sign-up`);
+    // Boxes ticked for one address are empty for the next one, and the form says why.
+    await p.getByLabel("Email").first().fill("first@example.com");
+    for (const id of ["beta-accept", "accept-terms", "accept-privacy"]) await p.getByTestId(id).check();
+    await p.getByLabel("Email").first().fill("second@example.com");
+    await p.getByTestId("boxes-cleared").waitFor();
+    for (const id of ["beta-accept", "accept-terms", "accept-privacy"]) assert.equal(await p.getByTestId(id).isChecked(), false, id);
+    await check(p, `${colorScheme} sign-up, another email`);
     await p.getByRole("tab", { name: "Sign in" }).click();
     await p.getByLabel("Email").first().fill(u.email);
     await p.getByLabel("Password").first().fill(u.password!);
@@ -193,12 +200,23 @@ test("the sign-up form, the accept screen, the tour, the note and every legal pa
     await p.locator('button[type="submit"]', { hasText: "Sign in" }).click();
     await p.getByTestId("beta-gate").waitFor();
     await check(p, `${colorScheme} accept screen`);
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "the accept screen fits a phone");
+    // A copy of everything, without accepting anything.
+    const [file] = await Promise.all([p.waitForEvent("download", { timeout: 15_000 }), p.getByRole("button", { name: "Export JSON", exact: true }).click()]);
+    assert.match(file.suggestedFilename(), /^brain-export-.*\.json$/);
+    assert.equal(await p.getByRole("button", { name: "Delete everything", exact: true }).isDisabled(), true, "deleting is there, after the phrase");
     await p.getByTestId("beta-accept").click();
     await p.getByText("Tick both boxes first.").waitFor();
     for (const id of ["accept-terms", "accept-privacy"]) { await p.getByTestId(id).focus(); await p.keyboard.press("Space"); }
     await p.getByTestId("beta-accept").focus(); await p.keyboard.press("Enter");
     await p.getByTestId("tour").waitFor();
     await check(p, `${colorScheme} tour`);
+    // Skipped, then reloaded at once: it doesn't come back.
+    await p.getByTestId("tour-skip").click();
+    await p.getByRole("heading", { name: "Save one thing worth remembering" }).waitFor();
+    await p.reload();
+    await p.getByRole("heading", { name: "Save one thing worth remembering" }).waitFor();
+    assert.equal(await p.getByTestId("tour").count(), 0);
     // An older account that never accepted sees the note over the app, and can put it aside.
     execFileSync("psql", [process.env.LOCAL_DB_URL!, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c",
       `delete from public.legal_acceptances where owner_id = '${u.id}'; update auth.users set created_at = '2026-12-01' where id = '${u.id}'; update public.brain_settings set onboarded = true where owner_id = '${u.id}'`]);

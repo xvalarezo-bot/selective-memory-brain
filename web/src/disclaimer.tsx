@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { api, disclaimerVersion } from "./api";
 import { useT, type Lang } from "./i18n";
 import { savedTheme, useTheme } from "./theme";
+import { sameEmail } from "./account";
 
 export const PRIVACY_PATH = "/legal/privacy";
 export const TERMS_PATH = "/legal/terms";
@@ -51,21 +52,22 @@ export function DisclaimerText({ text, privacy, terms, lang }: { text: string; p
 }
 
 // An accept ticked on the sign-in form waits here until the session starts,
-// then goes to the server. It lives for this tab only.
+// then goes to the server. It lives for this tab only, and counts only for the
+// address that was in the form when the box was ticked.
 const PENDING = "pending-disclaimer-accept";
 
-export function rememberSigninAccept(lang: Lang) {
-  try { sessionStorage.setItem(PENDING, JSON.stringify({ version: disclaimerVersion, lang })); } catch { /* private mode: the main screen asks instead */ }
+export function rememberSigninAccept(lang: Lang, email: string) {
+  try { sessionStorage.setItem(PENDING, JSON.stringify({ version: disclaimerVersion, lang, email: email.trim() })); } catch { /* private mode: the main screen asks instead */ }
 }
 
-/** Sends a sign-in accept waiting in this tab, if any. True when one was recorded. */
-export async function sendPendingAccept(): Promise<boolean> {
+/** Sends a sign-in accept waiting in this tab, if it was this address's. True when one was recorded. */
+export async function sendPendingAccept(email: string | null | undefined): Promise<boolean> {
   let raw: string | null = null;
   try { raw = sessionStorage.getItem(PENDING); sessionStorage.removeItem(PENDING); } catch { return false; }
   if (!raw) return false;
   try {
-    const p = JSON.parse(raw) as { version?: string; lang?: string };
-    if (p.version !== disclaimerVersion) return false;
+    const p = JSON.parse(raw) as { version?: string; lang?: string; email?: string };
+    if (p.version !== disclaimerVersion || !p.email || !sameEmail(p.email, email)) return false;
     await api("/disclaimer/accept", { body: { screen: "signin", version: p.version, lang: p.lang } });
     return true;
   } catch { return false; }

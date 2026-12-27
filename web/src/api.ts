@@ -482,6 +482,8 @@ export interface Me {
   recall_notice?: { provider: string; from: string };
   /** This account's answer about OpenAI; left out when the server never uses it. */
   openai?: OpenAIAnswer;
+  /** The short tour was finished or skipped; it isn't shown again to this account. */
+  tour_done?: boolean;
   settings: { paused: boolean; onboarded: boolean; review_writes: boolean }; memory_count: number; memory_limit: number | null;
   staged_count: number;
   todo_open_count: number; todo_staged_count: number;

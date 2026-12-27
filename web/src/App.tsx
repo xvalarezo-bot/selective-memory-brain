@@ -23,7 +23,7 @@ import { StatusPage } from "./pages/Status";
 import { TodosPage } from "./pages/Todos";
 import { ProjectsPage } from "./pages/Projects";
 import { ConnectPage } from "./pages/Connect";
-import { PrivacyPage } from "./pages/Privacy";
+import { PrivacyPage, WaysOut } from "./pages/Privacy";
 import { OnboardingPage } from "./pages/Onboarding";
 import { ConsentPage } from "./pages/Consent";
 import { AddFriendPage } from "./pages/AddFriend";
@@ -31,7 +31,7 @@ import { FriendsPage } from "./pages/Friends";
 import { SharedPage } from "./pages/Shared";
 import { clearInvite, pendingInvite } from "./invite";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
-import { LegalBoxes, LegalNote, NO_TICKS, acceptLegal, sendSignupLegal } from "./legal-accept";
+import { LegalBoxes, LegalNote, NO_TICKS, acceptLegal, expireSignupLegal, forgetSignupLegal, sendSignupLegal } from "./legal-accept";
 import { AnswerNotSaved, OpenAIQuestion, useConsent, useSettled, type AnswerAs } from "./openai";
 import { cameBack, readConsentWith, readFailed, readFinished, readStarted, startConsent } from "./openai-state";
 
@@ -64,8 +64,16 @@ const TABS: { to: string; key: "memories" | "recall" | "review" | "todos" | "mor
 /** Screens that are not in the sidebar's list but open from the shell. */
 const EXTRA = ["/profile", "/more"];
 
+function expireWaiting() { expireSignupLegal(); pendingInvite(); }
+
 export function App() {
   useState(startConsent);
+  // What waits in this browser for a sign-in waits a day at most, whether or not anyone signs in.
+  useState(expireWaiting);
+  useEffect(() => {
+    document.addEventListener("visibilitychange", expireWaiting);
+    return () => document.removeEventListener("visibilitychange", expireWaiting);
+  }, []);
   return <LangProvider><ErrorBoundary fallback={reset => <CrashPage onRetry={reset} />}><DeletionCheck /><AnswerNotSaved /><Shell /></ErrorBoundary></LangProvider>;
 }
 
@@ -215,7 +223,7 @@ function Shell() {
     setMeError(null);
     if (!signedInAs) { setMeOf(null); setProfile(null); return; }
     // So is what was ticked on the sign-up form, for that same address only.
-    accepting.current = Promise.all([sendPendingAccept(), session ? sendSignupLegal(session.user.id, session.user.email) : null]);
+    accepting.current = Promise.all([sendPendingAccept(session?.user.email), session ? sendSignupLegal(session.user.id, session.user.email) : null]);
     void refreshMe();
   }, [signedInAs, refreshMe]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -257,7 +265,7 @@ function Shell() {
   // The OAuth consent screen works signed in or out.
   // A new account that hasn't accepted the Terms and the Privacy Policy does that first.
   if (path === "/connect") return session && me?.legal?.blocked
-    ? <AcceptGate me={me} beta={false} onAccepted={() => refreshMe({ rethrow: true })} /> : <ConsentPage session={session} />;
+    ? <AcceptGate key={me.id} me={me} beta={false} onAccepted={() => refreshMe({ rethrow: true })} /> : <ConsentPage session={session} note={showDeleted ? t.privacy.accountDeleted : undefined} />;
 
   if (!session) {
     const invite = !!pendingInvite();
@@ -272,14 +280,14 @@ function Shell() {
 
   // Nothing in the app opens until the current beta notice is accepted and, for
   // a new account, the Terms and the Privacy Policy: one screen for both.
-  if ((me.disclaimer && !me.disclaimer.accepted) || me.legal?.blocked) return <AcceptGate me={me} beta={!!me.disclaimer && !me.disclaimer.accepted} onAccepted={() => refreshMe({ rethrow: true })} />;
+  if ((me.disclaimer && !me.disclaimer.accepted) || me.legal?.blocked) return <AcceptGate key={me.id} me={me} beta={!!me.disclaimer && !me.disclaimer.accepted} onAccepted={() => refreshMe({ rethrow: true })} />;
 
   if (!me.settings.onboarded && path !== "/welcome") { navigate("/welcome", { replace: true }); return null; }
   // A new account is asked about OpenAI on its first screen. It can go on without answering; the app then asks.
   const question = (inside = false) => answerAs && <OpenAIQuestion key={signedInAs} as={answerAs} onChange={refreshMe} inside={inside} />;
   // The introduction, and the tour in it, shows once: an old link to it opens the app.
   if (me.settings.onboarded && path === "/welcome") { navigate(pendingInvite() ? "/add" : "/memories", { replace: true }); return null; }
-  if (path === "/welcome") return <OnboardingPage me={me} question={question(true)} onDone={async () => {
+  if (path === "/welcome") return <OnboardingPage key={me.id} me={me} question={question(true)} onTour={() => setMeOf(m => m && m.uid === me.id ? { ...m, me: { ...m.me, tour_done: true } } : m)} onDone={async () => {
     // Saved on the server: the app opens now, even if reading /me again fails.
     setMeOf(m => m && { ...m, me: { ...m.me, settings: { ...m.me.settings, onboarded: true } } });
     await refreshMe(); navigate(pendingInvite() ? "/add" : "/memories", { replace: true });
@@ -413,6 +421,7 @@ function AcceptGate({ me, beta, onAccepted }: { me: Me; beta: boolean; onAccepte
   const [ticks, setTicks] = useState(NO_TICKS);
   return (
     <main className="center-page">
+      <div className="gate">
       <div className="card narrow stack" data-testid="beta-gate">
         <div className="card-top"><Brand /><LangToggle /></div>
         <h1>{t.beta.gateTitle}</h1>
@@ -429,7 +438,7 @@ function AcceptGate({ me, beta, onAccepted }: { me: Me; beta: boolean; onAccepte
             try {
               if (!saved) {
                 // Sending either again is safe: the first one saved stays.
-                if (legal) await acceptLegal(me.id, "gate", lang, me.legal!.terms, me.legal!.privacy);
+                if (legal) { await acceptLegal(me.id, "gate", lang, me.legal!.terms, me.legal!.privacy); forgetSignupLegal(me.email); }
                 if (beta) await acceptOnMain(lang, me.disclaimer!.version);
                 setSaved(true);
               }
@@ -440,6 +449,8 @@ function AcceptGate({ me, beta, onAccepted }: { me: Me; beta: boolean; onAccepte
           }}>{t.beta.accept}</button>
           <button className="btn ghost" disabled={busy} onClick={() => { void signOut(); }}>{t.shell.signOut}</button>
         </div>
+      </div>
+      <WaysOut />
       </div>
     </main>
   );
