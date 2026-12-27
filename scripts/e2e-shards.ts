@@ -7,18 +7,24 @@
 // The split comes from the files on disk, subfolders included, so a new test
 // file is picked up with nothing to keep by hand. What isn't plainly a test or
 // a known helper stops everything, and so does a test file the base branch has
-// and this one lost. scripts/e2e-timings.json only balances the shards: a file
+// and this one lost. `verify` also holds every file under test/ to being given
+// to a runner: what `npm test` really hands to the unit and UI runs, and the
+// shards and the drill here. scripts/e2e-timings.json only balances the shards: a file
 // missing from it is taken to be average, one that is gone is ignored.
 // `verify` prints fresh timings to paste there when the shards drift apart.
-// Node alone runs this (no packages), so the last job needs no install.
+// Node and npm alone run this (no packages), so the last job needs no install.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, lstatSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /** The only files beside the tests in test/e2e: what the tests import. */
 export const HELPERS = ["consent-model.ts", "fake-app.ts", "harness.ts", "in-flight.ts", "pr63-completion.scenario.ts"].map(f => `test/e2e/${f}`);
-/** The only tests that may be skipped, by file and exact name, each once and at the top of its file, never as a suite: they take pictures for design reviews and check nothing. */
+/** And in the other test folders. Data belongs in a fixtures folder, as JSON, and needs no line here. */
+export const OTHER_HELPERS = ["test/unit/helpers.ts", "test/unit/migration-fixture.ts"];
+/** The only tests that may be skipped, by file and exact name, each once and at the top of its file, never as a suite: they take pictures for design reviews and check nothing.
+ *  One of them marked TODO as well passes too: Node reports only the skip. */
 export const MAY_SKIP: Record<string, string[]> = { "test/e2e/screenshots.test.ts": ["screenshots: desktop", "screenshots: phone"] };
 /** Test files taken away or renamed on purpose, each with why. Any other that the base branch has must still be here. */
 export const REMOVED: Record<string, string> = {};
@@ -73,6 +79,9 @@ export function split(files: string[], shards: number, timings: Timings, drill: 
   return out.map(l => l.sort(byName));
 }
 
+/** Node takes these as a pattern, finds nothing and calls that a pass. Spaces and the shell's own characters are fine. */
+const PATTERN = /[*?[\]{}()!\\\p{Cc}]/u, patterned = (f: string) => `${f} has characters in its name that the test runner reads as a pattern`;
+
 /** The test files in a folder and below it, and everything there that is neither a test that runs nor a known helper. */
 export function look(dir: string, helpers: string[] = []): { tests: string[]; wrong: string[] } {
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return { tests: [], wrong: [`${dir} isn't a folder of its own (missing, or a link)`] };
@@ -84,8 +93,7 @@ export function look(dir: string, helpers: string[] = []): { tests: string[]; wr
       else if (!e.isFile()) wrong.push(`${f} is a link or something else that isn't a file`);
       else if (helpers.includes(f)) seen.add(f);
       else if (!f.endsWith(".test.ts")) wrong.push(`${f} would never run: name it .test.ts, or list it in HELPERS if tests import it`);
-      // Node takes these as a pattern, finds nothing and calls that a pass. Spaces and the shell's own characters are fine.
-      else if (/[*?[\]{}()!\\\p{Cc}]/u.test(f)) wrong.push(`${f} has characters in its name that the test runner reads as a pattern`);
+      else if (PATTERN.test(f)) wrong.push(patterned(f));
       else tests.push(f);
     }
   };
@@ -104,6 +112,32 @@ export function lookalikes(root = "."): string[] {
   return wrong.sort(byName);
 }
 
+/** Every file git holds under test/, whatever the letters: a new one can be anywhere. */
+export const tracked = (cwd = "."): string[] => execFileSync("git", ["ls-files", "-z", "--", ":(icase)test"], { cwd, encoding: "utf8" }).split("\0").filter(Boolean).sort(byName);
+
+/** The files `npm test` hands to the test runner, as the shell really spells them out: the scripts run as they are in
+ *  package.json, one inside the other, with a stand-in for tsx that runs nothing and writes down what it was given. */
+export function given(cwd = "."): string[] {
+  const dir = mkdtempSync(join(tmpdir(), "given-")), list = join(dir, "list"), put = (name: string, text: string) => { writeFileSync(join(dir, name), `#!/bin/sh\n${text}\n`); chmodSync(join(dir, name), 0o755); return join(dir, name); };
+  try {
+    put("tsx", `case " $* " in *" --test "*) printf '%s\\0' "$@" >>'${list}' ;; esac`);
+    // npm puts its own folders first in PATH, so the stand-in goes before them from inside the shell npm starts.
+    const shell = put("shell", `PATH='${dir}${delimiter}'"$PATH" exec /bin/sh "$@"`);
+    execFileSync("npm", ["test"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000, env: { ...process.env, npm_config_script_shell: shell } });
+    const files = existsSync(list) ? readFileSync(list, "utf8").split("\0").filter(a => a && !a.startsWith("-")).map(a => posix.normalize(a)) : [];
+    if (!files.length) throw new Error("npm test gives the test runner no files");
+    return [...new Set(files)].sort(byName);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** Files under test/ that no runner is given: a test there would never run, and nothing would say so. Only a listed helper, or JSON in a fixtures folder, may be left over. */
+export function unmatched(here: string[], supplied: string[], helpers = [...HELPERS, ...OTHER_HELPERS]): string[] {
+  const data = (f: string) => /^test\/(?:[^/]+\/)*fixtures\/.+\.json$/.test(f);
+  return [...here.filter(f => !supplied.includes(f) && !helpers.includes(f) && !data(f)).map(f => `${f} is given to no test runner: move it to where one looks (test/unit, test/ui, test/drill, or anywhere in test/e2e), or list it as a helper if tests import it`),
+    ...here.filter(f => supplied.includes(f) && PATTERN.test(f)).map(patterned),
+    ...helpers.filter(f => !here.includes(f)).map(f => `${f} is listed as a helper, but isn't there`)];
+}
+
 /** The test files of the branch this goes into, or an error: what can't be read is never taken for "nothing is missing".
  *  On a pull request GitHub checks out the merge of it, whose first parent is that branch as it was merged; a run made
  *  again gets the same commit. On a push it is what the branch held before. */
@@ -119,7 +153,7 @@ export function baseTests(env: Record<string, string | undefined> = process.env,
     if (!/^[0-9a-f]{40}$/.test(base) || /^0+$/.test(base)) throw new Error("the base can't be read: the push doesn't say what was there before");
     try { git("cat-file", "-e", `${base}^{commit}`); } catch { git("fetch", "--quiet", "--no-tags", "--depth=1", "origin", base); }
   } else throw new Error(`the base can't be read: no rule for the event ${env.GITHUB_EVENT_NAME ?? "(none)"}`);
-  const files = git("ls-tree", "-r", "-z", "--name-only", base, "--", "test/e2e", "test/drill").split("\0").filter(f => f.endsWith(".test.ts"));
+  const files = git("ls-tree", "-r", "-z", "--name-only", base, "--", "test").split("\0").filter(f => f.endsWith(".test.ts"));
   if (!files.length) throw new Error(`the base can't be read: ${base} has no test files`);
   return files.sort(byName);
 }
@@ -220,14 +254,17 @@ function main([command, ...args]: string[]) {
     };
     const ran = plan.map((_, n) => part(`shard ${n + 1}`, `shard-${n + 1}.jsonl`)), drilled = part("the drill", "drill.jsonl");
     wrong.push(...problems(files, drill, plan, ran, drilled));
-    try { wrong.push(...lost(baseTests(), [...files, ...drill])); } catch (e) { wrong.push((e as Error).message.trim()); }
+    try {
+      const supplied = [...files, ...drill, ...given()];
+      wrong.push(...unmatched(tracked(), supplied), ...lost(baseTests(), supplied));
+    } catch (e) { wrong.push((e as Error).message.trim()); }
     const parts = [...plan.map((_, n) => `shard-${n + 1}.jsonl`), "drill.jsonl"];
     try { wrong.push(...readdirSync(args[1]).filter(f => !parts.includes(f)).sort(byName).map(f => `${f} is among the results, but no shard writes it`)); } catch { /* every part is missing then, and read() says so */ }
     const e2e = ran.flat(), all = [...e2e, ...drilled];
     const row = (name: string, l: Ran[]) => `| ${name} | ${l.length} | ${add(l, "tests")} | ${add(l, "passed")} | ${add(l, "failed")} | ${add(l, "skipped")} | ${add(l, "seconds")} |`;
     const table = ["| | files | tests | passed | failed | skipped | seconds |", "|---|---|---|---|---|---|---|",
       ...ran.map((l, n) => row(`shard ${n + 1}`, l)), row("end-to-end, all shards", e2e), row("restore drill", drilled)];
-    const said = wrong.length ? wrong.map(w => `- ${w}`) : [`All ${files.length} files in test/e2e ran exactly once, and so did the restore drill. None on the base branch is gone.`];
+    const said = wrong.length ? wrong.map(w => `- ${w}`) : [`All ${files.length} files in test/e2e ran exactly once, and so did the restore drill. Every other test file under test/ is given to a runner by npm test, and none on the base branch is gone.`];
     console.log([...table, "", ...said].join("\n"));
     console.log(`\nTimings, for scripts/e2e-timings.json:\n${JSON.stringify(Object.fromEntries([...all].sort((a, b) => byName(a.file, b.file)).map(r => [r.file, Math.round(r.seconds)])), null, 1)}`);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, [...table, "", ...said, ""].join("\n"));

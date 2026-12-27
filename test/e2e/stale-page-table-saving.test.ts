@@ -19,10 +19,24 @@ import { MemoryChanged, type MemoryType } from "../../src/brain-core.js";
 
 const dbUrl = process.env.LOCAL_DB_URL ?? "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
 const LANES = 8;
-/** How long a decision may take to be done or to be seen waiting: less than the 8 s after which the database gives up on it. */
+/** How long a decision may take, from when it is sent, to be done or to be seen waiting. */
 const WAIT_MS = 7000;
 /** The database's number for each lane's session, asked once. */
 const holders: string[] = [];
+/** What a look at the database says, if it says it in time; however it ends, not a moment after `until`. */
+async function inTime(until: number, look: Promise<string>): Promise<string> {
+  const late = () => new Error(`the decision wasn't seen done or waiting for the change within ${WAIT_MS / 1000} s`);
+  let bell: NodeJS.Timeout | undefined;
+  const said = await Promise.race([look, new Promise<never>((_, no) => { bell = setTimeout(() => no(late()), Math.max(0, until - performance.now())); })]).finally(() => clearTimeout(bell));
+  if (performance.now() >= until) throw late();
+  return said;
+}
+/** Whether a request to the REST API waits for the session `holder` over this account's own lock or memory. Other
+ *  sessions, and requests for other accounts, don't count. Two requests for the same account would look alike: a lane makes one at a time. */
+const waits = (holder: string, owner: string) => `select exists (select 1 from pg_stat_activity a join pg_locks l on l.pid = a.pid
+  where a.usename = 'authenticator' and a.wait_event_type = 'Lock' and ${holder} = any(pg_blocking_pids(a.pid)) and case l.locktype
+    when 'advisory' then l.objsubid = 1 and (l.classid::bigint << 32 | l.objid::bigint) in (hashtextextended('memories:${owner}', 0), hashtextextended('review:${owner}', 0))
+    when 'tuple' then l.relation = 'memories'::regclass and exists (select 1 from memories m where m.ctid = format('(%s,%s)', l.page, l.tuple)::tid and m.owner_id = '${owner}') else false end)`;
 
 /** One database connection, kept open: what the other tab or app uses. */
 class Session {
@@ -520,15 +534,13 @@ async function decide(lane: number, action: string, h: Made, when: When, run: Ru
   if (when === "in the middle") landing[lane] = async () => meanwhile(await readState(s, o, h.last!));
   if (when === "still saving") h.pending ??= await readState(s, o, `begin; ${h.last}`);
   let gave: unknown;
+  const until = performance.now() + WAIT_MS;
   const deciding = run(o, page, i, clients[lane]).then(done => { gave = done; return done === false ? { status: 404, code: null, about: [] } : null; }, refusal).finally(() => { settled = true; });
   if (h.pending) {
     // Until the decision waits for the change, or is done without waiting. Seen from a session of its own: from inside the
     // open change, PostgreSQL shows only the connections there were at the first look, and a save over a newer one is missed.
-    const holder = holders[lane] ??= await s.run("select pg_backend_pid()"), since = performance.now();
-    while (!settled && await watching[lane].run(`select exists (select 1 from pg_stat_activity where wait_event_type = 'Lock' and ${holder} = any(pg_blocking_pids(pid)))`) !== "t") {
-      assert.ok(performance.now() - since < WAIT_MS, `the decision is neither done nor waiting for the change after ${WAIT_MS / 1000} s`);
-      await new Promise(r => setTimeout(r, 2));
-    }
+    const holder = holders[lane] ??= await inTime(until, s.run("select pg_backend_pid()"));
+    while (!settled && await inTime(until, watching[lane].run(waits(holder, o))) !== "t") await new Promise(r => setTimeout(r, 2));
     if (settled) {
       // Done already, it is held to what it met: the account without the change, which nobody else sees yet.
       // Having changed nothing, it leaves that change open for the next decision.
