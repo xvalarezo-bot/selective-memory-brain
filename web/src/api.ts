@@ -22,10 +22,14 @@ export const privacyVersion = cfg?.privacyVersion ?? "";
 export const openaiConsentVersion = cfg?.openaiConsentVersion ?? "";
 /** Cancels the email link check in flight (see verifyEmailLink). */
 let verifyAbort: AbortController | null = null;
-/** The auth client's fetch: the email link check gets a signal that can cancel it. */
+/** The sign-in token the server has just ended everywhere, while this browser forgets it too (signOut). */
+let ended: string | null = null;
+/** The auth client's fetch: the email link check gets a signal that can cancel it, and a sign-in the server
+ *  has ended already isn't sent to be ended again, which it would refuse (403). */
 const authFetch: typeof fetch = (input, init) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   if (verifyAbort && /\/auth\/v1\/verify(?:[?#]|$)/.test(url)) init = { ...init, signal: verifyAbort.signal };
+  if (ended && url.includes("/auth/v1/logout?scope=local") && new Headers(init?.headers).get("Authorization") === `Bearer ${ended}`) return Promise.resolve(new Response(null, { status: 204 }));
   return globalThis.fetch(input, init);
 };
 const auth = startAuth(options => createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: options, global: { fetch: authFetch } }));
@@ -230,12 +234,13 @@ export async function signOut(scope: "global" | "local" | "others" = "global") {
   if (scope !== "global" || !original) { await supabase.auth.signOut({ scope }).catch(() => {}); return; }
   // Everywhere first, by this sign-in's own token, then here. The auth client's own global sign-out removes
   // whichever sign-in is in place once its request is answered, which may be another account's by then.
-  await supabase.auth.admin.signOut(original.token, "global").catch(() => {});
+  const { error } = await supabase.auth.admin.signOut(original.token, "global").catch((e: unknown) => ({ error: e }));
   let now: SignIn | null;
   // A sign-in that can't be read can't be confirmed as the original, so it is left alone.
   try { now = signInOf(await readSession()); } catch { return; }
   if (!stillSignedInAs(now, original)) return;
-  await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+  if (!error) ended = original.token;
+  try { await supabase.auth.signOut({ scope: "local" }); } catch { /* signed out here all the same */ } finally { ended = null; }
 }
 
 /** The sign-in in place is still `original`: the same account and sign-in session,

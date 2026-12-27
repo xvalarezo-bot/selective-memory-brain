@@ -59,3 +59,15 @@ test("a failed global sign-out still signs this device out when the original sig
   assert.deepEqual(fake.logoutCalls.map(c => c.scope), ["global", "local"], "fell back to a local sign-out once");
   assert.ok(fake.logoutCalls.every(c => whoSent(c.auth)?.sub === USER_ID), "only account A's sign-in was sent");
 });
+
+test("a global sign-out that worked signs this device out without asking the server to end the same sign-in again", async () => {
+  // As the auth server answers: once everything is ended, the same token is refused, and a browser logs that as an error.
+  let over = false;
+  fake.logout = () => { if (over) return json({ code: 403, error_code: "session_not_found" }, 403); over = true; return new Response(null, { status: 204 }); };
+  await signOut();
+  assert.equal(stored(), null, "this device is signed out");
+  assert.deepEqual(fake.logoutCalls.map(c => c.scope), ["global"]);
+  // The next sign-in is ended by a request of its own.
+  signInB(); fake.logout = () => new Response(null, { status: 204 }); await signOut("local");
+  assert.equal(stored(), null); assert.deepEqual(logoutsAs(OTHER_USER_ID).map(c => c.scope), ["local"]);
+});

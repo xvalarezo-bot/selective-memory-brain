@@ -151,7 +151,7 @@ const PRESSES: Record<string, Press> = {
   "sign out": { at: "/profile", press: () => click([...main().querySelectorAll("button")].find(b => b.textContent === "Sign out")), first: /POST \/logout/ },
 };
 /** All that a late step could touch. */
-const world = () => ({ saved: saved.map(s => `${s.who === A ? "A" : "B"} ${s.what}`), 
+const world = () => ({ saved: saved.map(s => `${s.who === A ? "A" : "B"} ${s.what}`),
   // The sign-in made only to check the first account's password is ended, by its own token.
   auth: authCalls.filter(c => c !== "A POST /logout?scope=local"), requests: fake.calls.length, at: `${window.location.pathname}${window.location.search} (${window.history.length})`, wentTo: [...wentTo], files,
   // The first account's own mark may go: its tour was saved.
