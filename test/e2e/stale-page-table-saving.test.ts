@@ -23,13 +23,18 @@ const LANES = 8;
 const WAIT_MS = 7000;
 /** The database's number for each lane's session, asked once. */
 const holders: string[] = [];
+const late = () => new Error(`the decision wasn't seen done or waiting for the change within ${WAIT_MS / 1000} s`);
 /** What a look at the database says, if it says it in time; however it ends, not a moment after `until`. */
 async function inTime(until: number, look: Promise<string>): Promise<string> {
-  const late = () => new Error(`the decision wasn't seen done or waiting for the change within ${WAIT_MS / 1000} s`);
   let bell: NodeJS.Timeout | undefined;
   const said = await Promise.race([look, new Promise<never>((_, no) => { bell = setTimeout(() => no(late()), Math.max(0, until - performance.now())); })]).finally(() => clearTimeout(bell));
   if (performance.now() >= until) throw late();
   return said;
+}
+/** Looks until the decision is done or a look says it waits. Either counts only before `until`: done late is late too. */
+async function seen(until: number, done: () => boolean, look: () => Promise<string>): Promise<void> {
+  while (!done() && await inTime(until, look()) !== "t") await new Promise(r => setTimeout(r, 2));
+  if (performance.now() >= until) throw late();
 }
 /** Whether a request to the REST API waits for the session `holder` over this account's own lock or memory. Other
  *  sessions, and requests for other accounts, don't count. Two requests for the same account would look alike: a lane makes one at a time.
@@ -541,7 +546,7 @@ async function decide(lane: number, action: string, h: Made, when: When, run: Ru
     // Until the decision waits for the change, or is done without waiting. Seen from a session of its own: from inside the
     // open change, PostgreSQL shows only the connections there were at the first look, and a save over a newer one is missed.
     const holder = holders[lane] ??= await inTime(until, s.run("select pg_backend_pid()"));
-    while (!settled && await inTime(until, watching[lane].run(waits(holder, o))) !== "t") await new Promise(r => setTimeout(r, 2));
+    await seen(until, () => settled, () => watching[lane].run(waits(holder, o)));
     if (settled) {
       // Done already, it is held to what it met: the account without the change, which nobody else sees yet.
       // Having changed nothing, it leaves that change open for the next decision.

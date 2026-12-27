@@ -8,15 +8,14 @@
 // file is picked up with nothing to keep by hand. What isn't plainly a test or
 // a known helper stops everything, and so does a test file the base branch has
 // and this one lost. `verify` also holds every file under test/ to being given
-// to a runner: what `npm test` really hands to the unit and UI runs, and the
+// to a runner: what `npm test` hands to the unit and UI runs, and the
 // shards and the drill here. scripts/e2e-timings.json only balances the shards: a file
 // missing from it is taken to be average, one that is gone is ignored.
 // `verify` prints fresh timings to paste there when the shards drift apart.
-// Node and npm alone run this (no packages), so the last job needs no install.
+// Node alone runs this (no packages), so the last job needs no install.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { delimiter, join, posix } from "node:path";
+import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /** The only files beside the tests in test/e2e: what the tests import. */
@@ -79,6 +78,7 @@ export function split(files: string[], shards: number, timings: Timings, drill: 
   return out.map(l => l.sort(byName));
 }
 
+const notFile = (f: string) => `${f} is a link or something else that isn't a file`;
 /** Node takes these as a pattern, finds nothing and calls that a pass. Spaces and the shell's own characters are fine. */
 const PATTERN = /[*?[\]{}()!\\\p{Cc}]/u, patterned = (f: string) => `${f} has characters in its name that the test runner reads as a pattern`;
 
@@ -90,7 +90,7 @@ export function look(dir: string, helpers: string[] = []): { tests: string[]; wr
     for (const e of readdirSync(at, { withFileTypes: true })) {
       const f = `${at}/${e.name}`;
       if (e.isDirectory()) walk(f);
-      else if (!e.isFile()) wrong.push(`${f} is a link or something else that isn't a file`);
+      else if (!e.isFile()) wrong.push(notFile(f));
       else if (helpers.includes(f)) seen.add(f);
       else if (!f.endsWith(".test.ts")) wrong.push(`${f} would never run: name it .test.ts, or list it in HELPERS if tests import it`);
       else if (PATTERN.test(f)) wrong.push(patterned(f));
@@ -112,22 +112,38 @@ export function lookalikes(root = "."): string[] {
   return wrong.sort(byName);
 }
 
-/** Every file git holds under test/, whatever the letters: a new one can be anywhere. */
-export const tracked = (cwd = "."): string[] => execFileSync("git", ["ls-files", "-z", "--", ":(icase)test"], { cwd, encoding: "utf8" }).split("\0").filter(Boolean).sort(byName);
+/** Every file git holds under test/, whatever the letters: a new one can be anywhere. A link, or another repository inside
+ *  this one, is no file: it is named, whatever it is called and whoever is given it. */
+export function tracked(cwd = "."): { files: string[]; wrong: string[] } {
+  const files: string[] = [], wrong: string[] = [];
+  for (const line of execFileSync("git", ["ls-files", "-s", "-z", "--", ":(icase)test"], { cwd, encoding: "utf8" }).split("\0").filter(Boolean)) {
+    const f = line.slice(line.indexOf("\t") + 1);
+    if (/^100(644|755) /.test(line)) files.push(f); else wrong.push(notFile(f));
+  }
+  return { files: files.sort(byName), wrong: wrong.sort(byName) };
+}
 
-/** The files `npm test` hands to the test runner, as the shell really spells them out: the scripts run as they are in
- *  package.json, one inside the other, with a stand-in for tsx that runs nothing and writes down what it was given. */
+/** The files `npm test` hands to the test runner. Nothing is run: `test` must be one line that starts the runner, or
+ *  scripts of such lines joined by &&, and only the patterns in them go to the shell, to be spelled out as it does for
+ *  npm. Anything else (another program or a path to one, an option not listed here, a variable, a quote, a script npm
+ *  runs before or after) could run other files than it seems to, or fewer, so it is an error until this knows it. */
 export function given(cwd = "."): string[] {
-  const dir = mkdtempSync(join(tmpdir(), "given-")), list = join(dir, "list"), put = (name: string, text: string) => { writeFileSync(join(dir, name), `#!/bin/sh\n${text}\n`); chmodSync(join(dir, name), 0o755); return join(dir, name); };
-  try {
-    put("tsx", `case " $* " in *" --test "*) printf '%s\\0' "$@" >>'${list}' ;; esac`);
-    // npm puts its own folders first in PATH, so the stand-in goes before them from inside the shell npm starts.
-    const shell = put("shell", `PATH='${dir}${delimiter}'"$PATH" exec /bin/sh "$@"`);
-    execFileSync("npm", ["test"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000, env: { ...process.env, npm_config_script_shell: shell } });
-    const files = existsSync(list) ? readFileSync(list, "utf8").split("\0").filter(a => a && !a.startsWith("-")).map(a => posix.normalize(a)) : [];
-    if (!files.length) throw new Error("npm test gives the test runner no files");
-    return [...new Set(files)].sort(byName);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const scripts: Record<string, unknown> = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")).scripts ?? {}, rc = join(cwd, ".npmrc");
+  const unknown = (what: string) => new Error(`npm test can't be read: ${what}. Teach given() in scripts/e2e-shards.ts first`);
+  if (existsSync(rc) && /script-shell|node-options/i.test(readFileSync(rc, "utf8"))) throw unknown(".npmrc changes how npm runs scripts");
+  const line = (name: string): string => {
+    const text = Object.hasOwn(scripts, name) ? scripts[name] : undefined;
+    if (typeof text !== "string") throw unknown(`there is no script "${name}"`);
+    for (const more of [`pre${name}`, `post${name}`]) if (Object.hasOwn(scripts, more)) throw unknown(`npm runs "${more}" with it`);
+    return text;
+  };
+  const test = line("test"), names = /^npm run [\w:-]+(?: && npm run [\w:-]+)*$/.test(test) ? test.split(" && ").map(c => c.slice("npm run ".length)) : ["test"];
+  const files = names.flatMap(name => {
+    const m = /^(?:(?:NODE_ENV|TSX_TSCONFIG_PATH)=[\w./-]+ )*tsx --test(?: --test-concurrency=\d+)?((?: [\w.*][\w./*-]*)+)$/.exec(line(name));
+    if (!m) throw unknown(`"${name}" isn't a plain "tsx --test" and files`);
+    return execFileSync("/bin/sh", ["-c", `printf '%s\\0'${m[1]}`], { cwd, encoding: "utf8" }).split("\0").filter(Boolean).map(f => posix.normalize(f));
+  });
+  return [...new Set(files)].sort(byName);
 }
 
 /** Files under test/ that no runner is given: a test there would never run, and nothing would say so. Only a listed helper, or JSON in a fixtures folder, may be left over. */
@@ -255,8 +271,10 @@ function main([command, ...args]: string[]) {
     const ran = plan.map((_, n) => part(`shard ${n + 1}`, `shard-${n + 1}.jsonl`)), drilled = part("the drill", "drill.jsonl");
     wrong.push(...problems(files, drill, plan, ran, drilled));
     try {
+      const held = tracked();
+      wrong.push(...held.wrong);
       const supplied = [...files, ...drill, ...given()];
-      wrong.push(...unmatched(tracked(), supplied), ...lost(baseTests(), supplied));
+      wrong.push(...unmatched(held.files, supplied), ...lost(baseTests(), supplied));
     } catch (e) { wrong.push((e as Error).message.trim()); }
     const parts = [...plan.map((_, n) => `shard-${n + 1}.jsonl`), "drill.jsonl"];
     try { wrong.push(...readdirSync(args[1]).filter(f => !parts.includes(f)).sort(byName).map(f => `${f} is among the results, but no shard writes it`)); } catch { /* every part is missing then, and read() says so */ }
@@ -264,7 +282,7 @@ function main([command, ...args]: string[]) {
     const row = (name: string, l: Ran[]) => `| ${name} | ${l.length} | ${add(l, "tests")} | ${add(l, "passed")} | ${add(l, "failed")} | ${add(l, "skipped")} | ${add(l, "seconds")} |`;
     const table = ["| | files | tests | passed | failed | skipped | seconds |", "|---|---|---|---|---|---|---|",
       ...ran.map((l, n) => row(`shard ${n + 1}`, l)), row("end-to-end, all shards", e2e), row("restore drill", drilled)];
-    const said = wrong.length ? wrong.map(w => `- ${w}`) : [`All ${files.length} files in test/e2e ran exactly once, and so did the restore drill. Every other test file under test/ is given to a runner by npm test, and none on the base branch is gone.`];
+    const said = wrong.length ? [...new Set(wrong)].map(w => `- ${w}`) : [`All ${files.length} files in test/e2e ran exactly once, and so did the restore drill. Every other test file under test/ is given to a runner by npm test, and none on the base branch is gone.`];
     console.log([...table, "", ...said].join("\n"));
     console.log(`\nTimings, for scripts/e2e-timings.json:\n${JSON.stringify(Object.fromEntries([...all].sort((a, b) => byName(a.file, b.file)).map(r => [r.file, Math.round(r.seconds)])), null, 1)}`);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, [...table, "", ...said, ""].join("\n"));

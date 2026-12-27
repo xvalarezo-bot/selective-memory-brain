@@ -65,7 +65,7 @@ test("the stale-page table's two files hold the same rules, word for word, and a
   const [sent, clock, looks] = [/^  const deciding = .*$/m, /  const until = performance\.now\(\) \+ WAIT_MS;\n  const deciding = /, waits(saving).slice(waits(saving).indexOf("  if (h.pending) {"))];
   assert.equal(waits(saving).match(sent)?.[0], waits(all).match(sent)?.[0]);
   assert.match(waits(saving), clock);
-  assert.deepEqual([...looks.matchAll(/await (?!new Promise\(r => setTimeout\(r, 2\)\))(.{0,60})/g)].map(m => m[1]), ['inTime(until, s.run("select pg_backend_pid()"));', "inTime(until, watching[lane].run(waits(holder, o))) !== \"t\")"].map(x => x.slice(0, 60)));
+  assert.deepEqual([...looks.matchAll(/await (.*)$/gm)].map(m => m[1]), ['inTime(until, s.run("select pg_backend_pid()"));', "seen(until, () => settled, () => watching[lane].run(waits(holder, o)));"]);
   assert.equal(between(saving, start, skipped).replace(own, "").replace(waits(saving), waits(all)), between(all, start, "// ---------------------------------------------------------------- wrong decisions"));
   const counts = (s: string) => between(s, skipped, "};\n") + "};\n";
   assert.equal(counts(saving), counts(all));
@@ -75,11 +75,13 @@ test("the stale-page table's two files hold the same rules, word for word, and a
     "one change still being saved as the decision arrives", "one change landing in the middle of the owner's save, between what it reads", "every two changes in between, in either order"]);
 });
 
-test("a look at the database is held to the time a decision has left, whatever it says", async () => {
-  const text = readFileSync("test/e2e/stale-page-table-saving.test.ts", "utf8"), from = text.indexOf("async function inTime("), code = text.slice(from, text.indexOf("\n}\n", from) + 2);
-  assert.ok(from > 0 && code.length < 900);
+test("a decision seen done or waiting counts only within its 7 seconds, and so does any look for it", async () => {
+  const text = readFileSync("test/e2e/stale-page-table-saving.test.ts", "utf8"), from = text.indexOf("const late = "), code = text.slice(from, text.indexOf("/** Whether a request to the REST API", from));
+  assert.ok(from > 0 && code.length > 500 && code.length < 1800);
   let now = 0;
-  const inTime = new Function("WAIT_MS", "performance", `${ts.transpile(code, { target: ts.ScriptTarget.ES2022 })}; return inTime;`)(7000, { now: () => now }) as (until: number, look: Promise<string>) => Promise<string>;
+  type InTime = (until: number, look: Promise<string>) => Promise<string>;
+  type Seen = (until: number, done: () => boolean, look: () => Promise<string>) => Promise<void>;
+  const { inTime, seen } = new Function("WAIT_MS", "performance", `${ts.transpile(code, { target: ts.ScriptTarget.ES2022 })}; return { inTime, seen };`)(7000, { now: () => now }) as { inTime: InTime; seen: Seen };
   const late = /the decision wasn't seen done or waiting for the change within 7 s/, at = (t: number, said: string) => new Promise<string>(ok => setImmediate(() => { now = t; ok(said); }));
   for (const [t, said] of [[0, "t"], [6999, "t"], [6999, "f"]] as [number, string][]) { now = 0; assert.equal(await inTime(7000, at(t, said)), said, `${said} at ${t}`); }
   // Late is late, a yes as much as a no: what a stuck look says afterwards proves nothing.
@@ -88,6 +90,20 @@ test("a look at the database is held to the time a decision has left, whatever i
   await assert.rejects(inTime(7000, new Promise(() => {})), late, "a look that never comes back");
   assert.ok(Date.now() - began < 3000, "and it isn't waited for beyond that");
   now = 0; await assert.rejects(inTime(7000, Promise.reject(new Error("psql closed"))), /psql closed/);
+
+  // The whole watch: when the decision is done, or is first seen waiting, with looks that take 100 ms each.
+  const never = Infinity;
+  for (const [done, waiting, ok] of [[0, never, true], [50, never, true], [6999, never, true], [7000, never, false], [7100, never, false], [8100, never, false], [never, 0, true], [never, 6800, true], [never, 6900, false], [never, 7000, false], [never, 8100, false], [never, never, false]] as [number, number, boolean][]) {
+    now = 0; let looks = 0;
+    const watch = seen(7000, () => now >= done, async () => { if (++looks > 100) throw new Error("still looking"); const said = now >= waiting ? "t" : "f"; now = Math.min(now + 100, now < done ? done : never); return said; }), name = `done at ${done}, waiting at ${waiting}`;
+    if (ok) await assert.doesNotReject(watch, name); else await assert.rejects(watch, late, name);
+  }
+  // Done late between two looks, both of them quick: nothing but the clock can tell.
+  for (const [t, ok] of [[6999, true], [7000, false], [7100, false], [8100, false]] as [number, boolean][]) {
+    now = 0; let done = false;
+    const watch = seen(7000, () => done, async () => { setImmediate(() => { now = t; done = true; }); return "f"; });
+    if (ok) await assert.doesNotReject(watch, `done at ${t}`); else await assert.rejects(watch, late, `done at ${t}`);
+  }
 });
 
 // ---------------------------------------------------------------- finding the files
@@ -146,8 +162,9 @@ const stray = (f: string) => `${f} is given to no test runner: move it to where 
 
 test("every file under test/ is given to a runner, is a listed helper, or is a fixture", () => {
   const npm = given();
-  assert.deepEqual(npm, tracked().filter(f => /^test\/(unit|ui)\/[^/]+\.test\.ts$/.test(f)));
-  assert.deepEqual(unmatched(tracked(), [...onDisk, ...drillOnDisk, ...npm]), []);
+  assert.deepEqual(tracked().wrong, []);
+  assert.deepEqual(npm, tracked().files.filter(f => /^test\/(unit|ui)\/[^/]+\.test\.ts$/.test(f)));
+  assert.deepEqual(unmatched(tracked().files, [...onDisk, ...drillOnDisk, ...npm]), []);
 });
 
 test("a file no runner is given is named, wherever it lies under test/", () => {
@@ -161,22 +178,62 @@ test("a file no runner is given is named, wherever it lies under test/", () => {
   assert.deepEqual(OTHER_HELPERS, ["test/unit/helpers.ts", "test/unit/migration-fixture.ts"]);
 });
 
-test("what npm test gives the runner is read from the scripts as the shell spells them out, and nothing is run", () => inTemp(dir => {
-  const scripts = (o: Record<string, string>) => put(dir, "package.json", JSON.stringify({ name: "synthetic", private: true, scripts: o }));
-  const both = { test: "npm run test:unit && npm run test:ui", "test:unit": "NODE_ENV=test tsx --test test/unit/*.test.ts", "test:ui": "X=1 tsx --test ./test/ui/*.test.ts" };
-  for (const f of ["test/unit/a.test.ts", "test/unit/it's $HOME; b.test.ts", "test/unit/sub/c.test.ts", "test/ui/d.test.ts", "test/forgotten.test.ts"]) put(dir, f, 'throw new Error("never run here");');
-  // The project's own tsx, which npm would find first, stays unused.
-  put(dir, "node_modules/.bin/tsx", "#!/bin/sh\nexit 9\n"); chmodSync(join(dir, "node_modules/.bin/tsx"), 0o755);
-  const cases: [string, Record<string, string>, string[] | RegExp][] = [
-    ["unit and UI", both, ["test/ui/d.test.ts", "test/unit/a.test.ts", "test/unit/it's $HOME; b.test.ts"]],
-    ["the UI tests dropped from npm test", { ...both, test: "npm run test:unit" }, ["test/unit/a.test.ts", "test/unit/it's $HOME; b.test.ts"]],
-    ["a file named by itself", { test: "tsx --test test/forgotten.test.ts" }, ["test/forgotten.test.ts"]],
-    ["run, but not as tests", { test: "tsx test/forgotten.test.ts && tsx --test test/ui/d.test.ts" }, ["test/ui/d.test.ts"]],
-    ["no files", { test: "tsx --test" }, /npm test gives the test runner no files/],
-    ["no runner", { test: "true" }, /npm test gives the test runner no files/],
-    ["a script that fails", { test: "tsx --test test/ui/d.test.ts && false" }, /Command failed: npm test/],
+test("a link, or another repository, is named before anyone is asked whether a runner is given it", () => inTemp(dir => {
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.com", ...a], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q", "-b", "main");
+  for (const f of ["test/unit/a.test.ts", "test/unit/fixtures/x.json", "test/sp ace/it's\nodd.ts", "elsewhere/b.test.ts"]) put(dir, f);
+  chmodSync(join(dir, "test/unit/a.test.ts"), 0o755);
+  git("add", "-A"); git("commit", "-q", "-m", "x"); const commit = git("rev-parse", "HEAD");
+  const files = ["test/sp ace/it's\nodd.ts", "test/unit/a.test.ts", "test/unit/fixtures/x.json"];
+  assert.deepEqual(tracked(dir), { files, wrong: [] });
+  const not = (f: string) => `${f} is a link or something else that isn't a file`;
+  for (const [f, to] of [["test/unit/link.test.ts", "a.test.ts"], ["test/unit/out.test.ts", "../../elsewhere/b.test.ts"], ["test/ui/gone.test.ts", "nowhere"], ["test/unit/fixtures/y.json", "x.json"], ["test/unit/helpers.ts", "a.test.ts"], ["test/linked", "../elsewhere"], ["Test/unit", "../elsewhere"]]) {
+    if (!casesDiffer && f.startsWith("Test")) continue;
+    mkdirSync(dirname(join(dir, f)), { recursive: true }); symlinkSync(to, join(dir, f)); git("add", f);
+    assert.deepEqual(tracked(dir), { files, wrong: [not(f)] }, f);
+    git("rm", "-q", "--cached", f); rmSync(join(dir, f));
+  }
+  git("update-index", "--add", "--cacheinfo", `160000,${commit},test/unit/other`);
+  assert.deepEqual(tracked(dir), { files, wrong: [not("test/unit/other")] }, "another repository");
+}));
+
+test("what npm test gives the runner is read from its scripts, and nothing in them is run", () => inTemp(dir => {
+  const scripts = (o: Record<string, unknown>) => put(dir, "package.json", JSON.stringify({ name: "synthetic", private: true, scripts: o }));
+  const both = { test: "npm run test:unit && npm run test:ui", "test:unit": "NODE_ENV=test tsx --test test/unit/*.test.ts", "test:ui": "NODE_ENV=test TSX_TSCONFIG_PATH=web/tsconfig.json tsx --test ./test/ui/*.test.ts" };
+  for (const f of ["test/unit/a.test.ts", "test/unit/it's $HOME; b.test.ts", "test/unit/sub/c.test.ts", "test/ui/d.test.ts", "test/forgotten.test.ts"]) put(dir, f);
+  // Whatever could be started in its place leaves a mark.
+  for (const f of ["node_modules/.bin/tsx", "node_modules/.bin/other", "bin/tsx"]) { put(dir, f, `#!/bin/sh\ntouch '${join(dir, "ran")}'\n`); chmodSync(join(dir, f), 0o755); }
+  const a = "test/unit/a.test.ts", d = "test/ui/d.test.ts", lost = "test/forgotten.test.ts", plain = (name = "test") => new RegExp(`^npm test can't be read: "${name}" isn't a plain "tsx --test" and files\\. Teach given\\(\\)`);
+  const cases: [string, Record<string, unknown>, string[] | RegExp][] = [
+    ["unit and UI", both, [d, a, "test/unit/it's $HOME; b.test.ts"]],
+    ["the UI tests dropped from npm test", { ...both, test: "npm run test:unit" }, [a, "test/unit/it's $HOME; b.test.ts"]],
+    ["files named by themselves, one twice", { test: `tsx --test ${lost} ${d} ./${d}` }, [lost, d]],
+    ["one at a time", { test: `tsx --test --test-concurrency=1 ${d}` }, [d]],
+    // An option's value isn't a file, and some options keep files or tests from running.
+    ...["--test-name-pattern", "--test-skip-pattern", "--import", "--require", "-r", "--test-reporter", "--test-reporter-destination", "--tsconfig", "--test-concurrency", "--conditions", "--env-file", "--"].map((o): [string, Record<string, unknown>, RegExp] => [`the value of ${o}`, { test: `tsx --test ${o} ${lost} ${d}` }, plain()]),
+    ...["--test-only", "--test-name-pattern=x", "--test-shard=1/2", "--watch", "--test-concurrency=1x"].map((o): [string, Record<string, unknown>, RegExp] => [o, { test: `tsx --test ${o} ${d}` }, plain()]),
+    ["an option after the files", { test: `tsx --test ${d} --test-name-pattern ${lost}` }, plain()],
+    // Other ways to the runner, or to something that only looks like it.
+    ...["./node_modules/.bin/tsx", "node_modules/.bin/tsx", "bin/tsx", join(dir, "bin/tsx"), "npx tsx", "npm exec tsx --", "node --import tsx", "command tsx", "env tsx", "exec tsx", "time tsx", "sh -c tsx", "PATH=bin tsx", "NODE_OPTIONS=--test-only tsx", "$TSX", "`which tsx`", "other"].map((c): [string, Record<string, unknown>, RegExp] => [c, { test: `${c} --test ${d}` }, plain()]),
+    ["a path in one of two scripts", { ...both, "test:ui": `./node_modules/.bin/tsx --test ${d}` }, plain("test:ui")],
+    ["run, but not as tests", { test: `tsx ${lost}` }, plain()],
+    ["no files", { test: "tsx --test" }, plain()],
+    ["nothing", { test: "true" }, plain()],
+    // What a shell would make of the rest.
+    ...[`; other`, ` || other`, ` | other`, ` & other`, ` && other`, ` && tsx --test ${lost}`, `\nother`, ` > x`, ` #x`, ` $(other)`, ` $X`, ` "${lost}"`, ` '${lost}'`, ` {a,b}`, ` ~/x`, ` test/unit/[ab].test.ts`, ` test/unit/?.test.ts`, "  "].map((t): [string, Record<string, unknown>, RegExp] => [`then${t}`, { test: `tsx --test ${d}${t}` }, plain()]),
+    ...[" || true", "; true", " && true", " -- --test-only", " --if-present", " && npm run"].map((t): [string, Record<string, unknown>, RegExp] => [`npm run, then${t}`, { ...both, test: `npm run test:unit${t}` }, plain()]),
+    ["a script of scripts of scripts", { ...both, test: "npm run all", all: "npm run test:unit" }, plain("all")],
+    ["a script that isn't there", { ...both, test: "npm run test:unit && npm run test:more" }, /^npm test can't be read: there is no script "test:more"/],
+    ["no test script", {}, /^npm test can't be read: there is no script "test"/],
+    ...["pretest", "posttest", "pretest:ui", "posttest:unit"].map((n): [string, Record<string, unknown>, RegExp] => [n, { ...both, [n]: "other" }, new RegExp(`^npm test can't be read: npm runs "${n}" with it`)]),
   ];
-  for (const [name, o, want] of cases) { scripts(o); if (want instanceof RegExp) assert.throws(() => given(dir), want, name); else assert.deepEqual(given(dir), want, name); }
+  const check = (name: string, want: string[] | RegExp) => {
+    if (want instanceof RegExp) assert.throws(() => given(dir), (e: Error) => { assert.match(e.message, want, name); return true; }, name); else assert.deepEqual(given(dir), want, name);
+    assert.ok(!existsSync(join(dir, "ran")), `${name}: nothing is run`);
+  };
+  for (const [name, o, want] of cases) { scripts(o); check(name, want); }
+  scripts(both);
+  for (const [rc, want] of [["script-shell=bin/tsx", /\.npmrc changes how npm runs scripts/], ["node-options=--test-only", /\.npmrc changes how npm runs scripts/], ["fund=false", cases[0][2]]] as [string, string[] | RegExp][]) { put(dir, ".npmrc", rc); check(rc, want); }
 }));
 
 // ---------------------------------------------------------------- nothing gone from the base branch
@@ -382,6 +439,11 @@ test("the commands CI runs, in a copy of this repository's test folders", () => 
     for (const f of l) put(dir, f, 'throw new Error("never seen");');
     git("add", "test"); v = verify(); git("rm", "-q", "-f", ...l);
     assert.equal(v.status, 1); assert.deepEqual(v.out.split("\n").filter(x => x.startsWith("- ")), l.map(f => `- ${stray(f)}`));
+  }
+  // A link a runner is given is refused all the same, once, and so is one in test/e2e.
+  for (const f of ["test/unit/link.test.ts", "test/ui/link.test.ts", "test/e2e/link.test.ts"]) {
+    symlinkSync("../unit/text.test.ts", join(dir, f)); git("add", f); v = verify(); git("rm", "-q", "-f", f);
+    assert.equal(v.status, 1); assert.deepEqual(v.out.split("\n").filter(x => x.startsWith("- ")), [`- ${f} is a link or something else that isn't a file`], f);
   }
   // A unit test the base has, gone.
   git("rm", "-q", "test/unit/text.test.ts"); v = verify(); git("reset", "-q", "--hard", base); put(dir, "test/e2e/new folder/a new one's.test.ts");
