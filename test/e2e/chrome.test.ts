@@ -836,6 +836,24 @@ test("two windows: a box ticked by one account is empty for the next, ticks end 
   } finally { await ctx.close(); }
 });
 
+test("two windows: a sign-in answered after the other window signed in as someone else leaves that account in both", { skip }, async () => {
+  const [a, b] = [await signUp(), await signUp()], ctx = await browser.newContext();
+  try {
+    const [one, two] = [await ctx.newPage(), await ctx.newPage()];
+    const send = async (p: Page, u: { email: string; password?: string }) => {
+      await p.getByLabel("Email").first().fill(u.email); await p.getByLabel("Password").first().fill(u.password!);
+      await p.getByTestId("beta-accept").check(); await p.locator('form button[type="submit"]').first().click();
+    };
+    let go!: () => void, reached!: () => void; const wait = new Promise<void>(r => { go = r; }), answered = new Promise<void>(r => { reached = r; });
+    await one.route("**/auth/v1/token?grant_type=password", async route => { const response = await route.fetch(); reached(); await wait; await route.fulfill({ response }); });
+    for (const p of [one, two]) await p.goto(`${h.base}/`);
+    await send(one, a); await answered; await send(two, b);
+    for (const p of [one, two]) await p.getByTestId("signed-in-email").filter({ hasText: b.email }).waitFor({ timeout: 15_000 });
+    go(); await one.getByTestId("other-kept").waitFor();
+    for (const p of [one, two]) { await p.reload(); await p.getByTestId("signed-in-email").filter({ hasText: b.email }).waitFor({ timeout: 15_000 }); }
+  } finally { await ctx.close(); }
+});
+
 test("a friend's QR code opened signed out waits through sign-up, then makes friends on one press", { skip }, async () => {
   const ana = await signUp();
   const anaName = await withUsername(h, ana);

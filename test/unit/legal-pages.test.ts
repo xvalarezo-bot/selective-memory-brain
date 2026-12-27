@@ -48,6 +48,16 @@ test("wherever deleting is said to take effect at once, the numbers the search i
   }
 });
 
+test("the OpenAI card says the same as the Privacy Policy about the numbers after a stop", () => {
+  for (const lang of ["en", "es"] as const) {
+    const card = STRINGS[lang].openai.stopBody, page = doc("privacy", lang).replace(/\s+/g, " ");
+    assert.match(card, lang === "en" ? /deleted from our database/ : /se borran de nuestra base de datos/);
+    assert.match(card, lang === "en" ? /search index can keep some of those numbers for a while/ : /índice de búsqueda puede conservar algunos de esos números por un tiempo/);
+    assert.match(card, lang === "en" ? /cleaned up or rebuilt/ : /se limpie o se reconstruya/); assert.match(page, lang === "en" ? /cleaned up or rebuilt/ : /se limpie o se reconstruya/);
+    assert.match(card, lang === "en" ? /can't be called back/ : /no se puede recuperar/); assert.doesNotMatch(card, /\d/, "no date that can't be kept");
+  }
+});
+
 test("no page denies the nightly backups, and the details only the owner knows are left open", () => {
   for (const d of ALL) for (const lang of ["en", "es"] as const)
     assert.doesNotMatch(doc(d, lang), /no\s+automatic\s+backups|no backups|no hay\s+copias/i, `${d} ${lang}`);

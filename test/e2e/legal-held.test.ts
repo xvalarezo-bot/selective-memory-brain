@@ -6,6 +6,7 @@ import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { createClient } from "@supabase/supabase-js";
 import { createElement, act } from "react";
 import { pkceChallenge } from "../../src/oauth.js";
 import { trackedFetch } from "./in-flight.js";
@@ -20,6 +21,8 @@ let h: Harness, App: any, createRoot: any, auth: any, legal: any, disclaimer: an
 let root: { render(n: unknown): void; unmount(): void } | null = null;
 const tracked = trackedFetch(((input: any, init?: any) => nodeFetch(input, init)) as typeof fetch);
 /** Requests the page sent, as "METHOD path"; and the paths that are answered with a failure instead. */
+/** What the page's requests were answered with, as "STATUS METHOD path". */
+let answers: string[] = [];
 let sent: string[] = [], broken: string[] = [];
 /** The first answer to this path is held, saved on the server already, until it is let go. */
 let held: { path: string; reached: boolean; wait: Promise<void> } | null = null;
@@ -32,7 +35,7 @@ before(async () => {
     sent.push(`${(init?.method ?? "GET").toUpperCase()} ${path}`);
     if (broken.some(b => path.startsWith(b))) return Promise.reject(new TypeError("synthetic: no connection"));
     const h1 = held && !held.reached && path.startsWith(held.path) ? held : null;
-    const answer = tracked.fetch(url.startsWith("/") ? `${h.base}${url}` : input, init);
+    const answer = tracked.fetch(url.startsWith("/") ? `${h.base}${url}` : input, init).then(r => { answers.push(`${r.status} ${(init?.method ?? "GET").toUpperCase()} ${path}`); return r; });
     return h1 ? answer.then(async r => { h1.reached = true; await h1.wait; return r; }) : answer;
   }) as typeof fetch;
   (window as any).fetch = globalThis.fetch;
@@ -315,6 +318,48 @@ test("Accept, pressed once by one account and answered after another signed in o
   await act(async () => { await signInAs(a); }); await until("only the notice", () => $("beta-gate") && !$("accept-terms")); await click($("beta-accept"));
   await until("the introduction", () => $("tour"));
   assert.deepEqual([await terms(a), await beta(a), await terms(b), await beta(b)], [["gate"], ["main"], [], []]);
+});
+
+test("the beta notice's own screen asks for nothing the server refuses", async () => {
+  const u = await signUp({ disclaimer: "none" }); await signInAs(u); answers = [];
+  // A tour skipped offline waits for it too: it would only be refused now, and goes out once the notice is accepted.
+  localStorage.setItem(`pending-tour-done-${u.id}`, "1"); await load();
+  await until("the notice", () => $("beta-gate") && !$("accept-terms")); await act(async () => { await sleep(400); });
+  assert.deepEqual(answers.filter(a => /^[45]/.test(a)), []);
+  await click($("beta-accept")); await until("the tour saved", () => answers.includes("200 POST /api/onboarding/tour")); assert.deepEqual(answers.filter(a => /^[45]/.test(a)), []);
+});
+
+test("the accept screen of a new account asks for nothing the server refuses, and the rest is read once it is accepted", async () => {
+  for (const path of ["/", "/connect?client_id=x"]) {
+    const u = await signUp({ legal: "none", disclaimer: "none" }); await signInAs(u); answers = []; sent = []; await load(path);
+    await until("the accept screen", () => $("accept-terms")); await act(async () => { document.dispatchEvent(new window.Event("visibilitychange") as any); await sleep(500); });
+    const refused = () => answers.filter(a => /^[45]\d\d /.test(a) && !a.includes("/oauth/client"));   // that made-up app doesn't exist
+    assert.deepEqual(refused(), [], path); assert.deepEqual(sent.filter(s => s.includes("/api/profile")), [], path);
+    await click($("accept-terms")); await click($("accept-privacy")); await click($("beta-accept"));
+    await until("past it", () => !$("accept-terms"));
+    // An app's request still has the beta notice's own box to tick, so the name waits there too.
+    if (path === "/") await until("the name is read", () => answers.includes("200 GET /api/profile")); else await act(async () => { await sleep(400); });
+    assert.deepEqual(refused(), [], `${path}: after it`); assert.equal(sent.some(x => x.includes("/api/profile")), path === "/"); await auth.signOut({ scope: "local" });
+  }
+});
+
+test("a password sign-in answered after another account signed in on this browser: that account stays, and the late sign-in is closed on the auth server", async () => {
+  const [a, b] = [await signUp(), await signUp()], key = auth.storageKey as string;
+  const client = () => createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  await load(); await until("the form", () => $("beta-signin"));
+  let go!: () => void; const first = held = { path: "/auth/v1/token?grant_type=password", reached: false, wait: new Promise<void>(r => { go = r; }) };
+  await type(emailBox(), a.email); await type(document.querySelector('input[type="password"]') as HTMLInputElement, a.password!); await click($("beta-accept"));
+  await click(document.querySelector('.auth-card form button[type="submit"]')); await until("the auth server's answer", () => first.reached);
+  // Another window signs in as the second account: it writes the shared storage and tells the others.
+  const { data } = await client().auth.signInWithPassword({ email: b.email, password: b.password! });
+  const theirs = JSON.stringify(data.session); localStorage.setItem(key, theirs);
+  const other = new BroadcastChannel(key); await act(async () => { other.postMessage({ event: "SIGNED_IN", session: data.session }); await sleep(60); }); other.close();
+  sent = []; answers = []; go(); await until("the note", () => $("other-kept"));
+  await until("the late one closed", () => answers.includes("204 POST /auth/v1/logout?scope=local"));
+  assert.equal(localStorage.getItem(key), theirs, "the second account's sign-in, untouched");
+  assert.equal((await client().auth.getUser(data.session!.access_token)).data.user?.id, b.id, "and still good");
+  assert.deepEqual(await betaAccepts(a), 1, "nothing more was recorded for the first");
+  assert.equal((await auth.getSession()).data.session.user.id, b.id);
 });
 
 test("an app's request: the beta box ticked by one account records nothing, and connects nothing, for the next one on the same page", async () => {

@@ -1,6 +1,6 @@
 import { SkyCameras, newCameras } from "./skyCamera";
 import { useMemo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { api, configured, press, showing, forgetSignInEnded, rereadSignInWith, showAccount, linkProblem, openaiConsentVersion, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
+import { api, configured, hearSignIn, linkAccount, press, showing, forgetSignInEnded, rereadSignInWith, showAccount, linkProblem, openaiConsentVersion, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
 import { ErrorBoundary, CrashNote, CrashPage } from "./ErrorBoundary";
 import { LinkProblemNote, NewPasswordPage } from "./pages/Password";
 import { ConfirmPage } from "./pages/Confirm";
@@ -30,6 +30,7 @@ import { AddFriendPage } from "./pages/AddFriend";
 import { FriendsPage } from "./pages/Friends";
 import { SharedPage } from "./pages/Shared";
 import { clearInvite, pendingInvite } from "./invite";
+import { otherKept, subscribeKept, tellKept } from "./late-signin";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
 import { LegalBoxes, LegalNote, NO_TICKS, acceptLegal, expireSignupLegal, forgetSignupLegal, sendSignupLegal } from "./legal-accept";
 import { forgetTour, keepSavingTour } from "./tour";
@@ -84,7 +85,7 @@ export function App() {
       document.removeEventListener("visibilitychange", expireWaiting);
     };
   }, []);
-  return <LangProvider><ErrorBoundary fallback={reset => <CrashPage onRetry={reset} />}><DeletionCheck /><AnswerNotSaved /><Shell /></ErrorBoundary></LangProvider>;
+  return <LangProvider><ErrorBoundary fallback={reset => <CrashPage onRetry={reset} />}><DeletionCheck /><OtherKept /><AnswerNotSaved /><Shell /></ErrorBoundary></LangProvider>;
 }
 
 /** The account was deleted, but this browser's sign-in couldn't be read to make
@@ -114,6 +115,19 @@ function DeletionCheck() {
     <div className="actions"><button className="btn small" disabled={busy} onClick={() => void check()} data-testid="deletion-check-again">{t.privacy.checkAgain}</button></div>
   </div>;
 }
+
+/** Someone pressed Sign in or opened an email link, and another account signed in here before it was answered. */
+function OtherKept() {
+  const { t } = useT();
+  if (!useSyncExternalStore(subscribeKept, otherKept)) return null;
+  return <div className="notice warn deletion-check" role="alert" data-testid="other-kept">
+    <p>{t.auth.otherKept}</p>
+    <div className="actions"><button className="btn small" onClick={() => tellKept(false)}>{t.openai.understood}</button></div>
+  </div>;
+}
+
+/** The beta notice, or a new account's Terms and Privacy Policy, still waits: until then the server refuses all but the accept screen's own requests. */
+const mustAccept = (me: Me) => (!!me.disclaimer && !me.disclaimer.accepted) || !!me.legal?.blocked;
 
 function Shell() {
   const { t, lang } = useT();
@@ -164,7 +178,8 @@ function Shell() {
     void Promise.all([readSession(), withTimeout(recoveryLink).catch(() => false), withTimeout(linkProblem).catch(() => null)]).then(([session, recovery, p]) => {
       if (!live) return;
       const id = session?.user.id ?? null;
-      if (recovery && id) setRecoveringFor(id);
+      // Only for the account the link was for: another one may have signed in since.
+      if (recovery && id && id === linkAccount()) setRecoveringFor(id);
       // A mark left for another account (or none signed in) doesn't apply here.
       else if (recoveringAccount() && recoveringAccount() !== id) setRecoveringFor(null);
       // Signed out, the sign-in form says it; signed in, the app does (and only for this page load).
@@ -177,6 +192,8 @@ function Shell() {
     const { data } = supabase.auth.onAuthStateChange((e, s) => {
       // The first session comes through the line above, together with what the link was.
       if (e === "INITIAL_SESSION") return;
+      // Told late: another account signed in here since, so that is the one to show.
+      if (s && !hearSignIn(s)) { void readSession().then(setSession, () => {}); return; }
       if (e === "PASSWORD_RECOVERY" && s) setRecoveringFor(s.user.id);
       else if (e === "SIGNED_OUT" || (s && recoveringAccount() && recoveringAccount() !== s.user.id)) setRecoveringFor(null);
       // Signed out (here or in another tab): a friend's code waiting on this device goes too.
@@ -211,9 +228,11 @@ function Shell() {
     await accepting.current;
     if (asked !== uid.current) return;   // asked for an account that has left the page: the one here reads its own
     const read = readStarted(asked);
+    let waits = false;
     try {
       const ticket = countRead();
       const fresh = await api<Me>("/me");
+      waits = mustAccept(fresh);
       // About whoever it was read as, and never over anything newer (openai-state.ts).
       readFinished(read, fresh.id, fresh.openai);
       if (asked && asked === uid.current) { setMeOf({ uid: asked, me: fresh }); setMeError(null); countReadDone(fresh.memory_count, ticket); }
@@ -223,7 +242,8 @@ function Shell() {
       if (asked === uid.current) setMeError(e?.message ?? t.failed);
       if (opts?.rethrow === true) throw e;
     }
-    if (asked !== uid.current) return;
+    // Refused before that, when no screen shows it either: read once it is accepted.
+    if (asked !== uid.current || waits) return;
     // The username names the account at the foot of the sidebar; it is not needed to show the app.
     api<Profile>("/profile").then(p => { if (asked && asked === uid.current) setProfileOf({ uid: asked, profile: p }); }).catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -275,7 +295,8 @@ function Shell() {
   // The tour was finished or skipped while it couldn't be saved: sent again until it is, for as long as its account
   // is on the page. `tourKept` tells it of a skip that couldn't be saved just now.
   const tourKept = useRef(() => {});
-  const tourOf = me?.id, tourOver = !!me && (!!me.tour_done || me.settings.onboarded);
+  // Finishing the introduction doesn't save the tour: only the server having it ends the wait.
+  const tourOf = me && !mustAccept(me) ? me.id : undefined, tourOver = !!me?.tour_done;
   useEffect(() => {
     if (!tourOf) return;
     if (tourOver) return forgetTour(tourOf);
@@ -326,7 +347,7 @@ function Shell() {
 
   // Nothing in the app opens until the current beta notice is accepted and, for
   // a new account, the Terms and the Privacy Policy: one screen for both.
-  if ((me.disclaimer && !me.disclaimer.accepted) || me.legal?.blocked) return <AcceptGate key={signedInAs} me={me} beta={!!me.disclaimer && !me.disclaimer.accepted} onAccepted={() => changed({ rethrow: true })} />;
+  if (mustAccept(me)) return <AcceptGate key={signedInAs} me={me} beta={!!me.disclaimer && !me.disclaimer.accepted} onAccepted={() => changed({ rethrow: true })} />;
 
   if (!me.settings.onboarded && path !== "/welcome") { navigate("/welcome", { replace: true }); return null; }
   // A new account is asked about OpenAI on its first screen. It can go on without answering; the app then asks.

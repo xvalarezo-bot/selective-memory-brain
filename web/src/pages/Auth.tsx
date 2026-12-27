@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { linkProblem, supabase } from "../api";
-import type { LinkProblem } from "../auth-url";
+import { isSignedInElsewhere, type LinkProblem } from "../auth-url";
 import { Brand, ErrorNote, LangToggle, PasswordField } from "../ui";
 import { NEW_PASSWORD_MIN, authKind, hidesAccount, noAnswer, returnUrl, sameEmail, signUpOutcome, suggestEmail } from "../account";
 import { MemoryGraph } from "../MemoryGraph";
@@ -87,6 +87,8 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
         const { data, error } = await supabase.auth.signUp({
           email: typed, password, options: { emailRedirectTo: returnUrl(window.location.href) },
         });
+        // The account was made, but someone else signed in here first: what was ticked waits for its own first sign-in.
+        if (isSignedInElsewhere(error)) return;
         // No new account came of it, so what was ticked here is nobody's.
         if (error || signUpOutcome(data) === "exists") forgetSignupLegal(typed);
         if (error) {
@@ -99,6 +101,7 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
       } else {
         const { error } = await supabase.auth.signInWithPassword({ email: typed, password });
         if (error) {
+          if (isSignedInElsewhere(error)) return;
           const kind = authKind(error);
           if (kind === "invalid") { setOutcome({ kind: "invalid" }); return; }
           if (kind === "unconfirmed") { setOutcome({ kind: "unconfirmed", email: typed }); return; }

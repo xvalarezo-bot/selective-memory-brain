@@ -17,6 +17,10 @@
 // ?code= callbacks are still exchanged because the option is set. And the
 // tokens are taken out of the address before the client even starts.
 
+/** What the auth client is told when a sign-in came too late to be kept (late-signin.ts). */
+export const SIGNED_IN_ELSEWHERE = "signed_in_elsewhere";
+export const isSignedInElsewhere = (e: unknown) => (e as { code?: unknown } | null)?.code === SIGNED_IN_ELSEWHERE;
+
 /** Parameters a session can be carried in. Never accepted from the address. */
 const TOKEN_PARAMS = ["access_token", "refresh_token", "provider_token", "provider_refresh_token", "expires_in", "expires_at", "token_type"];
 /** Parameters an auth redirect reports a failure in. */
@@ -138,6 +142,8 @@ export function startAuth<C extends { auth: { initialize(): Promise<{ error: unk
     const { error } = await client.auth.initialize();
     if (!error) return null;
     stripCode();
+    // The link worked, but another account signed in here first and stays: the page says that by itself.
+    if (isSignedInElsewhere(error)) return null;
     return "failed" as const;
   })();
   // A reset link this browser asked for, exchanged: the person signs in only to choose a new password.

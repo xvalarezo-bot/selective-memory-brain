@@ -290,6 +290,14 @@ test("a tour skipped while it can't be saved is sent from the same page: once, f
     Object.assign(tourRetry, { firstMs: 60, longestMs: 120 }); let fails = 2;
     await skipped(p => p === "/onboarding/tour" ? json({ error: "not now" }, 500) : undefined); answer = p => p === "/onboarding/tour" && fails-- > 0 ? json({ error: "not now" }, 500) : works(p);
     await until("saved by itself", () => localStorage.getItem(KEY) === null, 2500); assert.deepEqual(tours(), [[A, A], [A, A], [A, A]]);
+    // The introduction is finished while the tour still waits: it isn't lost, and goes out when the connection is back, also after the app was opened anew.
+    for (const again of [false, true]) {
+      await skipped(offline); mes[A] = { settings: { ...NEW.settings, onboarded: true } };
+      await click(button("Skip")); await click(byTest("onboarding-finish")); await until("the app", () => byTest("signed-in-email") === null && window.location.pathname === "/memories");
+      assert.equal(localStorage.getItem(KEY), "1", "still waiting"); if (again) { await unmount(); await mount(); await settle(); assert.equal(localStorage.getItem(KEY), "1"); }
+      sent.length = 0; answer = p => { if (p !== "/onboarding/tour") return undefined; mes[A] = { ...mes[A], tour_done: true }; return json({ tour_done: true }); };
+      await online(2); await until("saved", () => localStorage.getItem(KEY) === null); assert.deepEqual(tours(), [[A, A]], "once");
+    }
     // Another account takes the page while it waits: nothing goes out as them, and it still waits for its own.
     for (const [way, change] of Object.entries(WAYS)) {
       await skipped(offline); await change(); await until("the second account's tour", () => byTest("tour")); sent.length = 0; answer = works;

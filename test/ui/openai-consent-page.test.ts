@@ -127,7 +127,8 @@ let started = false;
 async function open(path: string, s: object | null = fakeSession()) {
   fate = "saved"; holdAnswer = holdMe = holdCheck = holdReply = null; inDb = null; stragglers = []; meFails = checkFails = false; answers = finished = checks = looks = 0; here = A;
   if (!started) { started = true; await startApp({ url: `https://brain.example.test${path}`, session: s, openaiConsentVersion: V }); }
-  else { await unmount(); store(s); sessionStorage.clear(); window.history.replaceState(null, "", path); await mount(); }
+  // This made-up server never saves the tour, so a skipped one would wait here for good and the next page would open without it.
+  else { await unmount(); store(s); sessionStorage.clear(); for (const k of Object.keys(localStorage)) if (k.startsWith("pending-tour-done-")) localStorage.removeItem(k); window.history.replaceState(null, "", path); await mount(); }
 }
 /** The page loaded again, with what this tab kept. */
 const reload = async (path?: string) => { await unmount(); if (path) window.history.replaceState(null, "", path); await mount(); };

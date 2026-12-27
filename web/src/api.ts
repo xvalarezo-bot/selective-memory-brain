@@ -2,6 +2,7 @@ import { createClient, isAuthApiError, isAuthRetryableFetchError, type Session }
 import { startAuth, type LinkProblem } from "./auth-url";
 import { STRINGS, currentLang } from "./i18n";
 import { clearInvite } from "./invite";
+import { guardSignIns, tellKept } from "./late-signin";
 import type { OpenAIAnswer } from "./openai-state";
 import { serverError } from "./server-errors";
 import { useState } from "react";
@@ -20,6 +21,12 @@ export const termsVersion = cfg?.termsVersion ?? "";
 export const privacyVersion = cfg?.privacyVersion ?? "";
 /** The wording to agree to before any text goes to OpenAI; empty when this server never uses it. */
 export const openaiConsentVersion = cfg?.openaiConsentVersion ?? "";
+// The account the app shows now: null on the signed-out screens, undefined
+// while nothing is shown yet. The browser's sign-in is shared by every window,
+// so it can change a moment before this page hears of it.
+let shown: string | null | undefined;
+let shownAs: SignInId | null = null;
+let readAgain: () => void = () => {};
 /** Cancels the email link check in flight (see verifyEmailLink). */
 let verifyAbort: AbortController | null = null;
 /** The sign-in token the server has just ended everywhere, while this browser forgets it too (signOut). */
@@ -30,10 +37,24 @@ const authFetch: typeof fetch = (input, init) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   if (verifyAbort && /\/auth\/v1\/verify(?:[?#]|$)/.test(url)) init = { ...init, signal: verifyAbort.signal };
   if (ended && url.includes("/auth/v1/logout?scope=local") && new Headers(init?.headers).get("Authorization") === `Bearer ${ended}`) return Promise.resolve(new Response(null, { status: 204 }));
-  return globalThis.fetch(input, init);
+  return signIns.watch(url, shown, () => globalThis.fetch(input, init));
 };
-const auth = startAuth(options => createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: options, global: { fetch: authFetch } }));
+/** A sign-in answered after another account signed in here is not kept: that account stays (late-signin.ts). */
+const signIns = guardSignIns(({ token, refresh }) => {
+  // One nobody will use doesn't stay open on the auth server. A refreshed one is an older sign-in, which may still be open elsewhere.
+  if (!refresh) { void supabase.auth.admin.signOut(token, "local").catch(() => {}); tellKept(true); }
+  readAgain();
+});
+const auth = startAuth(options => {
+  const client = createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: { ...options, ...(signIns.storage ? { storage: signIns.storage } : {}) }, global: { fetch: authFetch } });
+  signIns.keepsUnder((client.auth as unknown as { storageKey: string }).storageKey);
+  return client;
+});
 export const supabase = auth.client;
+/** What the page is told of a sign-in: whether it is still news, or another account has come since. */
+export function hearSignIn(s: Session): boolean { if (signIns.replaced(s.access_token)) return false; signIns.seen(s.user.id); return true; }
+/** The account that the email link this page was opened from signed in. */
+export const linkAccount = signIns.linked;
 /** What went wrong with the sign-in link this page was opened from, if anything. */
 export const linkProblem: Promise<LinkProblem | null> = auth.linkProblem;
 /** True when this page was opened from a password reset link this browser asked for, and it worked. */
@@ -248,14 +269,8 @@ export async function signOut(scope: "global" | "local" | "others" = "global") {
 const stillSignedInAs = (now: SignIn | null, original: SignIn) =>
   sameSignIn(now, original) || (!!now && now.userId === original.userId && now.token === original.token);
 
-// The account the app shows now: null on the signed-out screens, undefined
-// while nothing is shown yet. The browser's sign-in is shared by every window,
-// so it can change a moment before this page hears of it.
-let shown: string | null | undefined;
-let shownAs: SignInId | null = null;
-let readAgain: () => void = () => {};
 /** The app says which account it shows, on which sign-in session, and how it reads the sign-in again. */
-export function showAccount(userId: string | null | undefined, as: SignInId | null = null) { shown = userId; shownAs = as; }
+export function showAccount(userId: string | null | undefined, as: SignInId | null = null) { shown = userId; shownAs = as; if (userId) signIns.seen(userId); }
 export function rereadSignInWith(fn: () => void) { readAgain = fn; }
 /** The app still shows this account. What arrives late for another one is never handed to whoever is here now. */
 export const showing = (userId: string) => shown === undefined || shown === userId;
