@@ -236,13 +236,14 @@ export function rereadSignInWith(fn: () => void) { readAgain = fn; }
 /** The app still shows this account. What arrives late for another one is never handed to whoever is here now. */
 export const showing = (userId: string) => shown === undefined || shown === userId;
 /** What is pressed on a screen counts for the account on that screen, or for
- *  nobody: throws, before anything is sent, when the sign-in in this browser
- *  is another account's by now. */
-function checkShown(userId: string | undefined) {
-  if (shown && userId && userId !== shown) throw changedError();
+ *  nobody: throws, before anything is sent, when the sign-in in this browser is
+ *  another account's. `on` is the account shown at the press, not when the
+ *  sign-in was read: the page may have gone on to the other account meanwhile. */
+function checkShown(on: string | null | undefined, userId: string | undefined) {
+  if (on && userId && userId !== on) throw changedError();
 }
 /** The same check for a step that goes straight to the auth server. */
-export async function stillShown() { checkShown((await readSession())?.user.id); }
+export async function stillShown() { const on = shown; checkShown(on, (await readSession())?.user.id); }
 
 /** Which sign-in a request was made with: the account, and the sign-in session
  *  of that account (it stays the same when the token is refreshed). */
@@ -352,32 +353,33 @@ const inFlight = new Map<string, Promise<unknown>>();
  *  tell, nothing is combined. */
 export async function api<T = any>(path: string, init: ApiInit = {}): Promise<T> {
   const method = init.method ?? (init.body === undefined ? "GET" : "POST");
+  const on = shown;
   // Reads repeat safely, and a step bound to one sign-in is checked on its own.
-  if (method === "GET" || init.as !== undefined || init.live) return request<T>(path, init);
+  if (method === "GET" || init.as !== undefined || init.live) return request<T>(path, init, on);
   const content = JSON.stringify([method, path, init.headers ?? null, init.body ?? null]);
   const original = signInOf(await readSession());
-  if (!original || original.sessionId === null) return request<T>(path, init, original);
+  if (!original || original.sessionId === null) return request<T>(path, init, on, original);
   // No await between this check and the set: whichever identical write from
   // this sign-in finishes its read first claims the key, and the other joins it.
   const key = JSON.stringify([original.userId, original.sessionId, content]);
   const pending = inFlight.get(key);
   if (pending) return pending as Promise<T>;
-  const p = request<T>(path, init, original).finally(() => { inFlight.delete(key); });
+  const p = request<T>(path, init, on, original).finally(() => { inFlight.delete(key); });
   inFlight.set(key, p);
   return p;
 }
 
-/** One call to the server. `known` is the sign-in already read for it. */
-async function request<T>(path: string, init: ApiInit, known?: SignIn | null): Promise<T> {
-  if (init.withinMs === undefined) return attempt<T>(path, init, known);
+/** One call to the server. `on` is the account the app showed when it was made; `known` is the sign-in already read for it. */
+async function request<T>(path: string, init: ApiInit, on: string | null | undefined, known?: SignIn | null): Promise<T> {
+  if (init.withinMs === undefined) return attempt<T>(path, init, on, known);
   const over = new AbortController(), timer = setTimeout(() => over.abort(), init.withinMs);
   const late = new Promise<never>((_, no) => over.signal.addEventListener("abort", () => no(new ApiError(words().timeout, 0, "timeout"))));
-  try { return await Promise.race([attempt<T>(path, init, known, over.signal), late]); }
+  try { return await Promise.race([attempt<T>(path, init, on, known, over.signal), late]); }
   finally { clearTimeout(timer); }
 }
-async function attempt<T>(path: string, init: ApiInit, known?: SignIn | null, over?: AbortSignal): Promise<T> {
+async function attempt<T>(path: string, init: ApiInit, on: string | null | undefined, known?: SignIn | null, over?: AbortSignal): Promise<T> {
   const original = known !== undefined ? known : signInOf(await readSession());
-  checkShown(original?.userId);
+  checkShown(on, original?.userId);
   checkDispatch(init, original);
   const first = await send(path, init, original, over);
   if (first.status !== 401 || !original) return finish<T>(first);
@@ -392,7 +394,6 @@ async function attempt<T>(path: string, init: ApiInit, known?: SignIn | null, ov
   // Sent again only as the same account and sign-in session, with its refreshed token.
   const now = signInOf(await readSession());
   if (!sameSignIn(now, original)) throw changedError();
-  checkShown(now!.userId);
   checkDispatch(init, now);
   const again = await send(path, init, now, over);
   // Refreshed, and still refused: the server is having trouble, not the sign-in. Nothing is signed out.

@@ -178,6 +178,22 @@ test("a press before the page has heard of the change is sent for nobody", async
   assert.deepEqual(bad, []);
 });
 
+test("a press belongs to the account on the page at that moment, however long reading the sign-in takes", async () => {
+  const getSession = auth().getSession;
+  try {
+    for (const [reads, wanted] of [["the second account's sign-in", []], ["the first account's sign-in", [A]]] as const) {
+      await open("/privacy");
+      let go!: () => void, asked = 0; const held = new Promise<void>(r => { go = r; });
+      auth().getSession = async () => { if (++asked === 1) { await held; return { data: { session: wanted.length ? first() : second() }, error: null }; } return { data: { session: second() }, error: null }; };
+      await click(byTest("pause-toggle")); await until("the read", () => asked);
+      // The page is the second account's by the time the read comes back.
+      await here(second()); go(); await settle(80);
+      assert.deepEqual(sent.map(s => s.who), wanted, reads);
+      auth().getSession = getSession;
+    }
+  } finally { auth().getSession = getSession; }
+});
+
 test("an answer that comes back after the change is never handed to the next account", async () => {
   for (const change of Object.values(WAYS)) {
     const held = () => { let go!: () => void; const p = new Promise<void>(r => { go = r; }); return { p, go }; };
