@@ -5,14 +5,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { AFTER, baseTests, DRILL_AFTER, DRILL_SHARD, HELPERS, look, lost, MAY_SKIP, problems, read, split, type Ran } from "../../scripts/e2e-shards.js";
+import { AFTER, baseTests, DRILL_AFTER, DRILL_SHARD, HELPERS, look, lookalikes, lost, MAY_SKIP, problems, read, split, type Ran, type Skip } from "../../scripts/e2e-shards.js";
 
 const timings = JSON.parse(readFileSync("scripts/e2e-timings.json", "utf8")) as Record<string, number>;
 const here = look("test/e2e", HELPERS), onDisk = here.tests, drillOnDisk = look("test/drill").tests;
 const inTemp = (use: (dir: string) => void) => { const dir = mkdtempSync(join(tmpdir(), "e2e-shards-")); try { use(dir); } finally { rmSync(dir, { recursive: true, force: true }); } };
+/** False on a disk that takes E2E and e2e for one name, as Macs do: there the two can't stand side by side. */
+const casesDiffer = !existsSync("TEST/E2E");
 const put = (dir: string, f: string, text = "") => { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), text); };
 
 // ---------------------------------------------------------------- the split
@@ -54,7 +56,13 @@ test("the stale-page table's two files hold the same rules, word for word, and a
   const [all, saving] = ["stale-page-table", "stale-page-table-saving"].map(f => readFileSync(`test/e2e/${f}.test.ts`, "utf8"));
   const between = (s: string, from: string, to: string) => { const a = s.indexOf(from), b = s.indexOf(to, a); assert.ok(a >= 0 && b > a, `${from} … ${to}`); return s.slice(a, b); };
   const start = "import { before, after, test }", skipped = "/** Cells whose history can't happen";
-  assert.equal(between(saving, start, skipped), between(all, start, "// ---------------------------------------------------------------- wrong decisions"));
+  // The one thing said differently: how decide() sees that a decision waits, and the two constants for it.
+  const waits = (s: string) => between(s, "    // Until the decision waits for the change", "    if (settled) {");
+  const own = between(saving, "/** How long a decision may take", "\n/** One database connection");
+  assert.match(waits(all), /await s\.run\(/);
+  assert.match(waits(saving), /await watching\[lane\]\.run\(/);
+  assert.match(waits(saving), /assert\.ok\(performance\.now\(\) - since < WAIT_MS, /);
+  assert.equal(between(saving, start, skipped).replace(own, "").replace(waits(saving), waits(all)), between(all, start, "// ---------------------------------------------------------------- wrong decisions"));
   const counts = (s: string) => between(s, skipped, "};\n") + "};\n";
   assert.equal(counts(saving), counts(all));
   const tests = (s: string) => [...s.matchAll(/^test\("(.*)", /gm)].map(m => m[1]);
@@ -67,6 +75,7 @@ test("the stale-page table's two files hold the same rules, word for word, and a
 test("every file in test/e2e and test/drill is a test that runs or a known helper", () => {
   assert.deepEqual(here.wrong, []);
   assert.deepEqual(look("test/drill").wrong, []);
+  assert.deepEqual(lookalikes(), []);
 });
 
 test("a file that looks like a test and wouldn't run is named; subfolders, spaces and the shell's characters are fine", () => inTemp(dir => {
@@ -91,6 +100,26 @@ test("a file that looks like a test and wouldn't run is named; subfolders, space
     assert.deepEqual(look(dir, [at("helper.ts")]).wrong, [`${at(name)} is a link or something else that isn't a file`], name);
     rmSync(at(name));
   }
+}));
+
+test("the folders themselves: a link, a missing one, or the same name in other letters is named", () => inTemp(dir => {
+  const at = (f: string) => join(dir, f), said = (f: string, name: string) => `${f} is not ${name}: nothing in it would run`;
+  for (const f of ["test/e2e/a.test.ts", "test/drill/d.test.ts", "test/unit/u.test.ts", "elsewhere/x.test.ts", "elsewhere/e2e/x.test.ts"]) put(dir, f);
+  assert.deepEqual(lookalikes(dir), []);
+  for (const [f, name] of [["test/E2E", "test/e2e"], ["test/E2e", "test/e2e"], ["test/e2e ", "test/e2e"], ["test/Drill", "test/drill"], ["Test", "test"], ["TEST", "test"]]) {
+    if (!casesDiffer && f === f.trim()) continue;
+    put(dir, `${f}/lost.test.ts`);
+    assert.deepEqual(lookalikes(dir), [said(f, name)], f);
+    rmSync(at(f), { recursive: true });
+  }
+  if (casesDiffer) { symlinkSync(at("elsewhere"), at("test/E2E")); assert.deepEqual(lookalikes(dir), [said("test/E2E", "test/e2e")], "a link is no better"); rmSync(at("test/E2E")); }
+
+  const root = (f: string) => ({ tests: [], wrong: [`${f} isn't a folder of its own (missing, or a link)`] });
+  rmSync(at("test/e2e"), { recursive: true }); assert.deepEqual(look(at("test/e2e")), root(at("test/e2e")), "missing");
+  put(dir, "test/e2e"); assert.deepEqual(look(at("test/e2e")), root(at("test/e2e")), "a file"); rmSync(at("test/e2e"));
+  symlinkSync(at("elsewhere"), at("test/e2e")); assert.deepEqual(look(at("test/e2e")), root(at("test/e2e")), "a link, though there are tests behind it");
+  renameSync(at("test"), at("real")); assert.deepEqual(lookalikes(dir), ["test isn't a folder of its own (missing, or a link)"]);
+  symlinkSync(at("real"), at("test")); assert.deepEqual(lookalikes(dir), ["test isn't a folder of its own (missing, or a link)"]);
 }));
 
 // ---------------------------------------------------------------- nothing gone from the base branch
@@ -130,6 +159,8 @@ test("the base is read from the merge GitHub checks out, or from what a push rep
 
 // ---------------------------------------------------------------- what ran
 const ran = (file: string, over: Partial<Ran> = {}): Ran => ({ file, ok: true, seconds: 1, tests: 2, passed: 2, failed: 0, cancelled: 0, skipped: 0, todo: 0, finished: 2, skips: [], todos: [], ...over });
+/** Tests skipped at the top of their file. */
+const top = (...names: string[]): Skip[] => names.map(name => ({ name, nesting: 0, suite: false }));
 const files = ["a", "b", "c"], drill = ["drill"], plan = [["a"], ["b", "c"]];
 
 test("a run is whole only when every file ran once, in its place, finished and passed", () => {
@@ -156,19 +187,25 @@ test("a run is whole only when every file ran once, in its place, finished and p
     ["tests that never reported", b({ tests: 5 }), ["b has counts that don't add up"]],
     ["counts that miss some tests, all of them reported", b({ tests: 5, finished: 5 }), ["b has counts that don't add up"]],
     ["fewer finished than counted", b({ finished: 1 }), ["b has counts that don't add up"]],
-    ["all skipped", b({ passed: 0, skipped: 2, skips: ["x", "y"] }), ['b skipped "x"', 'b skipped "y"', "b passed nothing"]],
-    ["one skipped", b({ passed: 1, skipped: 1, skips: ["x"] }), ['b skipped "x"']],
-    ["a skip without a name", b({ passed: 1, skipped: 1 }), ["b skipped 1 more without a name"]],
-    ["a whole group skipped, which counts no test", b({ skips: ["a group"] }), ['b skipped "a group"']],
+    ["all skipped", b({ passed: 0, skipped: 2, skips: top("x", "y") }), ['b skipped "x"', 'b skipped "y"', "b passed nothing"]],
+    ["one skipped", b({ passed: 1, skipped: 1, skips: top("x") }), ['b skipped "x"']],
+    ["a skip without a name", b({ passed: 1, skipped: 1 }), ["b counts 1 skipped and names 0"]],
+    ["a name without a skip", b({ skips: top("picture one") }), ["b counts 0 skipped and names 1"]],
+    ["a whole suite skipped, which counts no test", b({ skips: [{ name: "a group", nesting: 0, suite: true }] }), ['b skipped a whole suite, "a group"']],
+    ["a skipped suite with a picture's name", b({ skips: [{ name: "picture one", nesting: 0, suite: true }] }), ['b skipped a whole suite, "picture one"']],
+    ["a skipped suite beside both pictures", b({ passed: 0, skipped: 2, skips: [...top("picture one", "picture two"), { name: "picture one", nesting: 0, suite: true }] }), ['b skipped a whole suite, "picture one"']],
+    ["a picture's name inside another test", b({ passed: 1, skipped: 1, skips: [{ name: "picture one", nesting: 1, suite: false }] }), ['b skipped "picture one", inside another test']],
+    ["a picture's name in other letters", b({ passed: 1, skipped: 1, skips: top("Picture one") }), ['b skipped "Picture one"']],
+    ["a picture's name and a space", b({ passed: 1, skipped: 1, skips: top("picture one ") }), ['b skipped "picture one "']],
     ["TODO", b({ passed: 1, todo: 1, todos: ["later"] }), ["b has unfinished tests (TODO): later"]],
     ["all TODO", b({ passed: 0, todo: 2, todos: ["later", "too"] }), ["b has unfinished tests (TODO): later; too", "b passed nothing"]],
     ["a group marked TODO", b({ todos: ["a group"] }), ["b has unfinished tests (TODO): a group"]],
-    ["both pictures skipped", b({ passed: 0, skipped: 2, skips: ["picture one", "picture two"] }), []],
-    ["one picture taken", b({ passed: 1, skipped: 1, skips: ["picture two"] }), []],
-    ["a third skip beside the pictures", b({ tests: 3, finished: 3, passed: 0, skipped: 3, skips: ["picture one", "picture two", "x"] }), ['b skipped "x"', "b passed nothing"]],
-    ["a picture renamed", b({ passed: 0, skipped: 2, skips: ["picture one", "picture 2"] }), ['b skipped "picture 2"', "b passed nothing"]],
-    ["the same picture twice", b({ passed: 0, skipped: 2, skips: ["picture one", "picture one"] }), ['b skipped "picture one"', "b passed nothing"]],
-    ["a picture's name in another file", r => { r.s[1][1] = ran("c", { passed: 1, skipped: 1, skips: ["picture one"] }); }, ['c skipped "picture one"']],
+    ["both pictures skipped", b({ passed: 0, skipped: 2, skips: top("picture one", "picture two") }), []],
+    ["one picture taken", b({ passed: 1, skipped: 1, skips: top("picture two") }), []],
+    ["a third skip beside the pictures", b({ tests: 3, finished: 3, passed: 0, skipped: 3, skips: top("picture one", "picture two", "x") }), ['b skipped "x"', "b passed nothing"]],
+    ["a picture renamed", b({ passed: 0, skipped: 2, skips: top("picture one", "picture 2") }), ['b skipped "picture 2"', "b passed nothing"]],
+    ["the same picture twice", b({ passed: 0, skipped: 2, skips: top("picture one", "picture one") }), ['b skipped "picture one"', "b passed nothing"]],
+    ["a picture's name in another file", r => { r.s[1][1] = ran("c", { passed: 1, skipped: 1, skips: top("picture one") }); }, ['c skipped "picture one"']],
   ];
   for (const [name, change, said] of cases) { const r = whole(); change(r); assert.deepEqual(check(r), said, name); }
   assert.deepEqual(problems(["a"], [], [["a"], []], [[ran("a")], []], []), ["shard 2 was given no files"]);
@@ -196,8 +233,15 @@ test("results that are missing, cut short, damaged or don't add up are never rea
     ["not JSON", `oops\n${good}`, ["shard 1's results can't be read at line 1"]],
     ["null", `null\n${good}`, ["shard 1's results can't be read at line 1"]],
     ["something after the end", `${good}${rows[0]}\n`, ["shard 1's results can't be read at line 4"]],
+    ["a number given twice", good.replace('"failed":0', '"failed":3,"failed":0'), ["shard 1's results can't be read at line 1"]],
+    ["a number written another way", good.replace('"tests":2', '"tests":2.0'), ["shard 1's results can't be read at line 1"]],
+    ["spaces", good.replace('"failed":0', '"failed": 0'), ["shard 1's results can't be read at line 1"]],
+    ["an empty line", `${rows[0]}\n\n${rows[1]}\n${rows[2]}\n`, ["shard 1's results can't be read at line 2"]],
+    ["an end that says more", written(l, { more: 1 }), ["shard 1's results can't be read at line 3"]],
+    ["an end with an unsafe count", written([{ ...ran("a"), tests: 2 ** 52, passed: 2 ** 52, finished: 2 ** 52 }], { tests: 2 ** 53, passed: 2 ** 53 }), ["shard 1's results can't be read at line 2"]],
     ["two ends", `${good}${rows[2]}\n`, ["shard 1's results can't be read at line 4"]],
-    ...([{ passed: undefined }, { passed: "2" }, { passed: 1.5 }, { failed: -1 }, { tests: null }, { ok: "yes" }, { ok: undefined }, { file: undefined }, { seconds: undefined }, { finished: undefined }, { skips: undefined }, { skips: [1] }, { todos: "x" }] as object[])
+    ...([{ passed: undefined }, { passed: "2" }, { passed: 1.5 }, { failed: -1 }, { tests: null }, { ok: "yes" }, { ok: undefined }, { file: undefined }, { seconds: undefined }, { finished: undefined }, { skips: undefined }, { skips: [1] }, { skips: ["x"] }, { skips: [null] }, { skips: [{ name: "x", nesting: 0 }] }, { skips: [{ name: "x", nesting: -1, suite: false }] }, { skips: [{ name: "x", nesting: 0, suite: "no" }] }, { skips: [{ name: "x", nesting: 0, suite: false, more: 1 }] }, { todos: "x" },
+      { seconds: -0.1 }, { seconds: "1" }, { tests: 2 ** 53 }, { finished: 2 ** 53 }, { more: 1 }, { end: true }] as object[])
       .map((o): [string, string, string[]] => [`a wrong value: ${JSON.stringify(o)} ${Object.keys(o)}`, line({ ...a, ...o }), ["shard 1's results can't be read at line 1"]]),
   ];
   for (const [name, text, said] of cases) assert.deepEqual(read("shard 1", text).wrong, said, name);
@@ -209,11 +253,11 @@ test("real runs, through the runner and the reporter", () => inTemp(dir => {
     ["fine with spaces & $HOME.test.ts", ok, []],
     ["a skip.test.ts", `${ok}test("left out", { skip: "why" }, () => {});`, ['skipped "left out"']],
     ["b all skipped.test.ts", 'test("left out", t => t.skip());', ['skipped "left out"', "passed nothing"]],
-    ["c group skipped.test.ts", `${ok}describe.skip("a group", () => { test("hidden", () => { throw new Error("never seen"); }); });`, ['skipped "a group"']],
+    ["c group skipped.test.ts", `${ok}describe.skip("a group", () => { test("hidden", () => { throw new Error("never seen"); }); });`, ['skipped a whole suite, "a group"']],
     ["d todo.test.ts", `${ok}test("later", { todo: true }, () => { throw new Error("not yet"); });`, ["has unfinished tests (TODO): later"]],
     ["e hangs.test.ts", `${ok}test("never ends", () => new Promise(() => {}));`, ["failed"]],
     ["f fails.test.ts", `${ok}test("bad", () => { throw new Error("bad"); });`, ["failed"]],
-    ["g nested skip.test.ts", 'test("outer", async t => { await t.test("inner", { skip: true }, () => {}); });', ['skipped "inner"']],
+    ["g nested skip.test.ts", 'test("outer", async t => { await t.test("inner", { skip: true }, () => {}); });', ['skipped "inner", inside another test']],
     ["h quits.test.ts", `${ok}test("quits", () => { process.exit(0); }); test("after", () => {});`, ["never ran"]],
     ["i holds no test.test.ts", "export {};", ["never ran"]],
   ];
@@ -230,6 +274,14 @@ test("real runs, through the runner and the reporter", () => inTemp(dir => {
   assert.deepEqual(said.filter(s => !s.startsWith("the part")).sort(), runs.flatMap(([f, , l]) => l.map(s => `${f} ${s}`)).sort());
   assert.ok(r.wrong.includes("the part's run failed"));
   assert.deepEqual(go(["fine with spaces & $HOME.test.ts"]).said, []);
+  // The two allowed names, as real skips: at the top they pass; as a suite, or inside another test, they don't.
+  const shots = "test/e2e/screenshots.test.ts", [one, two] = MAY_SKIP[shots], skip = (n: string) => `test("${n}", { skip: "why" }, () => {});\n`;
+  for (const [text, said] of [[skip(one) + skip(two), []], [skip(one) + skip(two) + skip(one), [`${shots} skipped "${one}"`, `${shots} passed nothing`]],
+    [`${ok}describe.skip("${one}", () => { ${ok} });`, [`${shots} skipped a whole suite, "${one}"`]],
+    [`${ok}describe("shots", () => { ${skip(two)} });`, [`${shots} skipped "${two}", inside another test`]]] as [string, string[]][]) {
+    put(dir, shots, t + text);
+    assert.deepEqual(go([shots]).said, said, text);
+  }
   // Node itself calls these two a pass, with nothing red anywhere.
   for (const f of ["h quits.test.ts", "i holds no test.test.ts"]) assert.deepEqual(go([f]).said, ["the part's files don't add up to its whole run (tests, passed)", `${f} never ran`]);
 }));
@@ -257,6 +309,10 @@ test("the commands CI runs, in a copy of this repository's test folders", () => 
 
   save(four.map((l, n) => n === 2 ? l.slice(1) : l)); v = verify();
   assert.equal(v.status, 1); assert.ok(v.out.includes(`${four[2][0]} never ran`));
+  for (const f of ["shard-5.jsonl", "shard-1 (2).jsonl", "old.jsonl"]) {
+    save(four); writeFileSync(join(results, f), written([ran(four[0][0])])); v = verify(); rmSync(join(results, f));
+    assert.equal(v.status, 1, f); assert.ok(v.out.includes(`${f} is among the results, but no shard writes it`), v.out);
+  }
   save(four); before = ""; v = verify(); before = base;
   assert.equal(v.status, 1, "a base that can't be read"); assert.ok(v.out.includes("the base can't be read"));
   rmSync(join(results, "drill.jsonl")); v = verify();
@@ -272,6 +328,10 @@ test("the commands CI runs, in a copy of this repository's test folders", () => 
   put(dir, "test/e2e/item-13.ts");
   assert.notEqual(cli("files", "1/4").status, 0);
   assert.ok(verify().out.includes("test/e2e/item-13.ts would never run"));
+
+  rmSync(join(dir, "test/e2e/item-13.ts")); put(dir, "test/e2e /lost.test.ts"); save(four);
+  assert.notEqual(cli("files", "1/4").status, 0);
+  assert.ok(verify().out.includes("test/e2e  is not test/e2e: nothing in it would run"));
 
   for (const shard of ["0/4", "5/4", "2", "", "2/4x"]) assert.notEqual(cli("files", shard).status, 0, shard);
 }));

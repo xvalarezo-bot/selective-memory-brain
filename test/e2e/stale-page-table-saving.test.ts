@@ -1,8 +1,10 @@
 // The last and longest part of stale-page-table.test.ts, in a file of its own so
 // that CI can run the two on different machines: every two changes in between,
 // the second still being saved. What it is about is said there. This is that
-// file's text word for word, and so is the test, but for one step of setup
-// before the test; test/unit/e2e-shards.test.ts fails when the two drift apart.
+// file's text word for word, and so is the test, but for how decide() sees that
+// a decision waits: from a separate session and with a limit, so it needs
+// nothing from the tests before it. test/unit/e2e-shards.test.ts fails when the
+// two drift apart anywhere else.
 import { before, after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -17,6 +19,10 @@ import { MemoryChanged, type MemoryType } from "../../src/brain-core.js";
 
 const dbUrl = process.env.LOCAL_DB_URL ?? "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
 const LANES = 8;
+/** How long a decision may take to be done or to be seen waiting: less than the 8 s after which the database gives up on it. */
+const WAIT_MS = 7000;
+/** The database's number for each lane's session, asked once. */
+const holders: string[] = [];
 
 /** One database connection, kept open: what the other tab or app uses. */
 class Session {
@@ -516,8 +522,13 @@ async function decide(lane: number, action: string, h: Made, when: When, run: Ru
   let gave: unknown;
   const deciding = run(o, page, i, clients[lane]).then(done => { gave = done; return done === false ? { status: 404, code: null, about: [] } : null; }, refusal).finally(() => { settled = true; });
   if (h.pending) {
-    // Until the decision waits for the change, or is done without waiting.
-    while (!settled && await s.run("select exists (select 1 from pg_stat_activity where wait_event_type = 'Lock' and pg_backend_pid() = any(pg_blocking_pids(pid)))") !== "t") await new Promise(r => setTimeout(r, 2));
+    // Until the decision waits for the change, or is done without waiting. Seen from a session of its own: from inside the
+    // open change, PostgreSQL shows only the connections there were at the first look, and a save over a newer one is missed.
+    const holder = holders[lane] ??= await s.run("select pg_backend_pid()"), since = performance.now();
+    while (!settled && await watching[lane].run(`select exists (select 1 from pg_stat_activity where wait_event_type = 'Lock' and ${holder} = any(pg_blocking_pids(pid)))`) !== "t") {
+      assert.ok(performance.now() - since < WAIT_MS, `the decision is neither done nor waiting for the change after ${WAIT_MS / 1000} s`);
+      await new Promise(r => setTimeout(r, 2));
+    }
     if (settled) {
       // Done already, it is held to what it met: the account without the change, which nobody else sees yet.
       // Having changed nothing, it leaves that change open for the next decision.
@@ -596,20 +607,6 @@ const pairs = (s: Start) => stepsFor(s).flatMap(a => stepsFor(s).map(b => [a, b]
 
 /** Cells whose history can't happen, by table. The log says what each lacks. A change that starts skipping more, or fewer, has to be looked at. */
 const SKIPPED = { one: 1626, saving: 1626, middle: 199, two: 90043, twoSaving: 80957 };
-/** The tests before this one in the other file leave every connection of the REST API's pool open, and this one needs that.
- *  decide() watches for a save that waits from inside the open change, and PostgreSQL shows a transaction only the connections
- *  there were when it first looked: a save over a newer one is never seen to wait, and times out. */
-before(async () => {
-  const api = admin(), look = new Session();
-  const open = async () => Number(await look.run("select count(*) from pg_stat_activity where application_name like 'PostgREST%'"));
-  for (let same = 0, had = -1; same < 3;) {
-    for (const { error } of await Promise.all(Array.from({ length: 8 * LANES }, () => api.from("memories").select("id").limit(1)))) assert.ifError(error);
-    const now = await open();
-    same = now === had ? same + 1 : 0; had = now;
-  }
-  assert.ok(await open() >= LANES, "a connection for each lane");
-  look.end();
-});
 test("two changes, the second still being saved, wherever the first or the second moves a status", async () => {
   const plans = STARTS.flatMap(s => plansFor(s, pairs(s).filter(h => h.some(x => STATUS_CHANGES.includes(x.change))), "still saving"));
   report("two, still saving", plans, await table(plans), SKIPPED.twoSaving);

@@ -12,13 +12,13 @@
 // `verify` prints fresh timings to paste there when the shards drift apart.
 // Node alone runs this (no packages), so the last job needs no install.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync, readdirSync } from "node:fs";
+import { appendFileSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /** The only files beside the tests in test/e2e: what the tests import. */
 export const HELPERS = ["consent-model.ts", "fake-app.ts", "harness.ts", "in-flight.ts", "pr63-completion.scenario.ts"].map(f => `test/e2e/${f}`);
-/** The only tests that may be skipped, by file and exact name: they take pictures for design reviews and check nothing. */
+/** The only tests that may be skipped, by file and exact name, each once and at the top of its file, never as a suite: they take pictures for design reviews and check nothing. */
 export const MAY_SKIP: Record<string, string[]> = { "test/e2e/screenshots.test.ts": ["screenshots: desktop", "screenshots: phone"] };
 /** Test files taken away or renamed on purpose, each with why. Any other that the base branch has must still be here. */
 export const REMOVED: Record<string, string> = {};
@@ -42,8 +42,9 @@ export const DRILL_AFTER = "test/e2e/restore-pieces.test.ts";
 export type Timings = Record<string, number>;
 const COUNTS = ["tests", "passed", "failed", "cancelled", "skipped", "todo"] as const;
 type Counts = Record<typeof COUNTS[number], number>;
+export interface Skip { name: string; nesting: number; suite: boolean }
 /** One file's line from scripts/e2e-reporter.ts: `finished` tests were reported one by one; `skips` and `todos` name theirs, suites too. */
-export interface Ran extends Counts { file: string; ok: boolean; seconds: number; finished: number; skips: string[]; todos: string[] }
+export interface Ran extends Counts { file: string; ok: boolean; seconds: number; finished: number; skips: Skip[]; todos: string[] }
 
 const byName = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const known = (timings: Timings, file: string) => Object.hasOwn(timings, file) ? timings[file] : UNTIMED;
@@ -74,6 +75,7 @@ export function split(files: string[], shards: number, timings: Timings, drill: 
 
 /** The test files in a folder and below it, and everything there that is neither a test that runs nor a known helper. */
 export function look(dir: string, helpers: string[] = []): { tests: string[]; wrong: string[] } {
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return { tests: [], wrong: [`${dir} isn't a folder of its own (missing, or a link)`] };
   const tests: string[] = [], wrong: string[] = [], seen = new Set<string>();
   const walk = (at: string) => {
     for (const e of readdirSync(at, { withFileTypes: true })) {
@@ -90,6 +92,16 @@ export function look(dir: string, helpers: string[] = []): { tests: string[]; wr
   walk(dir);
   for (const h of helpers) if (!seen.has(h)) wrong.push(`${h} is listed in HELPERS, but isn't there`);
   return { tests: tests.sort(byName), wrong: wrong.sort(byName) };
+}
+
+/** Folders that could be taken for test/e2e or test/drill and hold tests nobody runs: the same name in other letters, or
+ *  a `test` that is a link. */
+export function lookalikes(root = "."): string[] {
+  const wrong: string[] = [], among = (at: string, names: string[]) => readdirSync(join(root, at)).filter(e => !names.includes(e) && names.includes(e.trim().toLowerCase())).map(e => `${join(at, e)} is not ${names.map(n => join(at, n)).find(n => n.toLowerCase() === join(at, e).trim().toLowerCase())}: nothing in it would run`);
+  wrong.push(...among("", ["test"]));
+  if (lstatSync(join(root, "test"), { throwIfNoEntry: false })?.isDirectory()) wrong.push(...among("test", ["e2e", "drill"]));
+  else wrong.push("test isn't a folder of its own (missing, or a link)");
+  return wrong.sort(byName);
 }
 
 /** The test files of the branch this goes into, or an error: what can't be read is never taken for "nothing is missing".
@@ -118,8 +130,11 @@ export function lost(base: string[], here: string[], removed = REMOVED): string[
     ...Object.keys(removed).filter(f => here.includes(f)).map(f => `${f} is named in REMOVED, but is here`)];
 }
 
-const whole = (v: unknown) => Number.isInteger(v) && (v as number) >= 0;
+const whole = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0;
 const words = (v: unknown) => Array.isArray(v) && v.every(x => typeof x === "string");
+/** Exactly these keys: a line that says more, or less, isn't the reporter's. */
+const keys = (r: object, ...names: string[]) => Object.keys(r).sort().join() === names.sort().join();
+const skipped = (v: unknown) => Array.isArray(v) && v.every(x => x && typeof x === "object" && keys(x, "name", "nesting", "suite") && typeof x.name === "string" && whole(x.nesting) && typeof x.suite === "boolean");
 /** One part's results, as the reporter wrote them, and what is wrong with the file itself: missing, cut short, or not adding up to its own last line. */
 export function read(name: string, text: string | null): { ran: Ran[]; wrong: string[] } {
   if (!text) return { ran: [], wrong: [`${name} left no results`] };
@@ -129,9 +144,10 @@ export function read(name: string, text: string | null): { ran: Ran[]; wrong: st
   for (const [n, line] of lines.entries()) {
     let r: any = null;
     try { r = JSON.parse(line); } catch { /* said below */ }
-    if (!r || typeof r !== "object" || typeof r.ok !== "boolean" || !COUNTS.every(k => whole(r[k])) || end) { wrong.push(`${name}'s results can't be read at line ${n + 1}`); continue; }
-    if (r.end === true) { end = r; continue; }
-    if (typeof r.file !== "string" || !Number.isFinite(r.seconds) || !whole(r.finished) || !words(r.skips) || !words(r.todos)) wrong.push(`${name}'s results can't be read at line ${n + 1}`);
+    // Written again it must be the very same line, so nothing in it was given twice or lost in reading.
+    if (!r || typeof r !== "object" || JSON.stringify(r) !== line || typeof r.ok !== "boolean" || !COUNTS.every(k => whole(r[k])) || end) { wrong.push(`${name}'s results can't be read at line ${n + 1}`); continue; }
+    if (r.end === true && keys(r, "end", "ok", ...COUNTS)) { end = r; continue; }
+    if (!keys(r, "file", "ok", "seconds", "finished", "skips", "todos", ...COUNTS) || typeof r.file !== "string" || !Number.isFinite(r.seconds) || r.seconds < 0 || !whole(r.finished) || !skipped(r.skips) || !words(r.todos)) wrong.push(`${name}'s results can't be read at line ${n + 1}`);
     else ran.push(r);
   }
   if (wrong.length) return { ran, wrong };
@@ -149,10 +165,13 @@ function flaws(r: Ran, maySkip: Record<string, string[]>): string[] {
   if (r.passed + r.failed + r.cancelled + r.skipped + r.todo !== r.tests || r.finished !== r.tests) wrong.push(`${r.file} has counts that don't add up`);
   if (r.todo || r.todos.length) wrong.push(`${r.file} has unfinished tests (TODO): ${r.todos.join("; ") || r.todo}`);
   let allowed = 0;
-  for (const name of r.skips) {
-    if (left.includes(name)) { left.splice(left.indexOf(name), 1); allowed++; } else wrong.push(`${r.file} skipped "${name}"`);
+  for (const { name, nesting, suite } of r.skips) {
+    if (suite) wrong.push(`${r.file} skipped a whole suite, "${name}"`);
+    else if (!nesting && left.includes(name)) { left.splice(left.indexOf(name), 1); allowed++; }
+    else wrong.push(`${r.file} skipped "${name}"${nesting ? ", inside another test" : ""}`);
   }
-  if (r.skipped > r.skips.length) wrong.push(`${r.file} skipped ${r.skipped - r.skips.length} more without a name`);
+  const named = r.skips.filter(s => !s.suite).length;
+  if (r.skipped !== named) wrong.push(`${r.file} counts ${r.skipped} skipped and names ${named}`);
   if (!r.passed && !(r.tests && allowed === r.tests)) wrong.push(`${r.file} passed nothing`);
   return wrong;
 }
@@ -180,7 +199,7 @@ const add = (list: Ran[], k: "tests" | "passed" | "failed" | "skipped" | "second
 
 function main([command, ...args]: string[]) {
   const e2eHere = look("test/e2e", HELPERS), drillHere = look("test/drill"), files = e2eHere.tests, drill = drillHere.tests;
-  const odd = [...e2eHere.wrong, ...drillHere.wrong];
+  const odd = [...lookalikes(), ...e2eHere.wrong, ...drillHere.wrong];
   const timings: Timings = JSON.parse(readFileSync(new URL("e2e-timings.json", import.meta.url), "utf8"));
   if (command === "files") {
     if (odd.length) throw new Error(odd.join("\n"));
@@ -202,6 +221,8 @@ function main([command, ...args]: string[]) {
     const ran = plan.map((_, n) => part(`shard ${n + 1}`, `shard-${n + 1}.jsonl`)), drilled = part("the drill", "drill.jsonl");
     wrong.push(...problems(files, drill, plan, ran, drilled));
     try { wrong.push(...lost(baseTests(), [...files, ...drill])); } catch (e) { wrong.push((e as Error).message.trim()); }
+    const parts = [...plan.map((_, n) => `shard-${n + 1}.jsonl`), "drill.jsonl"];
+    try { wrong.push(...readdirSync(args[1]).filter(f => !parts.includes(f)).sort(byName).map(f => `${f} is among the results, but no shard writes it`)); } catch { /* every part is missing then, and read() says so */ }
     const e2e = ran.flat(), all = [...e2e, ...drilled];
     const row = (name: string, l: Ran[]) => `| ${name} | ${l.length} | ${add(l, "tests")} | ${add(l, "passed")} | ${add(l, "failed")} | ${add(l, "skipped")} | ${add(l, "seconds")} |`;
     const table = ["| | files | tests | passed | failed | skipped | seconds |", "|---|---|---|---|---|---|---|",
