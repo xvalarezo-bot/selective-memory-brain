@@ -32,11 +32,12 @@ async function inTime(until: number, look: Promise<string>): Promise<string> {
   return said;
 }
 /** Whether a request to the REST API waits for the session `holder` over this account's own lock or memory. Other
- *  sessions, and requests for other accounts, don't count. Two requests for the same account would look alike: a lane makes one at a time. */
-const waits = (holder: string, owner: string) => `select exists (select 1 from pg_stat_activity a join pg_locks l on l.pid = a.pid
-  where a.usename = 'authenticator' and a.wait_event_type = 'Lock' and ${holder} = any(pg_blocking_pids(a.pid)) and case l.locktype
+ *  sessions, and requests for other accounts, don't count. Two requests for the same account would look alike: a lane makes one at a time.
+ *  The list of every lock is read only once a session waits (`offset 0` keeps PostgreSQL from reading it first): that is dear, and this is asked tens of thousands of times. */
+const waits = (holder: string, owner: string) => `with w as materialized (select pid from pg_stat_activity where usename = 'authenticator' and wait_event_type = 'Lock' and ${holder} = any(pg_blocking_pids(pid)))
+  select exists (select 1 from w where exists (select 1 from pg_locks l where l.pid = w.pid and case l.locktype
     when 'advisory' then l.objsubid = 1 and (l.classid::bigint << 32 | l.objid::bigint) in (hashtextextended('memories:${owner}', 0), hashtextextended('review:${owner}', 0))
-    when 'tuple' then l.relation = 'memories'::regclass and exists (select 1 from memories m where m.ctid = format('(%s,%s)', l.page, l.tuple)::tid and m.owner_id = '${owner}') else false end)`;
+    when 'tuple' then l.relation = 'memories'::regclass and exists (select 1 from memories m where m.ctid = format('(%s,%s)', l.page, l.tuple)::tid and m.owner_id = '${owner}') else false end offset 0))`;
 
 /** One database connection, kept open: what the other tab or app uses. */
 class Session {
