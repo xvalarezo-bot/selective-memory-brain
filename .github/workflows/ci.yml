@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run before it. Every run on main has a
+# group of its own (its run id), so none is ever stopped or left out.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     name: typecheck + unit tests
@@ -26,12 +32,20 @@ jobs:
 
       - run: npm test
 
-  e2e:
-    name: end-to-end tests (local Supabase)
+  # The end-to-end tests, split over four runners, each with its own Supabase.
+  # scripts/e2e-shards.ts decides which files each one runs, from the files on
+  # disk. The first also runs the restore drill, once.
+  e2e-shard:
+    name: end-to-end shard ${{ matrix.shard }} of 4
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
       DO_NOT_TRACK: "1"
+      E2E_SHARD: ${{ matrix.shard }}/4
     steps:
       - uses: actions/checkout@v4
 
@@ -48,14 +62,64 @@ jobs:
 
       # Wipes and migrates that local
       # database (the script refuses anything that isn't local), builds the
-      # app and runs the end-to-end suite. Embeddings use the offline hash
+      # app and runs this shard's files. Embeddings use the offline hash
       # embedder, so nothing is downloaded.
       - name: Run the end-to-end tests
+        env:
+          E2E_RESULTS: ${{ runner.temp }}/e2e
         run: npm run e2e:local
+
+      # Which files really ran, for the check below.
+      - name: Keep the list of what ran
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/e2e/*.jsonl
+          overwrite: true
+          retention-days: 7
 
       - name: Stop Supabase
         if: always()
         run: npx supabase stop --no-backup || true
+
+  # The check main requires, by this name. It always runs: a required check that
+  # is skipped counts as passed, so it can't be left to `needs` alone.
+  e2e:
+    name: end-to-end tests (local Supabase)
+    needs: e2e-shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every shard passed
+        env:
+          SHARDS: ${{ needs.e2e-shard.result }}
+        run: |
+          echo "The four shards together: $SHARDS"
+          test "$SHARDS" = success
+
+      # With the commit's parents: on a pull request the first one is the base
+      # branch, which must not have a test file that is missing here.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: e2e-shard-*
+          path: e2e-results
+          merge-multiple: true
+
+      - name: Every file ran exactly once, and none is gone
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: node scripts/e2e-shards.ts verify 4 e2e-results
 
   recall:
     name: recall with the real model (MiniLM)

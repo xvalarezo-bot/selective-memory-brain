@@ -710,7 +710,4 @@ test("every two changes in between, in either order", async () => {
   const plans = STARTS.flatMap(s => plansFor(s, pairs(s), "before"));
   report("two changes", plans, await table(plans), SKIPPED.two);
 });
-test("two changes, the second still being saved, wherever the first or the second moves a status", async () => {
-  const plans = STARTS.flatMap(s => plansFor(s, pairs(s).filter(h => h.some(x => STATUS_CHANGES.includes(x.change))), "still saving"));
-  report("two, still saving", plans, await table(plans), SKIPPED.twoSaving);
-});
+// Two changes, the second still being saved: stale-page-table-saving.test.ts.

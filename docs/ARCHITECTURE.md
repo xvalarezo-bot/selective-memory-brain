@@ -773,7 +773,8 @@ test/unit/        fast tests, no services
 scripts/          setup, deploy check, recall and dream calibration (dream-cases.ts), migrate.ts,
                   convert-xv-brain.ts
 test/ui/          the web pages in a made-up browser and with a made-up server, no database
-test/e2e/         real server + real local Supabase, including the web pages
+test/e2e/         real server + real local Supabase, including the web pages; CI splits the files
+                  over four runners (scripts/e2e-shards.ts) and checks that each ran once
 ```
 
 ## Requests
