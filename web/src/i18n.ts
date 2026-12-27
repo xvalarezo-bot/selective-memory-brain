@@ -242,6 +242,7 @@ const en = {
   shell: {
     loading: "Loading…",
     loadingBrain: "Loading your brain…",
+    catchingUp: "The sign-in changed in another window, and this page is waiting for your browser to pass it on. If this stays, reload the page.",
     screens: "Screens",
     nav: { admin: "Admin", memories: "Memories", todos: "To-dos", projects: "Projects", friends: "Friends", shared: "Shared with you", review: "Review", status: "Brain status", recall: "Try recall", rooms: "Meeting room", connect: "Connect apps", privacy: "Privacy & data" },
     friendsWaiting: (n: number) => `${n} friend request${n === 1 ? "" : "s"} waiting`,
@@ -1415,6 +1416,7 @@ const es: Strings = {
   shell: {
     loading: "Cargando…",
     loadingBrain: "Cargando tu cerebro…",
+    catchingUp: "La cuenta abierta cambió en otra ventana, y esta página espera a que tu navegador se lo comunique. Si esto sigue así, recarga la página.",
     screens: "Pantallas",
     nav: { admin: "Administración", memories: "Recuerdos", todos: "Pendientes", projects: "Proyectos", friends: "Amigos", shared: "Compartido contigo", review: "Revisar", status: "Estado del cerebro", recall: "Probar memoria", rooms: "Sala de reuniones", connect: "Conectar apps", privacy: "Privacidad y datos" },
     friendsWaiting: (n: number) => `${n} solicitud${n === 1 ? "" : "es"} de amistad esperando`,

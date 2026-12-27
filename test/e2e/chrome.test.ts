@@ -854,21 +854,27 @@ test("two windows: a sign-in answered after the other window signed in as someon
   } finally { await ctx.close(); }
 });
 
-test("two windows: one that hears of a confirmation link or a plain sign-in before it can read it follows, with no error", { skip }, async () => {
+/** The account a request goes out as. */
+const sentAs = (r: { headers(): Record<string, string> }): string | null => {
+  const token = r.headers()["authorization"]?.replace(/^Bearer /, ""); return token ? JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).email : null;
+};
+
+// Half a second, and longer than the page waits before it says that it is waiting.
+for (const lag of [500, 4500]) test(`two windows: one that hears of a confirmation link or a plain sign-in ${lag} ms before it can read it follows, with no error`, { skip }, async () => {
   const a = await signUp(), email = `e2e-link-${randomUUID()}@example.com`, ctx = await browser.newContext();
   const { data, error } = await admin().auth.admin.generateLink({ type: "signup", email, password: `pw-${randomUUID()}` }); assert.ifError(error);
   // Past the accept screen, which doesn't name the account.
   await acceptDisclaimer(data.user!.id);
   try {
     const [one, two] = [await ctx.newPage(), await ctx.newPage()];
-    // The first window reads what the other one wrote half a second late, as Firefox can: what it writes itself, at once.
+    // The first window reads what the other one wrote late, as Firefox can: what it writes itself, at once.
     await one.addInitScript({ content: `(() => {
       const { getItem, setItem, removeItem } = Storage.prototype, known = {}, mine = k => k.endsWith("-auth-token");
       Storage.prototype.getItem = function (k) {
         const v = getItem.call(this, k); if (!mine(k)) return v;
         const s = known[k] ??= { v, since: 0 }; if (v === s.v) return v;
         if (s.next !== v) { s.next = v; s.since = performance.now(); }
-        if (performance.now() - s.since < 500) return s.v;
+        if (performance.now() - s.since < ${lag}) return s.v;
         s.v = v; return v;
       };
       Storage.prototype.setItem = function (k, v) { setItem.call(this, k, v); if (mine(k)) known[k] = { v: String(v), since: 0 }; };
@@ -882,11 +888,47 @@ test("two windows: one that hears of a confirmation link or a plain sign-in befo
     await one.goto(`${h.base}/`); await signIn(one); await shows(one, a.email);
     await one.evaluate(() => { (window as any).problems = 0; new MutationObserver(() => { if (document.querySelector('[data-testid="start-problem"]')) (window as any).problems++; }).observe(document.body, { childList: true, subtree: true }); });
     // A confirmation link in the second window, over the first account; then a sign-out and a plain sign-in there.
-    await two.goto(`${h.base}/auth/confirm?token_hash=${data.properties!.hashed_token}&type=signup`); await two.getByTestId("confirm-button").click();
+    await two.goto(`${h.base}/auth/confirm?token_hash=${data.properties!.hashed_token}&type=signup`);
+    const waits = lag > 3000 ? one.getByTestId("catching-up").waitFor({ timeout: 30_000 }) : null;
+    await two.getByTestId("confirm-button").click();
+    if (lag > 3000) {
+      // Nothing goes out while it waits, as the account before or as nobody, also when the window is looked at again.
+      await waits; const sent: (string | null)[] = [], on = (r: any) => { if (r.url().includes("/api/")) sent.push(sentAs(r)); };
+      one.on("request", on); await one.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+      await shows(one, email); one.off("request", on); assert.deepEqual(sent.filter(x => x !== email), []);
+    }
     await shows(two, email); await shows(one, email);
     await two.getByRole("button", { name: "Sign out", exact: true }).first().click(); await one.getByRole("tab", { name: "Sign in" }).waitFor();
     await signIn(two); await shows(two, a.email); await shows(one, a.email);
     assert.equal(await one.evaluate(() => (window as any).problems), 0, "no error, not even for a moment");
+  } finally { await ctx.close(); }
+});
+
+test("two windows: two sign-ins answered at the same moment end on one account in both, and nothing is accepted for the other", { skip }, async () => {
+  const users = [await signUp(), await signUp()], ctx = await browser.newContext();
+  try {
+    const pages = [await ctx.newPage(), await ctx.newPage()], accepted: (string | null)[] = [];
+    let go!: () => void; const both = new Promise<void>(r => { go = r; }), answered: Promise<void>[] = [];
+    for (const p of pages) {
+      p.on("request", r => { if (/\/api\/(?:disclaimer|legal)\/accept/.test(r.url())) accepted.push(sentAs(r)); });
+      answered.push(new Promise(ok => { void p.route("**/auth/v1/token?grant_type=password", async route => { const response = await route.fetch(); ok(); await both; await route.fulfill({ response }); }); }));
+      await p.goto(`${h.base}/`);
+    }
+    for (const [i, p] of pages.entries()) {
+      await p.getByLabel("Email").first().fill(users[i].email); await p.getByLabel("Password").first().fill(users[i].password!);
+      await p.getByTestId("beta-accept").check(); await p.locator('form button[type="submit"]').first().click();
+    }
+    await Promise.all(answered); go();
+    const stored = (p: Page) => p.evaluate(() => { const k = Object.keys(localStorage).find(k => k.endsWith("-auth-token")); return k ? JSON.parse(localStorage.getItem(k)!).user.email as string : null; });
+    for (const p of pages) {
+      // The window whose own sign-in went asks for the other account's yes, unless the other window has sent it by then.
+      const gate = p.getByTestId("beta-gate"), app = p.getByTestId("signed-in-email");
+      await app.or(gate).first().waitFor({ timeout: 15_000 }); if (await gate.isVisible()) await p.getByTestId("beta-accept").click();
+      await app.filter({ hasText: (await stored(p))! }).waitFor({ timeout: 15_000 });
+    }
+    const [one, two] = [await stored(pages[0]), await stored(pages[1])]; assert.equal(one, two);
+    for (const p of pages) assert.equal(await p.getByTestId("signed-in-email").textContent(), one);
+    assert.ok(accepted.length); assert.deepEqual(accepted.filter(x => x !== one), []);
   } finally { await ctx.close(); }
 });
 

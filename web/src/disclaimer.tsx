@@ -60,17 +60,21 @@ export function rememberSigninAccept(lang: Lang, email: string) {
   try { sessionStorage.setItem(PENDING, JSON.stringify({ version: disclaimerVersion, lang, email: email.trim() })); } catch { /* private mode: the main screen asks instead */ }
 }
 
-/** Sends a sign-in accept waiting in this tab, if it was this address's. True when one was recorded. */
-export async function sendPendingAccept(email: string | null | undefined): Promise<boolean> {
+/** Sends a sign-in accept waiting in this tab, if it was this address's. True when one was recorded.
+ *  `stays`: says, before anything is sent, whether this sign-in is still the one here. If not, it waits for that address's next one. */
+export async function sendPendingAccept(email: string | null | undefined, stays: () => Promise<boolean>): Promise<boolean> {
   let raw: string | null = null;
-  try { raw = sessionStorage.getItem(PENDING); sessionStorage.removeItem(PENDING); } catch { return false; }
+  const forget = () => sessionStorage.removeItem(PENDING);
+  try { raw = sessionStorage.getItem(PENDING); } catch { return false; }
   if (!raw) return false;
   try {
     const p = JSON.parse(raw) as { version?: string; lang?: string; email?: string };
-    if (p.version !== disclaimerVersion || !p.email || !sameEmail(p.email, email)) return false;
+    if (p.version !== disclaimerVersion || !p.email || !sameEmail(p.email, email)) { forget(); return false; }
+    if (!await stays()) return false;
+    forget();
     await api("/disclaimer/accept", { body: { screen: "signin", version: p.version, lang: p.lang } });
     return true;
-  } catch { return false; }
+  } catch { try { forget(); } catch { /* nothing kept */ } return false; }
 }
 
 /** The main screen's accept, for the version the server says applies now. */

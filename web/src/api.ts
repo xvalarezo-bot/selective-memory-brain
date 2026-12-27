@@ -51,21 +51,15 @@ const auth = startAuth(options => {
   return client;
 });
 export const supabase = auth.client;
-/** How long the page waits for the browser's storage to say what another window's news says. Tests shorten it. */
-export const switchSettings = { waitMs: 3_000, everyMs: 50 };
-/** The browser's storage says the same as this news: requests go out as whoever is stored there. */
-export function storageAgrees(s: Session | null): boolean {
+/** How long the page waits for the browser's storage to say what another window's news says, before it says that it
+ *  is waiting (or, when it can't tell which of two came last, goes by the storage). It looks on after that. Tests shorten it. */
+export const switchSettings = { waitMs: 3_000, everyMs: 50, laterMs: 500 };
+/** The sign-in that requests go out as, as this page reads the browser's storage; undefined when there is no storage. */
+export function storedSignIn(): string | null | undefined {
   const held = signIns.held();
-  return held === undefined || signInKey(held?.user && held.access_token ? held as Session : null) === signInKey(s);
+  return held === undefined ? undefined : signInKey(held?.user && held.access_token ? held as Session : null)!;
 }
-/** Waits, not for long, until it does. False if it never did, or `off()` says the news is old. */
-export async function storageSettles(s: Session | null, off: () => boolean): Promise<boolean> {
-  for (const end = Date.now() + switchSettings.waitMs; !off() && Date.now() < end;) {
-    await new Promise(r => setTimeout(r, switchSettings.everyMs));
-    if (storageAgrees(s)) return !off();
-  }
-  return false;
-}
+export const ownSignInAge = signIns.ownAge;
 export const aboutSignIn = signIns.about;
 /** What the page is told of a sign-in: whether it is still news, or another account has come since. */
 export function hearSignIn(s: Session): boolean { if (signIns.replaced(s.access_token)) return false; signIns.seen(s.user.id); return true; }
@@ -288,6 +282,8 @@ const stillSignedInAs = (now: SignIn | null, original: SignIn) =>
 /** The app says which account it shows, on which sign-in session, and how it reads the sign-in again. */
 export function showAccount(userId: string | null | undefined, as: SignInId | null = null) { shown = userId; shownAs = as; if (userId) signIns.seen(userId); }
 export function rereadSignInWith(fn: () => void) { readAgain = fn; }
+/** A request found another account's sign-in here than the one on the page: the page goes by what is here, so its buttons never fail for good. */
+export function followIfChanged(e: unknown) { if (e instanceof ApiError && e.kind === "changed") readAgain(); }
 /** The app still shows this account. What arrives late for another one is never handed to whoever is here now. */
 export const showing = (userId: string) => shown === undefined || shown === userId;
 /** What is pressed on a screen counts for the account on that screen, or for
@@ -307,7 +303,7 @@ export type Api = typeof api;
 export function useApi(): Api {
   const [mine] = useState(() => {
     const on = shown;
-    const held: Api = (path, init = {}) => shown !== undefined && !!on && shown !== on ? Promise.reject(changedError()) : call(path, init, on);
+    const held: Api = (path, init = {}) => !!on && shown !== on ? Promise.reject(changedError()) : call(path, init, on);
     return held;
   });
   return mine;

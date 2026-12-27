@@ -10,7 +10,7 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { act } from "react";
-import { fake, startApp, stopApp, until, byTest, click, go, button, sleep, json, fakeSession } from "./fake-app.js";
+import { fake, startApp, stopApp, until, byTest, click, go, button, sleep, json, fakeSession, STORAGE_KEY } from "./fake-app.js";
 
 before(async () => {
   await startApp({ url: "https://brain.example.test/memories", session: fakeSession(), before: () => { window.localStorage.setItem("memoriesView", "list"); } });
@@ -221,7 +221,7 @@ test("review70: clearing the search rejects a late result", async () => {
 });
 
 /** The page hears of the sign-in in place now, as it does from another tab. */
-const heard = (s: object) => act(async () => { await fake.apiModule.supabase.auth._notifyAllSubscribers("SIGNED_IN", s, false); });
+const heard = (s: object) => act(async () => { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); await fake.apiModule.supabase.auth._notifyAllSubscribers("SIGNED_IN", s, false); });
 
 test("review70: identical writes made on either side of an account switch both save", async () => {
   const { api, supabase } = fake.apiModule;

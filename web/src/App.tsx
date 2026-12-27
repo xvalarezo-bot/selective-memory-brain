@@ -1,6 +1,6 @@
 import { SkyCameras, newCameras } from "./skyCamera";
 import { useMemo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { aboutSignIn, api, configured, storageAgrees, storageSettles, hearSignIn, linkAccount, press, showing, forgetSignInEnded, rereadSignInWith, showAccount, linkProblem, openaiConsentVersion, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
+import { aboutSignIn, api, configured, followIfChanged, hearSignIn, ownSignInAge, storedSignIn, switchSettings, linkAccount, press, showing, forgetSignInEnded, rereadSignInWith, showAccount, linkProblem, openaiConsentVersion, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
 import { ErrorBoundary, CrashNote, CrashPage } from "./ErrorBoundary";
 import { LinkProblemNote, NewPasswordPage } from "./pages/Password";
 import { ConfirmPage } from "./pages/Confirm";
@@ -30,7 +30,7 @@ import { AddFriendPage } from "./pages/AddFriend";
 import { FriendsPage } from "./pages/Friends";
 import { SharedPage } from "./pages/Shared";
 import { clearInvite, pendingInvite } from "./invite";
-import { nobodyHere, otherKept, subscribeKept, tellKept } from "./late-signin";
+import { NEAR_MS, nobodyHere, otherKept, subscribeKept, tellKept } from "./late-signin";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
 import { LegalBoxes, LegalNote, NO_TICKS, acceptLegal, expireSignupLegal, forgetSignupLegal, sendSignupLegal } from "./legal-accept";
 import { forgetTour, keepSavingTour } from "./tour";
@@ -139,6 +139,10 @@ function Shell() {
   // Another window changed the sign-in, and this page can't read the change yet: nobody is shown until it can,
   // so nothing goes out as the account before, or fails as the next one.
   const [switching, setSwitching] = useState(false);
+  // It has taken long: the page says so, and offers to reload.
+  const [stalled, setStalled] = useState(false);
+  /** Set while the page waits: the sign-in it could read when the wait began. */
+  const awaiting = useRef<{ was: string | null | undefined } | null>(null);
   const session = switching ? undefined : signedIn;
   // The sign-in couldn't be read (offline, no answer): say so, with a way to try again.
   const [sessionError, setSessionError] = useState<string | null>(null);
@@ -153,8 +157,10 @@ function Shell() {
     if (lastUser.current && lastUser.current !== s?.user.id) { setProblem(null); if (s) clearInvite(); }
     lastUser.current = s?.user.id ?? null;
     if (s) { hadSession.current = true; forgetSignInEnded(); }
-    setSwitching(false); setSessionState(s);
+    awaiting.current = null; setStalled(false); setSwitching(false); setSessionState(s);
   }, []);
+  /** Goes by what is stored now, unless the page waits for that to change. */
+  const reread = useCallback(() => { if (!awaiting.current) void readSession().then(s => { if (!awaiting.current) setSession(s); }, () => {}); }, [setSession]);
   useEffect(() => { nobodyHere(session === null); }, [session === null]); // eslint-disable-line react-hooks/exhaustive-deps
   const cameras = useMemo(newCameras, [session?.user.id]);
   // /me for the account signed in now: never another account's, after a switch.
@@ -192,16 +198,19 @@ function Shell() {
       else if (recoveringAccount() && recoveringAccount() !== id) setRecoveringFor(null);
       // Signed out, the sign-in form says it; signed in, the app does (and only for this page load).
       if (session) setProblem(p);
-      setSession(session);
+      if (!awaiting.current) setSession(session);
     }, (e: unknown) => { if (live) setSessionError(e instanceof Error ? e.message : t.failed); });
     return () => { live = false; };
   }, [startTry, setRecoveringFor, setSession]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    /** The storage never said what the news said: shown is what requests go by, and again once that changes. */
-    let unsettled = false;
-    const readNow = () => { void readSession().then(setSession, (e: unknown) => { setSwitching(false); setSessionState(undefined); setSessionError(e instanceof Error ? e.message : t.failed); }); };
-    const changedLate = (e: StorageEvent) => { if (unsettled && aboutSignIn(e)) readNow(); };
-    window.addEventListener("storage", changedLate);
+    let before: { who: string; at: number } | null = null;   // the last news that somebody is signed in
+    let timer: ReturnType<typeof setTimeout> | undefined, look = () => {};
+    const readNow = (turn: number) => {
+      const newest = () => news.current === turn;
+      void readSession().then(s => { if (newest()) setSession(s); }, (e: unknown) => {
+        if (newest()) { awaiting.current = null; setSwitching(false); setSessionState(undefined); setSessionError(e instanceof Error ? e.message : t.failed); }
+      });
+    };
     const show = (e: string, s: Session | null) => {
       if (e === "PASSWORD_RECOVERY" && s) setRecoveringFor(s.user.id);
       else if (e === "SIGNED_OUT" || (s && recoveringAccount() && recoveringAccount() !== s.user.id)) setRecoveringFor(null);
@@ -210,30 +219,56 @@ function Shell() {
       if (s) setSessionError(null);
       setSession(s);
     };
+    // A change that the wait below looks for may have just come.
+    const changedLate = (e: StorageEvent) => { if (aboutSignIn(e)) look(); };
+    window.addEventListener("storage", changedLate);
     const { data } = supabase.auth.onAuthStateChange((e, s) => {
       // The first session comes through the line above, together with what the link was.
       if (e === "INITIAL_SESSION") return;
+      const key = signInKey(s), was = storedSignIn(), own = ownSignInAge();
+      // What this page could read when the wait began is not news (the auth client says it again when the tab is looked at).
+      if (s && awaiting.current?.was === key) return;
       // Told late: another account signed in here since, so that is the one to show.
-      if (s && !hearSignIn(s)) { void readSession().then(setSession, () => {}); return; }
+      if (s && !hearSignIn(s)) return reread();
+      // Two sign-ins at almost the same moment: either may be the one that stays.
+      const now = performance.now(), near = !!s && ((!!before && before.who !== s.user.id && now - before.at < NEAR_MS) || (own !== null && own < NEAR_MS && was !== key));
+      if (s) before = { who: s.user.id, at: now };
       const turn = ++news.current;
-      unsettled = false;
-      if (storageAgrees(s)) return show(e, s);
-      setSwitching(true);
-      void storageSettles(s, () => news.current !== turn).then(agrees => {
-        if (news.current !== turn) return;
-        if (agrees) show(e, s); else { unsettled = true; readNow(); }
-      });
+      clearTimeout(timer); look = () => {};
+      if (was === undefined || was === key) return show(e, s);
+      // Nobody is shown until the storage changes: what it says now is the account before.
+      awaiting.current = { was }; setSwitching(true);
+      const until = Date.now() + switchSettings.waitMs;
+      let read: string | null | undefined = was, late = false;
+      look = () => {
+        clearTimeout(timer);
+        const held = storedSignIn();
+        if (held !== read) {
+          read = held;
+          if (held === key) return show(e, s); else readNow(turn);
+        } else if (!late && Date.now() >= until) {
+          late = true;
+          // Which one stayed can't be told: the storage's, and the other one if it still comes. Otherwise the storage is behind: never the account before.
+          if (awaiting.current) { if (!near) setStalled(true); else if (held === key) show(e, s); else readNow(turn); }
+        }
+        timer = setTimeout(look, late ? switchSettings.laterMs : switchSettings.everyMs);
+      };
+      timer = setTimeout(look, switchSettings.everyMs);
     });
     // The new password was saved in another tab: this one stops asking for it.
     const stop = onRecoveryDoneElsewhere(() => setRecoveringForState(null));
-    return () => { news.current++; data.subscription.unsubscribe(); window.removeEventListener("storage", changedLate); stop(); };
-  }, [setRecoveringFor, setSession]);
+    return () => { news.current++; clearTimeout(timer); data.subscription.unsubscribe(); window.removeEventListener("storage", changedLate); stop(); };
+  }, [setRecoveringFor, setSession, reread]);
 
   // A beta-notice accept ticked on the sign-in form is sent once the session
   // starts; /me is read only after it, so it shows the accept.
   const accepting = useRef<Promise<unknown>>(Promise.resolve());
   const uid = useRef<string | null>(null);
   uid.current = session?.user.id ?? null;
+  const signedInNow = useRef(session);
+  signedInNow.current = session;
+  const loaded = useRef(false);
+  loaded.current = !!me;
   // Active memories, as the menu shows them: the count from the newest read,
   // whether /me's or the Memories screen's list, so the two never disagree.
   const countTurn = useRef(0);
@@ -262,7 +297,10 @@ function Shell() {
     } catch (e: any) {
       readFailed(read);
       // A screen already showing keeps its counts; only a first load that fails says so, with a way out.
-      if (asked === uid.current) setMeError(e?.message ?? t.failed);
+      // Another account is here by now, before this one's brain ever loaded: the page goes on to it, with no error that Try again can't end.
+      if (asked === uid.current && !loaded.current) followIfChanged(e);
+      const held = storedSignIn(), left = e?.kind === "changed" && held !== undefined && held !== signInKey(signedInNow.current);
+      if (asked === uid.current && !left) setMeError(e?.message ?? t.failed);
       if (opts?.rethrow === true) throw e;
     }
     // Refused before that, when no screen shows it either: read once it is accepted.
@@ -279,9 +317,9 @@ function Shell() {
   // Set while drawing, so that no request of this screen can start before it.
   showAccount(session === undefined ? undefined : session?.user.id ?? null, shown.current);
   useEffect(() => {
-    rereadSignInWith(() => { void readSession().then(setSession, () => {}); });
+    rereadSignInWith(reread);
     return () => { rereadSignInWith(() => {}); showAccount(undefined); };
-  }, [setSession]);
+  }, [reread]);
   const answerAs = useMemo<AnswerAs | null>(() => {
     const as = signInIdOf(session);
     return as && { as, live: () => sameSignInId(shown.current, as) };
@@ -290,8 +328,12 @@ function Shell() {
     setMeError(null);
     if (!signedInAs) { setMeOf(null); setProfileOf(null); return; }
     // So is what was ticked on the sign-up form, for that same address only.
-    accepting.current = Promise.all([sendPendingAccept(session?.user.email), session ? sendSignupLegal(session.user.id, session.user.email) : null]);
+    // Neither goes out for a sign-in that another window's took the place of at almost the same moment.
+    let moment: Promise<unknown> | undefined, gone = false;
+    const stays = async () => { await (moment ??= new Promise(r => setTimeout(r, NEAR_MS))); const held = storedSignIn(); return !gone && (held === undefined || held === signedInAs); };
+    accepting.current = Promise.all([sendPendingAccept(session?.user.email, stays), session ? sendSignupLegal(session.user.id, session.user.email, undefined, stays) : null]);
     void refreshMe();
+    return () => { gone = true; };
   }, [signedInAs, refreshMe]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!openaiConsentVersion) return;
@@ -343,6 +385,11 @@ function Shell() {
   if (session === undefined) {
     if (sessionError && !switching) return <StartProblem title={t.errors.sessionTitle} error={sessionError}
       onRetry={() => setStartTry(n => n + 1)} onSignOut={() => { void signOut("local").then(() => setStartTry(n => n + 1)); }} />;
+    if (stalled) return <main className="center-page"><div className="card narrow stack" data-testid="catching-up">
+      <div className="card-top"><Brand /><LangToggle /></div>
+      <p role="status">{t.shell.catchingUp}</p>
+      <div className="actions"><button className="btn" onClick={() => window.location.reload()}>{t.errors.reload}</button></div>
+    </div></main>;
     return <main className="center-page"><p className="muted" role="status">{t.shell.loading}</p></main>;
   }
 
@@ -537,7 +584,7 @@ function AcceptGate({ me, beta, onAccepted }: { me: Me; beta: boolean; onAccepte
                 if (p.live()) setSaved(true);
               }
               if (p.live()) await onAccepted();
-            } catch (e: any) { setError(e?.message ?? t.failed); }
+            } catch (e: any) { setError(e?.message ?? t.failed); followIfChanged(e); }
             // Whatever happened, Accept and Sign out work again; on success this screen closes.
             setBusy(false);
           }}>{t.beta.accept}</button>

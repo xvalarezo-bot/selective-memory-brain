@@ -77,12 +77,14 @@ export function forgetSignupLegal(email?: string | null) {
   } catch { /* nothing kept */ }
 }
 
-/** Records what this address ticked at sign-up, if anything. If it can't, the first screen asks. */
-export async function sendSignupLegal(account: string, email: string | null | undefined, now = Date.now()): Promise<void> {
+/** Records what this address ticked at sign-up, if anything. If it can't, the first screen asks.
+ *  `stays`: says, before anything is sent, whether this sign-in is still the one here. */
+export async function sendSignupLegal(account: string, email: string | null | undefined, now = Date.now(), stays = async () => true): Promise<void> {
   const p = waiting(now);
   if (!p || typeof p.email !== "string" || !sameEmail(p.email, email)) return;   // ticked for another address: not this account's
   // Older wording was on the form: it counts for nothing now.
   if (p.terms !== termsVersion || p.privacy !== privacyVersion) return forgetSignupLegal();
+  if (!await stays()) return;
   try { await acceptLegal(account, "signup", p.lang === "es" ? "es" : "en", api); forgetSignupLegal(email); } catch { /* the first screen asks */ }
 }
 

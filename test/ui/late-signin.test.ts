@@ -18,7 +18,8 @@ let held: Held | null = null;
 const hold = (is: RegExp) => { let go!: () => void; const wait = new Promise<void>(r => { go = r; }); held = { is, hit: false, go, wait }; };
 const auth = () => fake.apiModule.supabase.auth;
 const kept = () => { const s = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null"); return s && [s.user.id, whoSent(`Bearer ${s.access_token}`)!.session_id]; };
-const settle = (ms = 60) => act(async () => { await sleep(ms); });
+/** In small steps: the page draws at the end of each. */
+const settle = async (ms = 60) => { for (const end = Date.now() + ms; Date.now() < end;) await act(async () => { await sleep(Math.min(20, Math.max(1, end - Date.now()))); }); };
 const elsewhere = async (e: string, s: object | null) => { const c = new BroadcastChannel(STORAGE_KEY); await act(async () => { c.postMessage({ event: e, session: s }); await sleep(40); }); c.close(); };
 const comes = async (s: object, heard = true) => { localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); if (heard) await elsewhere("SIGNED_IN", s); };
 const leaves = async () => { localStorage.removeItem(STORAGE_KEY); await elsewhere("SIGNED_OUT", null); };
@@ -113,7 +114,7 @@ for (const [what, w] of Object.entries(WAYS))
     for (const change of [async () => {}, () => comes(third())]) {
       hold(w.first); const mine = held!; await w.start(); await until("the request", () => mine.hit);
       if (!w.already) await change(); await settle(); fake.logoutCalls = [];
-      mine.go(); await until("the sign-in", () => kept()?.[1] === "sid-late"); await settle();
+      mine.go(); await until("the sign-in", () => kept()?.[1] === "sid-late"); await until("its page", () => what === "reset link" || what === "confirmation link" || shows() === EMAIL); await settle();
       assert.deepEqual(kept(), [A, "sid-late"]); assert.equal(shows(), EMAIL); assert.equal(byTest("other-kept"), null); assert.deepEqual(ended(), []);
       assert.equal(sessionStorage.getItem("password-recovery"), what === "reset link" ? A : null, "only a reset link asks for a new password");
     }
@@ -178,19 +179,113 @@ for (const [what, n] of Object.entries(NEWS)) for (const [where, p] of Object.en
     assert.equal(sessionStorage.getItem("password-recovery"), what === "a reset link" ? B : null);
   });
 
-test("news the storage never confirms: the page goes by the storage, with no error, and follows it when it changes", async () => {
-  const usual = { ...fake.apiModule.switchSettings }; Object.assign(fake.apiModule.switchSettings, { waitMs: 200, everyMs: 20 });
-  try {
-    for (const from of [null, first()]) {
-      await open("/todos", from); const errors = await watched(async () => {
-        await elsewhere("SIGNED_IN", second()); await settle(400); assert.equal(shows(), from ? EMAIL : null, "as stored");
-        put(second()); await act(async () => { window.dispatchEvent(new window.StorageEvent("storage", { key: STORAGE_KEY }) as any); await sleep(80); }); assert.equal(shows(), OTHER_EMAIL, "once it says so");
+/** Shorter waits, so that a storage far behind doesn't take minutes to test. */
+async function hurried(run: () => Promise<void>) {
+  const usual = { ...fake.apiModule.switchSettings }; Object.assign(fake.apiModule.switchSettings, { waitMs: 200, everyMs: 20, laterMs: 40 });
+  try { await run(); } finally { Object.assign(fake.apiModule.switchSettings, usual); }
+}
+const storageEvent = () => act(async () => { window.dispatchEvent(new window.StorageEvent("storage", { key: STORAGE_KEY }) as any); await sleep(80); });
+/** Every request but B's, and those sent as nobody. */
+const notB = () => fake.calls.filter(c => whoSent(c.auth)?.sub !== B).map(c => `${c.method} ${c.path} as ${whoSent(c.auth)?.sub ?? "nobody"}`);
+
+for (const [what, n] of Object.entries(NEWS)) for (const from of [null, first]) for (const how of ["with an event", "with none", "never"])
+  test(`${what} the storage shows long after the wait (${how}), over ${from ? "another account" : "the sign-in form"}: nothing is sent as the account before, and the page follows`, async () => {
+    if (!n.s() && !from) return;   // nobody was signed in
+    const s = n.s();
+    await hurried(async () => {
+      await open("/todos", from?.()); fake.calls = []; fake.logoutCalls = [];
+      const errors = await watched(async () => {
+        await elsewhere(n.event, s); await settle(700); assert.equal(shows(), "nothing known", "nobody is shown"); assert.ok(byTest("catching-up"), "it says why, and offers to reload");
+        // What the page does by itself when it is looked at again, the auth client's own news of the old sign-in included.
+        await act(async () => { document.dispatchEvent(new window.Event("visibilitychange") as any); window.dispatchEvent(new window.Event("pageshow") as any); if (from) await auth()._notifyAllSubscribers("SIGNED_IN", from(), false); await sleep(60); });
+        await storageEvent(); assert.ok(byTest("catching-up"), "an event that changed nothing ends nothing");
+        assert.deepEqual(fake.calls, [], "nothing is sent at all");
+        if (how === "never") return;
+        put(s); if (how === "with an event") await storageEvent(); else await settle(150);
+        assert.equal(shows(), n.email); assert.equal(!!byTest("catching-up"), false); assert.equal(sessionStorage.getItem("password-recovery"), what === "a reset link" ? B : null);
       });
-      assert.deepEqual(errors, []);
-    }
-    // Newer news ends the wait for older: the last one counts.
-    await open("/todos", first()); await elsewhere("SIGNED_IN", second()); await elsewhere("SIGNED_IN", third()); put(third()); await settle(300); assert.equal(shows(), EMAIL); assert.deepEqual(kept(), [A, "sid-elsewhere"]);
-  } finally { Object.assign(fake.apiModule.switchSettings, usual); }
+      assert.deepEqual(errors, []); assert.deepEqual(notB(), []); assert.deepEqual(fake.logoutCalls, []);
+    });
+  });
+
+test("newer news ends the wait for older, and a sign-in that came and left again leaves the form", async () => hurried(async () => {
+  await open("/todos", first()); await elsewhere("SIGNED_IN", second()); await elsewhere("SIGNED_IN", third()); put(third()); await settle(400); assert.equal(shows(), EMAIL); assert.deepEqual(kept(), [A, "sid-elsewhere"]);
+  await open("/"); await elsewhere("SIGNED_IN", second()); await elsewhere("SIGNED_OUT", null); await settle(400); assert.equal(shows(), null);
+}));
+
+test("a screen's request pressed as the account before, and going on during the wait, isn't sent", async () => {
+  await open("/todos", first()); const { useApi } = fake.apiModule; let held: any; const { createElement } = await import("react"), { createRoot } = await import("react-dom/client");
+  const at = document.createElement("div"), root = createRoot(at); await act(async () => { root.render(createElement(() => { held = useApi(); return null; })); });
+  await elsewhere("SIGNED_IN", second()); fake.calls = []; await assert.rejects(held("/todos", { body: { text: "x" } }), (e: any) => e.kind === "changed"); assert.deepEqual(fake.calls, []);
+  put(second()); await settle(150); await act(async () => root.unmount());
+});
+
+// ------------------------------------------------ two sign-ins at almost the same moment
+const accepts = () => fake.calls.filter(c => /accept/.test(c.path)).map(c => [c.path, whoSent(c.auth)!.sub]);
+/** This window signs in as A, a new account with everything ticked, and its answer comes now. */
+async function signsUp() {
+  hold(/grant_type=password/); const mine = held!; await open("/");
+  const legal = await import("../../web/src/legal-accept.tsx" as string); legal.rememberSignupLegal(EMAIL, "en");
+  await form("Sign in"); await until("the request", () => mine.hit); fake.calls = []; return () => mine.go();
+}
+for (const lag of [0, 120, 700]) test(`another window's sign-in lands just after this one's, readable ${lag} ms later: nothing is accepted for this one, and the page follows`, async () => hurried(async () => {
+  const answer = await signsUp(), unwatch = await watched(async () => {
+    await act(async () => { answer(); while (kept()?.[0] !== A) await sleep(1); await sleep(5); });
+    if (!lag) put(second()); await elsewhere("SIGNED_IN", second());
+    // Longer than the wait: the page can't tell, and that is the known limit. Shorter: nobody is accepted for.
+    if (lag) { await settle(lag); if (lag < 200) assert.deepEqual(accepts(), []); put(second()); }
+    await settle(400);
+  });
+  assert.deepEqual(unwatch, []); assert.equal(shows(), OTHER_EMAIL); assert.deepEqual(kept(), [B, "sid-other"]); assert.equal(!!byTest("beta-gate"), false);
+  if (lag < 200) { assert.deepEqual(accepts(), []); assert.equal(JSON.parse(localStorage.getItem("pending-legal-accept")!).email, EMAIL, "what was ticked waits for its own account"); }
+}));
+
+test("another window's news just before this one's is in place, but this one stays: after the wait it goes on, and is accepted for once", async () => hurried(async () => {
+  const answer = await signsUp();
+  await act(async () => { answer(); while (kept()?.[0] !== A) await sleep(1); }); await elsewhere("SIGNED_IN", second()); await settle(900);
+  assert.equal(shows(), EMAIL); assert.deepEqual(kept(), [A, "sid-late"]); assert.deepEqual(accepts().map(a => a[1]), [A, A]); assert.equal(!!byTest("catching-up"), false);
+}));
+
+test("another window's news that comes between this one's writing and its own news: this one stays, and goes on after the wait", async () => hurried(async () => {
+  const answer = await signsUp(), { subscribeKept } = await import("../../web/src/late-signin.ts" as string); let told = false;
+  // Said as the sign-in is written, before the auth client says anything of it.
+  const stop = subscribeKept(() => { if (!told && kept()?.[0] === A) { told = true; void auth()._notifyAllSubscribers("SIGNED_IN", second(), false); } });
+  try { answer(); await until("the writing", () => told); await settle(900); } finally { stop(); }
+  assert.equal(shows(), EMAIL); assert.deepEqual(kept(), [A, "sid-late"]); assert.deepEqual(accepts().map(a => a[1]), [A, A]);
+}));
+
+test("two other windows sign in at almost the same moment, and the one heard of first stays: this page goes on with it", async () => hurried(async () => {
+  await open("/"); await act(async () => { put(second()); await auth()._notifyAllSubscribers("SIGNED_IN", second(), false); await auth()._notifyAllSubscribers("SIGNED_IN", first(), false); });
+  await settle(500); assert.equal(shows(), OTHER_EMAIL); assert.equal(!!byTest("catching-up"), false);
+}));
+
+test("another account takes this one's place, and no news comes: nothing is accepted for this one, and the page follows with no error", async () => {
+  const answer = await signsUp(), errors = await watched(async () => { answer(); await until("the writing", () => kept()?.[0] === A); put(second()); await until("the page", () => shows() === OTHER_EMAIL); await settle(); });
+  assert.deepEqual(errors, []); assert.deepEqual(accepts(), []);
+});
+
+test("a tab whose timers sleep follows as soon as the browser says the storage changed", async () => hurried(async () => {
+  Object.assign(fake.apiModule.switchSettings, { everyMs: 60_000 }); await open("/todos", first()); await elsewhere("SIGNED_IN", second());
+  put(second()); await storageEvent(); assert.equal(shows(), OTHER_EMAIL);
+}));
+
+test("an answer that comes while another account's sign-in is heard of but not readable yet takes nobody's place", async () => {
+  for (const way of ["password", "refreshed token"]) {
+    hold(WAYS[way].first); const mine = held!; await WAYS[way].start(); await until("the request", () => mine.hit); const raw = () => localStorage.getItem(STORAGE_KEY), was = raw();
+    await elsewhere("SIGNED_IN", second()); fake.calls = []; mine.go(); await settle(120); assert.equal(raw(), was, "not stored over what is on its way");
+    put(second()); await settle(200); assert.equal(shows(), OTHER_EMAIL); assert.deepEqual(notB(), []);
+  }
+});
+
+test("Accept pressed for an account that isn't the one here any more: nothing is accepted, and the page follows", async () => {
+  const usual = fake.api; let accepted = false;
+  fake.api = (path, init) => { const who = whoSent(new Headers(init.headers).get("Authorization"))?.sub; if (/accept/.test(path)) accepted = true;
+    return path === "/me" && who === A ? json(fakeMe({ legal: { blocked: true, ask: false, terms: "t", privacy: "p" } })) : usual(path, init); };
+  try {
+    await open("/", first()); await until("the gate", () => byTest("beta-gate")); for (const box of document.querySelectorAll('.legal-boxes input')) await click(box);
+    await comes(second(), false); fake.calls = []; await click(byTest("beta-accept")); await settle(150);
+    assert.equal(accepted, false); assert.equal(!!byTest("beta-gate"), false, "the gate doesn't stay"); assert.equal(shows(), OTHER_EMAIL); assert.deepEqual(notB(), []);
+  } finally { fake.api = usual; }
 });
 
 test("a link pressed here while the news waits for the storage still gets its answer on its own page", async () => {
