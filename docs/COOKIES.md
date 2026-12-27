@@ -30,6 +30,7 @@ none is shared with anyone.
 | `sb-<project>-auth-token-flow-<id>-code-verifier` | Local storage | The same check, for one sign-in flow | Until that sign-in finishes |
 | `pending-disclaimer-accept` | Session storage | The beta notice you accepted on the sign-in form and the email you typed there, until it is recorded | Until it is sent, or the tab closes |
 | `pending-legal-accept` | Local storage | The boxes you ticked on the sign-up form: the email you typed, the versions, the language and the time, until they are recorded with your account | Until your first sign-in with that email records them, or 24 hours. After that they count for nothing, and the app erases them while it is open, or the next time you open it |
+| `pending-tour-done-<account id>` | Local storage | That this account finished or skipped the short tour, when it couldn't be saved at that moment | Until it is saved, the next time the app reads your account with a connection |
 | `openai-answers` | Session storage | An answer about OpenAI that is on its way or failed: your account's id, whether you were stopping, what is needed to finish a stop that got lost, whether it might still be saved, and why it failed | Until it is saved, or you press OK on the note about it, or the tab closes |
 
 You can clear them any time in your browser's settings for this site. You will be signed out, and the app

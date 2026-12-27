@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, protectedSignIn, sameSignInId, type Dispatch, type Me, type SignInId } from "../api";
+import { api, protectedSignIn, sameSignInId, showing, type Dispatch, type Me, type SignInId } from "../api";
 import { useReauth } from "../reauth";
 import { finishDeletion } from "../goodbye";
 import { ErrorNote } from "../ui";
@@ -7,6 +7,7 @@ import { OpenAICard, type AnswerAs } from "../openai";
 import { useT } from "../i18n";
 import { LegalLinks } from "../disclaimer";
 import { forgetSignupLegal } from "../legal-accept";
+import { forgetTour } from "../tour";
 import { RestoreCancelled, restoreFile, type RestoreTransport } from "../restore";
 
 /** A restore in pieces, through the web app's own requests, every one of them
@@ -57,8 +58,10 @@ export function PauseCard({ me, onChange }: { me: Me; onChange: () => void }) {
 
 /** Sends the export, asking for the password first when the server wants a recent sign-in, and hands it over as a file. */
 async function downloadExport(run: ReturnType<typeof useReauth>["run"]) {
-  const data = await run(step => api("/export", step));
-  if (data === undefined) return;
+  let whose = "";
+  const data = await run(step => { whose = step.as.userId; return api("/export", step); });
+  // It came back after someone else signed in here: their browser isn't given another account's file.
+  if (data === undefined || !showing(whose)) return;
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
   const a = Object.assign(document.createElement("a"), { href: url, download: `brain-export-${new Date().toISOString().slice(0, 10)}.json` });
   a.click(); URL.revokeObjectURL(url);
@@ -171,6 +174,7 @@ export function DeleteCard() {
       // after the deletion was sent: the deleted account never stays signed in.
       await reauth.run(async step => {
         await api("/account", { ...step, method: "DELETE", body: { confirm: "delete my brain" } });
+        forgetTour(step.as.userId);
         forgetSignupLegal();   // boxes ticked at its sign-up, if they still wait in this browser
         await finishDeletion(step.as.userId);
       });

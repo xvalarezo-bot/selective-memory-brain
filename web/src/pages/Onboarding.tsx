@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { api, signOut, withTimeout, type Hit, type Me } from "../api";
+import { api, signOut, type Hit, type Me } from "../api";
 import { CueEditor, ErrorNote, LangToggle, Brand, SignedInAs } from "../ui";
 import { useT } from "../i18n";
 import { ConnectSteps } from "./Connect";
+import { saveTour, tourWaits } from "../tour";
 
 /** Four short cards, about 20 seconds to read. Nothing moves by itself: the
  *  person goes at their own pace, back too, or skips it. It shows once per
@@ -34,7 +35,7 @@ function Tour({ onDone }: { onDone: () => void | Promise<void> }) {
 /** `question` stays under every step until it is answered; no step waits for it. */
 export function OnboardingPage({ me, question, onTour, onDone }: { me: Me; question?: ReactNode; onTour: () => void; onDone: () => void | Promise<void> }) {
   const { t } = useT();
-  const [step, setStepState] = useState(me.tour_done ? 1 : 0);
+  const [step, setStepState] = useState(me.tour_done || tourWaits(me.id) ? 1 : 0);
   const [summary, setSummary] = useState("");
   const [cues, setCues] = useState<string[]>([]);
   const [saved, setSaved] = useState(false);
@@ -55,8 +56,8 @@ export function OnboardingPage({ me, question, onTour, onDone }: { me: Me; quest
     catch (err: any) { setError(err.message); }
   }
   async function endTour() {
-    // If it can't be saved, or takes long, the person goes on all the same; the tour then shows once more next time.
-    try { await withTimeout(api("/onboarding/tour", { body: { account: me.id } }), 5000); onTour(); } catch { /* as above */ }
+    // If it can't be saved now, it waits here for this account and is sent again later (tour.ts).
+    if (await saveTour(me.id)) onTour();
     setStep(1);
   }
   const [finishing, setFinishing] = useState(false);

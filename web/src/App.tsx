@@ -1,6 +1,6 @@
 import { SkyCameras, newCameras } from "./skyCamera";
 import { useMemo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { api, configured, forgetSignInEnded, linkProblem, openaiConsentVersion, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
+import { api, configured, forgetSignInEnded, rereadSignInWith, showAccount, linkProblem, openaiConsentVersion, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
 import { ErrorBoundary, CrashNote, CrashPage } from "./ErrorBoundary";
 import { LinkProblemNote, NewPasswordPage } from "./pages/Password";
 import { ConfirmPage } from "./pages/Confirm";
@@ -32,6 +32,7 @@ import { SharedPage } from "./pages/Shared";
 import { clearInvite, pendingInvite } from "./invite";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
 import { LegalBoxes, LegalNote, NO_TICKS, acceptLegal, expireSignupLegal, forgetSignupLegal, sendSignupLegal } from "./legal-accept";
+import { forgetTour, saveTour, tourWaits } from "./tour";
 import { AnswerNotSaved, OpenAIQuestion, useConsent, useSettled, type AnswerAs } from "./openai";
 import { cameBack, readConsentWith, readFailed, readFinished, readStarted, startConsent } from "./openai-state";
 
@@ -71,8 +72,17 @@ export function App() {
   // What waits in this browser for a sign-in waits a day at most, whether or not anyone signs in.
   useState(expireWaiting);
   useEffect(() => {
+    // Another window may write it, change it or take it away: this one then counts the day anew,
+    // so it still ends when the window that wrote it is long closed.
+    const elsewhere = (e: StorageEvent) => { if (e.key === null || e.key.startsWith("pending-")) expireWaiting(); };
+    window.addEventListener("storage", elsewhere);
+    window.addEventListener("pageshow", expireWaiting);
     document.addEventListener("visibilitychange", expireWaiting);
-    return () => document.removeEventListener("visibilitychange", expireWaiting);
+    return () => {
+      window.removeEventListener("storage", elsewhere);
+      window.removeEventListener("pageshow", expireWaiting);
+      document.removeEventListener("visibilitychange", expireWaiting);
+    };
   }, []);
   return <LangProvider><ErrorBoundary fallback={reset => <CrashPage onRetry={reset} />}><DeletionCheck /><AnswerNotSaved /><Shell /></ErrorBoundary></LangProvider>;
 }
@@ -116,8 +126,13 @@ function Shell() {
   const [startTry, setStartTry] = useState(0);
   // Whether this page has had a session, so a sign-out (not a stale one at start) clears what waits on this device.
   const hadSession = useRef(false);
+  const lastUser = useRef<string | null>(null);
   const setSession = useCallback((s: Session | null) => {
     observeDeletionSession(s?.user.id ?? null);
+    // The account that was here is gone: what this page said to it goes too, and what waited on this
+    // device for it, also when another one comes straight after it with no sign-out between.
+    if (lastUser.current && lastUser.current !== s?.user.id) { setProblem(null); if (s) clearInvite(); }
+    lastUser.current = s?.user.id ?? null;
     if (s) { hadSession.current = true; forgetSignInEnded(); }
     setSessionState(s);
   }, []);
@@ -126,7 +141,8 @@ function Shell() {
   const [meOf, setMeOf] = useState<{ uid: string; me: Me } | null>(null);
   const me = meOf && meOf.uid === session?.user.id ? meOf.me : null;
   const [meError, setMeError] = useState<string | null>(null);
-  const [profile, setProfile] = useState<Profile | null>(null);
+  const [profileOf, setProfileOf] = useState<{ uid: string; profile: Profile } | null>(null);
+  const profile = profileOf && profileOf.uid === session?.user.id ? profileOf.profile : null;
   // A friend's code was set aside on the sign-in form: draw again.
   const [, setInviteTick] = useState(0);
 
@@ -207,7 +223,7 @@ function Shell() {
       if (opts?.rethrow === true) throw e;
     }
     // The username names the account at the foot of the sidebar; it is not needed to show the app.
-    api<Profile>("/profile").then(p => { if (asked === uid.current) setProfile(p); }).catch(() => {});
+    api<Profile>("/profile").then(p => { if (asked && asked === uid.current) setProfileOf({ uid: asked, profile: p }); }).catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // The brain is read again only when the account or its sign-in session changes:
   // a refreshed token (TOKEN_REFRESHED) is the same sign-in and reloads nothing.
@@ -215,13 +231,19 @@ function Shell() {
   // An answer about OpenAI is bound to the sign-in this page shows (openai.tsx).
   const shown = useRef(signInIdOf(session));
   shown.current = signInIdOf(session);
+  // Set while drawing, so that no request of this screen can start before it.
+  showAccount(session === undefined ? undefined : session?.user.id ?? null);
+  useEffect(() => {
+    rereadSignInWith(() => { void readSession().then(setSession, () => {}); });
+    return () => { rereadSignInWith(() => {}); showAccount(undefined); };
+  }, [setSession]);
   const answerAs = useMemo<AnswerAs | null>(() => {
     const as = signInIdOf(session);
     return as && { as, live: () => sameSignInId(shown.current, as) };
   }, [signedInAs]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setMeError(null);
-    if (!signedInAs) { setMeOf(null); setProfile(null); return; }
+    if (!signedInAs) { setMeOf(null); setProfileOf(null); return; }
     // So is what was ticked on the sign-up form, for that same address only.
     accepting.current = Promise.all([sendPendingAccept(session?.user.email), session ? sendSignupLegal(session.user.id, session.user.email) : null]);
     void refreshMe();
@@ -241,6 +263,21 @@ function Shell() {
   const first = useRef(true);
   useEffect(() => { if (first.current) { first.current = false; return; } if (session) void refreshMe(); }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The tour was finished or skipped while it couldn't be saved: saved now that the account could be read.
+  const tourDone = useCallback((id: string) => setMeOf(m => m && m.uid === id ? { ...m, me: { ...m.me, tour_done: true } } : m), []);
+  useEffect(() => {
+    if (!me || !tourWaits(me.id)) return;
+    if (me.tour_done || me.settings.onboarded) return forgetTour(me.id);
+    const again = () => { void saveTour(me.id).then(ok => { if (ok) tourDone(me.id); }); };
+    again();
+    // Still no connection: once there is one, or the person comes back to the page.
+    window.addEventListener("online", again); document.addEventListener("visibilitychange", again);
+    return () => { window.removeEventListener("online", again); document.removeEventListener("visibilitychange", again); };
+  }, [me, tourDone]);
+
+  // Everything a screen holds (what was typed or ticked, a half-done step, a secret shown once) belongs to the
+  // account it was drawn for. `me` is null from the moment another account signs in, so every screen below that
+  // needs it goes then. One that doesn't wait for it, or that agrees to something, is keyed by the sign-in.
   if (!configured) {
     return <main className="center-page"><div className="card narrow">
       <div className="card-top"><h1>{t.setup.title}</h1><LangToggle /></div>
@@ -265,7 +302,7 @@ function Shell() {
   // The OAuth consent screen works signed in or out.
   // A new account that hasn't accepted the Terms and the Privacy Policy does that first.
   if (path === "/connect") return session && me?.legal?.blocked
-    ? <AcceptGate key={me.id} me={me} beta={false} onAccepted={() => refreshMe({ rethrow: true })} /> : <ConsentPage session={session} note={showDeleted ? t.privacy.accountDeleted : undefined} />;
+    ? <AcceptGate key={signedInAs} me={me} beta={false} onAccepted={() => refreshMe({ rethrow: true })} /> : <ConsentPage key={signedInAs ?? "signed out"} session={session} note={showDeleted ? t.privacy.accountDeleted : undefined} />;
 
   if (!session) {
     const invite = !!pendingInvite();
@@ -280,14 +317,14 @@ function Shell() {
 
   // Nothing in the app opens until the current beta notice is accepted and, for
   // a new account, the Terms and the Privacy Policy: one screen for both.
-  if ((me.disclaimer && !me.disclaimer.accepted) || me.legal?.blocked) return <AcceptGate key={me.id} me={me} beta={!!me.disclaimer && !me.disclaimer.accepted} onAccepted={() => refreshMe({ rethrow: true })} />;
+  if ((me.disclaimer && !me.disclaimer.accepted) || me.legal?.blocked) return <AcceptGate key={signedInAs} me={me} beta={!!me.disclaimer && !me.disclaimer.accepted} onAccepted={() => refreshMe({ rethrow: true })} />;
 
   if (!me.settings.onboarded && path !== "/welcome") { navigate("/welcome", { replace: true }); return null; }
   // A new account is asked about OpenAI on its first screen. It can go on without answering; the app then asks.
   const question = (inside = false) => answerAs && <OpenAIQuestion key={signedInAs} as={answerAs} onChange={refreshMe} inside={inside} />;
   // The introduction, and the tour in it, shows once: an old link to it opens the app.
   if (me.settings.onboarded && path === "/welcome") { navigate(pendingInvite() ? "/add" : "/memories", { replace: true }); return null; }
-  if (path === "/welcome") return <OnboardingPage key={me.id} me={me} question={question(true)} onTour={() => setMeOf(m => m && m.uid === me.id ? { ...m, me: { ...m.me, tour_done: true } } : m)} onDone={async () => {
+  if (path === "/welcome") return <OnboardingPage key={me.id} me={me} question={question(true)} onTour={() => tourDone(me.id)} onDone={async () => {
     // Saved on the server: the app opens now, even if reading /me again fails.
     setMeOf(m => m && { ...m, me: { ...m.me, settings: { ...m.me.settings, onboarded: true } } });
     await refreshMe(); navigate(pendingInvite() ? "/add" : "/memories", { replace: true });
@@ -372,7 +409,7 @@ function Shell() {
             text={t.beta.recall(new Date(me.recall_notice.from).toLocaleString(lang, { dateStyle: "long", timeStyle: "short", timeZone: "UTC" }) + " UTC",
               Date.parse(me.recall_notice.from) <= Date.now())}
             privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>}
-          {path !== "/admin" && me.legal?.ask && <LegalNote key={me.id} account={me.id} onAccepted={() => refreshMe()} />}
+          {path !== "/admin" && me.legal?.ask && <LegalNote key={`legal ${signedInAs}`} account={me.id} onAccepted={() => refreshMe()} />}
           {path !== "/admin" && question()}
           {path !== "/admin" && problem && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
           {path === "/add" && <AddFriendPage />}

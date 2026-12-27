@@ -202,7 +202,11 @@ export const forgetSignInEnded = () => { sessionEnded = false; };
  * signed in meanwhile.
  */
 export async function signOut(scope: "global" | "local" | "others" = "global") {
-  if (scope !== "others") clearInvite();
+  if (scope !== "others") {
+    // Sign out on a screen is about the account on it: another one that signed in meanwhile stays, and is shown instead.
+    try { await stillShown(); } catch (e) { if (e instanceof ApiError && e.kind === "changed") return readAgain(); }
+    clearInvite();
+  }
   let original: SignIn | null = null;
   if (scope === "global") {
     try { original = signInOf(await readSession()); } catch { original = null; }
@@ -220,6 +224,25 @@ export async function signOut(scope: "global" | "local" | "others" = "global") {
  *  or, for a token whose sign-in session can't be read, the very same token. */
 const stillSignedInAs = (now: SignIn | null, original: SignIn) =>
   sameSignIn(now, original) || (!!now && now.userId === original.userId && now.token === original.token);
+
+// The account the app shows now: null on the signed-out screens, undefined
+// while nothing is shown yet. The browser's sign-in is shared by every window,
+// so it can change a moment before this page hears of it.
+let shown: string | null | undefined;
+let readAgain: () => void = () => {};
+/** The app says which account it shows, and how it reads the sign-in again. */
+export function showAccount(userId: string | null | undefined) { shown = userId; }
+export function rereadSignInWith(fn: () => void) { readAgain = fn; }
+/** The app still shows this account. What arrives late for another one is never handed to whoever is here now. */
+export const showing = (userId: string) => shown === undefined || shown === userId;
+/** What is pressed on a screen counts for the account on that screen, or for
+ *  nobody: throws, before anything is sent, when the sign-in in this browser
+ *  is another account's by now. */
+function checkShown(userId: string | undefined) {
+  if (shown && userId && userId !== shown) throw changedError();
+}
+/** The same check for a step that goes straight to the auth server. */
+export async function stillShown() { checkShown((await readSession())?.user.id); }
 
 /** Which sign-in a request was made with: the account, and the sign-in session
  *  of that account (it stays the same when the token is refreshed). */
@@ -354,6 +377,7 @@ async function request<T>(path: string, init: ApiInit, known?: SignIn | null): P
 }
 async function attempt<T>(path: string, init: ApiInit, known?: SignIn | null, over?: AbortSignal): Promise<T> {
   const original = known !== undefined ? known : signInOf(await readSession());
+  checkShown(original?.userId);
   checkDispatch(init, original);
   const first = await send(path, init, original, over);
   if (first.status !== 401 || !original) return finish<T>(first);
@@ -368,6 +392,7 @@ async function attempt<T>(path: string, init: ApiInit, known?: SignIn | null, ov
   // Sent again only as the same account and sign-in session, with its refreshed token.
   const now = signInOf(await readSession());
   if (!sameSignIn(now, original)) throw changedError();
+  checkShown(now!.userId);
   checkDispatch(init, now);
   const again = await send(path, init, now, over);
   // Refreshed, and still refused: the server is having trouble, not the sign-in. Nothing is signed out.

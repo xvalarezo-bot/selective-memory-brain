@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, checkPassword, signOut, supabase } from "../api";
+import { api, checkPassword, signOut, stillShown, supabase } from "../api";
 import { NEW_PASSWORD_MIN, authKind, returnUrl } from "../account";
 import { useT } from "../i18n";
 import type { LinkProblem } from "../auth-url";
@@ -74,6 +74,7 @@ function SavedNote({ saved, done, testId }: { saved: Saved; done: string; testId
  *  same step as the change (20270117000000); what is left is counted
  *  afterwards, so the page never says they are gone when they aren't. */
 async function saveNewPassword(password: string, currentPassword?: string, onSaved?: () => void): Promise<Saved> {
+  await stillShown();   // never another account's password
   const { error } = await supabase.auth.updateUser(currentPassword ? { password, current_password: currentPassword } : { password });
   if (error) throw error;
   onSaved?.();

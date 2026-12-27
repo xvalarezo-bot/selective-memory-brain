@@ -763,6 +763,46 @@ test("a dream pass from Review fits a phone, and approving it links the two memo
   assert.deepEqual(problems, []);
 });
 
+test("two windows: a box ticked by one account is empty for the next, ticks end after a day in the window left open, and a tour skipped with no connection stays skipped", { skip }, async () => {
+  const [a, b] = [await signUp(), await signUp()];
+  const reg: any = await (await fetch(`${h.base}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_name: "Synthetic app", redirect_uris: ["https://app.example.com/callback"] }) })).json();
+  const at = `${h.base}/connect?${new URLSearchParams({ client_id: reg.client_id, redirect_uri: "https://app.example.com/callback", state: "s", code_challenge: "x".repeat(43), code_challenge_method: "S256" })}`;
+  const ctx = await browser.newContext();
+  try {
+    const signIn = async (p: Page, u: { email: string; password?: string }) => {
+      await p.getByLabel("Email").first().fill(u.email); await p.getByLabel("Password").first().fill(u.password!);
+      await p.getByTestId("beta-accept").check(); await p.locator('form button[type="submit"]').first().click();
+      await p.getByTestId("signed-in-email").filter({ hasText: u.email }).waitFor({ timeout: 15_000 });
+    };
+    const gone = async (p: Page, key: string) => {
+      for (const end = Date.now() + 10_000; await p.evaluate(k => Object.keys(localStorage).some(x => x.startsWith(k)), key);) { assert.ok(Date.now() < end, `${key} is still there`); await p.waitForTimeout(100); }
+    };
+    const one = await ctx.newPage(), two = await ctx.newPage();
+    await one.goto(at); await signIn(one, a);
+    await one.getByTestId("beta-accept").check();
+    // The other window changes who is signed in; this one only hears of it.
+    await two.goto(at); await two.getByRole("button", { name: "Sign out", exact: true }).click(); await signIn(two, b);
+    await one.getByTestId("signed-in-email").filter({ hasText: b.email }).waitFor({ timeout: 15_000 });
+    assert.equal(await one.getByTestId("beta-accept").isChecked(), false);
+    await one.getByRole("button", { name: "Allow read and write", exact: true }).click();
+    await one.locator("#beta-accept-first").waitFor();
+    assert.equal((await admin().from("disclaimer_acceptances").select("id").eq("screen", "mcp_consent").in("owner_id", [a.id, b.id])).data!.length, 0);
+    // Written by the other window, which then closes, with two seconds of its day left.
+    await two.evaluate(() => localStorage.setItem("pending-legal-accept", JSON.stringify({ email: "x@example.com", lang: "en", at: Date.now() - 24 * 3600_000 + 2000 })));
+    await two.close();
+    await gone(one, "pending-legal-accept");
+    // No connection for the tour's save: skipped, reloaded, and saved once there is one.
+    await one.route("**/api/onboarding/tour", r => r.abort());
+    await one.goto(`${h.base}/`); await one.getByTestId("tour-skip").click();
+    await one.getByRole("heading", { name: "Save one thing worth remembering" }).waitFor();
+    await one.reload(); await one.getByRole("heading", { name: "Save one thing worth remembering" }).waitFor();
+    assert.equal(await one.getByTestId("tour").count(), 0);
+    await one.unroute("**/api/onboarding/tour"); await one.reload();
+    await gone(one, "pending-tour-done-");
+    assert.equal((await web(h, b, "/me")).body.tour_done, true);
+  } finally { await ctx.close(); }
+});
+
 test("a friend's QR code opened signed out waits through sign-up, then makes friends on one press", { skip }, async () => {
   const ana = await signUp();
   const anaName = await withUsername(h, ana);

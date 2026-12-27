@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { createElement, act } from "react";
+import { pkceChallenge } from "../../src/oauth.js";
+import { trackedFetch } from "./in-flight.js";
 import { admin, signUp, startServer, web, type Harness, type User } from "./harness.js";
 import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../../src/legal-consent.js";
@@ -16,6 +18,7 @@ const nodeFetch = globalThis.fetch;
 const STALE_MS = 3000;
 let h: Harness, App: any, createRoot: any, auth: any, legal: any, disclaimer: any;
 let root: { render(n: unknown): void; unmount(): void } | null = null;
+const tracked = trackedFetch(((input: any, init?: any) => nodeFetch(input, init)) as typeof fetch);
 /** Requests the page sent, as "METHOD path"; and the paths that are answered with a failure instead. */
 let sent: string[] = [], broken: string[] = [];
 
@@ -26,7 +29,7 @@ before(async () => {
     const url = String(input?.url ?? input), path = url.replace(h.base, "").replace(h.cfg.supabaseUrl, "");
     sent.push(`${(init?.method ?? "GET").toUpperCase()} ${path}`);
     if (broken.some(b => path.startsWith(b))) return Promise.reject(new TypeError("synthetic: no connection"));
-    return nodeFetch(url.startsWith("/") ? `${h.base}${url}` : input, init);
+    return tracked.fetch(url.startsWith("/") ? `${h.base}${url}` : input, init);
   }) as typeof fetch;
   (window as any).fetch = globalThis.fetch;
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -40,7 +43,8 @@ before(async () => {
 });
 after(async () => {
   await close();
-  await sleep(300);   // what the last screen had asked for comes back first
+  // Every request a screen started is answered, and the code after it has run, while the window is still there.
+  await tracked.idle(() => act(async () => { await sleep(50); }));
   await auth.stopAutoRefresh(); auth.broadcastChannel?.close();
   globalThis.fetch = nodeFetch;
   await GlobalRegistrator.unregister();
@@ -133,7 +137,7 @@ test("a corrected typo asks again, and says why", async () => {
   assert.deepEqual(ticked(), [false, false, false]);
   assert.match($("boxes-cleared").textContent, /The email changed/);
   await click($("accept-terms"));
-  assert.equal($("boxes-cleared"), null, "gone once they tick again");
+  assert.ok(!$("boxes-cleared"), "gone once they tick again");
 });
 
 test("a beta notice accepted for one address in this tab isn't recorded for whoever signs in next", async () => {
@@ -222,8 +226,10 @@ test("a new account's review stays on when the tour is the first thing saved, an
   broken = ["/api/onboarding"];
   await click($("tour-skip")); await until("on to the first memory anyway", () => !$("tour"));
   broken = [];
-  await load(); assert.equal(await onTour(), "tour", "it couldn't be saved, so it shows again");
-  await click($("tour-skip")); await until("the first memory", () => !$("tour"));
+  assert.equal((await web(h, u, "/me")).body.tour_done, false, "not saved yet");
+  await load(); assert.equal(await onTour(), "memory", "it doesn't come back");
+  await until("saved by itself, now that there is a connection", () => localStorage.getItem(`pending-tour-done-${u.id}`) === null);
+  assert.equal((await web(h, u, "/me")).body.tour_done, true);
   await load(); assert.equal(await onTour(), "memory");
   assert.equal((await web(h, u, "/me")).body.settings.review_writes, true);
   // The page of another account can't mark this one's.
@@ -287,4 +293,26 @@ test("accepting on the screen itself leaves nothing waiting for that address", a
   await onTour();
   assert.equal(waits(), false);
   assert.equal(await accepts(u), 1);
+});
+
+test("an app's request: the beta box ticked by one account records nothing, and connects nothing, for the next one on the same page", async () => {
+  const a = await signUp(), b = await signUp();
+  const reg: any = await (await nodeFetch(`${h.base}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_name: "Synthetic app", redirect_uris: ["https://app.example.com/callback"] }) })).json();
+  const q = new URLSearchParams({ client_id: reg.client_id, redirect_uri: "https://app.example.com/callback", state: "s", code_challenge: pkceChallenge("v".repeat(43)), code_challenge_method: "S256" });
+  const consents = async (u: User) => (await admin().from("disclaimer_acceptances").select("screen, client_id").eq("owner_id", u.id).eq("screen", "mcp_consent")).data;
+  const codes = async (u: User) => (await admin().from("oauth_codes").select("client_id").eq("owner_id", u.id)).data!.length;
+  const went: string[] = [], assign = window.location.assign;
+  window.location.assign = ((to: string) => { went.push(to); }) as any;
+  try {
+    await signInAs(a); await load(`/connect?${q}`);
+    await click(await until("the box", () => $("beta-accept")));
+    await act(async () => { await signInAs(b); });
+    await until("the second account's page", () => $("signed-in-email")?.textContent === b.email && $("beta-accept"));
+    assert.equal($("beta-accept").checked, false);
+    await press("Allow read and write"); await act(async () => { await sleep(200); });
+    assert.deepEqual([await consents(a), await consents(b), await codes(a), await codes(b), went], [[], [], 0, 0, []]);
+    await click($("beta-accept")); await press("Allow read and write");
+    await until("going back to the app", () => went.length);
+    assert.deepEqual([await consents(a), await consents(b), await codes(a), await codes(b)], [[], [{ screen: "mcp_consent", client_id: reg.client_id }], 0, 1]);
+  } finally { window.location.assign = assign; }
 });

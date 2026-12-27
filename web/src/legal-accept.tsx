@@ -56,12 +56,12 @@ function waiting(now: number): Waiting | null {
   forgetSignupLegal();
   return null;
 }
-/** Erases what has waited a day, and comes back by itself for what hasn't yet. Run as the app opens and whenever it is looked at again. */
+/** Erases what has waited a day, and comes back by itself for what hasn't yet. Run as the app opens, whenever it is looked at again, and when another window changes it. */
 export function expireSignupLegal(now = Date.now()) {
   clearTimeout(over);
   const p = waiting(now);
   if (!p) return;
-  over = setTimeout(expireSignupLegal, Math.max(0, p.at + KEEP_MS - now) + 1);
+  over = setTimeout(() => expireSignupLegal(), Math.max(0, p.at + KEEP_MS - now) + 1);
   (over as { unref?: () => void }).unref?.();   // a test's process doesn't wait for it
 }
 export function rememberSignupLegal(email: string, lang: Lang, now = Date.now()) {
