@@ -929,7 +929,7 @@ test("two windows: simultaneous sign-ins converge automatically or through Reloa
         // Reload recovers from the actual shared storage, without accepting the loser.
         const winner = await stored(p);
         assert.deepEqual(accepted.filter(x => x !== winner), []);
-        await waiting.getByRole("button", { name: "Reload", exact: true }).click();
+        await waiting.getByRole("button", { name: "Reload the page", exact: true }).click();
         await app.or(gate).first().waitFor({ timeout: 15_000 });
       }
       if (await gate.isVisible()) await p.getByTestId("beta-accept").click();
