@@ -47,41 +47,8 @@ jobs:
       DO_NOT_TRACK: "1"
       E2E_SHARD: ${{ matrix.shard }}/4
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-
-      - run: npm ci
-
-      # Only the parts the tests use: the database, auth, the REST API and its gateway.
-      - name: Start local Supabase
-        run: npx supabase start -x realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
-
-      # Wipes and migrates that local
-      # database (the script refuses anything that isn't local), builds the
-      # app and runs this shard's files. Embeddings use the offline hash
-      # embedder, so nothing is downloaded.
-      - name: Run the end-to-end tests
-        env:
-          E2E_RESULTS: ${{ runner.temp }}/shard-${{ matrix.shard }}.jsonl
-        run: npm run e2e:local
-
-      # Which files really ran, for the check below.
-      - name: Keep the list of what ran
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-shard-${{ matrix.shard }}
-          path: ${{ runner.temp }}/shard-${{ matrix.shard }}.jsonl
-          overwrite: true
-          retention-days: 7
-
-      - name: Stop Supabase
-        if: always()
-        run: npx supabase stop --no-backup || true
+      - name: Drill, shard 3 fails on purpose
+        run: test "${{ matrix.shard }}" != 3
 
   # The check main requires, by this name. It always runs: a required check that
   # is skipped counts as passed, so it can't be left to `needs` alone.
