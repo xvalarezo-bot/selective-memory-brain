@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
-import { api, type Friend, type FriendListing, type HeldRequest, type Invite, type Me, type Person, type Profile } from "../api";
+import { useApi, type Friend, type FriendListing, type HeldRequest, type Invite, type Me, type Person, type Profile } from "../api";
 import { UsernameForm } from "../Username";
 import { Qr } from "../Qr";
 import { CodeLine, Empty, ErrorNote, Loading } from "../ui";
@@ -35,6 +35,7 @@ export type Act = (f: () => Promise<unknown>, done?: SocialDone) => Promise<void
  *  the screen reads its lists again afterwards, and a block or unblock leaves
  *  a note at the top that scrolls into view. A failure shows there too. */
 export function useSocialActs(reload: () => Promise<void>, setError: (e: string | null) => void) {
+  const api = useApi();
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
   const [done, setDone] = useState<SocialDone | null>(null);
@@ -99,6 +100,7 @@ export function BlockedList({ blocked, busy, unblock }: { blocked: Person[]; bus
 /** Friends: requests (accepted here and nowhere else), adding by username,
  *  email, QR code or link, nicknames, and blocks. */
 export function FriendsPage({ onChange }: { me: Me; onChange: () => void }) {
+  const api = useApi();
   const { t } = useT();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [list, setList] = useState<FriendListing | null>(null);
@@ -169,6 +171,7 @@ const handleOf = (p: { username: string | null }, deleted: string) => p.username
 
 /** Waiting requests. Accepting asks again, with the stranger warning in view. */
 function Requests({ list, act, busy, block }: { list: FriendListing; act: Act; busy: boolean; block: BlockFn }) {
+  const api = useApi();
   const { t, lang } = useT();
   const [confirming, setConfirming] = useState<string | null>(null);
   if (!list.incoming.length) return null;
@@ -206,6 +209,7 @@ function Requests({ list, act, busy, block }: { list: FriendListing; act: Act; b
 /** Friend requests an app asked to send. Nothing has gone: each one goes
  *  only when the owner approves it here, once. There is no always-allow. */
 function HeldRequests({ held, act, busy }: { held: HeldRequest[]; act: Act; busy: boolean }) {
+  const api = useApi();
   const { t, lang } = useT();
   if (!held.length) return null;
   return <>
@@ -229,6 +233,7 @@ function HeldRequests({ held, act, busy }: { held: HeldRequest[]; act: Act; busy
 /** Add by username or email (the answer is the same whether or not the
  *  account exists), by in-person QR code, or by share link. */
 function AddFriend() {
+  const api = useApi();
   const { t, lang } = useT();
   const [who, setWho] = useState("");
   const [note, setNote] = useState<string | null>(null);
@@ -302,6 +307,7 @@ function AddFriend() {
 
 /** A code to show someone next to you: when they scan it, you are friends at once. */
 export function InPersonCode() {
+  const api = useApi();
   const { t, lang } = useT();
   const [code, setCode] = useState<{ id: string; url: string; expires_at: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -349,6 +355,7 @@ export function FriendList({ friends, act, busy, block }: { friends: Friend[]; a
 }
 
 function FriendRow({ f, act, busy, block }: { f: Friend; act: Act; busy: boolean; block: BlockFn }) {
+  const api = useApi();
   const { t, lang } = useT();
   const show = useHandle();
   const [nick, setNick] = useState(f.nickname ?? "");
@@ -374,6 +381,7 @@ function FriendRow({ f, act, busy, block }: { f: Friend; act: Act; busy: boolean
 }
 
 export function Settings({ profile, onSaved }: { profile: Profile; onSaved: (p: Profile) => void }) {
+  const api = useApi();
   const { t } = useT();
   const [error, setError] = useState<string | null>(null);
   // One save at a time, so an older answer can't land after a newer one.

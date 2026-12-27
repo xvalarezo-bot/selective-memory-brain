@@ -69,7 +69,7 @@ price, how often it renews and how to cancel before you pay. See [Refunds and ca
 ## Ending
 
 You can stop at any time: delete your account in the app and your data is gone from the live
-service at once. Copies stay in the backups made before that until those are deleted, as the
+service at once, except for some numbers in the search index, which can stay for a while. Copies stay in the backups made before that until those are deleted, as the
 [Privacy Policy](PRIVACY.md) says.
 
 We may suspend or close an account that breaks these terms, after telling you why when we can. If

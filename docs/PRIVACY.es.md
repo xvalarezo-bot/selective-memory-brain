@@ -31,8 +31,9 @@ no coincidieran, escríbenos y lo corregimos.
   elimina los totales anteriores a los últimos 30 días UTC.
 - Pedimos solo lo que el servicio necesita: un correo y una contraseña. Ni nombre, ni fecha de
   nacimiento, ni teléfono, ni datos de pago.
-- Si borras un recuerdo o toda tu cuenta en la app, desaparece del servicio en ese mismo momento. Hacemos
-  una copia de seguridad de la base de datos cada noche y guardamos cada una 35 días, así que puede
+- Si borras un recuerdo o toda tu cuenta en la app, su texto desaparece del servicio en ese mismo momento.
+  El índice de búsqueda puede conservar por un tiempo algunos números hechos con él (mira "Cuánto tiempo lo
+  conservamos"). Hacemos una copia de seguridad de la base de datos cada noche y guardamos cada una 35 días, así que puede
   quedar una copia en ellas hasta entonces.
 - Debes tener al menos 13 años para usar Selective Memory.
 
@@ -108,7 +109,8 @@ siguen sin guardarse.
 OpenAI: un modelo más pequeño dentro de nuestro propio servidor busca por significado, y todo lo
 demás funciona igual. Si no podemos leer tu respuesta, la tratamos como un no. Puedes cambiarla
 cuando quieras en Privacidad y datos. Cuando lo detienes, no se envía nada más y se borran de
-nuestra base de datos los embeddings que OpenAI hizo para ti; el texto ya enviado no se puede
+nuestra base de datos los embeddings que OpenAI hizo para ti, aunque el índice de búsqueda puede conservar
+esos números por un tiempo (mira "Cuánto tiempo lo conservamos"); el texto ya enviado no se puede
 recuperar. A unas pocas personas a quienes se lo habíamos contado nosotros antes de que existiera la
 pregunta las pasamos como que aceptaron, y pueden detenerlo de la misma forma. Si un amigo acepta
 un recuerdo que compartiste, la copia es suya y vale su propia respuesta.
@@ -133,8 +135,13 @@ condiciones y tu configuración en ellas.
 
 - **Tu cuenta y tus recuerdos**: hasta que los borres, o borres tu cuenta. Los recuerdos que
   archivas se conservan hasta que los borres.
-- **Borrado**: cuando borras un recuerdo o tu cuenta en la app, desaparece del servicio en ese mismo momento.
-  Puede quedar una copia en las copias de seguridad por un tiempo, como dicen las líneas siguientes.
+- **Borrado**: cuando borras un recuerdo o tu cuenta en la app, su texto desaparece del servicio en ese mismo momento.
+  Pueden quedar por un tiempo algunos números en el índice de búsqueda, y una copia en las copias de seguridad, como dicen las líneas siguientes.
+- **Índice de búsqueda**: para encontrar recuerdos por su significado, la base de datos convierte cada pista en una
+  lista de números, una especie de huella numérica, y la guarda en un índice. Cuando borras un recuerdo o tu cuenta,
+  o detienes el envío a OpenAI, esos números pueden quedar dentro del índice por un tiempo, hasta que se limpie o se
+  reconstruya. No podemos dar una fecha fija. Se hicieron con tus palabras, pero no contienen texto, nombre ni
+  cuenta, y la búsqueda no los devuelve.
 - **Copias de seguridad**: hacemos una copia de la base de datos cada noche y guardamos cada una 35
   días. Lo que borras queda en las copias hechas antes hasta que se eliminan. Solo las usamos para
   reconstruir el servicio después de una falla, así que no podemos recuperarte un solo elemento:
@@ -165,7 +172,7 @@ para que la app funcione; ninguno te rastrea y ninguno se comparte con nadie.
 | `sb-<project>-auth-token-flow-<id>-code-verifier` | Almacenamiento local | La misma comprobación, para un inicio de sesión concreto | Hasta que termina ese inicio de sesión |
 | `pending-disclaimer-accept` | Almacenamiento de sesión | El aviso de beta que aceptaste en el formulario de inicio de sesión y el correo que escribiste allí, hasta que se registra | Hasta que se envía, o se cierra la pestaña |
 | `pending-legal-accept` | Almacenamiento local | Las casillas que marcaste al crear la cuenta: el correo que escribiste, las versiones, el idioma y la hora, hasta que se registran con tu cuenta | Hasta que tu primer inicio de sesión con ese correo las registra, o 24 horas. Después ya no cuentan, y la app las borra mientras está abierta o la próxima vez que la abras |
-| `pending-tour-done-<account id>` | Almacenamiento local | Que esta cuenta terminó o saltó la vuelta corta, cuando no se pudo guardar en ese momento | Hasta que se guarda, la próxima vez que la app lee tu cuenta con conexión |
+| `pending-tour-done-<account id>` | Almacenamiento local | Que esta cuenta terminó o saltó la vuelta corta, cuando no se pudo guardar en ese momento | Hasta que se guarda: en cuanto la app está abierta con conexión |
 | `openai-answers` | Almacenamiento de sesión | Una respuesta sobre OpenAI que va en camino o falló: el identificador de tu cuenta, si estabas deteniendo el envío, lo necesario para terminar una detención que se perdió, si aún podría guardarse y por qué falló | Hasta que se guarda, o pulsas Entendido en el aviso, o se cierra la pestaña |
 
 ## Tus derechos

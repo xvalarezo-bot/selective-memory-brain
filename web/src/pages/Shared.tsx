@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type IncomingShare, type Me, type ShareListing, type SharePreview } from "../api";
+import { useApi, type IncomingShare, type Me, type ShareListing, type SharePreview } from "../api";
 import { Empty, ErrorNote, Loading } from "../ui";
 import { useT } from "../i18n";
 import { day, useHandle } from "./Friends";
@@ -8,6 +8,7 @@ import { day, useHandle } from "./Friends";
  *  memory of yours) or decline it, one at a time. Also what you sent, and
  *  what you accepted lately, which you can still remove. */
 export function SharedPage({ me, onChange }: { me: Me; onChange: () => void }) {
+  const api = useApi();
   const { t, lang } = useT();
   const show = useHandle();
   const [list, setList] = useState<ShareListing | null>(null);
@@ -83,6 +84,7 @@ export function SharedPage({ me, onChange }: { me: Me; onChange: () => void }) {
 /** One share waiting for this account: who and what kind, until the owner
  *  asks to read it. Its text shows as the friend's, never as a memory of theirs. */
 function Waiting({ s, act }: { s: IncomingShare; act: (f: () => Promise<unknown>, done?: string) => Promise<void> }) {
+  const api = useApi();
   const { t, lang } = useT();
   const show = useHandle();
   const [preview, setPreview] = useState<SharePreview | null>(null);

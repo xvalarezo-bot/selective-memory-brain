@@ -4,6 +4,7 @@ import { STRINGS, currentLang } from "./i18n";
 import { clearInvite } from "./invite";
 import type { OpenAIAnswer } from "./openai-state";
 import { serverError } from "./server-errors";
+import { useState } from "react";
 
 declare global {
   interface Window { __BRAIN_CONFIG__?: { supabaseUrl: string; supabaseAnonKey: string; publicUrl: string; disclaimerVersion?: string; termsVersion?: string; privacyVersion?: string; openaiConsentVersion?: string } }
@@ -34,6 +35,28 @@ export const linkProblem: Promise<LinkProblem | null> = auth.linkProblem;
 /** True when this page was opened from a password reset link this browser asked for, and it worked. */
 export const recoveryLink: Promise<boolean> = auth.recovery;
 
+/** An auth client apart from this browser's sign-in: what it holds stays in memory and goes with it. */
+function apart(name: string) {
+  const items = new Map<string, string>();
+  return createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: {
+    persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: `${name}-${Date.now()}`,
+    storage: { getItem: k => items.get(k) ?? null, setItem: (k, v) => { items.set(k, v); }, removeItem: k => { items.delete(k); } },
+  } });
+}
+
+/** Saves a new password for the account of `session`, by that sign-in's own
+ *  token and apart from this browser's sign-in. The browser's own auth client
+ *  would write its sign-in back once the answer is in, over whoever signed in
+ *  meanwhile. Throws what the auth server said. */
+export async function savePassword(session: Session, password: string, current?: string): Promise<void> {
+  const client = apart("password-save");
+  // No refresh token goes along, so this can never renew the sign-in under the browser's own client.
+  const { error } = await client.auth.setSession({ access_token: session.access_token, refresh_token: "none" });
+  if (error) throw error;
+  const saved = await client.auth.updateUser(current ? { password, current_password: current } : { password });
+  if (saved.error) throw saved.error;
+}
+
 /**
  * Whether `password` is the account's current password, checked on a separate,
  * throwaway client so the session this page runs on is left as it is. The
@@ -41,11 +64,7 @@ export const recoveryLink: Promise<boolean> = auth.recovery;
  * yes or no (a rate limit, the network).
  */
 export async function checkPassword(email: string, password: string): Promise<boolean> {
-  const items = new Map<string, string>();
-  const probe = createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: {
-    persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: `password-check-${Date.now()}`,
-    storage: { getItem: k => items.get(k) ?? null, setItem: (k, v) => { items.set(k, v); }, removeItem: k => { items.delete(k); } },
-  } });
+  const probe = apart("password-check");
   const { data, error } = await probe.auth.signInWithPassword({ email, password });
   if (data.session) { await probe.auth.signOut({ scope: "local" }); return true; }
   if (error && (error.code === "invalid_credentials" || /^Invalid login credentials$/i.test(error.message))) return false;
@@ -108,11 +127,7 @@ export async function reauthSignIn(password: string, as: SignInId): Promise<Reau
   if (!sameSignInId(signInIdOf(session), as)) throw changedError();
   const email = session!.user.email;
   if (!email) throw new ApiError(words().session, 0, "session");
-  const items = new Map<string, string>();
-  const probe = createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: {
-    persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: `reauth-${Date.now()}`,
-    storage: { getItem: k => items.get(k) ?? null, setItem: (k, v) => { items.set(k, v); }, removeItem: k => { items.delete(k); } },
-  } });
+  const probe = apart("reauth");
   const { data, error } = await probe.auth.signInWithPassword({ email, password });
   if (data.session) {
     let ended = false;
@@ -195,13 +210,12 @@ export const forgetSignInEnded = () => { sessionEnded = false; };
  * account, such as a friend's code waiting to be used. If the server can't be
  * told (offline), this device is still signed out.
  *
- * Only a failed global sign-out falls back to a local one, and only once it is
- * confirmed that the sign-in in place is still the one being signed out: a
- * local sign-out has already removed this device's sign-in before it reports a
- * failed revoke, so trying it again could only sign out another account that
- * signed in meanwhile.
+ * This device is signed out after that, and only once it is confirmed that the
+ * sign-in in place is still the one being signed out: another account may have
+ * signed in meanwhile, and it stays.
  */
 export async function signOut(scope: "global" | "local" | "others" = "global") {
+  const on = shown;
   if (scope !== "others") {
     // Sign out on a screen is about the account on it: another one that signed in meanwhile stays, and is shown instead.
     try { await stillShown(); } catch (e) { if (e instanceof ApiError && e.kind === "changed") return readAgain(); }
@@ -210,9 +224,13 @@ export async function signOut(scope: "global" | "local" | "others" = "global") {
   let original: SignIn | null = null;
   if (scope === "global") {
     try { original = signInOf(await readSession()); } catch { original = null; }
+    if (on && original && original.userId !== on) return readAgain();
   }
-  const { error } = await supabase.auth.signOut({ scope }).catch((e: unknown) => ({ error: e }));
-  if (!error || scope !== "global" || !original) return;
+  // A sign-in that can't be named is left to the auth client, which changes nothing it can't read either.
+  if (scope !== "global" || !original) { await supabase.auth.signOut({ scope }).catch(() => {}); return; }
+  // Everywhere first, by this sign-in's own token, then here. The auth client's own global sign-out removes
+  // whichever sign-in is in place once its request is answered, which may be another account's by then.
+  await supabase.auth.admin.signOut(original.token, "global").catch(() => {});
   let now: SignIn | null;
   // A sign-in that can't be read can't be confirmed as the original, so it is left alone.
   try { now = signInOf(await readSession()); } catch { return; }
@@ -229,9 +247,10 @@ const stillSignedInAs = (now: SignIn | null, original: SignIn) =>
 // while nothing is shown yet. The browser's sign-in is shared by every window,
 // so it can change a moment before this page hears of it.
 let shown: string | null | undefined;
+let shownAs: SignInId | null = null;
 let readAgain: () => void = () => {};
-/** The app says which account it shows, and how it reads the sign-in again. */
-export function showAccount(userId: string | null | undefined) { shown = userId; }
+/** The app says which account it shows, on which sign-in session, and how it reads the sign-in again. */
+export function showAccount(userId: string | null | undefined, as: SignInId | null = null) { shown = userId; shownAs = as; }
 export function rereadSignInWith(fn: () => void) { readAgain = fn; }
 /** The app still shows this account. What arrives late for another one is never handed to whoever is here now. */
 export const showing = (userId: string) => shown === undefined || shown === userId;
@@ -244,6 +263,47 @@ function checkShown(on: string | null | undefined, userId: string | undefined) {
 }
 /** The same check for a step that goes straight to the auth server. */
 export async function stillShown() { const on = shown; checkShown(on, (await readSession())?.user.id); }
+
+export type Api = typeof api;
+/** The requests of one screen, held to the account it was opened for. A press
+ *  that sends, waits and sends again (or reads the list again) outlives its
+ *  screen: once another account is on the page, nothing more of it goes out. */
+export function useApi(): Api {
+  const [mine] = useState(() => {
+    const on = shown;
+    const held: Api = (path, init = {}) => shown !== undefined && !!on && shown !== on ? Promise.reject(changedError()) : call(path, init, on);
+    return held;
+  });
+  return mine;
+}
+
+/** One press that takes several steps and must not go on for anyone else: it is
+ *  held to the account and the sign-in session on the page when it was pressed. */
+export interface Press {
+  /** Sends as that sign-in only, or not at all. */
+  api: Api;
+  /** The page still shows that sign-in. What comes after a wait goes on only then. */
+  live: () => boolean;
+  /** Another account is on the page now. */
+  other: () => boolean;
+  /** That sign-in is on the page and in this browser too: gives its session, for a step that goes straight to the auth server, or throws. */
+  session: () => Promise<Session | null>;
+}
+export function press(): Press {
+  const on = shown, as = shownAs;
+  // A sign-in session that can't be told is held by its account alone.
+  const same = (now: SignInId | null) => as?.sessionId ? sameSignInId(now, as) : !on || !now || now.userId === on;
+  const live = () => on === undefined || (shown === on && same(shownAs));
+  return {
+    live, other: () => !!on && !!shown && shown !== on,
+    api: (path, init = {}) => call(path, { ...init, live, ...(as?.sessionId ? { as } : {}) }, on),
+    session: async () => {
+      const s = await readSession();
+      if (!live() || (on && s?.user.id !== on) || !same(signInIdOf(s))) throw changedError();
+      return s;
+    },
+  };
+}
 
 /** Which sign-in a request was made with: the account, and the sign-in session
  *  of that account (it stays the same when the token is refreshed). */
@@ -351,9 +411,10 @@ const inFlight = new Map<string, Promise<unknown>>();
  *  sign-in first, so the same write after an account switch, even one made
  *  while an earlier read is still pending, is always sent. With no sign-in to
  *  tell, nothing is combined. */
-export async function api<T = any>(path: string, init: ApiInit = {}): Promise<T> {
+export function api<T = any>(path: string, init: ApiInit = {}): Promise<T> { return call<T>(path, init, shown); }
+/** `on`: the account on the page when this was pressed, or when its screen was opened. */
+async function call<T>(path: string, init: ApiInit, on: string | null | undefined): Promise<T> {
   const method = init.method ?? (init.body === undefined ? "GET" : "POST");
-  const on = shown;
   // Reads repeat safely, and a step bound to one sign-in is checked on its own.
   if (method === "GET" || init.as !== undefined || init.live) return request<T>(path, init, on);
   const content = JSON.stringify([method, path, init.headers ?? null, init.body ?? null]);

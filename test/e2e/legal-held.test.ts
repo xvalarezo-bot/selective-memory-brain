@@ -21,6 +21,8 @@ let root: { render(n: unknown): void; unmount(): void } | null = null;
 const tracked = trackedFetch(((input: any, init?: any) => nodeFetch(input, init)) as typeof fetch);
 /** Requests the page sent, as "METHOD path"; and the paths that are answered with a failure instead. */
 let sent: string[] = [], broken: string[] = [];
+/** The first answer to this path is held, saved on the server already, until it is let go. */
+let held: { path: string; reached: boolean; wait: Promise<void> } | null = null;
 
 before(async () => {
   h = await startServer({ reauthWindowMs: STALE_MS });
@@ -29,7 +31,9 @@ before(async () => {
     const url = String(input?.url ?? input), path = url.replace(h.base, "").replace(h.cfg.supabaseUrl, "");
     sent.push(`${(init?.method ?? "GET").toUpperCase()} ${path}`);
     if (broken.some(b => path.startsWith(b))) return Promise.reject(new TypeError("synthetic: no connection"));
-    return tracked.fetch(url.startsWith("/") ? `${h.base}${url}` : input, init);
+    const h1 = held && !held.reached && path.startsWith(held.path) ? held : null;
+    const answer = tracked.fetch(url.startsWith("/") ? `${h.base}${url}` : input, init);
+    return h1 ? answer.then(async r => { h1.reached = true; await h1.wait; return r; }) : answer;
   }) as typeof fetch;
   (window as any).fetch = globalThis.fetch;
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -50,7 +54,7 @@ after(async () => {
   await GlobalRegistrator.unregister();
   await h.stop();
 });
-beforeEach(async () => { broken = []; await close(); await auth.signOut({ scope: "local" }); localStorage.clear(); sessionStorage.clear(); });
+beforeEach(async () => { broken = []; held = null; await close(); await auth.signOut({ scope: "local" }); localStorage.clear(); sessionStorage.clear(); });
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function until<T>(what: string, fn: () => T | null | undefined | false, ms = 8000): Promise<T> {
@@ -293,6 +297,24 @@ test("accepting on the screen itself leaves nothing waiting for that address", a
   await onTour();
   assert.equal(waits(), false);
   assert.equal(await accepts(u), 1);
+});
+
+test("Accept, pressed once by one account and answered after another signed in on the page, records nothing for that other account", async () => {
+  const beta = async (u: User) => (await admin().from("disclaimer_acceptances").select("screen").eq("owner_id", u.id)).data!.map(r => r.screen);
+  const terms = async (u: User) => (await admin().from("legal_acceptances").select("screen").eq("owner_id", u.id)).data!.map(r => r.screen);
+  const [a, b] = [await signUp({ disclaimer: "none", legal: "none" }), await signUp({ disclaimer: "none", legal: "none" })];
+  await signInAs(a); await load(); await until("the accept screen", () => $("accept-terms"));
+  let go!: () => void; held = { path: "/api/legal/accept", reached: false, wait: new Promise<void>(r => { go = r; }) }; const first = held;
+  await click($("accept-terms")); await click($("accept-privacy")); await click($("beta-accept"));
+  await until("the first half saved", () => first.reached);
+  await act(async () => { await signInAs(b); }); await until("the second account's empty boxes", () => $("accept-terms") && ticked().every(x => !x));
+  sent = []; go(); await act(async () => { await sleep(600); });
+  assert.deepEqual([await terms(a), await beta(a), await terms(b), await beta(b)], [["gate"], [], [], []], "only the first account's first half");
+  assert.deepEqual(sent.filter(x => / \/api\//.test(x)), [], "and the old press asks for nothing more");
+  // Back as the first: only the notice is left to accept, and it counts for that account alone.
+  await act(async () => { await signInAs(a); }); await until("only the notice", () => $("beta-gate") && !$("accept-terms")); await click($("beta-accept"));
+  await until("the introduction", () => $("tour"));
+  assert.deepEqual([await terms(a), await beta(a), await terms(b), await beta(b)], [["gate"], ["main"], [], []]);
 });
 
 test("an app's request: the beta box ticked by one account records nothing, and connects nothing, for the next one on the same page", async () => {

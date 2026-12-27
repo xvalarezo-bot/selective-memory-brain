@@ -71,7 +71,7 @@ precio, cada cuánto se renueva y cómo cancelar antes de pagar. Consulta [Reemb
 ## Terminar
 
 Puedes dejarlo cuando quieras: borra tu cuenta en la app y tus datos desaparecen del servicio en
-ese mismo momento. Queda una copia en las copias de seguridad hechas antes, hasta que se eliminan, como dice la
+ese mismo momento, salvo algunos números en el índice de búsqueda, que pueden quedar por un tiempo. Queda una copia en las copias de seguridad hechas antes, hasta que se eliminan, como dice la
 [Política de privacidad](PRIVACY.es.md).
 
 Podemos suspender o cerrar una cuenta que incumpla estos términos, diciéndote por qué cuando

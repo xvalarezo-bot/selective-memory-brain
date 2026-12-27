@@ -264,6 +264,54 @@ test("skipping the tour with no connection: it doesn't come back, it is saved wh
   }
 });
 
+test("a tour skipped while it can't be saved is sent from the same page: once, for its own account, and for nobody after it", async () => {
+  const NEW = { settings: { paused: false, onboarded: false, review_writes: true } }, KEY = `pending-tour-done-${A}`;
+  await open("/welcome", NEW);   // the app's own files need the page
+  const { tourRetry } = await import("../../web/src/tour.ts" as string), usual = { ...tourRetry };
+  const tours = () => sent.filter(s => s.path === "/onboarding/tour").map(s => [s.who, s.body.account]);
+  const offline = (p: string) => { if (p === "/onboarding/tour") throw new TypeError("fetch failed"); return undefined; };
+  const online = (n = 1) => act(async () => { for (let i = 0; i < n; i++) window.dispatchEvent(new window.Event("online") as any); });
+  const skipped = async (how: typeof answer) => {
+    await open("/welcome", NEW); mes[B] = NEW; answer = how;
+    await click(byTest("tour-skip")); await until("the first memory", () => !byTest("tour"));
+    assert.equal(localStorage.getItem(KEY), "1", "it waits"); await settle(); sent.length = 0;
+  };
+  const works = (p: string) => { if (p !== "/onboarding/tour") return undefined; mes[A] = { ...NEW, tour_done: true }; return json({ tour_done: true }); };
+  try {
+    // The connection comes back on the page where it was skipped. Browsers may say so more than once.
+    await skipped(offline); answer = works; await online(3); await settle(60);
+    assert.deepEqual([tours(), localStorage.getItem(KEY)], [[[A, A]], null], "back online: saved once, with no reload");
+    await online(); await settle(60); assert.equal(tours().length, 1, "and not again");
+    // Slow to answer: what comes meanwhile joins it.
+    await skipped(offline); answer = async p => { if (p === "/onboarding/tour") await sleep(80); return works(p) as any; };
+    await online(); await settle(10); await online(2); await act(async () => { document.dispatchEvent(new window.Event("visibilitychange") as any); }); await settle(140);
+    assert.deepEqual(tours(), [[A, A]], "one save under way at a time");
+    // The connection was never lost, the server failed: nothing will announce it, so it tries again by itself, further and further apart.
+    Object.assign(tourRetry, { firstMs: 60, longestMs: 120 }); let fails = 2;
+    await skipped(p => p === "/onboarding/tour" ? json({ error: "not now" }, 500) : undefined); answer = p => p === "/onboarding/tour" && fails-- > 0 ? json({ error: "not now" }, 500) : works(p);
+    await until("saved by itself", () => localStorage.getItem(KEY) === null, 2500); assert.deepEqual(tours(), [[A, A], [A, A], [A, A]]);
+    // Another account takes the page while it waits: nothing goes out as them, and it still waits for its own.
+    for (const [way, change] of Object.entries(WAYS)) {
+      await skipped(offline); await change(); await until("the second account's tour", () => byTest("tour")); sent.length = 0; answer = works;
+      await online(2); await settle(300);
+      assert.deepEqual([tours(), localStorage.getItem(KEY), !!byTest("tour")], [[], "1", true], way);
+      await here(first()); await until("saved for its own account", () => localStorage.getItem(KEY) === null); assert.deepEqual(tours(), [[A, A]], way);
+    }
+    // The page is gone: so is everything that listened for it.
+    const heard: Record<string, number> = {}, targets = [window, document] as any[], real = targets.map(t => [t.addEventListener, t.removeEventListener]);
+    targets.forEach((t, i) => {
+      t.addEventListener = (n: string, ...a: any[]) => { heard[n] = (heard[n] ?? 0) + 1; return real[i][0].call(t, n, ...a); };
+      t.removeEventListener = (n: string, ...a: any[]) => { heard[n] = (heard[n] ?? 0) - 1; return real[i][1].call(t, n, ...a); };
+    });
+    try {
+      await unmount(); for (const n of Object.keys(heard)) delete heard[n];
+      await mount(); await skipped(offline); assert.ok(heard.online > 0); await unmount(); sent.length = 0; answer = works;
+      assert.deepEqual([heard.online, heard.visibilitychange], [0, 0], "every listener was taken off");
+      await online(); await settle(200); assert.deepEqual(tours(), []);
+    } finally { targets.forEach((t, i) => { [t.addEventListener, t.removeEventListener] = real[i]; }); await mount(); }
+  } finally { Object.assign(tourRetry, usual); localStorage.clear(); }
+});
+
 // ------------------------------------------------ a day is a day in every window
 test("ticks that wait are erased after a day by whichever window is still open", async () => {
   const DAY = 24 * 3600_000, KEY = "pending-legal-accept";
@@ -274,7 +322,7 @@ test("ticks that wait are erased after a day by whichever window is still open",
   const signedOut = async () => { await open("/"); localStorage.clear(); await here(null); await settle(); };
   await signedOut(); put(DAY - 250); await heard(); assert.ok(localStorage.getItem(KEY)); await gone("written by another window, which then closed");
   await signedOut(); put(0); await heard(); put(DAY - 250); await heard(); await gone("changed by another window to one that ends sooner");
-  await signedOut(); put(DAY - 250); await heard(); put(0); await heard(); await settle(400); assert.ok(localStorage.getItem(KEY), "changed to a newer one: it gets its own day"); 
+  await signedOut(); put(DAY - 250); await heard(); put(0); await heard(); await settle(400); assert.ok(localStorage.getItem(KEY), "changed to a newer one: it gets its own day");
   await signedOut(); put(DAY - 250); await heard(); localStorage.removeItem(KEY); await heard(null); put(0); await settle(400); assert.ok(localStorage.getItem(KEY), "taken away, and a new one written since: the old end doesn't reach it");
   await signedOut(); put(DAY + 1); await heard(); assert.equal(localStorage.getItem(KEY), null, "over already");
   // A tab the browser put to sleep heard and timed nothing: coming back to it is enough.

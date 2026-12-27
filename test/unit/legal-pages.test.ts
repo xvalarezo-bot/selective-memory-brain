@@ -35,6 +35,19 @@ test("the cookies page lists the same storage as the privacy policy", () => {
   for (const lang of ["en", "es"] as const) assert.equal(table(doc("cookies", lang)), table(doc("privacy", lang)), lang);
 });
 
+test("wherever deleting is said to take effect at once, the numbers the search index can keep are said too, with no date we can't keep", () => {
+  for (const [d, lang] of [["privacy", "en"], ["privacy", "es"], ["terms", "en"], ["terms", "es"]] as const) {
+    const parts = doc(d, lang).replace(/\s+/g, " ").split(/ - (?=\*\*|[A-Z])| ## /).filter(p => /live service at once|desaparecen? del servicio en ese mismo momento/.test(p));
+    assert.equal(parts.length, d === "privacy" ? 2 : 1, `${d} ${lang}`);
+    for (const p of parts) assert.match(p, /numbers.{0,60}index|index.{0,60}numbers|números.{0,60}índice|índice.{0,80}números/, `${d} ${lang}: ${p}`);
+  }
+  for (const lang of ["en", "es"] as const) {
+    const line = /\*\*(?:Search index|Índice de búsqueda)\*\*[\s\S]*?(?=\n- )/.exec(doc("privacy", lang))![0];
+    assert.match(line, /numeric\s+fingerprint|huella\s+numérica/); assert.match(line, /your account|tu cuenta/); assert.match(line, /doesn't\s+return|no\s+los\s+devuelve/);
+    assert.doesNotMatch(line, /\d+\s+(?:days|hours|weeks|días|horas|semanas)/);
+  }
+});
+
 test("no page denies the nightly backups, and the details only the owner knows are left open", () => {
   for (const d of ALL) for (const lang of ["en", "es"] as const)
     assert.doesNotMatch(doc(d, lang), /no\s+automatic\s+backups|no backups|no hay\s+copias/i, `${d} ${lang}`);

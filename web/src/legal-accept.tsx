@@ -2,7 +2,7 @@
 // its link, on the sign-up form, on the screen a new account sees when nothing
 // was recorded yet, and in the note an older account sees.
 import { useState } from "react";
-import { api, privacyVersion, termsVersion } from "./api";
+import { api, press, privacyVersion, termsVersion, type Api } from "./api";
 import { PRIVACY_PATH, TERMS_PATH, legalHref } from "./disclaimer";
 import { useT, type Lang } from "./i18n";
 import { useTheme } from "./theme";
@@ -30,8 +30,8 @@ export function LegalBoxes({ ticks, onChange }: { ticks: Ticks; onChange: (t: Ti
   </fieldset>;
 }
 
-export function acceptLegal(account: string, screen: "signup" | "gate" | "notice", lang: Lang, terms = termsVersion, privacy = privacyVersion) {
-  return api("/legal/accept", { body: { account, terms, privacy, age_ok: true, screen, lang } });
+export function acceptLegal(account: string, screen: "signup" | "gate" | "notice", lang: Lang, send: Api, terms = termsVersion, privacy = privacyVersion) {
+  return send("/legal/accept", { body: { account, terms, privacy, age_ok: true, screen, lang } });
 }
 
 // The boxes are ticked before the account has a session, so what was ticked
@@ -83,7 +83,7 @@ export async function sendSignupLegal(account: string, email: string | null | un
   if (!p || typeof p.email !== "string" || !sameEmail(p.email, email)) return;   // ticked for another address: not this account's
   // Older wording was on the form: it counts for nothing now.
   if (p.terms !== termsVersion || p.privacy !== privacyVersion) return forgetSignupLegal();
-  try { await acceptLegal(account, "signup", p.lang === "es" ? "es" : "en"); forgetSignupLegal(email); } catch { /* the first screen asks */ }
+  try { await acceptLegal(account, "signup", p.lang === "es" ? "es" : "en", api); forgetSignupLegal(email); } catch { /* the first screen asks */ }
 }
 
 /** For an account from before the boxes, or after the documents changed: the
@@ -98,8 +98,9 @@ export function LegalNote({ account, onAccepted }: { account: string; onAccepted
   return <form className="notice stack" aria-label={t.legal.noteTitle} data-testid="legal-note" onSubmit={async e => {
     e.preventDefault();
     if (!ticks.terms || !ticks.privacy) { setError(t.legal.tickBoth); return; }
+    const p = press();
     setBusy(true); setError(null);
-    try { await acceptLegal(account, "notice", lang); await onAccepted(); }
+    try { await acceptLegal(account, "notice", lang, p.api); if (p.live()) await onAccepted(); }
     catch (err: any) { setError(err?.message ?? t.failed); }
     setBusy(false);
   }}>

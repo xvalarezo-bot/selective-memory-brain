@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { api, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type Seen, type TimelineRow } from "../api";
+import { press, useApi, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type Seen, type TimelineRow } from "../api";
 import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Link, Loading, localDay, sourceKey } from "../ui";
 import { Icon } from "../icons";
 import { useReauth } from "../reauth";
@@ -52,6 +52,7 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
   onCountRead?: () => CountTicket;
   onCountReadDone?: (n: number, ticket: CountTicket) => void;
 }) {
+  const api = useApi();
   const reauth = useReauth({ keep: true });
   const { t } = useT();
   const [view, setViewState] = useState<View>(savedView);
@@ -273,7 +274,7 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
   }
   /** An archive, restore or delete that failed. One about a memory edited meanwhile did nothing, and shows what it says now. */
   async function notDone(e: any, id: string) {
-    const now = await changedMemory(e);
+    const now = await changedMemory(e, api);
     if (!now) { setError(e?.message ?? t.failed); return; }
     reload();
     if (opened?.m.id === id) await read(id).catch(() => {});
@@ -294,12 +295,12 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
   }
   async function remove(m: Memory) {
     if (!confirm(t.memories.deleteConfirm)) return;
-    const { id } = m;
+    const { id } = m, p = press();
     setError(null); setChanged(null);
     try { await api(`/memories/${id}`, { method: "DELETE", body: { seen: seenOf(m) } }); }
     catch (e: any) { await notDone(e, id); return; }
     setDraft(null); reload(); onChange();
-    if (opened?.m.id === id) close();
+    if (opened?.m.id === id && p.live()) close();   // it moves through this window's history
   }
 
   /** Moves the list to a page. Asking again for a page that failed to load tries it again. */
@@ -609,6 +610,7 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange, reaut
   reauth: ReturnType<typeof useReauth>;
   draft: Draft; sharing: boolean; onClose: () => void; onSave: (d: Draft) => Promise<void>; onRuleChange: () => void;
 }) {
+  const api = useApi();
   const { t } = useT();
   const [d, setD] = useState(draft);
   const [pendingCue, setPendingCue] = useState("");
@@ -624,7 +626,7 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange, reaut
    *  When another memory took this one's place, only choosing to edit that one goes on. */
   const [theirs, setTheirs] = useState<Awaited<ReturnType<typeof changedMemory>>>(null);
   async function failed(err: any) {
-    const now = await changedMemory(err);
+    const now = await changedMemory(err, api);
     if (!now) { setError(err.message); return; }
     setError(null); setTheirs(now);
     if (now.code === "memory_changed") setD(v => ({ ...v, seen: seenOf(now.m), owner_approved: now.m.owner_approved, status: now.m.status }));
@@ -731,6 +733,7 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange, reaut
 
 /** The meeting a summary came from, with a link back to it on Meeting room. */
 function FromMeeting({ id }: { id: string }) {
+  const api = useApi();
   const { t } = useT();
   const [m, setM] = useState<{ id: string; topic: string } | null>(null);
   useEffect(() => {
@@ -745,6 +748,7 @@ function FromMeeting({ id }: { id: string }) {
 
 /** Where a memory came from, when a friend shared it. */
 function SharedBy({ id }: { id: string }) {
+  const api = useApi();
   const { t, lang } = useT();
   const [p, setP] = useState<Provenance | null>(null);
   useEffect(() => { api<{ provenance: Provenance | null }>(`/memories/${id}/provenance`).then(r => setP(r.provenance)).catch(() => setP(null)); }, [id]);
@@ -758,6 +762,7 @@ function SharedBy({ id }: { id: string }) {
 
 /** Sends this memory to one friend, with the warning in view before the button. */
 function ShareSection({ id }: { id: string }) {
+  const api = useApi();
   const { t } = useT();
   const show = useHandle();
   const [open, setOpen] = useState(false);
@@ -835,6 +840,7 @@ function About({ m }: { m: DeepMemory }) {
 function LinksSection({ id, staged, onOpen, title, onLoaded }: {
   id: string; staged: boolean; onOpen: (id: string) => void; title?: string; onLoaded?: (l: LinkListing) => void;
 }) {
+  const api = useApi();
   const { t } = useT();
   const [listing, setListing] = useState<LinkListing | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -953,6 +959,7 @@ function LinksSection({ id, staged, onOpen, title, onLoaded }: {
 
 /** Active memories laid out by the day they were made, around a chosen date. */
 function Timeline({ onOpen, reloads, openId, allActive }: { onOpen: (id: string) => void; reloads: number; openId?: string | null; allActive: number | null }) {
+  const api = useApi();
   const { t, lang } = useT();
   const [around, setAround] = useState(() => localDay());
   const [days, setDays] = useState(7);

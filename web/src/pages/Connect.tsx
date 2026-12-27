@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, type Me } from "../api";
+import { useApi, type Me } from "../api";
 import { useReauth } from "../reauth";
 import { useT } from "../i18n";
 import { CodeLine, CopyButton, ErrorNote, Loading } from "../ui";
@@ -52,6 +52,7 @@ const urlAllowed = (tok: NewToken) =>
   !!tok.expires_at && new Date(tok.expires_at).getTime() - new Date(tok.created_at).getTime() <= 30 * 86_400_000 + 3_600_000;
 
 function Connections({ me }: { me: Me }) {
+  const api = useApi();
   const { t, lang } = useT();
   const [personal, setPersonal] = useState<Token[]>([]);
   const [apps, setApps] = useState<Token[]>([]);

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, protectedSignIn, sameSignInId, showing, type Dispatch, type Me, type SignInId } from "../api";
+import { api, useApi, protectedSignIn, sameSignInId, showing, type Dispatch, type Me, type SignInId } from "../api";
 import { useReauth } from "../reauth";
 import { finishDeletion } from "../goodbye";
 import { ErrorNote } from "../ui";
@@ -31,7 +31,7 @@ export function PrivacyPage({ me, as, onChange }: { me: Me; as: AnswerAs | null;
       <PauseCard me={me} onChange={onChange} />
       {as && <OpenAICard key={`${as.as.userId}:${as.as.sessionId}`} as={as} onChange={onChange} />}
       <DataCard onChange={onChange} />
-      <DeleteCard />
+      <DeleteCard email={me.email} />
       <LegalLinks />
     </section>
   );
@@ -39,6 +39,7 @@ export function PrivacyPage({ me, as, onChange }: { me: Me; as: AnswerAs | null;
 
 /** Pause and resume: while paused, connected apps can't recall or save anything. */
 export function PauseCard({ me, onChange }: { me: Me; onChange: () => void }) {
+  const api = useApi();
   const { t } = useT();
   const [error, setError] = useState<string | null>(null);
   async function togglePause() {
@@ -69,7 +70,7 @@ async function downloadExport(run: ReturnType<typeof useReauth>["run"]) {
 
 /** On the accept screen: taking a copy and deleting the account never wait for
  *  an accept (the server lets both through), and pressing them accepts nothing. */
-export function WaysOut() {
+export function WaysOut({ email }: { email: string | null }) {
   const { t } = useT();
   const [error, setError] = useState<string | null>(null);
   const reauth = useReauth();
@@ -84,7 +85,7 @@ export function WaysOut() {
         try { await downloadExport(reauth.run); } catch (e: any) { setError(e?.message ?? t.failed); }
       }}>{t.privacy.export}</button></div>
     </section>
-    <DeleteCard />
+    <DeleteCard email={email} />
   </>;
 }
 
@@ -163,7 +164,7 @@ export function DataCard({ onChange }: { onChange: () => void }) {
 }
 
 /** Delete the account, after typing the phrase. */
-export function DeleteCard() {
+export function DeleteCard({ email }: { email: string | null }) {
   const { t } = useT();
   const [error, setError] = useState<string | null>(null);
   const [confirmText, setConfirmText] = useState("");
@@ -175,7 +176,7 @@ export function DeleteCard() {
       await reauth.run(async step => {
         await api("/account", { ...step, method: "DELETE", body: { confirm: "delete my brain" } });
         forgetTour(step.as.userId);
-        forgetSignupLegal();   // boxes ticked at its sign-up, if they still wait in this browser
+        forgetSignupLegal(email);   // boxes ticked at its sign-up, if they still wait in this browser
         await finishDeletion(step.as.userId);
       });
     } catch (e: any) { setError(e.message); }

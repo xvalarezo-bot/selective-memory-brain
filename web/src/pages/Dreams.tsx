@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api, type Dream, type DreamPass } from "../api";
+import { useApi, type Dream, type DreamPass } from "../api";
 import { ErrorNote, navigate } from "../ui";
 import { useT } from "../i18n";
 
@@ -10,6 +10,7 @@ export function DreamsSection({ paused, onChange, dreams, onLoaded, hidden, chec
   paused: boolean; onChange: () => void; dreams: Dream[]; onLoaded: (items: Dream[]) => void;
   hidden: boolean; checkbox: (id: string, title: string) => ReactNode;
 }) {
+  const api = useApi();
   const { t } = useT();
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);

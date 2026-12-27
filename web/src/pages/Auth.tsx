@@ -88,7 +88,7 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
           email: typed, password, options: { emailRedirectTo: returnUrl(window.location.href) },
         });
         // No new account came of it, so what was ticked here is nobody's.
-        if (error || signUpOutcome(data) === "exists") forgetSignupLegal();
+        if (error || signUpOutcome(data) === "exists") forgetSignupLegal(typed);
         if (error) {
           if (authKind(error) === "exists") { setOutcome({ kind: "exists", email: typed }); return; }
           throw error;

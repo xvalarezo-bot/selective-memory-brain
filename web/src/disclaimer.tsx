@@ -3,7 +3,7 @@
 // the server, which records who accepted which version, when, on which
 // screen and in which language.
 import type { ReactNode } from "react";
-import { api, disclaimerVersion } from "./api";
+import { api, disclaimerVersion, type Api } from "./api";
 import { useT, type Lang } from "./i18n";
 import { savedTheme, useTheme } from "./theme";
 import { sameEmail } from "./account";
@@ -74,6 +74,6 @@ export async function sendPendingAccept(email: string | null | undefined): Promi
 }
 
 /** The main screen's accept, for the version the server says applies now. */
-export function acceptOnMain(lang: Lang, version = disclaimerVersion) {
-  return api("/disclaimer/accept", { body: { screen: "main", version, lang } });
+export function acceptOnMain(lang: Lang, version: string, send: Api) {
+  return send("/disclaimer/accept", { body: { screen: "main", version, lang } });
 }

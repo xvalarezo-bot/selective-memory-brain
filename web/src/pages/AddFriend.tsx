@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, ApiError, type Person, type Profile } from "../api";
+import { useApi, ApiError, type Person, type Profile } from "../api";
 import { clearInvite, pendingInvite } from "../invite";
 import { UsernameForm } from "../Username";
 import { ErrorNote, Link, Loading } from "../ui";
@@ -10,6 +10,7 @@ type Peek = { kind: "in_person" | "link"; owner: Person };
 /** Where a friend's QR code or share link lands, once signed in. Nothing is
  *  used until the person presses the button. */
 export function AddFriendPage() {
+  const api = useApi();
   const { t } = useT();
   const [code] = useState(() => pendingInvite());
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -29,7 +30,7 @@ export function AddFriendPage() {
     if (!code || !profile?.username) return;
     api<Peek>("/invites/peek", { body: { token: code } }).then(setPeek).catch((e: ApiError) => {
       setError(e.message);
-      if (e.status === 404 || e.status === 400) clearInvite();
+      if (e.status === 404 || e.status === 400) clearInvite(code);
       else setCanRetry(true);
     });
   }, [code, profile?.username, attempt]);
@@ -39,10 +40,10 @@ export function AddFriendPage() {
     setBusy(true); setError(null);
     try {
       setDone(await api("/invites/redeem", { body: { token: code } }));
-      clearInvite();
+      clearInvite(code);
     } catch (e: any) {
       setError(e.message);
-      if (e instanceof ApiError && e.status !== 429) clearInvite();
+      if (e instanceof ApiError && e.status !== 429 && e.kind !== "changed") clearInvite(code);
     } finally { setBusy(false); }
   }
 

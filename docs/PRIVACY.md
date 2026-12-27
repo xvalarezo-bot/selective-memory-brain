@@ -26,7 +26,8 @@ cued, and easy to take with you or delete.
   update removes totals outside the most recent 30 UTC days.
 - We ask only for what the service needs: an email address and a password. No name, birthdate,
   phone number or payment details.
-- Delete a memory or your whole account in the app and it is gone from the live service at once. The database
+- Delete a memory or your whole account in the app and its text is gone from the live service at once. The
+  search index can keep some numbers made from it for a while (see "How long we keep it"). The database
   is backed up every night and each backup is kept for 35 days, so a copy can stay in one until then.
 - You must be at least 13 years old to use Selective Memory.
 
@@ -99,7 +100,8 @@ stored.
 OpenAI: a smaller model inside our own server matches by meaning instead, and everything else works
 the same. If we can't read your answer, we treat it as a no. You can change it any time under
 Privacy & data. When you stop, nothing more is sent and the embeddings OpenAI made for you are
-deleted from our database; text already sent can't be called back. A few people we had told about this
+deleted from our database, though the search index can keep those numbers for a while (see "How long we
+keep it"); text already sent can't be called back. A few people we had told about this
 ourselves before the question existed were carried over as having agreed, and can stop it the same way.
 If a friend accepts a memory you shared, the copy is theirs, and their own answer decides for it.
 
@@ -121,8 +123,13 @@ let them read; whether they train on it is set by their own terms and your setti
 
 - **Your account and memories**: until you delete them, or your account. Memories you archive
   stay until you delete them.
-- **Deleting**: when you delete a memory or your account in the app, it is gone from the live service at once.
-  A copy can stay in the backups for a while, as the next lines say.
+- **Deleting**: when you delete a memory or your account in the app, its text is gone from the live service at once.
+  Some numbers can stay in the search index for a while, and a copy in the backups, as the next lines say.
+- **Search index**: to find memories by meaning, the database turns each cue into a list of numbers, a kind of
+  numeric fingerprint, and keeps it in an index. When you delete a memory or your account, or stop sending to
+  OpenAI, those numbers can stay inside the index for a while, until it is next cleaned up or rebuilt. We can't
+  give a fixed date for that. They were made from your words, but they hold no text, name or account, and search
+  doesn't return them.
 - **Backups**: we back up the database every night and keep each backup for 35 days. Something you
   delete stays in the backups made before that until they are deleted. We use them only to rebuild
   the service after a failure, so we can't bring back a single item for you: Export in the app is
@@ -152,7 +159,7 @@ works; none of them tracks you, and none is shared with anyone.
 | `sb-<project>-auth-token-flow-<id>-code-verifier` | Local storage | The same check, for one sign-in flow | Until that sign-in finishes |
 | `pending-disclaimer-accept` | Session storage | The beta notice you accepted on the sign-in form and the email you typed there, until it is recorded | Until it is sent, or the tab closes |
 | `pending-legal-accept` | Local storage | The boxes you ticked on the sign-up form: the email you typed, the versions, the language and the time, until they are recorded with your account | Until your first sign-in with that email records them, or 24 hours. After that they count for nothing, and the app erases them while it is open, or the next time you open it |
-| `pending-tour-done-<account id>` | Local storage | That this account finished or skipped the short tour, when it couldn't be saved at that moment | Until it is saved, the next time the app reads your account with a connection |
+| `pending-tour-done-<account id>` | Local storage | That this account finished or skipped the short tour, when it couldn't be saved at that moment | Until it is saved: as soon as the app is open with a connection |
 | `openai-answers` | Session storage | An answer about OpenAI that is on its way or failed: your account's id, whether you were stopping, what is needed to finish a stop that got lost, whether it might still be saved, and why it failed | Until it is saved, or you press OK on the note about it, or the tab closes |
 
 ## Your rights

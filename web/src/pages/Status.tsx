@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type BrainStatus, type CueAudit, type Me } from "../api";
+import { useApi, type BrainStatus, type CueAudit, type Me } from "../api";
 import { CueEditor, ErrorNote, Link, Loading } from "../ui";
 import { useT } from "../i18n";
 
@@ -7,6 +7,7 @@ const BUCKETS = ["0", "1", "2", "3", "4", "5+"] as const;
 
 /** Brain status: health, sleep with a Run sleep button, and the cue audit. */
 export function StatusPage({ me, onChange }: { me: Me; onChange: () => void }) {
+  const api = useApi();
   const { t } = useT();
   const [s, setS] = useState<BrainStatus | null>(null);
   const [audit, setAudit] = useState<CueAudit | null>(null);
@@ -132,6 +133,7 @@ function CueAuditSection({ audit, onSaved, onError }: { audit: CueAudit; onSaved
 function AuditRow({ id, summary, label, onSaved, onError }: {
   id: string; summary: string; label: string; onSaved: (added: number) => Promise<void>; onError: (e: string) => void;
 }) {
+  const api = useApi();
   const { t } = useT();
   const [cues, setCues] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);

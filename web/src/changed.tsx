@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ApiError, api, type Memory, type Seen } from "./api";
+import { ApiError, type Api, type Memory, type Seen } from "./api";
 import { useT } from "./i18n";
 
 /** The version of a memory on this page, sent with a decision about it so the
@@ -11,7 +11,7 @@ const CODES = ["memory_changed", "memory_replaced", "memory_exists"] as const;
  *  that memory as it is now. Null for any other failure, or when it is gone.
  *  `code`: it was changed, another one took its place (`m`), or a new memory
  *  would write over the details of this one. */
-export async function changedMemory(err: unknown): Promise<{ m: Memory; code: typeof CODES[number] } | null> {
+export async function changedMemory(err: unknown, api: Api): Promise<{ m: Memory; code: typeof CODES[number] } | null> {
   if (!(err instanceof ApiError) || !err.memoryId) return null;
   const code = CODES.find(c => c === err.code);
   if (!code) return null;

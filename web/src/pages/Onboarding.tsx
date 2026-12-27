@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { api, signOut, type Hit, type Me } from "../api";
+import { useApi, press, signOut, type Hit, type Me } from "../api";
 import { CueEditor, ErrorNote, LangToggle, Brand, SignedInAs } from "../ui";
 import { useT } from "../i18n";
 import { ConnectSteps } from "./Connect";
@@ -33,7 +33,8 @@ function Tour({ onDone }: { onDone: () => void | Promise<void> }) {
 }
 
 /** `question` stays under every step until it is answered; no step waits for it. */
-export function OnboardingPage({ me, question, onTour, onDone }: { me: Me; question?: ReactNode; onTour: () => void; onDone: () => void | Promise<void> }) {
+export function OnboardingPage({ me, question, onTour, onDone }: { me: Me; question?: ReactNode; onTour: (saved: boolean) => void; onDone: () => void | Promise<void> }) {
+  const api = useApi();
   const { t } = useT();
   const [step, setStepState] = useState(me.tour_done || tourWaits(me.id) ? 1 : 0);
   const [summary, setSummary] = useState("");
@@ -57,15 +58,16 @@ export function OnboardingPage({ me, question, onTour, onDone }: { me: Me; quest
   }
   async function endTour() {
     // If it can't be saved now, it waits here for this account and is sent again later (tour.ts).
-    if (await saveTour(me.id)) onTour();
+    onTour(await saveTour(me.id));
     setStep(1);
   }
   const [finishing, setFinishing] = useState(false);
   async function finish() {
+    const p = press();
     setFinishing(true); setError(null);
-    try { await api("/settings", { method: "PATCH", body: { onboarded: true } }); }
+    try { await p.api("/settings", { method: "PATCH", body: { onboarded: true } }); }
     catch (err: any) { setError(err?.message ?? t.failed); setFinishing(false); return; }
-    try { await onDone(); } finally { setFinishing(false); }
+    try { if (p.live()) await onDone(); } finally { setFinishing(false); }
   }
 
   return (

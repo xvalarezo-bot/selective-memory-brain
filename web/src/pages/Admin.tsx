@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { AdminOverview } from "../../../src/admin";
-import { api, ApiError } from "../api";
+import { useApi, ApiError } from "../api";
 import { useReauth } from "../reauth";
 import { useT } from "../i18n";
 import { ErrorNote, Loading } from "../ui";
@@ -10,6 +10,7 @@ type RecallState = {
 };
 
 export function AdminPage() {
+  const api = useApi();
   const { t } = useT();
   const reauth = useReauth();
   const [recall, setRecall] = useState<RecallState | "error" | "degraded" | null>(null);

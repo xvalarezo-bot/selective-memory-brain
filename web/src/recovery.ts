@@ -39,7 +39,7 @@ function channel(): BroadcastChannel | null {
 
 /** The new password for `userId` is saved: clear this tab's mark and tell the other tabs. */
 export function recoveryDone(userId: string, storage: Storage = window.sessionStorage) {
-  clearRecovering(storage);
+  if (recoveringAccount(storage) === userId) clearRecovering(storage);   // another account's mark is not this one's to clear
   const c = channel();
   if (!c) return;
   c.postMessage({ type: "recovery-done", userId } satisfies Done);

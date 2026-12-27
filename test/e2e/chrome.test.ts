@@ -825,6 +825,14 @@ test("two windows: a box ticked by one account is empty for the next, ticks end 
     await one.unroute("**/api/onboarding/tour"); await one.reload();
     await gone(one, "pending-tour-done-");
     assert.equal((await web(h, b, "/me")).body.tour_done, true);
+    // Skipped with no connection, then connected again on the same page: saved with no reload.
+    await one.goto(at); await one.getByRole("button", { name: "Sign out", exact: true }).click(); await signIn(one, a);
+    await one.goto(`${h.base}/`); await one.getByTestId("tour").waitFor();
+    await ctx.setOffline(true); await one.getByTestId("tour-skip").click();
+    await one.getByRole("heading", { name: "Save one thing worth remembering" }).waitFor();
+    assert.equal((await web(h, a, "/me")).body.tour_done, false);
+    await ctx.setOffline(false); await gone(one, "pending-tour-done-");
+    assert.equal((await web(h, a, "/me")).body.tour_done, true);
   } finally { await ctx.close(); }
 });
 

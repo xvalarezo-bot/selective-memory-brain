@@ -1,6 +1,6 @@
 import { SkyCameras, newCameras } from "./skyCamera";
 import { useMemo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { api, configured, forgetSignInEnded, rereadSignInWith, showAccount, linkProblem, openaiConsentVersion, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
+import { api, configured, press, showing, forgetSignInEnded, rereadSignInWith, showAccount, linkProblem, openaiConsentVersion, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
 import { ErrorBoundary, CrashNote, CrashPage } from "./ErrorBoundary";
 import { LinkProblemNote, NewPasswordPage } from "./pages/Password";
 import { ConfirmPage } from "./pages/Confirm";
@@ -32,7 +32,7 @@ import { SharedPage } from "./pages/Shared";
 import { clearInvite, pendingInvite } from "./invite";
 import { DisclaimerText, acceptOnMain, sendPendingAccept } from "./disclaimer";
 import { LegalBoxes, LegalNote, NO_TICKS, acceptLegal, expireSignupLegal, forgetSignupLegal, sendSignupLegal } from "./legal-accept";
-import { forgetTour, saveTour, tourWaits } from "./tour";
+import { forgetTour, keepSavingTour } from "./tour";
 import { AnswerNotSaved, OpenAIQuestion, useConsent, useSettled, type AnswerAs } from "./openai";
 import { cameBack, readConsentWith, readFailed, readFinished, readStarted, startConsent } from "./openai-state";
 
@@ -209,6 +209,7 @@ function Shell() {
   const refreshMe = useCallback(async (opts?: { rethrow?: boolean }) => {
     const asked = uid.current;
     await accepting.current;
+    if (asked !== uid.current) return;   // asked for an account that has left the page: the one here reads its own
     const read = readStarted(asked);
     try {
       const ticket = countRead();
@@ -222,6 +223,7 @@ function Shell() {
       if (asked === uid.current) setMeError(e?.message ?? t.failed);
       if (opts?.rethrow === true) throw e;
     }
+    if (asked !== uid.current) return;
     // The username names the account at the foot of the sidebar; it is not needed to show the app.
     api<Profile>("/profile").then(p => { if (asked && asked === uid.current) setProfileOf({ uid: asked, profile: p }); }).catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -232,7 +234,7 @@ function Shell() {
   const shown = useRef(signInIdOf(session));
   shown.current = signInIdOf(session);
   // Set while drawing, so that no request of this screen can start before it.
-  showAccount(session === undefined ? undefined : session?.user.id ?? null);
+  showAccount(session === undefined ? undefined : session?.user.id ?? null, shown.current);
   useEffect(() => {
     rereadSignInWith(() => { void readSession().then(setSession, () => {}); });
     return () => { rereadSignInWith(() => {}); showAccount(undefined); };
@@ -263,17 +265,24 @@ function Shell() {
   const first = useRef(true);
   useEffect(() => { if (first.current) { first.current = false; return; } if (session) void refreshMe(); }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The tour was finished or skipped while it couldn't be saved: saved now that the account could be read.
+  /** What a screen calls once something changed. A screen of an account that has left the page changes nothing here. */
+  const changed = useMemo(() => {
+    const whose = session?.user.id;
+    return async (opts?: { rethrow?: boolean }) => { if (whose === uid.current) await refreshMe(opts); };
+  }, [session?.user.id, refreshMe]);
+
   const tourDone = useCallback((id: string) => setMeOf(m => m && m.uid === id ? { ...m, me: { ...m.me, tour_done: true } } : m), []);
+  // The tour was finished or skipped while it couldn't be saved: sent again until it is, for as long as its account
+  // is on the page. `tourKept` tells it of a skip that couldn't be saved just now.
+  const tourKept = useRef(() => {});
+  const tourOf = me?.id, tourOver = !!me && (!!me.tour_done || me.settings.onboarded);
   useEffect(() => {
-    if (!me || !tourWaits(me.id)) return;
-    if (me.tour_done || me.settings.onboarded) return forgetTour(me.id);
-    const again = () => { void saveTour(me.id).then(ok => { if (ok) tourDone(me.id); }); };
-    again();
-    // Still no connection: once there is one, or the person comes back to the page.
-    window.addEventListener("online", again); document.addEventListener("visibilitychange", again);
-    return () => { window.removeEventListener("online", again); document.removeEventListener("visibilitychange", again); };
-  }, [me, tourDone]);
+    if (!tourOf) return;
+    if (tourOver) return forgetTour(tourOf);
+    const retry = keepSavingTour(tourOf, () => tourDone(tourOf));
+    tourKept.current = retry.later;
+    return () => { tourKept.current = () => {}; retry.stop(); };
+  }, [tourOf, tourOver, tourDone]);
 
   // Everything a screen holds (what was typed or ticked, a half-done step, a secret shown once) belongs to the
   // account it was drawn for. `me` is null from the moment another account signs in, so every screen below that
@@ -302,7 +311,7 @@ function Shell() {
   // The OAuth consent screen works signed in or out.
   // A new account that hasn't accepted the Terms and the Privacy Policy does that first.
   if (path === "/connect") return session && me?.legal?.blocked
-    ? <AcceptGate key={signedInAs} me={me} beta={false} onAccepted={() => refreshMe({ rethrow: true })} /> : <ConsentPage key={signedInAs ?? "signed out"} session={session} note={showDeleted ? t.privacy.accountDeleted : undefined} />;
+    ? <AcceptGate key={signedInAs} me={me} beta={false} onAccepted={() => changed({ rethrow: true })} /> : <ConsentPage key={signedInAs ?? "signed out"} session={session} note={showDeleted ? t.privacy.accountDeleted : undefined} />;
 
   if (!session) {
     const invite = !!pendingInvite();
@@ -317,17 +326,17 @@ function Shell() {
 
   // Nothing in the app opens until the current beta notice is accepted and, for
   // a new account, the Terms and the Privacy Policy: one screen for both.
-  if ((me.disclaimer && !me.disclaimer.accepted) || me.legal?.blocked) return <AcceptGate key={signedInAs} me={me} beta={!!me.disclaimer && !me.disclaimer.accepted} onAccepted={() => refreshMe({ rethrow: true })} />;
+  if ((me.disclaimer && !me.disclaimer.accepted) || me.legal?.blocked) return <AcceptGate key={signedInAs} me={me} beta={!!me.disclaimer && !me.disclaimer.accepted} onAccepted={() => changed({ rethrow: true })} />;
 
   if (!me.settings.onboarded && path !== "/welcome") { navigate("/welcome", { replace: true }); return null; }
   // A new account is asked about OpenAI on its first screen. It can go on without answering; the app then asks.
-  const question = (inside = false) => answerAs && <OpenAIQuestion key={signedInAs} as={answerAs} onChange={refreshMe} inside={inside} />;
+  const question = (inside = false) => answerAs && <OpenAIQuestion key={signedInAs} as={answerAs} onChange={changed} inside={inside} />;
   // The introduction, and the tour in it, shows once: an old link to it opens the app.
   if (me.settings.onboarded && path === "/welcome") { navigate(pendingInvite() ? "/add" : "/memories", { replace: true }); return null; }
-  if (path === "/welcome") return <OnboardingPage key={me.id} me={me} question={question(true)} onTour={() => tourDone(me.id)} onDone={async () => {
+  if (path === "/welcome") return <OnboardingPage key={me.id} me={me} question={question(true)} onTour={saved => { if (saved) tourDone(me.id); else tourKept.current(); }} onDone={async () => {
     // Saved on the server: the app opens now, even if reading /me again fails.
-    setMeOf(m => m && { ...m, me: { ...m.me, settings: { ...m.me.settings, onboarded: true } } });
-    await refreshMe(); navigate(pendingInvite() ? "/add" : "/memories", { replace: true });
+    setMeOf(m => m && m.uid === me.id ? { ...m, me: { ...m.me, settings: { ...m.me.settings, onboarded: true } } } : m);
+    await changed(); if (showing(me.id)) navigate(pendingInvite() ? "/add" : "/memories", { replace: true });
   }} />;
   // A friend's code scanned before signing in waits on this device until now.
   if (path !== "/add" && pendingInvite()) { navigate("/add", { replace: true }); return null; }
@@ -409,24 +418,24 @@ function Shell() {
             text={t.beta.recall(new Date(me.recall_notice.from).toLocaleString(lang, { dateStyle: "long", timeStyle: "short", timeZone: "UTC" }) + " UTC",
               Date.parse(me.recall_notice.from) <= Date.now())}
             privacy={t.beta.privacy} terms={t.beta.terms} lang={lang} /></p>}
-          {path !== "/admin" && me.legal?.ask && <LegalNote key={`legal ${signedInAs}`} account={me.id} onAccepted={() => refreshMe()} />}
+          {path !== "/admin" && me.legal?.ask && <LegalNote key={`legal ${signedInAs}`} account={me.id} onAccepted={() => changed()} />}
           {path !== "/admin" && question()}
           {path !== "/admin" && problem && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
           {path === "/add" && <AddFriendPage />}
-          {under(path, "/memories") && <MemoriesPage onChange={refreshMe} sharing={!!me.sharing}
+          {under(path, "/memories") && <MemoriesPage onChange={changed} sharing={!!me.sharing}
             count={liveCount} onCountRead={countRead} onCountReadDone={countReadDone} />}
-          {under(path, "/friends") && <FriendsPage me={me} onChange={refreshMe} />}
-          {under(path, "/shared") && <SharedPage me={me} onChange={refreshMe} />}
-          {under(path, "/todos") && <TodosPage key={session.user.id} me={me} onChange={refreshMe} />}
-          {under(path, "/projects") && <ProjectsPage me={me} onChange={refreshMe} />}
-          {under(path, "/review") && <ReviewPage me={me} onChange={refreshMe} />}
-          {under(path, "/status") && <StatusPage me={me} onChange={refreshMe} />}
+          {under(path, "/friends") && <FriendsPage me={me} onChange={changed} />}
+          {under(path, "/shared") && <SharedPage me={me} onChange={changed} />}
+          {under(path, "/todos") && <TodosPage key={session.user.id} me={me} onChange={changed} />}
+          {under(path, "/projects") && <ProjectsPage me={me} onChange={changed} />}
+          {under(path, "/review") && <ReviewPage me={me} onChange={changed} />}
+          {under(path, "/status") && <StatusPage me={me} onChange={changed} />}
           {under(path, "/recall") && <RecallPage />}
           {under(path, "/rooms") && <RoomsPage appBlocked={me.settings.paused || me.settings.review_writes} />}
           {under(path, "/connect-apps") && <ConnectPage me={me} />}
-          {under(path, "/privacy") && <PrivacyPage me={me} as={answerAs} onChange={refreshMe} />}
+          {under(path, "/privacy") && <PrivacyPage me={me} as={answerAs} onChange={changed} />}
           {path === "/admin" && me.is_admin && <AdminPage />}
-          {path === "/profile" && <ProfilePage me={me} onChange={refreshMe} />}
+          {path === "/profile" && <ProfilePage me={me} onChange={changed} />}
           {path === "/more" && <MorePage screens={screens.filter(n => !TABS.some(x => x.to === n.to)).map(n => ({ to: n.to, icon: n.icon, name: t.shell.nav[n.key], badge: badge(n.key, true) }))} />}
           </ErrorBoundary>
         </main>
@@ -453,8 +462,8 @@ function AcceptGate({ me, beta, onAccepted }: { me: Me; beta: boolean; onAccepte
   const [error, setError] = useState<string | null>(null);
   // The accept was saved but the app didn't load after it: the next press only loads the app again.
   const [saved, setSaved] = useState(false);
-  // Kept as it was when the screen opened, so a half-saved accept is finished, not asked again.
-  const [legal] = useState(!!me.legal?.blocked);
+  // Only what is still missing: a half that was saved isn't asked again.
+  const legal = !!me.legal?.blocked;
   const [ticks, setTicks] = useState(NO_TICKS);
   return (
     <main className="center-page">
@@ -471,15 +480,17 @@ function AcceptGate({ me, beta, onAccepted }: { me: Me; beta: boolean; onAccepte
         <div className="actions">
           <button className="btn primary" disabled={busy} data-testid="beta-accept" onClick={async () => {
             if (legal && !(ticks.terms && ticks.privacy)) { setError(t.legal.tickBoth); return; }
+            // Both halves, and what follows them, are for the sign-in this was pressed on: when it goes, the rest stops.
+            const p = press();
             setBusy(true); setError(null);
             try {
               if (!saved) {
                 // Sending either again is safe: the first one saved stays.
-                if (legal) { await acceptLegal(me.id, "gate", lang, me.legal!.terms, me.legal!.privacy); forgetSignupLegal(me.email); }
-                if (beta) await acceptOnMain(lang, me.disclaimer!.version);
-                setSaved(true);
+                if (legal) { await acceptLegal(me.id, "gate", lang, p.api, me.legal!.terms, me.legal!.privacy); forgetSignupLegal(me.email); }
+                if (beta) await acceptOnMain(lang, me.disclaimer!.version, p.api);
+                if (p.live()) setSaved(true);
               }
-              await onAccepted();
+              if (p.live()) await onAccepted();
             } catch (e: any) { setError(e?.message ?? t.failed); }
             // Whatever happened, Accept and Sign out work again; on success this screen closes.
             setBusy(false);
@@ -487,7 +498,7 @@ function AcceptGate({ me, beta, onAccepted }: { me: Me; beta: boolean; onAccepte
           <button className="btn ghost" disabled={busy} onClick={() => { void signOut(); }}>{t.shell.signOut}</button>
         </div>
       </div>
-      <WaysOut />
+      <WaysOut email={me.email} />
       </div>
     </main>
   );
