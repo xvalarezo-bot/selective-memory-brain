@@ -1,33 +1,46 @@
 // Splits the end-to-end tests over several CI runners, and proves afterwards
-// that together they ran every file once.
+// that together they ran every file once, whole.
 //
-//   files 2/4            the files of shard 2 of 4, one a line (scripts/e2e-local.sh)
+//   files 2/4            the files of shard 2 of 4, each ended by a NUL, for scripts/e2e-local.sh
 //   verify 4 <folder>    checks what the shards really ran (the last CI job)
 //
-// The split comes from the files on disk, so a new test file is picked up with
-// nothing to keep by hand. scripts/e2e-timings.json only balances the shards:
-// a file missing from it is taken to be average, one that is gone is ignored.
+// The split comes from the files on disk, subfolders included, so a new test
+// file is picked up with nothing to keep by hand. What isn't plainly a test or
+// a known helper stops everything, and so does a test file the base branch has
+// and this one lost. scripts/e2e-timings.json only balances the shards: a file
+// missing from it is taken to be average, one that is gone is ignored.
 // `verify` prints fresh timings to paste there when the shards drift apart.
 // Node alone runs this (no packages), so the last job needs no install.
+import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+/** The only files beside the tests in test/e2e: what the tests import. */
+export const HELPERS = ["consent-model.ts", "fake-app.ts", "harness.ts", "in-flight.ts", "pr63-completion.scenario.ts"].map(f => `test/e2e/${f}`);
+/** The only tests that may be skipped, by file and exact name: they take pictures for design reviews and check nothing. */
+export const MAY_SKIP: Record<string, string[]> = { "test/e2e/screenshots.test.ts": ["screenshots: desktop", "screenshots: phone"] };
+/** Test files taken away or renamed on purpose, each with why. Any other that the base branch has must still be here. */
+export const REMOVED: Record<string, string> = {};
 /** Seconds taken for a file nobody has timed yet. */
 export const UNTIMED = 20;
 /** The restore drill wipes the database, so it runs once, last, on this shard. */
 export const DRILL_SHARD = 1;
-/** Files that run after another one, on the same shard, because they need the rows it leaves.
- *  The stale-page table saves and vacuums without pause. On a nearly empty memory_cues that meets
- *  a bug in pgvector 0.8.2, fixed in 0.8.4 ("inserts during HNSW vacuuming"): a save now and then
- *  fails with "different vector dimensions 384 and 0". The 10,000 cues of the import file, there
- *  before it in a full run too, keep the two apart. */
+/** Files that run after another one, on the same shard.
+ *  A workaround; its cause is not proven. First on an empty database, the stale-page table failed 3
+ *  times out of 3 with "different vector dimensions 384 and 0". After the import file, which leaves
+ *  10,000 cues and came before it in a full run too, it has passed. The local database has pgvector
+ *  0.8.2, and 0.8.4 lists a fix for "inserts during HNSW vacuuming", which would fit. To settle it:
+ *  run the table alone on 0.8.2 and on 0.8.4. */
 export const AFTER: Record<string, string> = { "test/e2e/stale-page-table.test.ts": "test/e2e/edits-imports-exports.test.ts" };
 /** And the file whose rows the drill backs up and restores: 5,000 memories, as in a full run. */
 export const DRILL_AFTER = "test/e2e/restore-pieces.test.ts";
 
 export type Timings = Record<string, number>;
-export interface Ran { file: string; ok: boolean; seconds: number; tests: number; passed: number; failed: number; cancelled: number; skipped: number; todo: number }
+const COUNTS = ["tests", "passed", "failed", "cancelled", "skipped", "todo"] as const;
+type Counts = Record<typeof COUNTS[number], number>;
+/** One file's line from scripts/e2e-reporter.ts: `finished` tests were reported one by one; `skips` and `todos` name theirs, suites too. */
+export interface Ran extends Counts { file: string; ok: boolean; seconds: number; finished: number; skips: string[]; todos: string[] }
 
 const byName = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const known = (timings: Timings, file: string) => Object.hasOwn(timings, file) ? timings[file] : UNTIMED;
@@ -54,54 +67,141 @@ export function split(files: string[], shards: number, timings: Timings, drill: 
   return out.map(l => l.sort(byName));
 }
 
-/** Everything wrong with a finished run: nothing, when every file ran once, where it should, and passed. `ran` holds each shard's own list, or null when it left none. */
-export function problems(files: string[], drill: string[], plan: string[][], ran: (Ran[] | null)[]): string[] {
-  const wrong: string[] = [], times = new Map<string, number[]>();
-  if (ran.length !== plan.length) wrong.push(`${ran.length} shards reported, not ${plan.length}`);
-  plan.forEach((l, n) => { if (!l.length) wrong.push(`shard ${n + 1} was given no files`); });
-  ran.forEach((list, n) => {
-    if (!list?.length) { wrong.push(`shard ${n + 1} left no results`); return; }
-    for (const r of list) {
-      times.set(r.file, [...times.get(r.file) ?? [], n + 1]);
-      if (!r.ok || r.failed || r.cancelled) wrong.push(`${r.file} failed on shard ${n + 1}`);
-      if (!r.tests) wrong.push(`${r.file} ran no tests on shard ${n + 1}`);
+/** The test files in a folder and below it, and everything there that is neither a test that runs nor a known helper. */
+export function look(dir: string, helpers: string[] = []): { tests: string[]; wrong: string[] } {
+  const tests: string[] = [], wrong: string[] = [], seen = new Set<string>();
+  const walk = (at: string) => {
+    for (const e of readdirSync(at, { withFileTypes: true })) {
+      const f = `${at}/${e.name}`;
+      if (e.isDirectory()) walk(f);
+      else if (!e.isFile()) wrong.push(`${f} is a link or something else that isn't a file`);
+      else if (helpers.includes(f)) seen.add(f);
+      else if (!f.endsWith(".test.ts")) wrong.push(`${f} would never run: name it .test.ts, or list it in HELPERS if tests import it`);
+      // Node takes these as a pattern, finds nothing and calls that a pass. Spaces and the shell's own characters are fine.
+      else if (/[*?[\]{}()!\\\p{Cc}]/u.test(f)) wrong.push(`${f} has characters in its name that the test runner reads as a pattern`);
+      else tests.push(f);
     }
-  });
-  const should = new Map([...plan.flatMap((l, n) => l.map(f => [f, n + 1] as const)), ...drill.map(f => [f, DRILL_SHARD] as const)]);
-  for (const f of [...files, ...drill]) {
-    const on = times.get(f) ?? [];
-    if (!on.length) wrong.push(`${f} never ran`);
-    else if (on.length > 1) wrong.push(`${f} ran ${on.length} times (shards ${on.join(", ")})`);
-    else if (on[0] !== should.get(f)) wrong.push(`${f} ran on shard ${on[0]}, not ${should.get(f)}`);
+  };
+  walk(dir);
+  for (const h of helpers) if (!seen.has(h)) wrong.push(`${h} is listed in HELPERS, but isn't there`);
+  return { tests: tests.sort(byName), wrong: wrong.sort(byName) };
+}
+
+/** The test files of the branch this goes into, or an error: what can't be read is never taken for "nothing is missing".
+ *  On a pull request GitHub checks out the merge of it, whose first parent is that branch as it was merged; a run made
+ *  again gets the same commit. On a push it is what the branch held before. */
+export function baseTests(env: Record<string, string | undefined> = process.env, cwd = "."): string[] {
+  const git = (...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  let base: string;
+  if (env.GITHUB_EVENT_NAME === "pull_request") {
+    const [, first, second, ...more] = git("rev-list", "--parents", "-n", "1", "HEAD").trim().split(" ");
+    if (!first || !second || more.length || second !== env.PR_HEAD) throw new Error("the base can't be read: this isn't the merge of the pull request, or it was fetched without its parents");
+    base = first;
+  } else if (env.GITHUB_EVENT_NAME === "push") {
+    base = env.PUSH_BEFORE ?? "";
+    if (!/^[0-9a-f]{40}$/.test(base) || /^0+$/.test(base)) throw new Error("the base can't be read: the push doesn't say what was there before");
+    try { git("cat-file", "-e", `${base}^{commit}`); } catch { git("fetch", "--quiet", "--no-tags", "--depth=1", "origin", base); }
+  } else throw new Error(`the base can't be read: no rule for the event ${env.GITHUB_EVENT_NAME ?? "(none)"}`);
+  const files = git("ls-tree", "-r", "-z", "--name-only", base, "--", "test/e2e", "test/drill").split("\0").filter(f => f.endsWith(".test.ts"));
+  if (!files.length) throw new Error(`the base can't be read: ${base} has no test files`);
+  return files.sort(byName);
+}
+
+/** Test files the base has and this doesn't, unless REMOVED says so; and what REMOVED names though it is here. */
+export function lost(base: string[], here: string[], removed = REMOVED): string[] {
+  return [...base.filter(f => !here.includes(f) && !Object.hasOwn(removed, f)).map(f => `${f} is on the base branch and gone here: if that is meant, name it in REMOVED`),
+    ...Object.keys(removed).filter(f => here.includes(f)).map(f => `${f} is named in REMOVED, but is here`)];
+}
+
+const whole = (v: unknown) => Number.isInteger(v) && (v as number) >= 0;
+const words = (v: unknown) => Array.isArray(v) && v.every(x => typeof x === "string");
+/** One part's results, as the reporter wrote them, and what is wrong with the file itself: missing, cut short, or not adding up to its own last line. */
+export function read(name: string, text: string | null): { ran: Ran[]; wrong: string[] } {
+  if (!text) return { ran: [], wrong: [`${name} left no results`] };
+  const lines = text.split("\n"), ran: Ran[] = [], wrong: string[] = [];
+  if (lines.pop() !== "") return { ran, wrong: [`${name}'s results are cut short`] };
+  let end: (Counts & { ok: boolean }) | null = null;
+  for (const [n, line] of lines.entries()) {
+    let r: any = null;
+    try { r = JSON.parse(line); } catch { /* said below */ }
+    if (!r || typeof r !== "object" || typeof r.ok !== "boolean" || !COUNTS.every(k => whole(r[k])) || end) { wrong.push(`${name}'s results can't be read at line ${n + 1}`); continue; }
+    if (r.end === true) { end = r; continue; }
+    if (typeof r.file !== "string" || !Number.isFinite(r.seconds) || !whole(r.finished) || !words(r.skips) || !words(r.todos)) wrong.push(`${name}'s results can't be read at line ${n + 1}`);
+    else ran.push(r);
   }
-  for (const f of times.keys()) if (!files.includes(f) && !drill.includes(f)) wrong.push(`${f} ran, but is not a test file on disk`);
+  if (wrong.length) return { ran, wrong };
+  if (!end) return { ran, wrong: [`${name}'s results stop before the end of the run`] };
+  const off = COUNTS.filter(k => end[k] !== ran.reduce((n, r) => n + r[k], 0));
+  if (off.length) wrong.push(`${name}'s files don't add up to its whole run (${off.join(", ")})`);
+  if (!end.ok) wrong.push(`${name}'s run failed`);
+  return { ran, wrong };
+}
+
+/** What keeps one file's run from counting as whole. */
+function flaws(r: Ran, maySkip: Record<string, string[]>): string[] {
+  const wrong: string[] = [], left = [...Object.hasOwn(maySkip, r.file) ? maySkip[r.file] : []];
+  if (!r.ok || r.failed || r.cancelled) wrong.push(`${r.file} failed`);
+  if (r.passed + r.failed + r.cancelled + r.skipped + r.todo !== r.tests || r.finished !== r.tests) wrong.push(`${r.file} has counts that don't add up`);
+  if (r.todo || r.todos.length) wrong.push(`${r.file} has unfinished tests (TODO): ${r.todos.join("; ") || r.todo}`);
+  let allowed = 0;
+  for (const name of r.skips) {
+    if (left.includes(name)) { left.splice(left.indexOf(name), 1); allowed++; } else wrong.push(`${r.file} skipped "${name}"`);
+  }
+  if (r.skipped > r.skips.length) wrong.push(`${r.file} skipped ${r.skipped - r.skips.length} more without a name`);
+  if (!r.passed && !(r.tests && allowed === r.tests)) wrong.push(`${r.file} passed nothing`);
   return wrong;
 }
 
-const onDisk = (dir: string) => readdirSync(dir).filter(f => f.endsWith(".test.ts")).map(f => `${dir}/${f}`).sort(byName);
+/** Everything wrong with a finished run: nothing, when every file ran once, where it should, and passed. `ran` holds each shard's files, `drilled` the restore drill's. */
+export function problems(files: string[], drill: string[], plan: string[][], ran: Ran[][], drilled: Ran[], maySkip = MAY_SKIP): string[] {
+  const wrong: string[] = [], on = new Map<string, string[]>();
+  if (ran.length !== plan.length) wrong.push(`${ran.length} shards reported, not ${plan.length}`);
+  plan.forEach((l, n) => { if (!l.length) wrong.push(`shard ${n + 1} was given no files`); });
+  const parts: [string, Ran[]][] = [...ran.map((l, n): [string, Ran[]] => [`shard ${n + 1}`, l]), ["the drill", drilled]];
+  for (const [name, list] of parts) for (const r of list) { on.set(r.file, [...on.get(r.file) ?? [], name]); wrong.push(...flaws(r, maySkip)); }
+  const should: [string, string][] = [...plan.flatMap((l, n) => l.map((f): [string, string] => [f, `shard ${n + 1}`])), ...drill.map((f): [string, string] => [f, "the drill"])];
+  const place = new Map(should);
+  for (const f of [...files, ...drill]) {
+    const where = on.get(f) ?? [];
+    if (!where.length) wrong.push(`${f} never ran`);
+    else if (where.length > 1) wrong.push(`${f} ran ${where.length} times (${where.join(", ")})`);
+    else if (where[0] !== place.get(f)) wrong.push(`${f} ran in ${where[0]}, not ${place.get(f)}`);
+  }
+  for (const f of on.keys()) if (!files.includes(f) && !drill.includes(f)) wrong.push(`${f} ran, but is not a test file on disk`);
+  return wrong;
+}
+
 const add = (list: Ran[], k: "tests" | "passed" | "failed" | "skipped" | "seconds") => Math.round(list.reduce((n, r) => n + r[k], 0));
 
 function main([command, ...args]: string[]) {
-  const files = onDisk("test/e2e"), drill = onDisk("test/drill");
+  const e2eHere = look("test/e2e", HELPERS), drillHere = look("test/drill"), files = e2eHere.tests, drill = drillHere.tests;
+  const odd = [...e2eHere.wrong, ...drillHere.wrong];
   const timings: Timings = JSON.parse(readFileSync(new URL("e2e-timings.json", import.meta.url), "utf8"));
   if (command === "files") {
+    if (odd.length) throw new Error(odd.join("\n"));
     const m = /^(\d+)\/(\d+)$/.exec(args[0] ?? ""), at = Number(m?.[1]), of = Number(m?.[2]);
     if (!m || at < 1 || at > of) throw new Error(`not a shard: ${args[0]} (write it as 2/4)`);
     const mine = split(files, of, timings, drill)[at - 1];
     // With no files, the test runner would go looking for some itself.
     if (!mine.length) throw new Error(`shard ${args[0]} has no files`);
-    console.log(mine.join("\n"));
+    process.stdout.write(mine.map(f => `${f}\0`).join(""));
   } else if (command === "verify" && args.length === 2) {
-    const shards = Number(args[0]), plan = split(files, shards, timings, drill);
-    const ran = plan.map((_, n): Ran[] | null => {
-      try { return readFileSync(join(args[1], `shard-${n + 1}.jsonl`), "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l)); } catch { return null; }
-    });
-    const wrong = problems(files, drill, plan, ran), all = ran.flatMap(l => l ?? []);
-    const e2e = all.filter(r => !drill.includes(r.file)), drilled = all.filter(r => drill.includes(r.file));
+    const shards = Number(args[0]), plan = split(files, shards, timings, drill), wrong = [...odd];
+    const part = (name: string, file: string) => {
+      let text: string | null = null;
+      try { text = readFileSync(join(args[1], file), "utf8"); } catch { /* read() says so */ }
+      const r = read(name, text);
+      wrong.push(...r.wrong);
+      return r.ran;
+    };
+    const ran = plan.map((_, n) => part(`shard ${n + 1}`, `shard-${n + 1}.jsonl`)), drilled = part("the drill", "drill.jsonl");
+    wrong.push(...problems(files, drill, plan, ran, drilled));
+    try { wrong.push(...lost(baseTests(), [...files, ...drill])); } catch (e) { wrong.push((e as Error).message.trim()); }
+    const e2e = ran.flat(), all = [...e2e, ...drilled];
     const row = (name: string, l: Ran[]) => `| ${name} | ${l.length} | ${add(l, "tests")} | ${add(l, "passed")} | ${add(l, "failed")} | ${add(l, "skipped")} | ${add(l, "seconds")} |`;
     const table = ["| | files | tests | passed | failed | skipped | seconds |", "|---|---|---|---|---|---|---|",
-      ...ran.map((l, n) => row(`shard ${n + 1}`, l ?? [])), row("end-to-end, all shards", e2e), row("restore drill", drilled)];
-    const said = wrong.length ? wrong.map(w => `- ${w}`) : [`All ${files.length} files in test/e2e ran exactly once, and so did the restore drill.`];
+      ...ran.map((l, n) => row(`shard ${n + 1}`, l)), row("end-to-end, all shards", e2e), row("restore drill", drilled)];
+    const said = wrong.length ? wrong.map(w => `- ${w}`) : [`All ${files.length} files in test/e2e ran exactly once, and so did the restore drill. None on the base branch is gone.`];
     console.log([...table, "", ...said].join("\n"));
     console.log(`\nTimings, for scripts/e2e-timings.json:\n${JSON.stringify(Object.fromEntries([...all].sort((a, b) => byName(a.file, b.file)).map(r => [r.file, Math.round(r.seconds)])), null, 1)}`);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, [...table, "", ...said, ""].join("\n"));

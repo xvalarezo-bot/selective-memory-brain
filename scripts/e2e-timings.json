@@ -1,5 +1,5 @@
 {
- "test/drill/restore-drill.test.ts": 60,
+ "test/drill/restore-drill.test.ts": 111,
  "test/e2e/account-link-problem.test.ts": 2,
  "test/e2e/account-link-refused.test.ts": 2,
  "test/e2e/account-recovery.test.ts": 6,
