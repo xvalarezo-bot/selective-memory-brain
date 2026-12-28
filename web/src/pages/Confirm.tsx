@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { verifyEmailLink } from "../api";
+import { isSignedInElsewhere } from "../auth-url";
 import { clearConfirmLink, confirmProblem, isRecoveryLink, readConfirmLink, type ConfirmLink, type ConfirmProblem } from "../confirm-link";
 import { useT } from "../i18n";
 import { Brand, LangToggle, navigate } from "../ui";
@@ -12,7 +13,7 @@ import { Brand, LangToggle, navigate } from "../ui";
  * tap, a confirmed email goes on into the app (the beta notice and onboarding
  * come first for a new account), and a reset link goes to the new-password screen.
  */
-export function ConfirmPage({ session, onRecovery }: { session: Session | null; onRecovery: (userId: string) => void }) {
+export function ConfirmPage({ session }: { session: Session | null }) {
   const { t } = useT();
   // Read once, when the page opens: the address is cleared after a try.
   const [link] = useState<ConfirmLink | null>(() => readConfirmLink(window.location.href));
@@ -24,12 +25,12 @@ export function ConfirmPage({ session, onRecovery }: { session: Session | null; 
     setBusy(true); setProblem(null);
     const { session: signedIn, error, timedOut } = await verifyEmailLink(link.tokenHash, link.type);
     if (signedIn && !error) {
-      // Marked before the address changes, so the next screen is the new-password one.
-      if (isRecoveryLink(link)) onRecovery(signedIn.user.id);
       clearConfirmLink();
       navigate("/");
       return;
     }
+    // The link is used, and the account that signed in meanwhile stays: the notice over the app says so.
+    if (isSignedInElsewhere(error)) { clearConfirmLink(); navigate("/"); return; }
     const failed: ConfirmProblem = timedOut ? "timeout" : confirmProblem(error);
     // A used or expired link can't be tried again: it leaves the address. After
     // a rate limit, a lost answer or no answer in time, the button stays for

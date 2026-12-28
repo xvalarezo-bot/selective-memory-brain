@@ -21,7 +21,7 @@
 :root {
   color-scheme: light dark;
   /* Day */
-  --ground: #eef1f2; --panel: #fbfcfc; --ink: #172338; --muted: #4d5a6e;
+  --ground: #eef1f2; --panel: #fbfcfc; --ink: #172338; --muted: #4d5a6e; --logo: #170a4f;
   --line: #d3dade; --line-strong: #7a8796;
   --chip: #e2e8f1; --chip-ink: #22324f;
   --action: #172338; --action-ink: #fbfcfc;
@@ -52,7 +52,7 @@
 /* Night mode follows the device unless the person picked Light or Dark (html[data-theme]). */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --ground: #111b2b; --panel: #172437; --ink: #e8edf4; --muted: #a6b3c6;
+    --ground: #111b2b; --panel: #172437; --ink: #e8edf4; --muted: #a6b3c6; --logo: #fff6e8;
     --line: #2a3a52; --line-strong: #6a7b94;
     --chip: #22324b; --chip-ink: #d6e0ee;
     --action: #e8edf4; --action-ink: #111b2b;
@@ -67,7 +67,7 @@
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --ground: #111b2b; --panel: #172437; --ink: #e8edf4; --muted: #a6b3c6;
+  --ground: #111b2b; --panel: #172437; --ink: #e8edf4; --muted: #a6b3c6; --logo: #fff6e8;
   --line: #2a3a52; --line-strong: #6a7b94;
   --chip: #22324b; --chip-ink: #d6e0ee;
   --action: #e8edf4; --action-ink: #111b2b;
@@ -152,10 +152,13 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); padding: 1.25rem 1.35rem; box-shadow: var(--shadow); margin-bottom: 1rem; }
 .card.narrow { width: min(440px, 100%); }
 .card.wide { width: min(760px, 100%); }
-.brand { display: flex; align-items: center; gap: .55rem; font-weight: 750; letter-spacing: -0.01em; color: var(--ink); }
-.brand.big { font-size: 1.25rem; }
-.logo { flex: none; color: var(--ink); }
-.logo .logo-wake { fill: var(--wake); }
+.gate { width: min(440px, 100%); min-width: 0; }
+.brand { display: flex; min-width: 0; }
+/* The logo's own navy, and cream on a dark page. The width follows the drawing;
+   beside other buttons on a small phone it shrinks whole. */
+.logo { flex: 0 1 auto; min-width: 0; display: block; height: 3rem; width: auto; aspect-ratio: 1007 / 420; color: var(--logo); }
+.brand.big .logo { height: 4rem; }
+.topbar-brand .logo { height: 2.5rem; }
 .lead { color: var(--muted); }
 .tabs { display: flex; gap: .25rem; border-bottom: 1px solid var(--line); }
 .tabs button { background: none; border: 0; min-height: var(--tap); padding: .5rem .85rem; cursor: pointer; font: inherit; font-weight: 600; color: var(--muted); border-bottom: 3px solid transparent; margin-bottom: -1px; }
@@ -537,6 +540,8 @@ label.inline input, label.inline select { width: auto; }
 .qr { width: min(240px, 70vw); height: auto; border-radius: var(--r-control); border: 1px solid var(--line); }
 label.check { display: flex; flex-direction: row; gap: .6rem; align-items: flex-start; font-weight: 400; }
 label.check > input { margin-top: .25rem; flex: none; }
+.legal-boxes { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
+.legal-boxes a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .shared-body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow-y: auto; }
 /* A friend's summary or cue can be one long unbroken word; it wraps rather than widening a phone screen. */
 [data-testid="share-preview"] *, [data-testid="shares-sent"] .row-title,

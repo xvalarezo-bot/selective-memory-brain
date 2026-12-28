@@ -6,6 +6,9 @@
  *  so an older, shorter password still works. */
 export const NEW_PASSWORD_MIN = 8;
 
+/** The same address, however it was typed: spaces around it and capitals don't make another one. */
+export const sameEmail = (a: string, b: string | null | undefined) => a.trim().toLowerCase() === (b ?? "").trim().toLowerCase();
+
 /** What an auth error means for the person, from its code (never its English message). */
 export type AuthKind =
   | "invalid"      // email and password don't match an account

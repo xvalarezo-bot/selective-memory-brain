@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { createClient } from "@supabase/supabase-js";
 import { createElement, act } from "react";
-import { startServer, admin, type Harness } from "./harness.js";
+import { acceptTerms, startServer, admin, type Harness } from "./harness.js";
 import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
 import { trackedFetch } from "./in-flight.js";
 
@@ -39,6 +39,7 @@ before(async () => {
   if (e1) throw e1;
   const { error: e2 } = await admin().from("disclaimer_acceptances").insert({ owner_id: data.user.id, version: DISCLAIMER_VERSION, screen: "main", lang: "en" });
   if (e2) throw e2;
+  await acceptTerms(data.user.id);
   const node = createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, { auth: { persistSession: false, autoRefreshToken: false } });
   const signedIn = await node.auth.signInWithPassword({ email, password });
   if (signedIn.error || !signedIn.data.session) throw signedIn.error ?? new Error("no session");

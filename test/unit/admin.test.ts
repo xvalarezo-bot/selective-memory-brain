@@ -39,6 +39,7 @@ test("telemetry sums pages, strips extra fields, uses UTC and only exposes fixed
   const db = createClient("https://db.invalid", "synthetic", { auth: { persistSession: false }, global: {
     fetch: async url => {
       const u = new URL(String(url));
+      if (u.pathname.endsWith("/rpc/legal_status")) return Response.json([{ blocked: false, ask: false }]);
       if (u.pathname.endsWith("/rpc/admin_overview")) return Response.json(overview);
       assert.ok(u.pathname.endsWith("/admin_embedding_daily"));
       assert.equal(u.searchParams.get("select"), "lane,calls,input_tokens,failures,provider,model");
@@ -99,6 +100,7 @@ test("a changing page count restarts once without keeping partial totals", async
     const db = createClient("https://db.invalid", "synthetic", { auth: { persistSession: false }, global: {
       fetch: async url => {
         const u = new URL(String(url));
+        if (u.pathname.endsWith("/rpc/legal_status")) return Response.json([{ blocked: false, ask: false }]);
         if (u.pathname.endsWith("/rpc/admin_overview")) return Response.json(overview);
         const offset = Number(u.searchParams.get("offset"));
         offsets.push(offset);
@@ -128,6 +130,7 @@ test("only the server's configured user gets the allowlisted admin report", asyn
     auth: { getUser: async (id: string) => ({ data: { user: { id, user_metadata: { is_admin: true } } } }) },
     from: reportTables,
     rpc(name: string) {
+      if (name === "legal_status") return Promise.resolve({ data: [{ blocked: false, ask: false }], error: null }) as any;
       assert.equal(name, "admin_overview");
       reads++;
       if (!data) throw new Error(secret);
@@ -174,6 +177,7 @@ test("a failed flush leaves the report available and refresh clears the pending 
     auth: { getUser: async () => ({ data: { user: { id: owner } } }) },
     from: reportTables,
     rpc(name: string, batch: Batch) {
+      if (name === "legal_status") return Promise.resolve({ data: [{ blocked: false, ask: false }], error: null }) as any;
       if (name === "admin_overview") return { data: overview };
       assert.equal(name, "admin_count");
       batches.push(batch);
@@ -207,6 +211,7 @@ test("refusals stay separate from service failures", () => {
 type Batch = { p_writer: string; p_rows: Array<Record<string, number | string>> };
 function sink(save: (b: Batch) => Promise<{ error: unknown }>) {
   return { rpc(name: string, batch: Batch) {
+      if (name === "legal_status") return Promise.resolve({ data: [{ blocked: false, ask: false }], error: null }) as any;
     assert.equal(name, "admin_count");
     return { abortSignal: () => save(batch) };
   } } as any;
@@ -328,6 +333,7 @@ test("missing recall migration fails readiness and alerts the owner while querie
     fetch: async url => {
       const path = new URL(String(url)).pathname;
       if (path.endsWith("/auth/v1/user")) return Response.json({ id: owner });
+      if (path.endsWith("/rpc/legal_status")) return Response.json([{ blocked: false, ask: false }]);
       if (path.endsWith("/disclaimer_acceptances")) return Response.json([{ id: 1 }]);
       if (path.endsWith("/admin_recall_changes")) {
         reads++;

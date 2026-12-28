@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ApiError, api, disclaimerVersion, signOut, type Session } from "../api";
+import { ApiError, api, disclaimerVersion, showing, signInIdOf, signOut, type Session } from "../api";
 import { DisclaimerText } from "../disclaimer";
 import { ErrorNote, LangToggle, Brand, SignedInAs } from "../ui";
 import { useT } from "../i18n";
@@ -15,7 +15,7 @@ interface ClientInfo {
 
 const PARAMS = ["client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope", "response_type"];
 
-export function ConsentPage({ session }: { session: Session | null }) {
+export function ConsentPage({ session, note }: { session: Session | null; note?: string }) {
   const { t, lang } = useT();
   const params = useMemo(() => {
     const q = new URLSearchParams(window.location.search);
@@ -36,20 +36,24 @@ export function ConsentPage({ session }: { session: Session | null }) {
       .then(setClient).catch(e => setError(e.message));
   }, [session, params]);
 
-  if (!session) return <AuthPage intro />;
+  if (!session) return <AuthPage intro note={note} />;
 
   async function decide(approve: boolean, access: "write" | "read" = "read") {
     // Approving needs the beta notice accepted; saying no never does.
     if (approve && !accepted) { setNeedAccept(true); return; }
     setBusy(true); setRetry(null);
+    // The box, and the answer, are this sign-in's: the page is drawn anew for another one (App.tsx), and nothing pressed here goes out as anyone else.
+    const as = signInIdOf(session)!;
     const body = { ...params, approve, access, ...(approve ? { accept: disclaimerVersion, lang } : {}) };
     try {
       // Approving asks for the password when the sign-in is older than a few
       // minutes; saying no never does. The app's request waits on this page,
       // and the code it goes back with is made only once it is approved.
       const r = approve
-        ? await reauth.run(step => api<{ redirect_to: string }>("/oauth/decision", { ...step, body }))
-        : await api<{ redirect_to: string }>("/oauth/decision", { body });
+        ? await reauth.run(step => api<{ redirect_to: string }>("/oauth/decision", { ...step, as, body }))
+        : await api<{ redirect_to: string }>("/oauth/decision", { as, body });
+      // Answered after someone else signed in: they aren't sent on with this account's connection.
+      if (r && !showing(as.userId)) return;
       if (r) window.location.assign(r.redirect_to); else setBusy(false);
     } catch (e: any) {
       if (e instanceof ApiError && (e.kind !== "http" || e.status === 429 || e.status >= 500)) setRetry(e.message); else setError(e.message);

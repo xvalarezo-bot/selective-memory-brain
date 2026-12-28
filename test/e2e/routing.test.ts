@@ -10,7 +10,7 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { act } from "react";
-import { fake, startApp, stopApp, until, byTest, click, go, button, sleep, json, fakeSession } from "./fake-app.js";
+import { fake, startApp, stopApp, until, byTest, click, go, button, sleep, json, fakeSession, STORAGE_KEY } from "./fake-app.js";
 
 before(async () => {
   await startApp({ url: "https://brain.example.test/memories", session: fakeSession(), before: () => { window.localStorage.setItem("memoriesView", "list"); } });
@@ -220,6 +220,9 @@ test("review70: clearing the search rejects a late result", async () => {
   assert.doesNotMatch(section.textContent ?? "", /Older answer/);
 });
 
+/** The page hears of the sign-in in place now, as it does from another tab. */
+const heard = (s: object) => act(async () => { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); await fake.apiModule.supabase.auth._notifyAllSubscribers("SIGNED_IN", s, false); });
+
 test("review70: identical writes made on either side of an account switch both save", async () => {
   const { api, supabase } = fake.apiModule;
   const original = supabase.auth.getSession;
@@ -237,6 +240,8 @@ test("review70: identical writes made on either side of an account switch both s
     const first = api("/todos", todo);
     await until("first save", () => posts === 1);
     active = fakeSession({ other: true });
+    // The second save is pressed once the app shows the second account: before that, it is nobody's (test/ui/account-switch.test.ts).
+    await heard(active);
     const second = api("/todos", todo);
     slow.send(json({id:id(1)}, 201));
     const results = await Promise.allSettled([first, second]);
@@ -244,6 +249,7 @@ test("review70: identical writes made on either side of an account switch both s
     assert.deepEqual(results[1], {status:"fulfilled", value:{id:id(2)}});
   } finally {
     supabase.auth.getSession = original;
+    await heard(fakeSession());
   }
 });
 
@@ -268,6 +274,8 @@ test("round2: identical saves still count separately when the first identity rea
     const first = api("/todos", todo);
     await until("read started", () => reads > 0);
     active = fakeSession({ other: true });
+    // The second save is pressed once the app shows the second account: before that, it is nobody's (test/ui/account-switch.test.ts).
+    await heard(active);
     const second = api("/todos", todo);
     release();
     const results = await Promise.all([first, second]);
@@ -276,6 +284,7 @@ test("round2: identical saves still count separately when the first identity rea
   } finally {
     release();
     supabase.auth.getSession = original;
+    await heard(fakeSession());
   }
 });
 

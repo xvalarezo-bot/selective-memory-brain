@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from "react";
-import { api, type Profile } from "./api";
+import { useApi, type Profile } from "./api";
 import { ErrorNote } from "./ui";
 import { useT } from "./i18n";
 
 /** Picks or changes the handle friends find you by. Calls onSaved with the new profile. */
 export function UsernameForm({ profile, onSaved }: { profile: Profile; onSaved: (p: Profile) => void }) {
+  const api = useApi();
   const { t } = useT();
   const [name, setName] = useState(profile.username ?? "");
   const [busy, setBusy] = useState(false);

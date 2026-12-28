@@ -199,6 +199,17 @@ export class SyntheticAccount {
     if (d0.accepted) problems.push("a brand-new account already counts as having accepted, without doing anything");
     const version = String(d0.version);
 
+    // A new account accepts the Terms and the Privacy Policy before anything else.
+    const legal = me0.body?.legal;
+    if (legal?.blocked) {
+      const early = await api(c, "/tokens", { body: { name: "golive", scope: "read" } });
+      ev.push(`make a token before accepting the Terms: ${early.status}`);
+      if (early.status < 400) problems.push("a new account could make a token before accepting the Terms and the Privacy Policy");
+      const took = await api(c, "/legal/accept", { body: { account: c.uid, terms: legal.terms, privacy: legal.privacy, age_ok: true, screen: "gate", lang: "en" } });
+      ev.push(`accept the Terms ${legal.terms} and the Privacy Policy ${legal.privacy}: ${took.status}`);
+      if (took.status !== 201) problems.push("accepting the Terms and the Privacy Policy wasn't recorded");
+    }
+
     // Connecting an app needs the accept on its consent screen.
     const redirect = "http://127.0.0.1:9/golive-callback";
     const reg = await fetch(`${c.base}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_name: "Golive Synthetic App", redirect_uris: [redirect] }) });

@@ -1,5 +1,5 @@
-// The public legal pages: privacy policy, terms and accessibility statement,
-// in English and Spanish. They are the Markdown files in docs/, rendered here
+// The public legal pages (privacy, terms, cookies, refunds, support, copyright
+// and accessibility), in English and Spanish. They are the Markdown files in docs/, rendered here
 // so they open without signing in and without JavaScript.
 //
 // The renderer understands only what those files use (headings, paragraphs,
@@ -7,10 +7,15 @@
 // document can never put markup or script on the page.
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { logoSvg } from "./logo.js";
 
 export const LEGAL_DOCS = {
   privacy: { file: "PRIVACY", title: { en: "Privacy Policy", es: "Política de privacidad" } },
   terms: { file: "TERMS", title: { en: "Terms", es: "Términos" } },
+  cookies: { file: "COOKIES", title: { en: "Cookies and browser storage", es: "Cookies y almacenamiento del navegador" } },
+  refunds: { file: "REFUNDS", title: { en: "Refunds and cancelling", es: "Reembolsos y cancelación" } },
+  support: { file: "SUPPORT", title: { en: "Support", es: "Ayuda" } },
+  copyright: { file: "COPYRIGHT", title: { en: "Copyright", es: "Derechos de autor" } },
   accessibility: { file: "ACCESSIBILITY", title: { en: "Accessibility statement", es: "Declaración de accesibilidad" } },
 } as const;
 export type LegalDoc = keyof typeof LEGAL_DOCS;
@@ -109,17 +114,18 @@ export function renderMarkdown(md: string): string {
 }
 
 const STYLE = `
-:root{color-scheme:light dark;--bg:#eef1f2;--panel:#fbfcfc;--ink:#172338;--muted:#4d5a6e;--line:#d3dade}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#111b2b;--panel:#172437;--ink:#e8edf4;--muted:#a6b3c6;--line:#2a3a52}}
-:root[data-theme=dark]{color-scheme:dark;--bg:#111b2b;--panel:#172437;--ink:#e8edf4;--muted:#a6b3c6;--line:#2a3a52}
+:root{color-scheme:light dark;--bg:#eef1f2;--panel:#fbfcfc;--ink:#172338;--muted:#4d5a6e;--line:#d3dade;--logo:#170a4f}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#111b2b;--panel:#172437;--ink:#e8edf4;--muted:#a6b3c6;--line:#2a3a52;--logo:#fff6e8}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#111b2b;--panel:#172437;--ink:#e8edf4;--muted:#a6b3c6;--line:#2a3a52;--logo:#fff6e8}
 :root[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
 header,main,footer{max-width:46rem;margin:0 auto;padding:1rem 1.25rem}
 header{display:flex;flex-wrap:wrap;gap:.75rem 1.25rem;justify-content:space-between;align-items:center}
+.home{display:flex;align-items:center;gap:.75rem}.logo{display:block;flex:none;height:3rem;width:auto;aspect-ratio:1007/420;color:var(--logo)}
 nav{display:flex;flex-wrap:wrap;gap:.5rem 1rem}
 a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 a[aria-current]{font-weight:700;text-decoration:none}
-main{background:var(--panel);border:1px solid var(--line);border-radius:12px}
+main{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
 h1{font-size:1.75rem;line-height:1.25}h2{font-size:1.25rem;margin-top:2rem}h3{font-size:1.05rem}
 table{border-collapse:collapse;width:100%;font-size:.9375rem;table-layout:fixed}
 th,td{border:1px solid var(--line);padding:.4rem .5rem;text-align:left;vertical-align:top;overflow-wrap:anywhere}
@@ -128,9 +134,24 @@ footer{color:var(--muted);font-size:.875rem}
 `;
 
 const UI = {
-  en: { back: "Back to Selective Memory", other: "Leer en español", docs: "Legal pages" },
-  es: { back: "Volver a Selective Memory", other: "Read in English", docs: "Páginas legales" },
+  en: { back: "Home", other: "Leer en español", docs: "Legal pages" },
+  es: { back: "Inicio", other: "Read in English", docs: "Páginas legales" },
 } as const;
+
+/** The public pages, for search engines: the front page and each legal page in
+ *  both languages. Nothing that needs a sign-in is listed. */
+export function sitemapXml(publicUrl: string): string {
+  const base = publicUrl.replace(/\/+$/, "");
+  const url = (d: string, l: LegalLang) => esc(`${base}/legal/${d}?lang=${l}`);
+  const entry = (d: string, l: LegalLang) => `<url><loc>${url(d, l)}</loc>${(["en", "es"] as const).map(x =>
+    `<xhtml:link rel="alternate" hreflang="${x}" href="${url(d, x)}"/>`).join("")}</url>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+<url><loc>${esc(base)}/</loc></url>
+${Object.keys(LEGAL_DOCS).flatMap(d => [entry(d, "en"), entry(d, "es")]).join("\n")}
+</urlset>
+`;
+}
 
 export function legalPage(docsDir: string, doc: LegalDoc, lang: LegalLang, theme: LegalTheme = null): string {
   const ui = UI[lang];
@@ -147,11 +168,14 @@ export function legalPage(docsDir: string, doc: LegalDoc, lang: LegalLang, theme
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(LEGAL_DOCS[doc].title[lang])} · Selective Memory</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>${STYLE}</style>
 </head>
 <body>
 <header>
-<a href="/">${esc(ui.back)}</a>
+<a class="home" href="/">${logoSvg()}${esc(ui.back)}</a>
 <a href="/legal/${doc}?lang=${other}${keep}" lang="${other}" hreflang="${other}">${esc(ui.other)}</a>
 </header>
 <main>

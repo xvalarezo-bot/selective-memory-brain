@@ -87,5 +87,5 @@ test("MCP tool calls are counted by name, in one message or a batch", () => {
 
 test("only the notice itself, consent and the ways out open before the beta notice is accepted", () => {
   assert.deepEqual([...OPEN_BEFORE_ACCEPT].sort(),
-    ["DELETE /account", "GET /export", "GET /me", "GET /oauth/client", "POST /disclaimer/accept", "POST /oauth/decision"]);
+    ["DELETE /account", "GET /export", "GET /me", "GET /oauth/client", "POST /disclaimer/accept", "POST /legal/accept", "POST /oauth/decision"]);
 });

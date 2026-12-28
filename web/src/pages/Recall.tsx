@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type Ref } from "react";
-import { api, type Hit, type Memory } from "../api";
+import { useApi, type Hit, type Memory } from "../api";
 import { useT } from "../i18n";
 import { AppName, Empty, ErrorNote, Loading, navigate } from "../ui";
 import { Icon } from "../icons";
@@ -7,6 +7,7 @@ import { MemoriesGraph } from "../MemoriesGraph";
 import { graphWant, loadPages, type GraphSize, type Page } from "../memoryPages";
 
 export function RecallPage() {
+  const api = useApi();
   const { t } = useT();
   const [size, setSize] = useState<GraphSize>("500");
   const [web, setWeb] = useState<Page<Memory> | null>(null);
@@ -49,6 +50,7 @@ export function RecallWorkspace({ web, size, onSize, loading, onOpen, library, r
   /** A memory to find and show in the Sky (Show it in Memory Sky). */
   spot?: string | null;
 }) {
+  const api = useApi();
   const { t } = useT();
   const [message, setMessage] = useState("");
   const [hits, setHits] = useState<Hit[] | null>(null);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, signOut, type FriendListing, type Me, type Person, type Profile } from "../api";
+import { press, useApi, signOut, type FriendListing, type Me, type Person, type Profile } from "../api";
 import { useT } from "../i18n";
 import { UsernameForm } from "../Username";
 import { ErrorNote, LangToggle, Link, Loading, ThemeChoice, initials, navigate } from "../ui";
@@ -10,6 +10,7 @@ import { PasswordCard } from "./Password";
 /** Who you are here: username, the in-person code, friends' names, how the app
  *  looks, your data, and the way out. Every part works as it does on its own screen. */
 export function ProfilePage({ me, onChange }: { me: Me; onChange: () => void }) {
+  const api = useApi();
   const { t } = useT();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [friends, setFriends] = useState<FriendListing | null>(null);
@@ -56,7 +57,7 @@ export function ProfilePage({ me, onChange }: { me: Me; onChange: () => void }) 
             <p className="handle-big">{profile.username ? `@${profile.username}` : t.profile.noUsername}</p>
             <p className="muted small">{me.email} · {t.shell.personal}</p>
           </div>
-          <button className="btn" onClick={() => { void signOut().then(() => navigate("/")); }}>{t.shell.signOut}</button>
+          <button className="btn" onClick={() => { const p = press(); void signOut().then(() => { if (!p.other()) navigate("/"); }); }}>{t.shell.signOut}</button>
         </div>
 
         <div className="profile-grid">
@@ -93,7 +94,7 @@ export function ProfilePage({ me, onChange }: { me: Me; onChange: () => void }) 
             <p>{t.profile.dataElsewhere}</p>
             <div><Link to="/privacy" className="btn">{t.profile.openPrivacy}</Link></div>
           </div>
-          <DeleteCard />
+          <DeleteCard email={me.email} />
         </div>
       </>}
     </section>

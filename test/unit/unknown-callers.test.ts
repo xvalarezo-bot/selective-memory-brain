@@ -29,6 +29,7 @@ const answers = (result: (calls: [string, unknown[]][]) => unknown) => {
   return chain([]);
 };
 const db = {
+  rpc: async (name: string) => { assert.equal(name, "legal_status"); return { data: [{ blocked: false, ask: false }], error: null }; },
   auth: { getUser: async (jwt: string) => { lookups.sessions++; return jwt === SESSION ? { data: { user: { id: OWNER, email: "synthetic@example.com" } }, error: null } : { data: { user: null }, error: new Error("no") }; } },
   from: (table: string) => answers(calls => {
     if (table === "disclaimer_acceptances") return { data: [{ version: DISCLAIMER_VERSION, client_id: null }], error: null, count: 1 };

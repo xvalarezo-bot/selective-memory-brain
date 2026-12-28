@@ -56,6 +56,15 @@ jobs:
 
       - run: npm ci
 
+      # The two-window tests run in Firefox as well as in the runner's Chrome.
+      # Only the shard that has them installs it: the build that playwright-core,
+      # at the version in package-lock.json, is made for.
+      - name: Install Firefox
+        run: |
+          if node scripts/e2e-shards.ts files "$E2E_SHARD" | tr '\0' '\n' | grep -x test/e2e/windows.test.ts; then
+            npx playwright-core install --with-deps firefox
+          fi
+
       # Only the parts the tests use: the database, auth, the REST API and its gateway.
       - name: Start local Supabase
         run: npx supabase start -x realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor

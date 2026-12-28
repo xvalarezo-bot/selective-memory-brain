@@ -33,6 +33,9 @@ let holdAnswer: Promise<void> | null = null, holdMe: Promise<void> | null = null
 let inDb: (() => void) | null = null;
 /** Answers still on their way when the page has long gone on: they arrive at the end of quiet(). */
 let stragglers: (() => void)[] = [];
+/** "no reply in time, but saved" is saved as it arrives. Saved only when it is let go, a slow machine's page may have
+ *  given up before that and asked for a new ticket, which rightly rules a yes out: another case altogether. */
+let savedAtOnce = false;
 /** Reading, or checking, fails until this is put back. */
 let meFails = false, checkFails = false, checks = 0, looks = 0;
 /** answers: as the person gave them. finished: a lost no sent again by the page itself. */
@@ -81,8 +84,10 @@ fake.api = async (path, init) => {
   answers++;
   const b = JSON.parse(String(init.body)), mine = fate, h = holdAnswer;
   holdAnswer = null;
-  await h;
   const save = () => db.answer(who!, b);
+  const early = mine === "no reply in time, but saved" && savedAtOnce;
+  if (early) save();
+  await h;
   switch (mine) {
     case "saved": { const v = save(); return v ? json(v) : json({ error: OUTDATED, code: "answer_outdated" }, 409); }
     case "refused": return json({ error: "too many requests" }, 429);
@@ -93,7 +98,7 @@ fake.api = async (path, init) => {
     case "reply lost, but saved": save(); throw new TypeError("fetch failed");
     case "reply lost, held up in the database": inDb = save; throw new TypeError("fetch failed");
     case "reply lost, arrives after all": stragglers.push(save); throw new TypeError("fetch failed");
-    case "no reply in time, but saved": save(); return new Promise((_, no) => { (init.signal as AbortSignal).addEventListener("abort", () => no(new Error("aborted"))); });
+    case "no reply in time, but saved": if (!early) save(); return new Promise((_, no) => { (init.signal as AbortSignal).addEventListener("abort", () => no(new Error("aborted"))); if (init.signal!.aborted) no(new Error("aborted")); });
   }
 };
 const FATES: Record<Fate, { how: "ok" | "refused" | "unsure"; saves: boolean; why: string | null }> = {
@@ -122,7 +127,8 @@ let started = false;
 async function open(path: string, s: object | null = fakeSession()) {
   fate = "saved"; holdAnswer = holdMe = holdCheck = holdReply = null; inDb = null; stragglers = []; meFails = checkFails = false; answers = finished = checks = looks = 0; here = A;
   if (!started) { started = true; await startApp({ url: `https://brain.example.test${path}`, session: s, openaiConsentVersion: V }); }
-  else { await unmount(); store(s); sessionStorage.clear(); window.history.replaceState(null, "", path); await mount(); }
+  // This made-up server never saves the tour or the Terms, so a skipped tour, or what a sign-up form ticked, would wait here for good and change how the next page opens.
+  else { await unmount(); store(s); sessionStorage.clear(); for (const k of Object.keys(localStorage)) if (/^pending-(?:tour-done-|legal-accept$)/.test(k)) localStorage.removeItem(k); window.history.replaceState(null, "", path); await mount(); }
 }
 /** The page loaded again, with what this tab kept. */
 const reload = async (path?: string) => { await unmount(); if (path) window.history.replaceState(null, "", path); await mount(); };
@@ -171,7 +177,7 @@ const ACTIONS = {
 } as const;
 type Action = keyof typeof ACTIONS;
 /** Where the person goes. On the first screen that is the introduction's own steps. */
-const next = () => click(button(STRINGS.en.onboarding.next) ?? button(STRINGS.en.onboarding.skip));
+const next = () => click(byTest("tour-skip") ?? button(STRINGS.en.onboarding.next) ?? button(STRINGS.en.onboarding.skip));
 const WAYS: Record<string, { app: (at: string) => Promise<void>; first: () => Promise<void> }> = {
   "stays": { app: async () => {}, first: async () => {} },
   "goes to another screen": { app: () => go("/todos"), first: next },
@@ -197,9 +203,11 @@ for (const name of Object.keys(ACTIONS) as Action[]) for (const when of ["while 
       await open(a.at);
       await until("the button", () => button_(a.press)); step("open");
       const held = gate(); fate = f; holdAnswer = held.p;
+      const loadedWhileOut = when === "while it is on its way" && way.startsWith("leaves");
+      // Opened again before it was saved is what that way is about.
+      savedAtOnce = !loadedWhileOut;
       await answerIn(f === "no reply in time, but saved" ? 60 : 20_000, () => click(byTest(a.press))); step("press");
       const move = () => (first ? WAYS[way].first() : WAYS[way].app(a.at));
-      const loadedWhileOut = when === "while it is on its way" && way.startsWith("leaves");
       if (when === "while it is on its way") { await move(); step("moved"); }
       await act(async () => { held.open(); await sleep(1); }); step("reply");
       await quiet(); step("quiet");
@@ -394,6 +402,7 @@ async function signUp(reply: object) {
     el.dispatchEvent(new window.Event("input", { bubbles: true }) as any);
   });
   await click(byTest("beta-accept"));
+  await click(byTest("accept-terms")); await click(byTest("accept-privacy"));
   await click(document.querySelector('button[type="submit"]'));
 }
 const NEW = { ...fakeSession().user, identities: [{ id: "x" }] };

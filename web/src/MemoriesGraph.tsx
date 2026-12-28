@@ -1,5 +1,5 @@
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { api, type Hit, type Memory, type MemoryLink } from "./api";
+import { useApi, type Hit, type Memory, type MemoryLink } from "./api";
 import { cueLinks, degrees, fit, layoutEdges, realLinks, constellation, frameMatches, pinBox, strengthAlpha, woken } from "./graphLayout";
 import { GRAPH_SIZES, linkBatches, type GraphSize } from "./memoryPages";
 import { driveSky, SkyCameras, useSkyLines, useSkyMotion } from "./skyCamera";
@@ -31,6 +31,7 @@ interface Props {
 }
 
 export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories: background, total, t, onOpen, hits, highlight, onPick, size, onSize, loading, spot = null }: Props) {
+  const api = useApi();
   // A match (or the memory to find) can predate the newest page. Load its
   // actual details, never infer a cue from the query. Keep the result list
   // available if a read fails.

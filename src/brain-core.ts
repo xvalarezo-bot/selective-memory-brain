@@ -103,6 +103,10 @@ export interface WakeResult {
   projects: { items: WakeProject[]; more: number };
   /** Dream proposals waiting for the owner's review. 0 while paused. */
   dreams_pending: number;
+  /** Set when it is time to suggest a sleep: the last one was over a day ago
+   *  (last_at null: it has never slept, and is over a day old). Only a
+   *  suggestion; nothing sleeps by itself. */
+  sleep_due?: { last_at: string | null; gap_seconds: number } | null;
   paused: boolean;
 }
 

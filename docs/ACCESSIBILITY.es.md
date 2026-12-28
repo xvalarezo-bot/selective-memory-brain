@@ -1,6 +1,6 @@
 # Declaración de accesibilidad
 
-Última actualización: 2026-12-13
+Última actualización: 2026-12-26
 
 Queremos que todas las personas puedan usar Selective Memory, también quienes usan un lector de
 pantalla, solo el teclado, ampliación u otra tecnología de apoyo.
@@ -16,6 +16,8 @@ Todavía no lo ha comprobado una auditoría externa, así que no afirmamos cumpl
   automáticas que se ejecutan con cada cambio: la página de inicio de sesión y las páginas legales
   sin sesión, y las pantallas principales con sesión iniciada.
 - Todo se puede usar con el teclado, y el foco siempre está visible.
+- Cada campo y casilla tiene una etiqueta, y las imágenes con significado tienen palabras que dicen lo mismo.
+- La vuelta corta que ve una cuenta nueva nunca avanza sola: vas a tu ritmo, o la saltas.
 - La app funciona en inglés y en español, y le dice a tu navegador en qué idioma está cada página.
 - Sigue el modo claro u oscuro de tu dispositivo y su ajuste de reducir movimiento.
 - No usamos widgets superpuestos de accesibilidad; arreglamos las páginas mismas.

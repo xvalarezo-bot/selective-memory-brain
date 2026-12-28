@@ -30,4 +30,5 @@ export function pendingInvite(): string | null {
   return null;
 }
 
-export function clearInvite() { store()?.removeItem(KEY); }
+/** With `code`, only that one: another may have been opened since. */
+export function clearInvite(code?: string) { if (code === undefined || pendingInvite() === code) store()?.removeItem(KEY); }

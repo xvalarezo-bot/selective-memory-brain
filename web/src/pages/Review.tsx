@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, ApiError, type Dream, type LogEntry, type Me, type Memory, type Project, type ReviewDuplicate, type Seen, type StagedLink, type Todo } from "../api";
+import { useApi, ApiError, type Dream, type LogEntry, type Me, type Memory, type Project, type ReviewDuplicate, type Seen, type StagedLink, type Todo } from "../api";
 import { AppName, CueEditor, AppKindFilters, Empty, ErrorNote, Loading, sourceKey } from "../ui";
 import { Icon } from "../icons";
 import { useT } from "../i18n";
@@ -12,6 +12,7 @@ type Edit = { id: string; summary: string; body: string; cues: string[]; seen: S
 /** Staged review: what AI apps saved while review is on waits here, and wakes
  *  only once the owner approves it. */
 export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
+  const api = useApi();
   const { t } = useT();
   const [allItems, setItems] = useState<Memory[]>([]);
   const [allTodos, setTodos] = useState<Todo[]>([]);
@@ -122,7 +123,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
       clearSelection();
       await load();
     } catch (e) {
-      const now = await changedMemory(e);
+      const now = await changedMemory(e, api);
       clearSelection();
       await load();
       if (now) { setChanged({ says: t.review.changedMany, m: now.m }); setPick(now.m.id); }
@@ -153,7 +154,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   }
   /** A failed decision about a memory. One that was edited meanwhile is shown as it is now, and stays picked to decide again. */
   async function failed(e: any, id: string) {
-    const now = (await changedMemory(e))?.m;
+    const now = (await changedMemory(e, api))?.m;
     if (!now) {
       // Deleted meanwhile: there is nothing to show, but the page reads the rest again so it can be decided.
       if (e instanceof ApiError && e.memoryId) await load();

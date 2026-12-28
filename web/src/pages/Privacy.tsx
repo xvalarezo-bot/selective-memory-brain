@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { api, protectedSignIn, sameSignInId, type Dispatch, type Me, type SignInId } from "../api";
+import { api, useApi, protectedSignIn, sameSignInId, showing, type Dispatch, type Me, type SignInId } from "../api";
 import { useReauth } from "../reauth";
 import { finishDeletion } from "../goodbye";
 import { ErrorNote } from "../ui";
 import { OpenAICard, type AnswerAs } from "../openai";
 import { useT } from "../i18n";
+import { LegalLinks } from "../disclaimer";
+import { forgetSignupLegal } from "../legal-accept";
+import { forgetTour } from "../tour";
 import { RestoreCancelled, restoreFile, type RestoreTransport } from "../restore";
 
 /** A restore in pieces, through the web app's own requests, every one of them
@@ -28,13 +31,15 @@ export function PrivacyPage({ me, as, onChange }: { me: Me; as: AnswerAs | null;
       <PauseCard me={me} onChange={onChange} />
       {as && <OpenAICard key={`${as.as.userId}:${as.as.sessionId}`} as={as} onChange={onChange} />}
       <DataCard onChange={onChange} />
-      <DeleteCard />
+      <DeleteCard email={me.email} />
+      <LegalLinks />
     </section>
   );
 }
 
 /** Pause and resume: while paused, connected apps can't recall or save anything. */
 export function PauseCard({ me, onChange }: { me: Me; onChange: () => void }) {
+  const api = useApi();
   const { t } = useT();
   const [error, setError] = useState<string | null>(null);
   async function togglePause() {
@@ -52,6 +57,38 @@ export function PauseCard({ me, onChange }: { me: Me; onChange: () => void }) {
   );
 }
 
+/** Sends the export, asking for the password first when the server wants a recent sign-in, and hands it over as a file. */
+async function downloadExport(run: ReturnType<typeof useReauth>["run"]) {
+  let whose = "";
+  const data = await run(step => { whose = step.as.userId; return api("/export", step); });
+  // It came back after someone else signed in here: their browser isn't given another account's file.
+  if (data === undefined || !showing(whose)) return;
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: `brain-export-${new Date().toISOString().slice(0, 10)}.json` });
+  a.click(); URL.revokeObjectURL(url);
+}
+
+/** On the accept screen: taking a copy and deleting the account never wait for
+ *  an accept (the server lets both through), and pressing them accepts nothing. */
+export function WaysOut({ email }: { email: string | null }) {
+  const { t } = useT();
+  const [error, setError] = useState<string | null>(null);
+  const reauth = useReauth();
+  return <>
+    <section className="card stack" aria-labelledby="ways-out" data-testid="ways-out">
+      <h2 id="ways-out">{t.legal.outTitle}</h2>
+      <p>{t.legal.outBody}</p>
+      <ErrorNote error={error} />
+      {reauth.prompt}
+      <div className="actions"><button className="btn" type="button" onClick={async () => {
+        setError(null);
+        try { await downloadExport(reauth.run); } catch (e: any) { setError(e?.message ?? t.failed); }
+      }}>{t.privacy.export}</button></div>
+    </section>
+    <DeleteCard email={email} />
+  </>;
+}
+
 /** Export every memory as JSON, and import such a file. */
 export function DataCard({ onChange }: { onChange: () => void }) {
   const { t } = useT();
@@ -67,12 +104,8 @@ export function DataCard({ onChange }: { onChange: () => void }) {
   const reauth = useReauth();
   async function exportAll() {
     try {
-      const data = await reauth.run(step => api("/export", step));
-      if (data === undefined) return;
       setError(null);
-      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
-      const a = Object.assign(document.createElement("a"), { href: url, download: `brain-export-${new Date().toISOString().slice(0, 10)}.json` });
-      a.click(); URL.revokeObjectURL(url);
+      await downloadExport(reauth.run);
     } catch (e: any) { setError(e.message); }
   }
   async function importFile(file: File, restoreAgain?: SignInId) {
@@ -131,7 +164,7 @@ export function DataCard({ onChange }: { onChange: () => void }) {
 }
 
 /** Delete the account, after typing the phrase. */
-export function DeleteCard() {
+export function DeleteCard({ email }: { email: string | null }) {
   const { t } = useT();
   const [error, setError] = useState<string | null>(null);
   const [confirmText, setConfirmText] = useState("");
@@ -142,6 +175,8 @@ export function DeleteCard() {
       // after the deletion was sent: the deleted account never stays signed in.
       await reauth.run(async step => {
         await api("/account", { ...step, method: "DELETE", body: { confirm: "delete my brain" } });
+        forgetTour(step.as.userId);
+        forgetSignupLegal(email);   // boxes ticked at its sign-up, if they still wait in this browser
         await finishDeletion(step.as.userId);
       });
     } catch (e: any) { setError(e.message); }

@@ -26,6 +26,8 @@ let sentTo: string[] = [];
 let tokensAnswer: (() => Response) | null = null;
 /** While true, asking Supabase Auth to end the other sessions fails. */
 let othersFail = false;
+/** Requests of the page that have no answer yet. */
+let inFlight = 0;
 
 before(async () => {
   h = await startServer({ reauthWindowMs: STALE_AFTER_MS });
@@ -34,7 +36,7 @@ before(async () => {
     const url = typeof input === "string" && input.startsWith("/") ? `${h.base}${input}` : input;
     if (othersFail && String(url).includes("/auth/v1/logout?scope=others")) return new Response("{}", { status: 500, headers: { "Content-Type": "application/json" } });
     if (tokensAnswer && input === "/api/tokens") return tokensAnswer();
-    const res = await nodeFetch(url, init);
+    const res = await (inFlight++, nodeFetch(url, init)).finally(() => { inFlight--; });
     if (input === "/api/oauth/decision") decisions.push({ approve: JSON.parse(init.body).approve, reauth: new Headers(init.headers).has("X-Reauth"), status: res.status });
     return res;
   }) as typeof fetch;
@@ -52,6 +54,8 @@ before(async () => {
   await act(async () => { root.render(createElement(App)); });
 });
 after(async () => {
+  // What the page still reads has to land while there is a page.
+  for (let quiet = 0; quiet < 4; quiet = inFlight ? 0 : quiet + 1) await act(async () => { await sleep(50); });
   await act(async () => root.unmount());
   await appSupabase.auth.stopAutoRefresh();
   appSupabase.auth.broadcastChannel?.close();
@@ -335,4 +339,6 @@ test("the page after a reset link says the same, in Spanish too", async () => {
   await click("Guardar la nueva contraseña");
   await until("done", () => byId("password-ended")?.textContent?.includes("Ya no queda conectada ninguna app de IA ni ningún token personal."));
   assert.equal(await live(a.id), 0);
+  // The app reads what it needs only now that the password is saved.
+  await click("Continuar"); await until("the app", () => document.querySelector(".shell") || byId("beta-gate") || window.location.pathname === "/welcome" && !text().includes("contraseña"));
 });

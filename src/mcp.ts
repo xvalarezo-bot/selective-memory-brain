@@ -126,7 +126,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_write", {
     title: "Save memories",
-    description: "Save one or more durable memories, each with its own cues. A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.",
+    description: "Save one or more durable memories, one per fact, each with its own cues. Call it in the same reply in which the user shares something lasting, without being asked; if unsure, save. A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.",
     inputSchema: { memories: z.array(memoryShape).min(1).max(25), actor: actorField },
   }, guard(async ({ memories, actor }) => {
     return formatSaved(await ctx.brain.write(who(actor), memories, { fromApp: true }));
@@ -134,7 +134,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_checkpoint", {
     title: "Checkpoint mid-chat",
-    description: "Save memories in the middle of a chat, as soon as a decision, correction, finished task or new durable fact comes up; don't wait for the end. Same fields as brain_write. Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
+    description: "Save where a long chat stands. You choose the moment, such as when a topic ends or a decision lands, and ask the user once, in plain words, first. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
     inputSchema: { memories: z.array(memoryShape).min(1).max(25), actor: actorField },
   }, guard(async ({ memories, actor }) => {
     return formatSaved(await ctx.brain.write(who(actor), memories, { fromApp: true }), "checkpointed");
@@ -176,7 +176,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_sleep", {
     title: "Sleep: decay and consolidate",
-    description: "Run upkeep, usually at the end of a long chat. Decay weakens memories unused for a week, by the real time since the last sleep. It never archives anything: strength stops at a floor (higher for painful lessons) and faded memories can still wake. Decay runs only here and from the owner's Run sleep, never on its own. Returns a sleep cycle id and the recent memories to review: send merges and contradictions back with brain_consolidate_commit.",
+    description: "Run upkeep, only after the user says yes in this chat. Never on your own: brain_wake says when the last sleep was over a day ago, and then you suggest it once. Decay weakens memories unused for a week, by the real time since the last sleep. It never archives anything: strength stops at a floor (higher for painful lessons) and faded memories can still wake. Decay runs only here and from the owner's Run sleep, never on its own. Returns a sleep cycle id and the recent memories to review: send merges and contradictions back with brain_consolidate_commit.",
     inputSchema: { actor: actorField },
   }, guard(async ({ actor }) => {
     await awake();

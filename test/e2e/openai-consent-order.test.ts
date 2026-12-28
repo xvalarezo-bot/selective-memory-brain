@@ -144,12 +144,19 @@ async function reached(u: User, holds: boolean) {
     where locktype = 'advisory' and ((classid::bigint << 32) | objid::bigint) = k and granted = ${holds}`) !== "0") return;
   assert.fail("the yes never got to the database");
 }
+/** Over once `ms` have passed and nobody has the account's lock: on a busy machine the yes gets to its commit late, and is held up from then on. */
+async function letGo(u: User, ms: number) {
+  await sleep(ms);
+  for (let i = 0; i < 500; i++, await sleep(20)) if (psql(`select count(*) from pg_locks, (select hashtextextended('openai_consent:${u.id}', 0) k) x
+    where locktype = 'advisory' and ((classid::bigint << 32) | objid::bigint) = k and granted`) === "0") return;
+  assert.fail("the account's lock was never let go of");
+}
 /** Where a yes can be held up once the server has it, for `secs`. `holds`: it has the account's lock by then. */
 const STALLS: Record<string, { holds: boolean; start: (u: User, secs: number) => Promise<{ done: Promise<unknown> }[]> }> = {
   "waiting for the account's lock": { holds: false, start: async (u, secs) => [await hold(lockOf(u), secs)] },
   "saving the row": { holds: true, start: async (u, secs) => [await hold(`select 1 from public.openai_consent where owner_id = '${u.id}' for update`, secs)] },
-  "the commit": { holds: true, start: async (u, secs) => { psql(`insert into held_up.who values ('${u.id}', ${secs})`); return [{ done: sleep(secs * 1000 + 500) }]; } },
-  "two waits in a row": { holds: true, start: async (u, secs) => { psql(`insert into held_up.who values ('${u.id}', ${secs / 2})`); return [await hold(`select 1 from public.openai_consent where owner_id = '${u.id}' for update`, secs / 2), { done: sleep(secs * 1000 + 800) }]; } },
+  "the commit": { holds: true, start: async (u, secs) => { psql(`insert into held_up.who values ('${u.id}', ${secs})`); return [{ done: letGo(u, secs * 1000 + 500) }]; } },
+  "two waits in a row": { holds: true, start: async (u, secs) => { psql(`insert into held_up.who values ('${u.id}', ${secs / 2})`); return [await hold(`select 1 from public.openai_consent where owner_id = '${u.id}' for update`, secs / 2), { done: letGo(u, secs * 1000 + 800) }]; } },
 };
 type Said = { at: number; status: number; body: any };
 /** One lock is given up on after 4 seconds, and then the yes itself fails and changes nothing. Two shorter waits, or a slow commit, aren't. */

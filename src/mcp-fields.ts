@@ -38,12 +38,12 @@ export const includeLinkedField = z.boolean().optional()
   .describe(`Off by default. When true, each memory returned also brings the memories it is directly linked to (one hop; at most ${LINKED_PER_MEMORY} per memory and ${LINKED_TOTAL} in all), listed apart and marked as linked, never as if a cue woke them.`);
 
 export const memoryShape = z.object({
-  summary: z.string().min(1).max(500).describe("One line that states the memory on its own."),
-  body: z.string().max(20000).optional().describe("Optional detail."),
+  summary: z.string().min(1).max(500).describe("One line that states one fact on its own, with its details (names, numbers, dates), not a headline."),
+  body: z.string().max(20000).optional().describe("The rest of the detail: the reason, what changed, what was said. Optional."),
   type: z.enum(["episodic", "semantic", "procedural"]).optional()
     .describe("episodic = something that happened; semantic = a fact or preference (default); procedural = how the user wants things done (shown at wake as a standing rule only after the owner approves it in the web app)."),
   cues: z.array(z.string().min(1).max(200)).min(1).max(12)
-    .describe("2 to 6 distinctive words or phrases that should wake this memory later. A cue made only of common words (the, you, de, que...) is refused."),
+    .describe("4 to 6 distinctive words or phrases the user would really say when this matters: slang, Spanish or any other language they use, and half-sentences. A cue made only of common words (the, you, de, que...) is refused."),
   salience: z.number().min(0).max(1).optional().describe("How important it is, 0 to 1 (default 0.5)."),
   remind_at: z.string().optional().describe("Optional ISO date-time: also surface this memory once after this time."),
   remind_until: z.string().optional().describe("Optional ISO date-time when that reminder stops applying."),

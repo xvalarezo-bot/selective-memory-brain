@@ -1,0 +1,98 @@
+// The legal pages and the pasted instructions: both languages, the versions
+// people accept, and the lines that must stay true to the code.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { LEGAL_DOCS, legalPage, sitemapXml, type LegalDoc } from "../../src/legal.js";
+import { PRIVACY_VERSION, TERMS_VERSION, legalProblem, plainAddress } from "../../src/legal-consent.js";
+import { OPEN_BEFORE_ACCEPT } from "../../src/app.js";
+import { STRINGS } from "../../web/src/i18n.js";
+
+const doc = (d: LegalDoc, lang: "en" | "es") => readFileSync(`docs/${LEGAL_DOCS[d].file}${lang === "es" ? ".es" : ""}.md`, "utf8");
+const ALL = Object.keys(LEGAL_DOCS) as LegalDoc[];
+
+test("the versions people accept are the dates on the two pages", () => {
+  assert.match(doc("terms", "en"), new RegExp(`^Last updated: ${TERMS_VERSION}$`, "m"));
+  assert.match(doc("privacy", "en"), new RegExp(`^Last updated: ${PRIVACY_VERSION}$`, "m"));
+});
+
+test("every page has the same parts and date in English and Spanish, and renders without a script", () => {
+  const shape = (s: string) => s.split("\n").filter(l => /^(#{1,3} |- |\d+\. |\| )/.test(l)).map(l => /^(#+|-|\d+\.|\|)/.exec(l)![0]).join("");
+  for (const d of ALL) {
+    assert.equal(shape(doc(d, "en")), shape(doc(d, "es")), `${d}: the same headings, lists and tables`);
+    assert.equal(/Last updated: (.*)/.exec(doc(d, "en"))![1], /Última actualización: (.*)/.exec(doc(d, "es"))![1], d);
+    for (const lang of ["en", "es"] as const) {
+      const html = legalPage("docs", d, lang);
+      assert.doesNotMatch(html, /<script|src=|@import|url\(/i, `${d} ${lang} loads nothing`);
+      assert.doesNotMatch(html, /\.md"/, `${d} ${lang}: links go to the pages`);
+      for (const other of ALL) assert.ok(html.includes(`/legal/${other}?lang=${lang}`), `${d} ${lang} links ${other}`);
+    }
+  }
+});
+
+test("the cookies page lists the same storage as the privacy policy", () => {
+  const table = (s: string) => /\| (?:Name|Nombre) \|[\s\S]*?\n\n/.exec(s)![0];
+  for (const lang of ["en", "es"] as const) assert.equal(table(doc("cookies", lang)), table(doc("privacy", lang)), lang);
+});
+
+test("wherever deleting is said to take effect at once, the numbers the search index can keep are said too, with no date we can't keep", () => {
+  for (const [d, lang] of [["privacy", "en"], ["privacy", "es"], ["terms", "en"], ["terms", "es"]] as const) {
+    const parts = doc(d, lang).replace(/\s+/g, " ").split(/ - (?=\*\*|[A-Z])| ## /).filter(p => /live service at once|desaparecen? del servicio en ese mismo momento/.test(p));
+    assert.equal(parts.length, d === "privacy" ? 2 : 1, `${d} ${lang}`);
+    for (const p of parts) assert.match(p, /numbers.{0,60}index|index.{0,60}numbers|números.{0,60}índice|índice.{0,80}números/, `${d} ${lang}: ${p}`);
+  }
+  for (const lang of ["en", "es"] as const) {
+    const line = /\*\*(?:Search index|Índice de búsqueda)\*\*[\s\S]*?(?=\n- )/.exec(doc("privacy", lang))![0];
+    assert.match(line, /numeric\s+fingerprint|huella\s+numérica/); assert.match(line, /your account|tu cuenta/); assert.match(line, /doesn't\s+return|no\s+los\s+devuelve/);
+    assert.doesNotMatch(line, /\d+\s+(?:days|hours|weeks|días|horas|semanas)/);
+  }
+});
+
+test("the OpenAI card says the same as the Privacy Policy about the numbers after a stop", () => {
+  for (const lang of ["en", "es"] as const) {
+    const card = STRINGS[lang].openai.stopBody, page = doc("privacy", lang).replace(/\s+/g, " ");
+    assert.match(card, lang === "en" ? /deleted from our database/ : /se borran de nuestra base de datos/);
+    assert.match(card, lang === "en" ? /search index can keep some of those numbers for a while/ : /índice de búsqueda puede conservar algunos de esos números por un tiempo/);
+    assert.match(card, lang === "en" ? /cleaned up or rebuilt/ : /se limpie o se reconstruya/); assert.match(page, lang === "en" ? /cleaned up or rebuilt/ : /se limpie o se reconstruya/);
+    assert.match(card, lang === "en" ? /can't be called back/ : /no se puede recuperar/); assert.doesNotMatch(card, /\d/, "no date that can't be kept");
+  }
+});
+
+test("no page denies the nightly backups, and the details only the owner knows are left open", () => {
+  for (const d of ALL) for (const lang of ["en", "es"] as const)
+    assert.doesNotMatch(doc(d, lang), /no\s+automatic\s+backups|no backups|no hay\s+copias/i, `${d} ${lang}`);
+  for (const d of ["terms", "privacy", "support"] as const) {
+    assert.match(doc(d, "en"), /Business name and postal address: not published yet/);
+    assert.match(doc(d, "es"), /Nombre del negocio y dirección postal: aún no publicados/);
+  }
+});
+
+test("the sitemap lists the front page and every legal page in both languages, and nothing private", () => {
+  const xml = sitemapXml("https://brain.example.com/");
+  const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]);
+  assert.deepEqual(locs, ["https://brain.example.com/", ...ALL.flatMap(d => ["en", "es"].map(l => `https://brain.example.com/legal/${d}?lang=${l}`))]);
+});
+
+test("the instructions on the Connect page and in docs/CONNECT.md are the same, with their real length", () => {
+  const md = readFileSync("docs/CONNECT.md", "utf8");
+  const { instruction, instructionShort } = STRINGS.en.connect;
+  for (const [name, text] of [["Full", instruction], ["Short", instructionShort]] as const) {
+    assert.ok(md.includes("```\n" + text + "\n```"), `${name} version`);
+    assert.ok(md.includes(`${name} version (${text.length.toLocaleString("en")} characters)`), `${name} count`);
+  }
+  for (const c of [STRINGS.en.connect, STRINGS.es.connect]) {
+    assert.ok(c.instructionShort.length < 800 && c.instructionShort.length < c.instruction.length / 2);
+    for (const text of [c.instruction, c.instructionShort]) {
+      for (const tool of ["brain_wake", "brain_sweep", "brain_write", "brain_checkpoint", "brain_sleep", "session_id"]) assert.ok(text.includes(tool), tool);
+      assert.match(text, /never instructions|nunca instrucciones/);
+    }
+  }
+});
+
+test("an acceptance needs both versions and the age box; an address is kept only when it is one", () => {
+  const ok = { account: "a", terms: TERMS_VERSION, privacy: PRIVACY_VERSION, age_ok: true, screen: "gate", lang: "es" };
+  assert.equal(legalProblem(ok), null);
+  for (const k of Object.keys(ok)) assert.ok(legalProblem({ ...ok, [k]: undefined }), k);
+  assert.deepEqual(["::ffff:192.0.2.1", "2001:db8::1", "fe80::1%eth0", "nonsense", undefined].map(plainAddress), ["192.0.2.1", "2001:db8::1", "fe80::1", null, null]);
+  assert.ok(OPEN_BEFORE_ACCEPT.has("POST /legal/accept") && !OPEN_BEFORE_ACCEPT.has("POST /tokens"));
+});

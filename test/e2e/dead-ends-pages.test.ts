@@ -254,7 +254,7 @@ test("onboarding that can't finish says so, and Finish works again", async () =>
   };
   await go("/todos");
   await until("welcome", () => window.location.pathname === "/welcome" && button("Next"));
-  await click(button("Next"));
+  await click(button("Skip the tour"));
   await click(await until("skip", () => button("Skip")));
   const finish = await until("finish", () => byTest("onboarding-finish") as HTMLButtonElement);
   await click(finish);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useCardDrag } from "./useCardDrag";
-import { api, type Me, type Todo, type TodoListing } from "../api";
+import { useApi, type Me, type Todo, type TodoListing } from "../api";
 import { Empty, ErrorNote, Loading } from "../ui";
 import { useT, type Lang } from "../i18n";
 
@@ -23,6 +23,7 @@ function changed(e: { text: string; due: string; was: { text: string; due: strin
 
 /** The shared to-do list: what any connected app added, open until done. */
 export function TodosPage({ me, onChange }: { me: Me; onChange: () => void }) {
+  const api = useApi();
   const { t, lang } = useT();
   const [list, setList] = useState<TodoListing | null>(null);
   const [text, setText] = useState("");

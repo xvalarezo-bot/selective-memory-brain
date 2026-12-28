@@ -164,6 +164,7 @@ test("a confirmation link in a fresh browser: nothing is used until the tap, the
   assert.equal(await confirmed(acct.id), true);
   assert.equal((await session())?.user.email, acct.email);
   assert.doesNotMatch(window.location.href, /token_hash|type=/, "the token left the address");
+  await tap("accept-terms"); await tap("accept-privacy");
   await tap("beta-accept");
   await until("onboarding", () => window.location.pathname === "/welcome" && document.body.textContent?.includes("How it works"));
 });

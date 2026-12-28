@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { api, type Me, type Project, type ProjectBoard, type ProjectChangeKind, type ProjectListing, type Step } from "../api";
+import { showing, useApi, type Me, type Project, type ProjectBoard, type ProjectChangeKind, type ProjectListing, type Step } from "../api";
 import { CueEditor, Empty, ErrorNote, Link, Loading, navigate, usePath } from "../ui";
 import { useT } from "../i18n";
 
@@ -14,6 +14,7 @@ export function ProjectsPage({ me, onChange }: { me: Me; onChange: () => void })
 function done(p: Project) { return p.steps.filter(s => s.done).length; }
 
 function ProjectList({ me, onChange }: { me: Me; onChange: () => void }) {
+  const api = useApi();
   const { t } = useT();
   const [list, setList] = useState<ProjectListing | null>(null);
   const [title, setTitle] = useState("");
@@ -34,6 +35,7 @@ function ProjectList({ me, onChange }: { me: Me; onChange: () => void }) {
     setBusy(true);
     try {
       const p = await api<Project>("/projects", { body: { title, goal } });
+      if (!showing(me.id)) return;   // made for its own account; whoever is here now stays where they are
       setTitle(""); setGoal(""); setError(null);
       onChange(); navigate(`/projects/${p.id}`);
     } catch (err: any) { setError(err.message); }
@@ -234,6 +236,7 @@ function ChangeForm({ label, button, max, disabled, onSend }: {
 }
 
 function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void }) {
+  const api = useApi();
   const { t } = useT();
   const [board, setBoard] = useState<ProjectBoard | null>(null);
   const [error, setError] = useState<string | null>(null);

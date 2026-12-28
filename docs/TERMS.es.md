@@ -1,10 +1,11 @@
 # Términos
 
-Última actualización: 2026-12-13
+Última actualización: 2026-12-26
 
 Estos términos son el acuerdo entre tú y las personas que operan este servicio de Selective Memory
-("nosotros"). Al crear una cuenta o usar el servicio los aceptas, junto con la
-[Política de privacidad](PRIVACY.es.md). Puedes escribirnos a
+("nosotros"). Los aceptas al marcar su casilla cuando creas una cuenta; la
+[Política de privacidad](PRIVACY.es.md) tiene su propia casilla. Guardamos constancia de qué versiones aceptaste, cuándo y desde qué dirección.
+Si tu cuenta es de antes de que hubiera casilla, usar el servicio los acepta, como entonces, y la app te pide marcarla. Puedes escribirnos a
 [xavierv@pantheonai.app](mailto:xavierv@pantheonai.app).
 
 ## Un servicio en beta
@@ -12,9 +13,9 @@ Estos términos son el acuerdo entre tú y las personas que operan este servicio
 Selective Memory está en beta. Puede cambiar, fallar, perder datos o dejar de funcionar, y no
 ofrece garantías: se ofrece "tal cual" y "según disponibilidad", sin garantías de ningún tipo, en
 la medida en que la ley lo permita. Lo usas bajo tu propia responsabilidad. Guarda tu propia copia
-de lo importante: Exportar en la app te da tus recuerdos y todo lo demás que guardas en él, en un archivo, cuando quieras. Durante la
-beta no hay copias de seguridad automáticas de la base de datos, así que no podemos recuperar datos
-perdidos en una falla.
+de lo importante: Exportar en la app te da tus recuerdos y todo lo demás que guardas en él, en un archivo, cuando quieras. Hacemos una
+copia de seguridad de la base de datos cada noche y guardamos cada una 35 días, solo para reconstruir el servicio después de
+una falla. No podemos recuperar de ellas un solo recuerdo, y lo guardado desde la última copia puede perderse.
 
 ## Las apps de IA pueden cometer errores
 
@@ -48,6 +49,7 @@ No uses Selective Memory para:
   compartir;
 - entrar en la cuenta o los datos de otra persona, o intentarlo;
 - sondear, sobrecargar o atacar el servicio, o esquivar sus límites o su seguridad;
+- copiar o pasar obras de otra persona sin tener derecho a hacerlo (consulta [Derechos de autor](COPYRIGHT.es.md));
 - enviar spam, o solicitudes de amistad o recuerdos compartidos que la gente no quiere.
 
 Para reportar un problema de seguridad, escríbenos (consulta `/.well-known/security.txt`).
@@ -60,10 +62,17 @@ que leen. Puedes desconectar cualquiera de ellas cuando quieras.
 
 Cuando compartes un recuerdo con un amigo y lo acepta, su copia es suya. No puedes recuperarla.
 
+## Precio
+
+Selective Memory es gratis durante la beta. No hay plan de pago, no pedimos tarjeta y nada de lo que
+hagas en la app puede generarte un cobro. Si algún día ofrecemos un plan de pago, será tu decisión, y verás el
+precio, cada cuánto se renueva y cómo cancelar antes de pagar. Consulta [Reembolsos y cancelación](REFUNDS.es.md).
+
 ## Terminar
 
 Puedes dejarlo cuando quieras: borra tu cuenta en la app y tus datos desaparecen del servicio en
-ese mismo momento. No hay copias de seguridad que guarden una copia.
+ese mismo momento, salvo algunos números en el índice de búsqueda, que pueden quedar por un tiempo. Queda una copia en las copias de seguridad hechas antes, hasta que se eliminan, como dice la
+[Política de privacidad](PRIVACY.es.md).
 
 Podemos suspender o cerrar una cuenta que incumpla estos términos, diciéndote por qué cuando
 podamos. Si terminamos la beta o el servicio, te lo diremos antes en la app y te daremos tiempo
@@ -86,6 +95,10 @@ no lo aceptas.
 
 Estos términos están en inglés y en español. Los dos dicen lo mismo; si encuentras una diferencia,
 dínoslo y la corregimos.
+
+## Datos del negocio
+
+Nombre del negocio y dirección postal: aún no publicados. Mientras tanto, escribe a la dirección de abajo.
 
 ## Contacto
 

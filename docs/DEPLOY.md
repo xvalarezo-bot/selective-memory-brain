@@ -273,6 +273,31 @@ As the operator you can still give an account one, in the Supabase SQL editor:
 `insert into public.profiles (owner_id, username) values ('<account id>', '<name>')`. The folded
 uniqueness rule still applies.
 
+## Legal pages and who accepted them
+
+1. `npx --yes supabase db push --remote` applies `20270121000000_legal_acceptances` and
+   `20270122000000_tour_done`, both before the server.
+2. Deploy the server, then run `npm run check:deploy`. It reads every legal page and the sitemap.
+3. Rebuild the backup job ([BACKUP.md](BACKUP.md)), so the record of who accepted is backed up.
+
+An account made from Dec 26 2026 21:33 UTC on accepts the Terms and the Privacy Policy before the web app
+does anything for it. An older one sees a note it can put aside. When the wording of either page changes in a
+way that matters, change its date, `TERMS_VERSION` or `PRIVACY_VERSION` in `src/legal-consent.ts`, and everyone sees the note.
+
+Before you open the service to strangers, fill in what only the owner knows: the business name and postal address
+(`docs/PRIVACY`, `TERMS` and `SUPPORT`) and the registered copyright agent (`docs/COPYRIGHT`), in both languages.
+Until then those lines say "not published yet".
+
+## What limits spending
+
+Nobody is charged for using the service, so these limits protect the owner's bill, not the user's:
+
+- **OpenAI**: only accounts that agreed can cause a paid request. The switch in Admin stops all of them at once.
+  Usage and its estimated cost are counted only when `ADMIN_OWNER_ID` is set.
+- **Requests and storage**: the per-account limits below.
+- **Missing**: there is no ceiling in dollars, per account or for the whole service. Set a monthly budget in OpenAI's own
+  settings, and budget alerts at Google Cloud and Supabase, until there is one here.
+
 ## Limits for a shared server
 
 `MAX_MEMORIES_PER_ACCOUNT` caps active memories per account. It defaults to 10000; only an explicit

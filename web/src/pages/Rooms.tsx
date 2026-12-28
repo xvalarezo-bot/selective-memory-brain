@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, ApiError, type Room, type Turn } from "../api";
+import { useApi, ApiError, type Room, type Turn } from "../api";
 import { useT, type Strings } from "../i18n";
 import { AppName, CueEditor, ErrorNote, Link, Loading } from "../ui";
 
@@ -31,6 +31,7 @@ const roomInUrl = () => {
 };
 
 export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
+  const api = useApi();
   const { t } = useT();
   const [rooms, setRooms] = useState<Room[] | null>(null);
   const [closed, setClosed] = useState<Room | null>(null);
@@ -174,6 +175,7 @@ export function RoomsPage({ appBlocked }: { appBlocked: boolean }) {
 function RoomDetail({ id, appBlocked, onClosed, onGone }: {
   id: string; appBlocked: boolean; onClosed: (room: Room) => void; onGone: () => void;
 }) {
+  const api = useApi();
   const { t } = useT();
   const [view, setView] = useState<RoomView | null>(null);
   const [note, setNote] = useState("");

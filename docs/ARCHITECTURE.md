@@ -2,7 +2,7 @@
 
 ## Recall by cues
 
-A memory is a summary, optional details, and 2 to 6 **cues**: short phrases that should bring it
+A memory is a summary, optional details, and 4 to 6 **cues**: short phrases that should bring it
 back. Its summary is added as one more cue automatically. Each cue is stored with an embedding.
 
 When a message arrives (`brain_sweep`), the server:
@@ -211,7 +211,9 @@ calls a tool or you press a button.
   starts its clock. Waking the brain never runs it, and read-only apps can't.
 - **Strengthening.** Each recall adds 15% of what's left to full strength, so it gives less each
   time. Writing the same thing again adds 10% and counts as more evidence.
-- **Sleep and consolidation.** `brain_sleep` runs decay and returns recent memories. The AI app
+- **Sleep and consolidation.** Nothing sleeps by itself. When the last sleep was over a day ago (or
+  a brain over a day old has never slept), `brain_wake` adds one line telling the app to suggest it
+  once and to run it only after the user says yes; a read-only app gets no such line. `brain_sleep` runs decay and returns recent memories. The AI app
   sends back merges and contradictions once per cycle with `brain_consolidate_commit`. Decisions
   and corrections are never merged. A merge keeps the strongest feeling and the sum of evidence.
   A new plan is refused if it names a memory that isn't active, or if a merge's summary or cues

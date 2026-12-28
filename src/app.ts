@@ -9,8 +9,9 @@ import express from "express";
 import type { NextFunction, Request, Response } from "express";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { LEGAL_DOCS, legalLang, legalPage, legalTheme, type LegalDoc } from "./legal.js";
+import { LEGAL_DOCS, legalLang, legalPage, legalTheme, sitemapXml, type LegalDoc } from "./legal.js";
 import { AcceptCache, DISCLAIMER_REQUIRED, DISCLAIMER_VERSION, acceptProblem, acceptStatus, recordAccept, type DisclaimerLang, type DisclaimerScreen } from "./disclaimer.js";
+import { LEGAL_REQUIRED, LegalCache, PRIVACY_VERSION, TERMS_VERSION, legalProblem, legalStatus, recordLegal, type LegalScreen } from "./legal-consent.js";
 import { OPENAI_CONSENT_VERSION, answerProblem, checkAnswers, clearOpenAIVectors, consentReadable, consentStatus, lookAtAnswers, recordNo, recordYes } from "./openai-consent.js";
 import { DEFAULT_RATE_LIMITS, type AppConfig } from "./config.js";
 import { createEmbedder, createRecallEmbedder, type Embedder, type RecallEmbedder } from "./embeddings.js";
@@ -52,8 +53,12 @@ export const MAX_PERSONAL_TOKENS = 20;
  *  for an AI app (which asks for its own accept), and the two ways out that
  *  must never wait on it, exporting everything and deleting the account. */
 export const OPEN_BEFORE_ACCEPT: ReadonlySet<string> = new Set([
-  "GET /me", "POST /disclaimer/accept", "GET /export", "DELETE /account", "GET /oauth/client", "POST /oauth/decision",
+  "GET /me", "POST /disclaimer/accept", "GET /export", "DELETE /account", "GET /oauth/client", "POST /oauth/decision", "POST /legal/accept",
 ]);
+
+/** Web API routes that work before a new account accepted the Terms and the
+ *  Privacy Policy. Approving an app asks for it in its own route. */
+export const OPEN_BEFORE_LEGAL: ReadonlySet<string> = OPEN_BEFORE_ACCEPT;
 
 export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmbedder: givenRecall }: AppDeps) {
   const db = givenDb ?? createClient(cfg.supabaseUrl, cfg.supabaseServiceKey, {
@@ -112,6 +117,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   const signIns = new SignInLookups(limits.badSignInsPerMinute ?? DEFAULT_RATE_LIMITS.badSignInsPerMinute);
   const bodies = new BodyBudget();
   const accepts = new AcceptCache(db);
+  const legal = new LegalCache(db);
   const reauthWindow = cfg.reauthWindowMs ?? REAUTH_WINDOW_MS;
 
   const supabaseOrigin = new URL(cfg.supabaseUrl).origin;
@@ -164,14 +170,15 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   // answers /healthz with its own 404, so /healthz stays only for hosts already set up with it.
   // Public liveness stays up during fallback. Only readiness is public, never
   // the owner's switch position. Coalesce public probes, never sweep reads.
-  let probe: { until: number; ready: Promise<boolean> } | undefined;
+  let probe: { until: number; ready: Promise<boolean>; legal: Promise<boolean> } | undefined;
   app.get(["/health", "/healthz"], async (_req, res) => {
     if (!probe || Date.now() >= probe.until) {
-      probe = { until: Date.now() + 5000, ready: Promise.all([recallSetting(db), consentReadable(db)]).then(([row, consent]) => row !== null && consent) };
+      probe = { until: Date.now() + 5000, ready: Promise.all([recallSetting(db), consentReadable(db)]).then(([row, consent]) => row !== null && consent),
+        legal: legalStatus(db, "00000000-0000-0000-0000-000000000000").then(() => true, () => false) };
     }
     const ready = await probe.ready;
     res.set("Cache-Control", "no-store").json({
-      ok: true, version: SERVER_VERSION, embeddings: embedder.name, recall_ready: ready,
+      ok: true, version: SERVER_VERSION, embeddings: embedder.name, recall_ready: ready, legal_ready: await probe.legal,
       recall_embeddings: ready ? recallEmbedder?.name ?? "off" : "off",
     });
   });
@@ -179,7 +186,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   // Runtime settings for the browser: only public values.
   app.get("/config.js", (_req, res) => {
     res.type("application/javascript").set("Cache-Control", "no-store").send(
-      `window.__BRAIN_CONFIG__ = ${JSON.stringify({ supabaseUrl: cfg.supabaseUrl, supabaseAnonKey: cfg.supabaseAnonKey, publicUrl: cfg.publicUrl, disclaimerVersion: DISCLAIMER_VERSION, ...(cfg.recall ? { openaiConsentVersion: OPENAI_CONSENT_VERSION } : {}) })};`);
+      `window.__BRAIN_CONFIG__ = ${JSON.stringify({ supabaseUrl: cfg.supabaseUrl, supabaseAnonKey: cfg.supabaseAnonKey, publicUrl: cfg.publicUrl, disclaimerVersion: DISCLAIMER_VERSION, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION, ...(cfg.recall ? { openaiConsentVersion: OPENAI_CONSENT_VERSION } : {}) })};`);
   });
 
   // The privacy policy, terms and accessibility statement: public, signed in
@@ -192,6 +199,15 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     let html: string;
     try { html = legalPage(docsDir, doc as LegalDoc, lang, legalTheme(req.query.theme)); } catch { return void res.status(404).type("text/plain").send("not found"); }
     res.type("html").set({ "Content-Language": lang, "Cache-Control": "public, max-age=300", Vary: "Accept-Language" }).send(html);
+  });
+
+  // For search engines: the public pages, and where the list of them is.
+  app.get("/sitemap.xml", (_req, res) => {
+    res.type("application/xml").set("Cache-Control", "public, max-age=86400").send(sitemapXml(cfg.publicUrl));
+  });
+  app.get("/robots.txt", (_req, res) => {
+    res.type("text/plain").set("Cache-Control", "public, max-age=86400")
+      .send(`User-agent: *\nDisallow: /api/\nDisallow: /mcp\nDisallow: /oauth/\nSitemap: ${cfg.publicUrl.replace(/\/+$/, "")}/sitemap.xml\n`);
   });
 
   // Where to report a security problem (RFC 9116). The contact is the
@@ -312,6 +328,15 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     if (!ok) return void res.status(403).json({ error: DISCLAIMER_REQUIRED, code: "disclaimer_required", version: DISCLAIMER_VERSION });
     next();
   });
+  // A new account accepts the Terms and the Privacy Policy before anything else.
+  // Without that it can't make a token or approve an app either, so no app gets in.
+  api.use(async (req: Authed, res, next) => {
+    if (OPEN_BEFORE_LEGAL.has(`${req.method} ${req.path}`)) return next();
+    let ok: boolean;
+    try { ok = await legal.allowed(req.ownerId!); } catch (e) { return next(e); }
+    if (!ok) return void res.status(403).json({ error: LEGAL_REQUIRED, code: "legal_required" });
+    next();
+  });
   api.use(jsonBody(bodies, API_BODY_LIMIT, (req: Authed) => req.ownerId!));
   // Deleting the account, a full export, making a token, approving an app,
   // turning Review off and making or changing a standing rule need a sign-in
@@ -410,7 +435,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
       ...(openai ? { openai } : {}),
       // Whoever hasn't agreed is asked instead: nothing of theirs is sent.
       ...(openai?.allowed && recallNotice() ? { recall_notice: recallNotice() } : {}),
-      settings: await brain.settings(), memory_count: count ?? 0, memory_limit: cfg.maxMemories || null,
+      settings: await brain.settings(), tour_done: await brain.tourDone(), memory_count: count ?? 0, memory_limit: cfg.maxMemories || null,
       staged_count: await brain.stagedCount(),
       todo_open_count: await todos.openCount(), todo_staged_count: await todos.stagedCount(),
       project_active_count: await projects.activeCount(), project_staged_count: await projects.stagedCount(),
@@ -425,6 +450,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
       share_held_count: cfg.sharing ? await sharesFor(req.ownerId!).heldCount() : 0,
       // Whether they have accepted the beta disclaimer the app shows now.
       disclaimer: await acceptStatus(db, req.ownerId!),
+      legal: await legalStatus(db, req.ownerId!),
     });
   }));
   // The owner accepts the beta disclaimer: on the sign-in screen (sent right
@@ -434,6 +460,16 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     const problem = acceptProblem(b);
     if (problem) return void res.status(400).json({ error: problem });
     res.status(201).json(await recordAccept(db, req.ownerId!, { screen: b.screen as DisclaimerScreen, lang: b.lang as DisclaimerLang }));
+  }));
+  // The owner accepts the Terms and the Privacy Policy, with both boxes ticked.
+  // The time is the database's and the address is this request's, never the page's word.
+  api.post("/legal/accept", h(async (req, res) => {
+    const b = req.body ?? {};
+    const problem = legalProblem(b);
+    if (problem) return void res.status(400).json({ error: problem });
+    if (b.account !== req.ownerId) return void res.status(409).json({ error: "this was accepted for another account, so it was not saved", code: "account_changed" });
+    await recordLegal(db, req.ownerId!, { screen: b.screen as LegalScreen, lang: b.lang, ip: req.ip });
+    res.status(201).json(await legalStatus(db, req.ownerId!));
   }));
   // The owner's answer about OpenAI, or a change of it. Only here, by the
   // signed-in person: no app token reaches this router. A no counts from the
@@ -478,6 +514,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     res.json(await brainFor(req.ownerId!).updateSettings({
       paused: req.body?.paused, onboarded: req.body?.onboarded, review_writes: req.body?.review_writes,
     }));
+  }));
+  // The short tour was finished or skipped: it isn't shown to this account again.
+  api.post("/onboarding/tour", h(async (req, res) => {
+    if (req.body?.account !== req.ownerId) return void res.status(409).json({ error: "this page shows another account", code: "account_changed" });
+    await brainFor(req.ownerId!).finishTour();
+    res.json({ tour_done: true });
   }));
   // Omega: the account's public username. Nothing else about the account is
   // ever shown to anyone else.
@@ -944,6 +986,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     if (approve) {
       const problem = acceptProblem({ screen: "mcp_consent", version: b.accept, lang: b.lang }, ["mcp_consent"]);
       if (problem) return void res.status(400).json({ error: problem });
+      if (!await legal.allowed(req.ownerId!)) return void res.status(403).json({ error: LEGAL_REQUIRED, code: "legal_required" });
     }
     const r = await decide(db, cfg, req.ownerId!, b, approve, () => stillSignedIn(req));
     if (approve && r.status === 200)

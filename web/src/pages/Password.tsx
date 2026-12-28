@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, checkPassword, signOut, supabase } from "../api";
+import { checkPassword, press, savePassword, signOut, supabase, useApi, type Api, type Press } from "../api";
 import { NEW_PASSWORD_MIN, authKind, returnUrl } from "../account";
 import { useT } from "../i18n";
 import type { LinkProblem } from "../auth-url";
@@ -25,7 +25,7 @@ function serverProblem(t: ReturnType<typeof useT>["t"], err: unknown): string {
 /** What a new password disconnects: the account's connected AI apps and personal tokens. */
 interface Connected { apps: number; tokens: number }
 /** Counted on the server, without the ones that have expired; null when it couldn't be asked. */
-async function connected(): Promise<Connected | null> {
+async function connected(api: Api): Promise<Connected | null> {
   try {
     const { live } = await api<{ live?: { apps: number; personal: number } }>("/tokens");
     return live ? { apps: live.apps, tokens: live.personal } : null;
@@ -37,15 +37,17 @@ type Ended = "none" | "left" | "unknown";
 interface Saved { ended: Ended; othersOut: boolean }
 
 /** Ends the account's sessions in every other browser. False when that couldn't be confirmed. */
-async function signOutOthers(): Promise<boolean> {
-  try { return !(await supabase.auth.signOut({ scope: "others" })).error; } catch { return false; }
+async function signOutOthers(p: Press): Promise<boolean> {
+  // Named by its own token: another account's sessions elsewhere are never ended, whoever signs in meanwhile.
+  try { return !(await supabase.auth.admin.signOut((await p.session())!.access_token, "others")).error; } catch { return false; }
 }
 
 /** Says before the password is saved what saving it disconnects. */
 function DisconnectsNote() {
   const { t } = useT();
+  const api = useApi();
   const [now, setNow] = useState<Connected | null>(null);
-  useEffect(() => { let live = true; void connected().then(c => { if (live) setNow(c); }); return () => { live = false; }; }, []);
+  useEffect(() => { let live = true; void connected(api).then(c => { if (live) setNow(c); }); return () => { live = false; }; }, [api]);
   return <p className="muted small" data-testid="password-disconnects">{t.auth.disconnects}{now && <> {t.auth.connectedNow(now.apps, now.tokens)}</>}</p>;
 }
 /** Says the password is saved and what it ended, claiming only what was confirmed. `done` is the full sentence for when all of it was. */
@@ -53,7 +55,7 @@ function SavedNote({ saved, done, testId }: { saved: Saved; done: string; testId
   const { t } = useT();
   const [othersOut, setOthersOut] = useState(saved.othersOut);
   const [busy, setBusy] = useState(false);
-  async function again() { setBusy(true); setOthersOut(await signOutOthers()); setBusy(false); }
+  async function again() { setBusy(true); setOthersOut(await signOutOthers(press())); setBusy(false); }
   return <>
     <p className="ok" role="status" data-testid={testId}>{othersOut ? done : t.auth.savedHere}</p>
     {!othersOut && (
@@ -72,14 +74,16 @@ function SavedNote({ saved, done, testId }: { saved: Saved; done: string; testId
  *  had the old password (or an old session) is signed out everywhere else.
  *  The database disconnects the account's AI apps and personal tokens in the
  *  same step as the change (20270117000000); what is left is counted
- *  afterwards, so the page never says they are gone when they aren't. */
-async function saveNewPassword(password: string, currentPassword?: string, onSaved?: () => void): Promise<Saved> {
-  const { error } = await supabase.auth.updateUser(currentPassword ? { password, current_password: currentPassword } : { password });
-  if (error) throw error;
+ *  afterwards, so the page never says they are gone when they aren't.
+ *  `p`: every step is for the account the button was pressed on, or isn't taken. */
+async function saveNewPassword(p: Press, password: string, currentPassword?: string, onSaved?: () => void): Promise<Saved> {
+  const mine = await p.session();   // never another account's password
+  if (!mine) throw new Error("Auth session missing!");
+  await savePassword(mine, password, currentPassword);
   onSaved?.();
   // The password is already changed, so a failure from here on is said, not thrown.
-  const othersOut = await signOutOthers();
-  const left = await connected();
+  const othersOut = await signOutOthers(p);
+  const left = await connected(p.api);
   return { othersOut, ended: !left ? "unknown" : left.apps + left.tokens > 0 ? "left" : "none" };
 }
 
@@ -99,10 +103,11 @@ export function NewPasswordPage({ email, onSaved, onDone }: { email: string; onS
     e.preventDefault();
     const problem = newPasswordProblem(t, next, again);
     if (problem) { setError(problem); return; }
+    const p = press();
     setBusy(true); setError(null);
     // The mark that asks for a new password goes the moment it is saved, before the
     // message: a reload, or another tab, must not ask again.
-    try { setSaved(await saveNewPassword(next, undefined, onSaved)); }
+    try { setSaved(await saveNewPassword(p, next, undefined, onSaved)); }
     catch (err) { setError(serverProblem(t, err)); }
     finally { setBusy(false); }
   }
@@ -184,10 +189,11 @@ export function PasswordCard({ email }: { email: string }) {
     setNote(null); setSaved(null);
     const problem = newPasswordProblem(t, next, again);
     if (problem) { setError(problem); return; }
+    const p = press();
     setBusy(true); setError(null);
     try {
       if (!(await checkPassword(email, current))) { setError(t.auth.wrongCurrent); return; }
-      const after = await saveNewPassword(next, current);
+      const after = await saveNewPassword(p, next, current);
       setCurrent(""); setNext(""); setAgain("");
       setSaved(after);
     } catch (err) { setError(serverProblem(t, err)); }

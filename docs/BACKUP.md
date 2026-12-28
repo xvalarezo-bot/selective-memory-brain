@@ -59,6 +59,10 @@ vectors in the backup come back unused; `npm run openai:carry-over -- --clear-ot
 yes. A copy of the whole database made another way (Supabase's own backups) brings old answers back
 with it: empty both tables after restoring one.
 
+Format 5 adds the record of who accepted the Terms and the Privacy Policy (`legal_acceptances`, with
+the address they accepted from). Rebuild the backup job after applying migration `20270121000000`.
+Someone who accepted after the backup was made is asked again after a rebuild.
+
 The file holds every email address, hashed password and memory in the brain. Treat it like the
 database itself: keep it in the bucket and in Cloud Shell only, never on a laptop or in a chat, and
 delete any copy you download once you're done.
