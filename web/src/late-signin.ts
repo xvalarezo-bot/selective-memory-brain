@@ -8,12 +8,8 @@
 // refreshed token), so it is stopped there: the check and the write are one
 // step, with no wait between them.
 //
-// Form acceptance waits for the full storage-settling interval (App.tsx).
-// Once a conflicting sign-in is announced, the page waits for that exact session;
-// elapsed time never authorizes a session that conflicts with the announcement.
-// Without any notification, a competing write hidden beyond that interval cannot
-// be distinguished from an uncontested sign-in. Reload is the explicit recovery
-// for conflicting announcements that never converge.
+// Which of several sign-ins came last, and what a window shows until it can read that
+// one, is in signin-order.ts and App.tsx.
 import { AuthError, type Session } from "@supabase/supabase-js";
 import { SIGNED_IN_ELSEWHERE } from "./auth-url";
 
@@ -24,15 +20,16 @@ type Kept = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 const read = (raw: string | null): Partial<Session> | null => { try { return JSON.parse(raw ?? "null"); } catch { return null; } };
 const userOf = (raw: string | null) => read(raw)?.user?.id ?? null;
 
-/** `onRefused`: one came too late. `onKept`: one that was asked for here is in place now. */
-export function guardSignIns(onRefused: (late: { token: string; refresh: boolean }) => void, onKept: () => void = () => {}) {
+/** `onRefused`: one came too late. `onKept`: one that was asked for here is in place now. `onWritten`: this window has just stored
+ *  a sign-in (its new token included), or removed it. */
+export function guardSignIns(onRefused: (late: { token: string; refresh: boolean }) => void, onKept: () => void = () => {}, onWritten: (s: Partial<Session> | null) => void = () => {}) {
   const flights = new Set<Flight>(), answered = new Map<string, Flight>();
-  let kept: Kept | null = null, key = "", linked: string | null = null, last: string | null = null, mineAt: { token: string; at: number } | null = null;
+  let kept: Kept | null = null, key = "", linked: string | null = null, last: string | null = null;
   try { kept = window.localStorage; } catch { /* no storage: the auth client keeps the sign-in in this page alone */ }
 
   const storage: Kept | undefined = kept ? {
     getItem: k => kept!.getItem(k),
-    removeItem: k => kept!.removeItem(k),
+    removeItem: k => { kept!.removeItem(k); if (k === key) onWritten(null); },
     setItem: (k, value) => {
       const late = k === key ? read(value) : null, token = late?.access_token ?? "", flight = answered.get(token);
       if (flight) {
@@ -47,7 +44,7 @@ export function guardSignIns(onRefused: (late: { token: string; refresh: boolean
         if (flight.link) linked = mine;
       }
       kept!.setItem(k, value);
-      if (token) mineAt = { token, at: performance.now() };
+      if (late?.user) onWritten(late);
       if (flight && !flight.refresh) onKept();
     },
   } : undefined;
@@ -59,8 +56,6 @@ export function guardSignIns(onRefused: (late: { token: string; refresh: boolean
     /** What this browser holds now, as this page reads it; undefined when it keeps nothing. News from another window can come
      *  before the page reads what that window wrote (Firefox does this). */
     held: (): Partial<Session> | null | undefined => kept ? read(kept.getItem(key)) : undefined,
-    /** How long ago this window itself wrote the sign-in it reads now; null when another window wrote it. */
-    ownAge: (): number | null => mineAt && kept && read(kept.getItem(key))?.access_token === mineAt.token ? performance.now() - mineAt.at : null,
     /** Whether a change to the browser's storage is about the sign-in. */
     about: (e: StorageEvent) => e.key === null || e.key === key,
     /** This sign-in was answered here, and another account's has taken its place since: news of it is old. */

@@ -4,6 +4,7 @@ import { STRINGS, currentLang } from "./i18n";
 import { clearInvite } from "./invite";
 import { guardSignIns, tellKept } from "./late-signin";
 import type { OpenAIAnswer } from "./openai-state";
+import { SignInOrder, orderBetweenWindows, type Who } from "./signin-order";
 import { serverError } from "./server-errors";
 import { useState } from "react";
 
@@ -44,22 +45,31 @@ const signIns = guardSignIns(({ token, refresh }) => {
   // One nobody will use doesn't stay open on the auth server. A refreshed one is an older sign-in, which may still be open elsewhere.
   if (!refresh) { void supabase.auth.admin.signOut(token, "local").catch(() => {}); tellKept(true); }
   readAgain();
-}, () => tellKept(false));
+}, () => tellKept(false), s => { const key = keyOf(s); if (key !== order.last() || key === null) tellOthers(key); });
+/** Which sign-in came last in this browser, whatever order its windows hear of it in. */
+export const order = new SignInOrder();
+let tellOthers: (key: Who) => void = () => {};
+let onTold: () => void = () => {};
+export function whenTold(fn: () => void) { onTold = fn; }
 const auth = startAuth(options => {
   const client = createClient(cfg?.supabaseUrl ?? "http://invalid.local", cfg?.supabaseAnonKey ?? "missing", { auth: { ...options, ...(signIns.storage ? { storage: signIns.storage } : {}) }, global: { fetch: authFetch } });
-  signIns.keepsUnder((client.auth as unknown as { storageKey: string }).storageKey);
+  const under = (client.auth as unknown as { storageKey: string }).storageKey;
+  signIns.keepsUnder(under); order.restart(storedSignIn() ?? null);
+  tellOthers = orderBetweenWindows(order, `${under}-order`, () => onTold());
   return client;
 });
 export const supabase = auth.client;
 /** How long the page waits for the browser's storage to say what another window's news says, before it says that it
  *  is waiting. A deadline never authorizes a conflicting session. Tests shorten it. */
-export const switchSettings = { waitMs: 3_000, everyMs: 50, laterMs: 500 };
+export const switchSettings = { waitMs: 3_000, everyMs: 50, laterMs: 500, newsMs: 250 };
 /** The sign-in that requests go out as, as this page reads the browser's storage; undefined when there is no storage. */
-export function storedSignIn(): string | null | undefined {
+export function storedSignIn(): Who | undefined {
   const held = signIns.held();
-  return held === undefined ? undefined : signInKey(held?.user && held.access_token ? held as Session : null)!;
+  return held === undefined ? undefined : keyOf(held);
 }
-export const ownSignInAge = signIns.ownAge;
+/** That sign-in itself. */
+export function storedSession(): Session | null { const held = signIns.held(); return held && keyOf(held) ? held as Session : null; }
+function keyOf(s: Partial<Session> | null): Who { return s?.user && s.access_token ? signInKey(s as Session)! : null; }
 export const aboutSignIn = signIns.about;
 /** What the page is told of a sign-in: whether it is still news, or another account has come since. */
 export function hearSignIn(s: Session): boolean { if (signIns.replaced(s.access_token)) return false; signIns.seen(s.user.id); return true; }

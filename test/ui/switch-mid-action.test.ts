@@ -147,7 +147,7 @@ const PRESSES: Record<string, Press> = {
   "password: saving the new one": { at: "/profile", press: async () => { const f = byTest("profile-password")!; await fill("a-long-password-1", f); await submit("Change", f); }, first: /PUT \/user/ },
   "password: after a reset link": { at: "/", before: () => sessionStorage.setItem("password-recovery", A), press: async () => { await fill("a-long-password-1"); await submit("Save"); }, first: /PUT \/user/ },
   "moving to another page": { at: "/todos", press: async () => { await act(async () => { [...document.querySelectorAll("a")].find(a => a.getAttribute("href") === "/rooms")!.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }) as any); }); }, first: /GET \/me/, noInvite: true },
-  "signing in, with a box ticked on the form": { at: "/todos", press: async () => { await unmount(); sessionStorage.setItem("pending-disclaimer-accept", JSON.stringify({ version: "test", lang: "en", email: EMAIL })); await mount(); }, first: /POST \/disclaimer\/accept/ },
+  "signing in, with a box ticked on the form": { at: "/todos", me: { disclaimer: BETA }, press: async () => { await unmount(); sessionStorage.setItem("pending-disclaimer-accept", JSON.stringify({ version: "test", lang: "en", email: EMAIL })); await mount(); }, first: /POST \/disclaimer\/accept/ },
   "sign out": { at: "/profile", press: () => click([...main().querySelectorAll("button")].find(b => b.textContent === "Sign out")), first: /POST \/logout/ },
 };
 /** All that a late step could touch. */

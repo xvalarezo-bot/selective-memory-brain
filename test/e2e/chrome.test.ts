@@ -904,6 +904,25 @@ for (const lag of [500, 4500]) test(`two windows: one that hears of a confirmati
   } finally { await ctx.close(); }
 });
 
+test("two windows: one that was busy while the other signed out and in as someone else, and hears of both at once, follows by itself", { skip }, async () => {
+  const [a, b] = [await signUp(), await signUp()], ctx = await browser.newContext();
+  try {
+    const [one, two] = [await ctx.newPage(), await ctx.newPage()];
+    const signIn = async (p: Page, u: { email: string; password?: string }) => {
+      await p.getByLabel("Email").first().fill(u.email); await p.getByLabel("Password").first().fill(u.password!);
+      await p.getByTestId("beta-accept").check(); await p.locator('form button[type="submit"]').first().click();
+    };
+    const shows = (p: Page, who: string) => p.getByTestId("signed-in-email").filter({ hasText: who }).waitFor({ timeout: 20_000 });
+    await one.goto(`${h.base}/`); await signIn(one, a); await shows(one, a.email);
+    await two.goto(`${h.base}/`); await shows(two, a.email);
+    // Nothing runs in the first window for eight seconds: what the second one says waits for it.
+    const busy = one.evaluate(() => { for (const end = Date.now() + 8_000; Date.now() < end;); });
+    await two.getByRole("button", { name: "Sign out", exact: true }).first().click(); await two.getByRole("tab", { name: "Sign in" }).waitFor();
+    await signIn(two, b); await shows(two, b.email); await busy;
+    await shows(one, b.email); assert.equal(await one.getByTestId("catching-up").count(), 0);
+  } finally { await ctx.close(); }
+});
+
 test("two windows: simultaneous sign-ins converge automatically or through Reload, with no acceptance for the loser", { skip }, async () => {
   const users = [await signUp(), await signUp()], ctx = await browser.newContext();
   try {
@@ -925,8 +944,8 @@ test("two windows: simultaneous sign-ins converge automatically or through Reloa
       const gate = p.getByTestId("beta-gate"), app = p.getByTestId("signed-in-email"), waiting = p.getByTestId("catching-up");
       await app.or(gate).or(waiting).first().waitFor({ timeout: 15_000 });
       if (await waiting.isVisible()) {
-        // Conflicting announcements never authorize a timed fallback. Explicit
-        // Reload recovers from the actual shared storage, without accepting the loser.
+        // Two written in the same millisecond, and the storage kept the other one than the windows
+        // agreed on: no account is shown on a timer. Reload goes by what is stored, without accepting the loser.
         const winner = await stored(p);
         assert.deepEqual(accepted.filter(x => x !== winner), []);
         await waiting.getByRole("button", { name: "Reload the page", exact: true }).click();

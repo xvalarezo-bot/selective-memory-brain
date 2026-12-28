@@ -1,6 +1,6 @@
 import { SkyCameras, newCameras } from "./skyCamera";
 import { useMemo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { aboutSignIn, api, configured, followIfChanged, hearSignIn, storedSignIn, switchSettings, linkAccount, press, showing, forgetSignInEnded, rereadSignInWith, showAccount, linkProblem, openaiConsentVersion, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
+import { aboutSignIn, api, configured, followIfChanged, hearSignIn, order, storedSession, storedSignIn, switchSettings, whenTold, linkAccount, press, showing, forgetSignInEnded, rereadSignInWith, showAccount, linkProblem, openaiConsentVersion, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
 import { ErrorBoundary, CrashNote, CrashPage } from "./ErrorBoundary";
 import { LinkProblemNote, NewPasswordPage } from "./pages/Password";
 import { ConfirmPage } from "./pages/Confirm";
@@ -141,8 +141,8 @@ function Shell() {
   const [switching, setSwitching] = useState(false);
   // It has taken long: the page says so, and offers to reload.
   const [stalled, setStalled] = useState(false);
-  /** Latest announced sign-in and the original deadline for explaining the wait. */
-  const awaiting = useRef<{ target: string | null | undefined; until: number } | null>(null);
+  /** Set while the page waits until it can read the sign-in that came last: which one, and when to say so. */
+  const awaiting = useRef<{ target: string | null; heard: number; until: number } | null>(null);
   const session = switching ? undefined : signedIn;
   // The sign-in couldn't be read (offline, no answer): say so, with a way to try again.
   const [sessionError, setSessionError] = useState<string | null>(null);
@@ -162,7 +162,9 @@ function Shell() {
   /** Goes by what is stored now, unless the page waits for that to change. */
   const reread = useCallback(() => {
     const turn = news.current;
-    if (!awaiting.current) void readSession().then(s => { if (!awaiting.current && news.current === turn) setSession(s); }, () => {});
+    if (awaiting.current) return;
+    // Read before newer news came: that news shows what is here now.
+    void readSession().then(s => { if (news.current === turn) { order.heard(signInKey(s) ?? null, true); setSession(s); } }, () => {});
   }, [setSession]);
   useEffect(() => { nobodyHere(session === null); }, [session === null]); // eslint-disable-line react-hooks/exhaustive-deps
   const cameras = useMemo(newCameras, [session?.user.id]);
@@ -202,16 +204,16 @@ function Shell() {
       else if (recoveringAccount() && recoveringAccount() !== id) setRecoveringFor(null);
       // Signed out, the sign-in form says it; signed in, the app does (and only for this page load).
       if (session) setProblem(p);
-      if (!awaiting.current && news.current === turn) setSession(session);
+      if (news.current === turn) setSession(session);
     }, (e: unknown) => { if (live) setSessionError(e instanceof Error ? e.message : t.failed); });
     return () => { live = false; };
   }, [startTry, setRecoveringFor, setSession]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    // Retired session identities cannot become new sign-ins through SDK replay.
-    // Keep these for this mounted page; a fresh sign-in has a fresh session id.
-    const retired = new Set<string>();
-    let latest = storedSignIn();
-    let timer: ReturnType<typeof setTimeout> | undefined, look = () => {};
+    // The page has just opened: what is stored now is all it knows of.
+    order.restart(storedSignIn() ?? null);
+    /** What the auth client said last of the sign-in that counts. */
+    let said: { key: string | null; e: string; s: Session | null } | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const show = (e: string, s: Session | null) => {
       if (e === "PASSWORD_RECOVERY" && s) setRecoveringFor(s.user.id);
       else if (e === "SIGNED_OUT" || (s && recoveringAccount() && recoveringAccount() !== s.user.id)) setRecoveringFor(null);
@@ -220,49 +222,55 @@ function Shell() {
       if (s) setSessionError(null);
       setSession(s);
     };
-    // A change that the wait below looks for may have just come.
-    const changedLate = (e: StorageEvent) => { if (aboutSignIn(e)) look(); };
+    /** Shows the sign-in that came last once the storage has it, and nobody until then. */
+    const follow = () => {
+      clearTimeout(timer);
+      const target = order.last(), held = storedSignIn(), now = Date.now();
+      const about = said?.key === target ? said : null;
+      if (awaiting.current?.target !== target) {
+        if (!awaiting.current && signInKey(signedInNow.current) === target && !about) return;   // on the page already
+        news.current++;
+      }
+      // The auth client's own news says what kind of sign-in it is (a reset link asks for a new password), and comes with this.
+      if (held === undefined ? about : held === target && (about || (awaiting.current && now >= awaiting.current.heard + switchSettings.newsMs))) {
+        said = null;
+        return show(about?.e ?? (target ? "SIGNED_IN" : "SIGNED_OUT"), about ? about.s : storedSession());
+      }
+      if (!awaiting.current) {
+        // From here on nothing goes out as the account that was on the page, also before it is drawn again.
+        uid.current = null; showAccount(undefined); setSwitching(true);
+        awaiting.current = { target, heard: now, until: now + switchSettings.waitMs };
+      } else if (awaiting.current.target !== target) awaiting.current = { target, heard: now, until: awaiting.current.until };
+      const late = now >= awaiting.current.until;
+      if (late) setStalled(true);
+      timer = setTimeout(follow, late ? switchSettings.laterMs : switchSettings.everyMs);
+    };
+    // A change that the page waits for may have just come.
+    const changedLate = (e: StorageEvent) => { if (awaiting.current && aboutSignIn(e)) follow(); };
     window.addEventListener("storage", changedLate);
+    whenTold(follow);
     const { data } = supabase.auth.onAuthStateChange((e, s) => {
       // The first session comes through the line above, together with what the link was.
       if (e === "INITIAL_SESSION") return;
-      const key = signInKey(s), was = storedSignIn();
-      if (key && retired.has(key)) {
-        if (awaiting.current || was !== key) return;
-        // An explicit restoration already in storage is different from a replay.
-        retired.delete(key);
-      }
-      // Duplicate notifications only wake the existing poll. They never extend
-      // its deadline or replace its target with an intermediate storage value.
-      if (awaiting.current?.target === key) { look(); return; }
+      const key = signInKey(s) ?? null, held = storedSignIn();
+      order.heard(key, !awaiting.current && held === key);
+      // An older one, said again or heard late.
+      if (order.last() !== key) return;
+      // The one on the page, said again: no reason to wait for it if the storage has another one, whose own news is on its way.
+      if (!awaiting.current && held !== undefined && held !== key && signInKey(signedInNow.current) === key) return;
+      // Told late: another account signed in here since, so that is the one to show.
       if (s && !hearSignIn(s)) return reread();
-      if (latest && latest !== key) retired.add(latest);
-      if (was && was !== key) retired.add(was);
-      latest = key;
-      ++news.current;
-      clearTimeout(timer); look = () => {};
-      if (was === undefined || was === key) return show(e, s);
-      const until = awaiting.current?.until ?? Date.now() + switchSettings.waitMs;
-      awaiting.current = { target: key, until }; setSwitching(true);
-      look = () => {
-        clearTimeout(timer);
-        // Only the latest announcement can release the wait. B becoming readable
-        // after C was announced does not authorize even a single request as B.
-        if (storedSignIn() === key) { look = () => {}; return show(e, s); }
-        const late = Date.now() >= until;
-        if (late) setStalled(true);
-        timer = setTimeout(look, late ? switchSettings.laterMs : switchSettings.everyMs);
-      };
-      timer = setTimeout(look, switchSettings.everyMs);
+      if (said?.key !== key || said.e !== "PASSWORD_RECOVERY") said = { key, e, s };
+      follow();
     });
     // The new password was saved in another tab: this one stops asking for it.
     const stop = onRecoveryDoneElsewhere(() => setRecoveringForState(null));
-    return () => { news.current++; clearTimeout(timer); data.subscription.unsubscribe(); window.removeEventListener("storage", changedLate); stop(); };
+    return () => { news.current++; clearTimeout(timer); whenTold(() => {}); data.subscription.unsubscribe(); window.removeEventListener("storage", changedLate); stop(); };
   }, [setRecoveringFor, setSession, reread]);
 
-  // A beta-notice accept ticked on the sign-in form is sent once the session
-  // starts; /me is read only after it, so it shows the accept.
-  const accepting = useRef<Promise<unknown>>(Promise.resolve());
+  // What was ticked on the sign-in form is sent a while after the session starts. Only an
+  // account that still has something to accept waits for it: /me is read again after it. True if anything was sent.
+  const accepting = useRef<Promise<boolean>>(Promise.resolve(false));
   const uid = useRef<string | null>(null);
   uid.current = session?.user.id ?? null;
   const signedInNow = useRef(session);
@@ -283,19 +291,25 @@ function Shell() {
    *  screen waiting on the new /me (the beta notice) can say so and offer its buttons again. */
   const refreshMe = useCallback(async (opts?: { rethrow?: boolean }) => {
     const asked = uid.current;
-    await accepting.current;
-    if (!asked || awaiting.current || asked !== uid.current) return;   // asked for an account that has left the page: the one here reads its own
-    const read = readStarted(asked);
+    if (!asked) return;
+    // About whoever it was read as, and never over anything newer (openai-state.ts).
+    const readMe = async () => {
+      const read = readStarted(asked), ticket = countRead();
+      try { const me = await api<Me>("/me"); readFinished(read, me.id, me.openai); return { me, ticket }; }
+      catch (e) { readFailed(read); throw e; }
+    };
     let waits = false;
     try {
-      const ticket = countRead();
-      const fresh = await api<Me>("/me");
+      let { me: fresh, ticket } = await readMe();
+      // Something has to be accepted, and may have been ticked on the form already: then its screen isn't shown.
+      if (mustAccept(fresh)) {
+        const sent = await accepting.current;
+        if (asked !== uid.current) return;   // another account is here by now, with its own /me
+        if (sent) ({ me: fresh, ticket } = await readMe());
+      }
       waits = mustAccept(fresh);
-      // About whoever it was read as, and never over anything newer (openai-state.ts).
-      readFinished(read, fresh.id, fresh.openai);
       if (asked && asked === uid.current) { setMeOf({ uid: asked, me: fresh }); setMeError(null); countReadDone(fresh.memory_count, ticket); }
     } catch (e: any) {
-      readFailed(read);
       // A screen already showing keeps its counts; only a first load that fails says so, with a way out.
       // Another account is here by now, before this one's brain ever loaded: the page goes on to it, with no error that Try again can't end.
       if (asked === uid.current && !loaded.current) followIfChanged(e);
@@ -304,7 +318,7 @@ function Shell() {
       if (opts?.rethrow === true) throw e;
     }
     // Refused before that, when no screen shows it either: read once it is accepted.
-    if (awaiting.current || asked !== uid.current || waits) return;
+    if (asked !== uid.current || waits) return;
     // The username names the account at the foot of the sidebar; it is not needed to show the app.
     api<Profile>("/profile").then(p => { if (asked && asked === uid.current) setProfileOf({ uid: asked, profile: p }); }).catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -328,11 +342,17 @@ function Shell() {
     setMeError(null);
     if (!signedInAs) { setMeOf(null); setProfileOf(null); return; }
     // So is what was ticked on the sign-up form, for that same address only.
-    // Allow the full storage-settling interval before sending form choices. A
-    // notification that starts a wait invalidates this effect and its choices.
-    let moment: Promise<unknown> | undefined, gone = false;
-    const stays = async () => { await (moment ??= new Promise(r => setTimeout(r, switchSettings.waitMs))); const held = storedSignIn(); return !gone && !awaiting.current && (held === undefined || held === signedInAs); };
-    accepting.current = Promise.all([sendPendingAccept(session?.user.email, stays), session ? sendSignupLegal(session.user.id, session.user.email, undefined, stays) : null]);
+    // Neither goes out before another window's sign-in had the time to be heard of here: nothing is accepted for an account that lost its place.
+    let moment: Promise<unknown> | undefined;
+    const id = session!.user.id, stays = async () => {
+      await (moment ??= new Promise(r => setTimeout(r, switchSettings.waitMs)));
+      if (gone || uid.current !== id) return false;
+      if ((storedSignIn() ?? signedInAs) === signedInAs) return true;
+      reread();   // another account's by now, and no news of it came
+      return false;
+    };
+    let gone = false;
+    accepting.current = Promise.all([sendPendingAccept(session!.user.email, stays), sendSignupLegal(id, session!.user.email, undefined, stays)]).then(sent => sent.some(Boolean));
     void refreshMe();
     return () => { gone = true; };
   }, [signedInAs, refreshMe]); // eslint-disable-line react-hooks/exhaustive-deps

@@ -77,15 +77,15 @@ export function forgetSignupLegal(email?: string | null) {
   } catch { /* nothing kept */ }
 }
 
-/** Records what this address ticked at sign-up, if anything. If it can't, the first screen asks.
+/** Records what this address ticked at sign-up, if anything. True if it did. If it can't, the first screen asks.
  *  `stays`: says, before anything is sent, whether this sign-in is still the one here. */
-export async function sendSignupLegal(account: string, email: string | null | undefined, now = Date.now(), stays = async () => true): Promise<void> {
+export async function sendSignupLegal(account: string, email: string | null | undefined, now = Date.now(), stays = async () => true): Promise<boolean> {
   const p = waiting(now);
-  if (!p || typeof p.email !== "string" || !sameEmail(p.email, email)) return;   // ticked for another address: not this account's
+  if (!p || typeof p.email !== "string" || !sameEmail(p.email, email)) return false;   // ticked for another address: not this account's
   // Older wording was on the form: it counts for nothing now.
-  if (p.terms !== termsVersion || p.privacy !== privacyVersion) return forgetSignupLegal();
-  if (!await stays()) return;
-  try { await acceptLegal(account, "signup", p.lang === "es" ? "es" : "en", api); forgetSignupLegal(email); } catch { /* the first screen asks */ }
+  if (p.terms !== termsVersion || p.privacy !== privacyVersion) { forgetSignupLegal(); return false; }
+  if (!await stays()) return false;
+  try { await acceptLegal(account, "signup", p.lang === "es" ? "es" : "en", api); forgetSignupLegal(email); return true; } catch { return false; /* the first screen asks */ }
 }
 
 /** For an account from before the boxes, or after the documents changed: the

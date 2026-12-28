@@ -352,3 +352,184 @@ test("duplicate announcements preserve the original waiting deadline", async () 
   assert.deepEqual(fake.calls, []);
   put(second()); await storageEvent(); assert.equal(shows(), OTHER_EMAIL);
 }));
+
+// ------------------------------------------------ in whatever order this window hears of it
+// A window that was asleep or busy hears of several changes at once, late, or before it can read them.
+const tellers: BroadcastChannel[] = [];
+after(() => { for (const c of tellers) c.close(); });
+const channel = () => { const c = new BroadcastChannel(`${STORAGE_KEY}-order`); tellers.push(c); return c; };
+const keyIn = (s: object | null) => fake.apiModule.signInKey(s) ?? null;
+/** The other window's message of when it wrote, as it arrives here. */
+const told = async (s: object | null, at: number) => { const c = channel(); await act(async () => { c.postMessage({ key: keyIn(s), at }); await sleep(5); }); };
+const heard = (s: object | null) => act(async () => { await auth()._notifyAllSubscribers(s ? "SIGNED_IN" : "SIGNED_OUT", s, false); });
+const again = () => fakeSession({ n: 9, sid: "sid-again" }), other = () => fakeSession({ other: true, n: 5, sid: "sid-other-2" });
+const HISTORIES: Record<string, () => (object | null)[]> = {
+  "another account": () => [second()], "a sign-out": () => [null], "a sign-out, then another account": () => [null, second()], "a sign-out, then the same account again": () => [null, again()],
+  "another account, then its sign-out": () => [second(), null], "two accounts": () => [second(), again()], "another account, out, and in again": () => [second(), null, other()],
+};
+/** The same numbers every time. */
+const dice = (seed: number) => () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+for (const [what, make] of Object.entries(HISTORIES)) test(`heard of in any order, early or late: ${what}`, async () => hurried(async () => {
+  const roll = dice(what.length * 7919), wrong: string[] = [];
+  for (let k = 0; k < 8; k++) {
+    const h = make(), t0 = Date.now() - 5000, trail: string[] = [], name = (s: any) => s ? whoSent(`Bearer ${s.access_token}`)!.session_id! : "nobody", known = new Set<number>();
+    await open("/todos", first()); await settle(40); fake.calls = [];
+    // Every message and all news once, shuffled; the storage moves on in its own time, always forward; and the auth client says again what is stored.
+    const steps: [string, () => Promise<unknown>][] = h.flatMap((s, i) => [[`told ${name(s)}`, () => { known.add(i); return told(s, t0 + i * 100); }], [`heard ${name(s)}`, () => { known.add(i); return heard(s); }]]);
+    for (let i = steps.length - 1; i > 0; i--) { const j = Math.floor(roll() * (i + 1)); [steps[i], steps[j]] = [steps[j], steps[i]]; }
+    // A window tells the time just before the news. The other half of the runs mix those two up as well, and only have to end right.
+    const inTurn = k % 2 === 0;
+    if (inTurn) for (const s of h) { const a = steps.findIndex(x => x[0] === `told ${name(s)}`), b = steps.findIndex(x => x[0] === `heard ${name(s)}`); if (b < a) [steps[a], steps[b]] = [steps[b], steps[a]]; }
+    const spots = h.map(() => k % 5 === 0 ? 0 : k % 5 === 1 ? steps.length : Math.floor(roll() * (steps.length + 1))).sort((a, b) => a - b);
+    let landed = 0, sentBefore = 0;
+    for (let i = 0; i <= steps.length; i++) {
+      while (landed < h.length && spots[landed] <= i) { put(h[landed]); trail.push(`stored ${name(h[landed])}`); landed++; }
+      if (roll() < 0.3) { const now = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null"); if (now) { trail.push(`again ${name(now)}`); await heard(now); } }
+      // What went out until now went out before the next one is heard of.
+      await settle(roll() < 0.4 ? 40 : 15); sentBefore = fake.calls.length;
+      if (i < steps.length) { trail.push(steps[i][0]); await steps[i][1](); await settle(10); }
+      // Once a later change is heard of, nothing goes out as one before it, or as nobody.
+      const newest = Math.max(-1, ...known), allowed = new Set(h.slice(Math.max(newest, 0)).concat(newest < 0 ? [first()] : []).map(name));
+      for (const c of fake.calls.slice(sentBefore)) { const as = whoSent(c.auth)?.session_id ?? "nobody"; if (inTurn && !allowed.has(as) || as === "nobody") wrong.push(`${trail.join(", ")}: ${c.path} as ${as}`); }
+    }
+    await settle(320); const last = h.at(-1) as any;
+    if (shows() !== (last ? last.user.email : null) || byTest("catching-up")) wrong.push(`${trail.join(", ")}: ends on ${shows()}${byTest("catching-up") ? ", waiting" : ""}`);
+  }
+  assert.deepEqual(wrong.slice(0, 6), []);
+}));
+
+test("an old sign-out heard after a newer sign-in here changes nothing, and one from now does", async () => hurried(async () => {
+  hold(/grant_type=password/); const mine = held!; await WAYS.password.start(); await until("the request", () => mine.hit); const before = Date.now() - 50;
+  mine.go(); await until("the app", () => shows() === EMAIL); fake.calls = [];
+  await told(null, before); await heard(null); await settle(300); assert.equal(shows(), EMAIL); assert.equal(!!byTest("catching-up"), false);
+  await told(null, Date.now() + 5); await heard(null); await settle(300); assert.notEqual(shows(), EMAIL); put(null); await settle(150); assert.equal(shows(), null);
+}));
+
+test("of two sign-ins at almost the same moment, the window with the last one goes on by itself, and accepts once", async () => hurried(async () => {
+  const answer = await signsUp(), before = Date.now() - 1; await act(async () => { answer(); while (kept()?.[0] !== A) await sleep(1); });
+  await told(second(), before); await heard(second()); await settle(700);
+  assert.equal(shows(), EMAIL); assert.equal(!!byTest("catching-up"), false); assert.deepEqual(accepts().map(a => a[1]), [A, A]);
+}));
+
+test("this window tells the others when it signs in and out, and not when its token is refreshed", async () => {
+  const c = channel(), got: any[] = []; c.onmessage = e => { got.push(e.data); };
+  hold(/grant_type=password/); const mine = held!; await WAYS.password.start(); await until("the request", () => mine.hit); got.length = 0; const from = Date.now();
+  mine.go(); await until("the app", () => shows() === EMAIL); await settle(); assert.deepEqual(got.map(g => g.key), [`${A}:sid-late`]); assert.ok(got[0].at >= from);
+  held = null; await act(async () => { await auth().refreshSession(); }); await settle(); assert.equal(got.length, 1);
+  await act(async () => { await auth().signOut({ scope: "local" }); }); await settle(); assert.deepEqual(got.map(g => g.key), [`${A}:sid-late`, null]); assert.ok(got[1].at > got[0].at); c.close();
+  // Anything else on that channel is nothing to go by.
+  await open("/todos", first()); const d = channel(); await act(async () => { for (const x of [null, "x", { key: 5, at: 1 }, { key: "k", at: "now" }, { key: "k" }]) d.postMessage(x); await sleep(20); }); await settle(); assert.equal(shows(), EMAIL);
+});
+
+test("a message with no news after it: the page follows what is stored a moment later", async () => hurried(async () => {
+  Object.assign(fake.apiModule.switchSettings, { newsMs: 100 });
+  try { await open("/todos", first()); put(second()); await told(second(), Date.now()); await settle(40); assert.equal(shows(), "nothing known", "its news may say that it is a reset link's"); await settle(200); assert.equal(shows(), OTHER_EMAIL); }
+  finally { fake.apiModule.switchSettings.newsMs = 250; }
+}));
+
+test("a reset link's news keeps asking for a new password when the same sign-in is said again before it can be read", async () => hurried(async () => {
+  await open("/"); await elsewhere("PASSWORD_RECOVERY", second()); await heard(second()); put(second()); await settle(100); assert.equal(sessionStorage.getItem("password-recovery"), B);
+}));
+
+test("a second change keeps the time at which the page says that it waits", async () => hurried(async () => {
+  await open("/todos", first()); await heard(second()); await settle(120); await heard(again()); await settle(110); assert.ok(byTest("catching-up"));
+}));
+
+/** The page reads the sign-in slowly: it gets what was stored when it asked, only once `go` is called. */
+async function readsSlowly(run: (go: () => Promise<void>, slow: (on: boolean) => void) => Promise<void>) {
+  const auth_ = fake.apiModule.supabase.auth, real = auth_.getSession; let let_!: () => void; const wait = new Promise<void>(r => { let_ = r; });
+  try { await run(async () => { await act(async () => { let_(); await sleep(20); }); }, on => { auth_.getSession = on ? async () => { const r = await real.call(auth_); await wait; return r; } : real; }); }
+  finally { auth_.getSession = real; let_(); }
+}
+const asksAgain = () => act(async () => { fake.apiModule.followIfChanged(new fake.apiModule.ApiError("x", 0, "changed")); await sleep(5); });
+/** Whether the first account's app was drawn at any moment, or, with `stays`, the second one's went away. */
+async function neverFirst(run: () => Promise<void>, stays = false) {
+  let seen = false; const o = new window.MutationObserver(() => { seen ||= shows() === EMAIL || (stays && shows() !== OTHER_EMAIL); }); o.observe(document.body as any, { childList: true, subtree: true, characterData: true });
+  try { await run(); } finally { o.disconnect(); } assert.equal(seen, false, "the first account's app came back, or the second one's went away, for a moment");
+}
+test("the sign-in read before newer news came never takes its place, not for a moment", async () => {
+  for (const how of ["a request found another account's", "the page has just opened"]) await readsSlowly(async (go, slow) => {
+    await open("/todos", first());
+    if (how === "the page has just opened") { await unmount(); slow(true); await mount(); } else { slow(true); await asksAgain(); }
+    slow(false); await comes(second()); await settle(); assert.equal(shows(), OTHER_EMAIL, how);
+    await neverFirst(async () => { await go(); await settle(); }, true); assert.equal(shows(), OTHER_EMAIL, `${how}: the older one`);
+  });
+  // The same, while the news can't be read yet.
+  await readsSlowly(async (go, slow) => { await open("/todos", first()); slow(true); await asksAgain(); slow(false); await heard(second());
+    await neverFirst(async () => { await go(); await settle(); put(second()); await settle(150); }); assert.equal(shows(), OTHER_EMAIL); });
+});
+test("a sign-in read for a page that has closed since says nothing to the next one", async () => hurried(async () => readsSlowly(async (go, slow) => {
+  await open("/todos", first()); slow(true); await asksAgain(); slow(false); await unmount(); put(second()); await mount(); await settle(); assert.equal(shows(), OTHER_EMAIL);
+  await go(); await told(second(), Date.now() - 1000); await settle(300); assert.equal(shows(), OTHER_EMAIL); assert.equal(!!byTest("catching-up"), false);
+})));
+test("while the page is opening, a change of the storage doesn't take the place of the first reading", async () => hurried(async () => readsSlowly(async (go, slow) => {
+  Object.assign(fake.apiModule.switchSettings, { newsMs: 40 });
+  await open("/todos", first()); await unmount(); slow(true); await mount(); slow(false); await storageEvent(); await settle(120); assert.equal(shows(), "nothing known"); assert.equal(!!byTest("catching-up"), false);
+  await go(); await settle(); assert.equal(shows(), EMAIL);
+})));
+test("an account that took the place with no news: the one before, said again, changes nothing", async () => hurried(async () => {
+  // The page is still on the first one, and no request has found the other yet.
+  await open("/todos", first()); put(second()); await heard(first()); await settle(300); assert.equal(!!byTest("catching-up"), false); assert.equal(shows(), EMAIL);
+  // It has followed by a request.
+  await asksAgain(); await settle(); assert.equal(shows(), OTHER_EMAIL); await heard(first()); await settle(300); assert.equal(!!byTest("catching-up"), false); assert.equal(shows(), OTHER_EMAIL);
+}));
+test("an older sign-in that is stored again, and said again, is the one here now", async () => hurried(async () => {
+  await open("/todos", first()); put(second()); await heard(second()); await settle(); assert.equal(shows(), OTHER_EMAIL);
+  put(first()); await heard(first()); await settle(300); assert.equal(shows(), EMAIL); assert.equal(!!byTest("catching-up"), false);
+}));
+test("another account's is stored right after this window's own, before its news: the page shows that one, though nothing says so", async () => hurried(async () => {
+  hold(/grant_type=password/); const mine = held!; await WAYS.password.start(); await until("the request", () => mine.hit);
+  // This window tells the others as soon as it has stored its own.
+  const real = BroadcastChannel.prototype.postMessage; let done = false;
+  BroadcastChannel.prototype.postMessage = function (m: any) { if (!done && m?.key === `${A}:sid-late`) { done = true; put(second()); } return real.call(this, m); };
+  try { mine.go(); await settle(300); } finally { BroadcastChannel.prototype.postMessage = real; }
+  assert.equal(done, true); assert.equal(!!byTest("catching-up"), false); assert.equal(shows(), OTHER_EMAIL);
+}));
+test("a newer change gets its own moment for its news", async () => hurried(async () => {
+  Object.assign(fake.apiModule.switchSettings, { newsMs: 150 });
+  try { await open("/todos", first()); await told(second(), Date.now()); await settle(130); put(again()); await told(again(), Date.now()); await settle(60); assert.equal(shows(), "nothing known"); await settle(200); assert.equal(shows(), EMAIL); }
+  finally { fake.apiModule.switchSettings.newsMs = 250; }
+}));
+test("the wait for what was ticked ends just as another account is heard of: it isn't sent", async () => hurried(async () => {
+  await open("/"); await unmount(); put(first()); sessionStorage.setItem("pending-disclaimer-accept", JSON.stringify({ version: "test", lang: "en", email: EMAIL })); await mount(); fake.calls = [];
+  // The news, and the end of the wait before the page is drawn again.
+  await act(async () => { await auth()._notifyAllSubscribers("SIGNED_IN", second(), false); await sleep(260); }); assert.deepEqual(accepts(), []); put(second()); await settle(150);
+}));
+
+test("from the moment of the news, before the page is drawn again, nothing goes out as the account before", async () => {
+  await open("/todos", first()); const { press, api } = fake.apiModule, p = press(); fake.calls = []; let live = true, err: any;
+  await act(async () => { const said = auth()._notifyAllSubscribers("SIGNED_IN", second(), false); await said; live = p.live(); err = await p.api("/todos", { body: { text: "x" } }).catch((e: any) => e); });
+  void api; assert.equal(live, false); assert.equal(err?.kind, "changed"); assert.deepEqual(fake.calls, []); put(second()); await settle(150); assert.equal(shows(), OTHER_EMAIL);
+});
+
+// ------------------------------------------------ what was ticked, and how long the app waits for it
+/** The server's side of the beta notice: whether each account has accepted. */
+async function serverAsks(accepted: Set<string>, run: () => Promise<void>) {
+  const usual = fake.api;
+  fake.api = (path, init) => { const who = whoSent(new Headers(init.headers).get("Authorization"))!.sub;
+    if (path === "/disclaimer/accept") { accepted.add(who); return json({}); }
+    return path === "/me" ? json(fakeMe({ id: who, email: who === A ? EMAIL : OTHER_EMAIL, disclaimer: { version: "test", accepted: accepted.has(who), accepted_at: null } })) : usual(path, init); };
+  try { await run(); } finally { fake.api = usual; }
+}
+test("someone who has accepted already gets the app at once, and what was ticked is sent later", async () => serverAsks(new Set([A]), async () => {
+  hold(/grant_type=password/); const mine = held!; await WAYS.password.start(); await until("the request", () => mine.hit); fake.calls = []; const t = Date.now();
+  mine.go(); await until("the app", () => shows() === EMAIL && document.querySelector(".shell")); assert.ok(Date.now() - t < 1000, `${Date.now() - t} ms`); assert.deepEqual(accepts(), []);
+  await until("the tick", () => accepts().length); assert.deepEqual(accepts(), [["/disclaimer/accept", A]]);
+}));
+test("someone who hasn't waits for what they ticked, and never sees the accept screen", async () => serverAsks(new Set(), async () => {
+  hold(/grant_type=password/); const mine = held!; await WAYS.password.start(); await until("the request", () => mine.hit); fake.calls = []; let gate = false;
+  const o = new window.MutationObserver(() => { gate ||= !!byTest("beta-gate"); }); o.observe(document.body as any, { childList: true, subtree: true });
+  try { mine.go(); await until("the app", () => document.querySelector(".shell"), 8000); } finally { o.disconnect(); }
+  assert.equal(gate, false); assert.deepEqual(accepts(), [["/disclaimer/accept", A]]);
+  // Nothing ticked: the screen asks at once.
+  await open("/", second()); await until("the accept screen", () => byTest("beta-gate"));
+}));
+test("the same for Terms and Privacy alone, ticked on the sign-up form", async () => {
+  const usual = fake.api; let blocked = true, gate = false;
+  fake.api = (path, init) => { if (path === "/legal/accept") { blocked = false; return json({}); } return path === "/me" ? json(fakeMe({ id: A, email: EMAIL, legal: { blocked, ask: blocked, terms: "t", privacy: "p" } })) : usual(path, init); };
+  const o = new window.MutationObserver(() => { gate ||= !!byTest("beta-gate"); }); o.observe(document.body as any, { childList: true, subtree: true });
+  try {
+    await open("/"); await unmount(); put(first()); localStorage.setItem("pending-legal-accept", JSON.stringify({ email: EMAIL, terms: "", privacy: "", lang: "en", at: Date.now() })); gate = false; await mount();
+    await until("the app", () => document.querySelector(".shell"), 8000); assert.equal(blocked, false); assert.equal(gate, false);
+  } finally { o.disconnect(); fake.api = usual; }
+});
