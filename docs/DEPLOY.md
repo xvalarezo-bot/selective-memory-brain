@@ -177,7 +177,8 @@ for experiments, so its usage, rotation and spending alerts stay separate.
    ```
    Until an account's active cues all have a larger vector, its recall stays on the 384-number
    vectors (sweeps also fill 50 at a time), so nothing goes unrecalled meanwhile. Running it again
-   embeds only what is still missing; it never passes `--max-usd` (default $1). It prints the
+   embeds only what is still missing; it never passes `--max-usd` (default $1), nor what is left of the
+   day's `OPENAI_DAILY_USD`, where it says it stopped for today. It prints the
    requests it sent (retries included), the tokens OpenAI confirmed and their cost, and apart from
    those the most it held against the cap. A batch whose cues changed before a retry is left for
    the next run ("left for the next run").
@@ -292,22 +293,41 @@ Until then those lines say "not published yet".
 
 Nobody is charged for using the service, so these limits protect the owner's bill, not the user's:
 
-- **OpenAI**: only accounts that agreed can cause a paid request. The switch in Admin stops all of them at once.
+- **OpenAI, who**: only accounts that agreed can cause a paid request. The switch in Admin stops all of them at once.
   Usage and its estimated cost are counted only when `ADMIN_OWNER_ID` is set.
+- **OpenAI, how much a day**: `OPENAI_DAILY_USD` (5) for the whole service and `OPENAI_DAILY_USD_PER_ACCOUNT` (0.50) for
+  any one account, by UTC day, in one count that every server instance shares. Both take 0 to 1000; 0 sends
+  nothing. `npm run reembed:large` counts toward the day's total too, but not toward an account's share.
+  - What $5 is: about 190,000 sweeps with a message of 200 characters, or 4,800 with one of the longest kind (8,000
+    characters). The 50 cents: about 19,000, or 480.
+  - The count is a ceiling and not a bill. Each request is counted before it goes, at the most it could cost, and
+    nothing is given back, so with ordinary English the real cost of a full day is about a quarter of it.
+  - At the ceiling, and whenever the count can't be read, nothing goes to OpenAI: recall goes on with the smaller model
+    inside the server until midnight UTC, and saving, importing and sweeping never fail for it.
+  - To see it: `brain_admin_telemetry` shows today's count, whether the ceiling was reached and how many accounts are at
+    their share, as numbers only. The server logs one line a day for each of the two.
 - **Requests and storage**: the per-account limits below.
-- **Missing**: there is no ceiling in dollars, per account or for the whole service. Set a monthly budget in OpenAI's own
-  settings, and budget alerts at Google Cloud and Supabase, until there is one here.
+- **Elsewhere**: also set a monthly budget in OpenAI's own settings, and budget alerts at Google Cloud and Supabase.
+
+**Deploying it.** Migrations first: `npx --yes supabase db push --remote` applies `20270123000000_openai_spend` and
+`20270124000000_account_limits`, and the server already running never notices them. Then deploy the server and run
+`npm run check:deploy`. In the other order nothing breaks either: until the migrations are there the new server sends
+nothing to OpenAI, `/health` says `recall_ready: false`, and request limits are counted per instance as before. The
+backup's format stays the same, so its job needs no rebuild; after a rebuild from a backup the day's count starts at 0.
+To undo: put the server before this one back first, then run the two files in `supabase/rollback`.
 
 ## Limits for a shared server
 
 `MAX_MEMORIES_PER_ACCOUNT` caps active memories per account. It defaults to 10000; only an explicit
 0 means no cap. There is no billing in this project; the cap keeps one account from filling the database.
-Each account also has rate limits, counted per server instance across all of its tokens and sessions:
+Each account also has rate limits, counted across all of its tokens, sessions and server instances:
 `RATE_LIMIT_API_PER_MINUTE` (600 web API requests), `RATE_LIMIT_MCP_PER_MINUTE` (600 MCP requests),
 `RATE_LIMIT_SWEEP_PER_MINUTE` (120 sweeps, from apps and the web app together),
 `RATE_LIMIT_WAKE_PER_MINUTE` (30 wakes) and `RATE_LIMIT_IMPORT_PER_HOUR` (10 imports). Each must be 1
-or more. With several instances, an account can reach the limit once on each.
-Before anyone is known, limits are per address, so `TRUST_PROXY` has to be right:
+or more. The shared count is kept in the database. If it can't be read, each instance counts alone, so
+requests go on. Importing also needs a sign-in from the last 5 minutes, at every step that saves something.
+Before anyone is known, limits are per address and per instance (sharing them would mean keeping people's
+addresses), so `TRUST_PROXY` has to be right:
 `RATE_LIMIT_BAD_SIGN_INS_PER_MINUTE` (300) counts tokens and sessions that turn out to be wrong.
 An account has at most 20 live personal tokens, with no two of the same name, and at most 50 live app
 connections. A new token is read-only unless write is chosen.

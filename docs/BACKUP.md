@@ -28,7 +28,7 @@ name in [`backup/tables.txt`](../backup/tables.txt):
 | every account's memories, cues, links, provenance, dreams and review items | wake sessions and what they already recalled (`brain_sessions`, `session_recalls`) |
 | friends, requests, blocks, invites, usernames, shared memories | half-used sign-in codes (`oauth_codes`) |
 | projects and their logs, to-dos, meeting rooms and their turns | who is in a meeting room right now (`room_presence`) |
-| settings, recall switch audit history, beta-notice acceptances, the record of answers about OpenAI, records of imports from an older brain | rate-limit counters (`social_attempts`) |
+| settings, recall switch audit history, beta-notice acceptances, the record of answers about OpenAI, records of imports from an older brain | limit counters (`social_attempts`, `account_limits`) and the day's OpenAI count (`openai_spend_daily`, `openai_spend_accounts`), which starts again at 0 |
 | AI app connections and personal tokens (stored hashed) | restores in progress (`import_runs`, `import_run_pieces`, `import_run_chunks`) |
 | sign-in records: `auth.users` (email, hashed password) and `auth.identities` | open web sessions (`auth.sessions`, refresh tokens) |
 

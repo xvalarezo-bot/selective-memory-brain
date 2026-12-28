@@ -30,11 +30,11 @@ test("it is asked again before every batch and before a retry", async () => {
   const texts = Array.from({ length: OPENAI_BATCH * 2 }, (_, i) => `cue ${i}`);
   const a = api();
   let asked = 0;
-  await assert.rejects(a.client.embedMany(texts, "backfill", { allowed: () => ++asked === 1 }), ConsentMissing);
+  await assert.rejects(a.client.embedMany(texts, "backfill", { allowed: () => ++asked === 1, reserve: () => true }), ConsentMissing);
   assert.deepEqual(a.calls.map(c => c.length), [OPENAI_BATCH], "the second batch never left");
   const b = api(429);
   asked = 0;
-  await assert.rejects(b.client.embedMany(["x"], "sweep", { allowed: () => ++asked === 1 }), ConsentMissing);
+  await assert.rejects(b.client.embedMany(["x"], "sweep", { allowed: () => ++asked === 1, reserve: () => true }), ConsentMissing);
   assert.equal(b.calls.length, 1, "no retry");
 });
 

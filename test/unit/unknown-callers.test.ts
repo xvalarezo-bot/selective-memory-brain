@@ -29,7 +29,11 @@ const answers = (result: (calls: [string, unknown[]][]) => unknown) => {
   return chain([]);
 };
 const db = {
-  rpc: async (name: string) => { assert.equal(name, "legal_status"); return { data: [{ blocked: false, ask: false }], error: null }; },
+  rpc: (name: string) => {
+    assert.ok(["legal_status", "account_limits_take"].includes(name), name);
+    const answer = Promise.resolve({ data: name === "legal_status" ? [{ blocked: false, ask: false }] : 0, error: null });
+    return Object.assign(answer, { abortSignal: () => answer });
+  },
   auth: { getUser: async (jwt: string) => { lookups.sessions++; return jwt === SESSION ? { data: { user: { id: OWNER, email: "synthetic@example.com" } }, error: null } : { data: { user: null }, error: new Error("no") }; } },
   from: (table: string) => answers(calls => {
     if (table === "disclaimer_acceptances") return { data: [{ version: DISCLAIMER_VERSION, client_id: null }], error: null, count: 1 };

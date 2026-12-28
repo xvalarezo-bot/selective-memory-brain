@@ -80,6 +80,10 @@ const lostConnection = (e: unknown) => {
   return !(e as any)?.status;
 };
 
+/** The password a step asked for wasn't given, so the restore stopped there.
+ *  What was saved stays, and the same file picks it up where it stopped. */
+export class RestoreUnconfirmed extends Error { readonly kind = "unconfirmed"; constructor() { super("the restore needs the password to go on"); } }
+
 /** The restore was called off: the page went away, or the sign-in changed. */
 export class RestoreCancelled extends Error { readonly kind = "cancelled"; constructor() { super("the restore was stopped"); } }
 

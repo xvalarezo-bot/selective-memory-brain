@@ -18,7 +18,9 @@ import { createEmbedder, createRecallEmbedder, type Embedder, type RecallEmbedde
 import { Brain, BrainError } from "./brain.js";
 import { MemoryChanged, ReauthRequired, isUuid, type Seen } from "./brain-core.js";
 import { reviewBulk } from "./review.js";
-import { RateLimiter, SignInLookups, addressKey, limitWith, limiter } from "./limiter.js";
+import { SignInLookups, addressKey } from "./limiter.js";
+import { AccountLimits, type AccountLimit } from "./account-limits.js";
+import { DEFAULT_SPEND, spendToday } from "./openai-spend.js";
 import { BUSY_RETRY_SECONDS, BodyBudget, jsonBody, type WithBody } from "./bodies.js";
 import { Rooms } from "./rooms.js";
 import { TodoList } from "./todos.js";
@@ -78,8 +80,9 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   const recallEmbedder = cfg.recall
     ? givenRecall ?? createRecallEmbedder(cfg.recall.provider, (lane, u) => counters?.recordEmbeddingUsage(lane, u))
     : null;
+  const spend = cfg.openaiSpend ?? DEFAULT_SPEND;
   const recall = cfg.recall && recallEmbedder
-    ? { embedder: recallEmbedder, floor: cfg.recall.floor, top: cfg.recall.top, startsAt: cfg.recall.startsAt } : null;
+    ? { embedder: recallEmbedder, floor: cfg.recall.floor, top: cfg.recall.top, startsAt: cfg.recall.startsAt, spend } : null;
   // The advance notice of the change (docs/PRIVACY.md, "Changes to this
   // policy"): shown in the web app from deploy until 30 days after the start.
   const recallNotice = () => cfg.recall?.provider === "openai-large" && Date.now() < cfg.recall.startsAt + 30 * 86_400_000
@@ -107,13 +110,16 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   };
   const web = { actor: "web app", fromApp: false };
 
-  // Per-account limits, shared by every token and session of one account.
+  // Per-account limits, shared by every token and session of one account and
+  // by every server instance (account-limits.ts).
   const limits = cfg.rateLimits ?? DEFAULT_RATE_LIMITS;
-  const apiLimit = new RateLimiter(limits.apiPerMinute, 60_000);
-  const mcpLimit = new RateLimiter(limits.mcpPerMinute, 60_000);
-  const sweepLimit = new RateLimiter(limits.sweepPerMinute, 60_000);
-  const wakeLimit = new RateLimiter(limits.wakePerMinute, 60_000);
-  const importLimit = new RateLimiter(limits.importPerHour, 60 * 60_000);
+  const counts = new AccountLimits(db);
+  const each = (kind: string, max: number, windowMs = 60_000): AccountLimit => ({ kind, max, windowMs });
+  const apiLimit = each("api", limits.apiPerMinute);
+  const mcpLimit = each("mcp", limits.mcpPerMinute);
+  const sweepLimit = each("sweep", limits.sweepPerMinute);
+  const wakeLimit = each("wake", limits.wakePerMinute);
+  const importLimit = each("import", limits.importPerHour, 60 * 60_000);
   const signIns = new SignInLookups(limits.badSignInsPerMinute ?? DEFAULT_RATE_LIMITS.badSignInsPerMinute);
   const bodies = new BodyBudget();
   const accepts = new AcceptCache(db);
@@ -173,7 +179,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   let probe: { until: number; ready: Promise<boolean>; legal: Promise<boolean> } | undefined;
   app.get(["/health", "/healthz"], async (_req, res) => {
     if (!probe || Date.now() >= probe.until) {
-      probe = { until: Date.now() + 5000, ready: Promise.all([recallSetting(db), consentReadable(db)]).then(([row, consent]) => row !== null && consent),
+      probe = { until: Date.now() + 5000, ready: Promise.all([recallSetting(db), consentReadable(db), spendToday(db)]).then(([row, consent, today]) => row !== null && consent && today !== null),
         legal: legalStatus(db, "00000000-0000-0000-0000-000000000000").then(() => true, () => false) };
     }
     const ready = await probe.ready;
@@ -245,8 +251,9 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     // less may be used that way. Longer ones must go in the header.
     if (!header && !caller.urlAllowed) return unauthorized(res,
       `Unauthorized: this token lasts more than ${URL_TOKEN_MAX_DAYS} days, so send it in the Authorization header, not in the address`);
-    // Per-account limits: every request here, then sweeps and wakes on their own once the body says what is called.
-    const wait = mcpLimit.take(caller.ownerId);
+    // Per-account limits. This server's own count comes first, before the body is read; the one all
+    // servers share is asked in answerMcp, for sweeps and wakes too, beside the reads made there anyway.
+    const wait = counts.here(mcpLimit, caller.ownerId);
     if (wait) return tooMany(res, wait, TOO_MANY_CALLS);
     req.caller = caller;
     next();
@@ -255,23 +262,32 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   const answerMcp = async (req: McpCall, res: Response) => {
     const caller = req.caller!;
     const calls = toolCalls(req.body);
-    const wait = (calls.brain_sweep ? sweepLimit.take(caller.ownerId, calls.brain_sweep) : 0)
-      || (calls.brain_wake ? wakeLimit.take(caller.ownerId, calls.brain_wake) : 0);
+    const more = ([[sweepLimit, calls.brain_sweep ?? 0], [wakeLimit, calls.brain_wake ?? 0]] as [AccountLimit, number][]).filter(([, n]) => n);
+    for (const [l, n] of more) {
+      const wait = counts.here(l, caller.ownerId, n);
+      if (wait) return tooMany(res, wait, TOO_MANY_CALLS, rpcId(req.body));
+    }
+    // Asked together, so the shared count adds no wait of its own. The others only read, and what
+    // they say is used only once the limits allow the request.
+    const [wait, accepted, client, brain] = await Promise.all([
+      counts.everywhere(caller.ownerId, [[mcpLimit, 1], ...more]),
+      accepts.check(caller.ownerId, caller.clientId).catch(() => false),
+      caller.clientId ? getClient(db, caller.clientId).catch(() => null) : null,
+      calls.brain_sweep || calls.brain_recall ? recallBrain(caller.ownerId) : brainFor(caller.ownerId),
+    ]);
     if (wait) return tooMany(res, wait, TOO_MANY_CALLS, rpcId(req.body));
     // The beta notice is checked here, not only in the web app's screens.
-    if (!(await accepts.check(caller.ownerId, caller.clientId).catch(() => false)))
+    if (!accepted)
       return void res.status(403).json({ jsonrpc: "2.0", error: { code: -32003, message: DISCLAIMER_REQUIRED }, id: rpcId(req.body) });
     // An app's own name is only trusted when its addresses back it up.
-    const client = caller.clientId ? await getClient(db, caller.clientId).catch(() => null) : null;
     const unverifiedName = client ? (() => { const c = checkClientName(client.client_name, client.redirect_uris); return !!c.reserved && !c.verified; })() : false;
-    const brain = calls.brain_sweep || calls.brain_recall ? await recallBrain(caller.ownerId) : brainFor(caller.ownerId);
     const server = createMcpServer({
       recordCall: counters?.record,
       // The authenticated token's owner is the only source of identity. The
       // capability is absent from every other request, including tools/list.
       adminTelemetry: isAdmin(caller.ownerId) ? async () => {
-        const report = await readAdmin(caller.ownerId);
-        return report ? telemetry(report) : null;
+        const [report, today] = await Promise.all([readAdmin(caller.ownerId), recall ? spendToday(db) : null]);
+        return report ? telemetry(report, recall ? { limits: spend, today } : undefined) : null;
       } : undefined,
       social: socialFor(caller.ownerId), shares: cfg.sharing ? sharesFor(caller.ownerId) : undefined,
       brain, rooms: roomsFor(caller.ownerId, brain), todos: todosFor(caller.ownerId, brain),
@@ -318,7 +334,8 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     req.signedInAt = user.signedInAt;
     next();
   });
-  api.use(limitWith(apiLimit, (req: Authed) => req.ownerId!));
+  const ownerKey = (req: Authed) => req.ownerId!;
+  api.use(counts.guard(apiLimit, ownerKey));
   // The beta notice is checked on the server for every route but the few the
   // app needs to show it (and the ways out), not only by the app's screens.
   api.use(async (req: Authed, res, next) => {
@@ -339,7 +356,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   });
   api.use(jsonBody(bodies, API_BODY_LIMIT, (req: Authed) => req.ownerId!));
   // Deleting the account, a full export, making a token, approving an app,
-  // turning Review off and making or changing a standing rule need a sign-in
+  // turning Review off, importing a file and making or changing a standing rule need a sign-in
   // from the last few minutes: the session's own, or a fresh one made just for
   // this step and sent in the X-Reauth header. A session left open on a shared
   // computer, or a stolen session token, is not enough.
@@ -670,8 +687,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     res.json(m);
   }));
   // Staged review: what AI apps wrote while review is on waits here.
-  const ownerKey = (req: Authed) => req.ownerId!;
-  api.post("/review/bulk", limiter(30, 60_000, ownerKey), h(async (req, res) => {
+  api.post("/review/bulk", counts.guard(each("review_bulk", 30), ownerKey), h(async (req, res) => {
     res.json(await reviewBulk(db, req.ownerId!, req.body, cfg.maxLinks, () => confirmed(req)));
   }));
   api.post("/memories/:id/approve", h(async (req, res) => {
@@ -710,7 +726,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   api.get("/todos", h(async (req, res) => {
     res.json(await todosFor(req.ownerId!).webList(Number(req.query.done) || 20));
   }));
-  api.put("/todos/order", limiter(120, 60_000, ownerKey), h(async (req, res) => {
+  api.put("/todos/order", counts.guard(each("todo_order", 120), ownerKey), h(async (req, res) => {
     await todosFor(req.ownerId!).setDisplayOrder(req.body);
     res.status(204).end();
   }));
@@ -812,7 +828,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     res.status((await dreamsFor(req.ownerId!).reject(String(req.params.id))) ? 204 : 404).end();
   }));
 
-  api.post("/sweep", limitWith(sweepLimit, ownerKey), h(async (req, res) => {
+  api.post("/sweep", counts.guard(sweepLimit, ownerKey), h(async (req, res) => {
     const message = String(req.body?.message ?? "");
     const brain = await recallBrain(req.ownerId!);
     res.json(await brain.sweep(message, null, new Date(), { dryRun: true }));
@@ -821,19 +837,24 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     const brain = await recallBrain(req.ownerId!);
     res.json({ hits: await brain.search(String(req.query.q ?? "")) });
   }));
-  api.post("/import", limitWith(importLimit, ownerKey), h(async (req, res) => {
+  // Restoring a file writes many memories at once, so each step that saves
+  // something asks for a recent sign-in: a whole file, starting or picking up a
+  // restore, and every piece. Only then does it count against the limit. A
+  // piece refused for this changes nothing: the restore stays where it was, and
+  // the same piece goes through once the sign-in is fresh again.
+  api.post("/import", reauth, counts.guard(importLimit, ownerKey), h(async (req, res) => {
     res.json(await brainFor(req.ownerId!).importMemories(req.body, { maxLinks: cfg.maxLinks }));
   }));
   // A large file is restored in pieces, with the progress kept on the server,
   // so a dropped connection, a reload or a fresh sign-in picks it up where it
   // stopped. Starting a new run counts as one import; picking one up doesn't.
-  api.post("/import/runs", h(async (req, res) => {
-    res.json(await brainFor(req.ownerId!).startImportRun(req.body ?? {}, () => importLimit.take(req.ownerId!)));
+  api.post("/import/runs", reauth, h(async (req, res) => {
+    res.json(await brainFor(req.ownerId!).startImportRun(req.body ?? {}, () => counts.take(importLimit, req.ownerId!)));
   }));
   api.get("/import/runs/:id", h(async (req, res) => {
     res.json(await brainFor(req.ownerId!).importRunStatus(String(req.params.id)));
   }));
-  api.put("/import/runs/:id/pieces/:piece", h(async (req, res) => {
+  api.put("/import/runs/:id/pieces/:piece", reauth, h(async (req, res) => {
     const piece = /^\d{1,5}$/.test(String(req.params.piece)) ? Number(req.params.piece) : -1;
     const work = brainFor(req.ownerId!).importPiece(String(req.params.id), piece, req.body, { maxLinks: cfg.maxLinks });
     // A piece that takes longer than this is answered "still saving" (202)
@@ -849,7 +870,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   }));
 
   // Meeting rooms, chaired by the signed-in owner.
-  api.post("/rooms", limiter(10, 60_000, ownerKey), h(async (req, res) => {
+  api.post("/rooms", counts.guard(each("rooms", 10), ownerKey), h(async (req, res) => {
     if (typeof req.body?.topic !== "string") throw new BrainError("Meeting topic required.");
     if (Object.keys(req.body).some(k => k !== "topic" && k !== "invited")) throw new BrainError("Only a topic and the apps to invite are accepted.", 403);
     const opened = await roomsFor(req.ownerId!).open("chair", req.body.topic, Rooms.cleanInvited(req.body.invited));

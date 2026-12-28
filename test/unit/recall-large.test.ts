@@ -9,7 +9,7 @@ import { tokenBound } from "../../src/reembed.js";
 import { AdminCounters, type EmbeddingLane, type EmbeddingUsage } from "../../src/admin-counters.js";
 
 /** An account that agreed. */
-const YES = { allowed: () => true };
+const YES = { allowed: () => true, reserve: () => true };
 const KEY = "sk-test-not-a-real-key-123";
 
 test("recall stays on the 384-number vectors unless RECALL_EMBEDDER turns the larger space on", () => {

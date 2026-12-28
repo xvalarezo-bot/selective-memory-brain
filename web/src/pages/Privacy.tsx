@@ -8,16 +8,30 @@ import { useT } from "../i18n";
 import { LegalLinks } from "../disclaimer";
 import { forgetSignupLegal } from "../legal-accept";
 import { forgetTour } from "../tour";
-import { RestoreCancelled, restoreFile, type RestoreTransport } from "../restore";
+import { RestoreCancelled, RestoreUnconfirmed, restoreFile, type RestoreTransport } from "../restore";
 
 /** A restore in pieces, through the web app's own requests, every one of them
  *  bound to the account and sign-in session the restore was started on: if
- *  another account signs in, or this one signs out, nothing more is sent. */
-const webRestore = (bound: Dispatch): RestoreTransport => ({
-  start: body => api("/import/runs", { ...bound, body }),
-  piece: (id, n, body) => api(`/import/runs/${encodeURIComponent(id)}/pieces/${n}`, { ...bound, method: "PUT", body }),
-  status: id => api(`/import/runs/${encodeURIComponent(id)}`, bound),
-});
+ *  another account signs in, or this one signs out, nothing more is sent.
+ *
+ *  Starting (or picking up) a restore and every piece need a recent sign-in, so
+ *  they go through `confirm`, which asks for the password when the server wants
+ *  one and then sends that same step again. A long restore can outlast it: the
+ *  password is asked for once more, and the restore goes on from that piece. */
+const webRestore = (bound: Dispatch, confirm: ReturnType<typeof useReauth>["run"]): RestoreTransport => {
+  const live = () => !bound.live || bound.live();
+  const confirmed = async <T,>(path: string, init: { method?: string; body: unknown }): Promise<T> => {
+    const answer = await confirm(step => api<T>(path, { ...init, headers: step.headers, as: bound.as, live: () => live() && (!step.live || step.live()) }));
+    // Nothing was sent, or it was refused: the password wasn't given, or the page or its sign-in went away.
+    if (answer === undefined) throw live() ? new RestoreUnconfirmed() : new RestoreCancelled();
+    return answer;
+  };
+  return {
+    start: body => confirmed("/import/runs", { body }),
+    piece: (id, n, body) => confirmed(`/import/runs/${encodeURIComponent(id)}/pieces/${n}`, { method: "PUT", body }),
+    status: id => api(`/import/runs/${encodeURIComponent(id)}`, bound),
+  };
+};
 
 /** `as` is the account and sign-in session the page shows. */
 export function PrivacyPage({ me, as, onChange }: { me: Me; as: AnswerAs | null; onChange: () => void }) {
@@ -102,6 +116,8 @@ export function DataCard({ onChange }: { onChange: () => void }) {
   const running = useRef<{ live: boolean } | null>(null);
   useEffect(() => () => { if (running.current) running.current.live = false; }, []);
   const reauth = useReauth();
+  // Apart from the export's: a password given for a restore is kept for its next pieces, and for nothing else.
+  const confirm = useReauth({ keep: true });
   async function exportAll() {
     try {
       setError(null);
@@ -110,7 +126,9 @@ export function DataCard({ onChange }: { onChange: () => void }) {
   }
   async function importFile(file: File, restoreAgain?: SignInId) {
     if (running.current) running.current.live = false;
+    confirm.cancel();   // a prompt still open belongs to the restore just called off
     const job = { live: true };
+    let saved = 0, pieces = 0;
     running.current = job;
     setAgain(null);
     try {
@@ -127,9 +145,9 @@ export function DataCard({ onChange }: { onChange: () => void }) {
       }
       const live = () => job.live;
       const text = await file.text();
-      const r = await restoreFile(text, webRestore({ as, live }), {
+      const r = await restoreFile(text, webRestore({ as, live }, confirm.run), {
         live, again: !!restoreAgain,
-        onProgress: (k, n) => { if (n > 1 && live()) setNotice(t.privacy.restoring(k, n)); },
+        onProgress: (k, n) => { saved = k; pieces = n; if (n > 1 && live()) setNotice(t.privacy.restoring(k, n)); },
       });
       if (!live()) return;
       if (r.previously) { setNotice(t.privacy.restoredBefore(r.imported, r.merged, r.skipped)); setAgain({ file, as }); }
@@ -138,8 +156,10 @@ export function DataCard({ onChange }: { onChange: () => void }) {
     } catch (e: any) {
       // Called off because the page went away: nobody is here to tell.
       if (e instanceof RestoreCancelled && !job.live) return;
+      // The password was asked for and not given. Before anything was sent there is nothing to say.
+      if (e instanceof RestoreUnconfirmed) { setNotice(pieces ? t.privacy.restorePaused(saved, pieces) : null); if (saved) onChange(); return; }
       setNotice(null); setError(e instanceof SyntaxError ? t.privacy.badJson : e.message); onChange();
-    } finally { if (running.current === job) running.current = null; }
+    } finally { if (running.current === job) { running.current = null; confirm.done(); } }
   }
   return (
     <div className="card stack">
@@ -153,6 +173,7 @@ export function DataCard({ onChange }: { onChange: () => void }) {
       {notice && <p className="ok">{notice}</p>}
       {again && <div><button className="btn" onClick={() => void importFile(again.file, again.as)}>{t.privacy.restoreAgain}</button></div>}
       {reauth.prompt}
+      {confirm.prompt}
       <div className="actions">
         <button className="btn" onClick={exportAll}>{t.privacy.export}</button>
         <button className="btn" onClick={() => fileRef.current?.click()}>{t.privacy.import}</button>

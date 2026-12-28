@@ -58,6 +58,10 @@ public.oauth_codes           skip
 public.room_presence         skip
 # rate-limit counters
 public.social_attempts       skip
+public.account_limits        skip
+# what today's requests to OpenAI could cost: a rebuilt brain counts from zero
+public.openai_spend_daily    skip
+public.openai_spend_accounts skip
 # restores in progress
 public.import_runs           skip
 public.import_run_pieces     skip

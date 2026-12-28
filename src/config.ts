@@ -1,6 +1,7 @@
 // Runtime configuration, read once from the environment.
 
 import type { RecallProvider } from "./embeddings.js";
+import { DEFAULT_SPEND, type SpendLimits } from "./openai-spend.js";
 
 export interface AppConfig {
   port: number;
@@ -13,6 +14,8 @@ export interface AppConfig {
   /** The larger recall space (RECALL_EMBEDDER). Left out or null: recall uses
    *  the 384-number vectors only, exactly as before. */
   recall?: RecallConfig | null;
+  /** What a UTC day may cost at OpenAI; DEFAULT_SPEND when left out. */
+  openaiSpend?: SpendLimits;
   sweepLimit: number;
   accessTokenTtlSeconds: number;
   refreshTokenTtlSeconds: number;
@@ -103,8 +106,7 @@ export function noticeTime(raw: string): number {
 }
 
 /** Requests one account may make, whichever of its tokens or sessions makes
- *  them. Counted in memory on each server instance, so with several instances
- *  running an account can reach up to that many times these numbers. None of
+ *  them, and whichever server instance answers (account-limits.ts). None of
  *  them can be turned off: each is at least 1. */
 export interface RateLimits {
   apiPerMinute: number;     // every /api request from the web app
@@ -113,7 +115,8 @@ export interface RateLimits {
   wakePerMinute: number;    // brain_wake calls
   importPerHour: number;    // /api/import uploads
   /** Tokens and sessions from one address that turn out to be wrong. Counted
-   *  before anyone is known, so per address (see TRUST_PROXY), not per account. */
+   *  before anyone is known, so per address (see TRUST_PROXY), not per account,
+   *  and on each server instance by itself. */
   badSignInsPerMinute?: number;
 }
 
@@ -185,6 +188,22 @@ export function rateLimits(): RateLimits {
   };
 }
 
+/** What a day may cost at OpenAI: OPENAI_DAILY_USD for the whole service and
+ *  OPENAI_DAILY_USD_PER_ACCOUNT for one account, in dollars. 0 sends nothing.
+ *  There is no way to ask for no ceiling: a typo or a missing value is refused
+ *  or is the default. A share above the total means nothing, so it is cut to it. */
+export function spendLimits(env: NodeJS.ProcessEnv = process.env): SpendLimits {
+  const usd = (name: string, fallback: number) => {
+    const raw = (env[name] ?? "").trim();
+    if (raw === "") return fallback;
+    const n = /^\d+(\.\d+)?$/.test(raw) ? Number(raw) : NaN;
+    if (!Number.isFinite(n) || n > 1000) throw new Error(`${name} must be a number of dollars from 0 to 1000, such as 5 or 0.50`);
+    return n;
+  };
+  const serviceUsd = usd("OPENAI_DAILY_USD", DEFAULT_SPEND.serviceUsd);
+  return { serviceUsd, accountUsd: Math.min(serviceUsd, usd("OPENAI_DAILY_USD_PER_ACCOUNT", DEFAULT_SPEND.accountUsd)) };
+}
+
 /** Why EMBED_PROVIDER=openai is refused. Those vectors are made for every cue
  *  and message of every account, and an account whose owner hasn't agreed to
  *  OpenAI would have no other kind to fall back to. The larger recall space
@@ -253,6 +272,7 @@ export function loadConfig(): AppConfig {
     embedProvider: provider,
     semanticThreshold: num("SEMANTIC_THRESHOLD", defaultThreshold(provider), 0, 1),
     recall: recallConfig(),
+    openaiSpend: spendLimits(),
     sweepLimit: num("SWEEP_LIMIT", 5, 1, 20),
     accessTokenTtlSeconds: num("OAUTH_ACCESS_TOKEN_TTL", 3600, 60, 60 * 60 * 24 * 30),
     refreshTokenTtlSeconds: num("OAUTH_REFRESH_TOKEN_TTL", 60 * 60 * 24 * 90, 3600, 60 * 60 * 24 * 365),

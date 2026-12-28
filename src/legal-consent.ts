@@ -7,7 +7,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
  *  them equal). Changing one asks everyone again, with a note nobody has to
  *  answer; it blocks no account that accepted an earlier version. */
 export const TERMS_VERSION = "2026-12-26";
-export const PRIVACY_VERSION = "2026-12-26";
+export const PRIVACY_VERSION = "2026-12-28";
 
 export const LEGAL_SCREENS = ["signup", "gate", "notice"] as const;
 export type LegalScreen = typeof LEGAL_SCREENS[number];

@@ -40,6 +40,7 @@ function fixture(n:number, text='x') {
       return Response.json([{memory_id:'target',summary:'match',activation:0.8,created_at:'2026-01-01',strength:0.5,salience:0.9,similarity:0.8,exact:false}]);
     }
     if(name==='openai_consent_now')return Response.json(u.searchParams.get('owner_id')==='gt.'+owner?[]:[{owner_id:owner,state:'agreed',version:OPENAI_CONSENT_VERSION}]);
+    if(name==='openai_spend_reserve')return Response.json('ok');
     throw Error('unexpected request '+name);
   }}});
   const brain=(embedder:RecallEmbedder,startsAt=0)=>new Brain(db,owner,base,{...opts,recall:{embedder,floor:0.4,top:2,startsAt}});

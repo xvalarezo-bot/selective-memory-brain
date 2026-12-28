@@ -7,18 +7,14 @@
 // touched. Reports counts, tokens and cost only: no text, ids or key.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { BudgetExceeded, ConsentMissing, RetryDeferred, tokenBound, type RecallEmbedder } from "./embeddings.js";
+import { BudgetExceeded, ConsentMissing, LARGE_PRICE_PER_M, RetryDeferred, tokenBound, type RecallEmbedder } from "./embeddings.js";
 import { claimCues, embedAndSave, missingCues } from "./recall-fill.js";
 import { agreedOwners } from "./openai-consent.js";
-
-/** USD per 1M tokens for text-embedding-3-large, as OpenAI's model page gave
- *  it on 2026-12-20. Only used for estimates and the cap. */
-export const LARGE_PRICE_PER_M = 0.13;
 
 /** Cues per API call and per save. */
 export const REEMBED_BATCH = 50;
 
-export { tokenBound } from "./embeddings.js";
+export { LARGE_PRICE_PER_M, tokenBound } from "./embeddings.js";
 
 export interface ReembedPlan {
   accounts: number;         // accounts in scope that agreed to OpenAI; no other one is counted below
@@ -47,6 +43,8 @@ export interface ReembedReport {
   reservedTokens: number;   // the most the requests sent could have cost, held against the cap
   reservedUsd: number;
   stoppedAtCap: boolean;
+  /** It stopped because the service's daily ceiling was reached, or couldn't be counted (openai-spend.ts). */
+  stoppedForToday: boolean;
 }
 
 const usd = (tokens: number) => tokens / 1e6 * LARGE_PRICE_PER_M;
@@ -86,11 +84,13 @@ export async function planReembed(db: SupabaseClient, owner?: string): Promise<R
  *  API confirmed, attempt by attempt, and what was reserved. A failed batch
  *  whose cues changed before its retry is not sent again; its cues are counted
  *  as deferred and the run goes on. An account that took its agreement back
- *  since the run began is left there and then, its cues counted as withheld. */
+ *  since the run began is left there and then, its cues counted as withheld.
+ *  `today` counts each request against the service's daily ceiling too, the one
+ *  live recall is held to; the first one it refuses ends the run. */
 export async function runReembed(db: SupabaseClient, embedder: RecallEmbedder,
-  opts: { maxUsd: number; tokensSoFar?: () => number; owner?: string }): Promise<ReembedReport> {
+  opts: { maxUsd: number; tokensSoFar?: () => number; owner?: string; today?: (tokens: number) => Promise<boolean> }): Promise<ReembedReport> {
   const report: ReembedReport = { embedded: 0, saved: 0, deferred: 0, withheld: 0, batches: 0, calls: 0, failedCalls: 0,
-    tokens: 0, usd: 0, reservedTokens: 0, reservedUsd: 0, stoppedAtCap: false };
+    tokens: 0, usd: 0, reservedTokens: 0, reservedUsd: 0, stoppedAtCap: false, stoppedForToday: false };
   const budget = opts.maxUsd / LARGE_PRICE_PER_M * 1e6 + 1e-6;
   let reserved = 0;
   const spent = () => Math.max(reserved, report.tokens, opts.tokensSoFar?.() ?? 0);
@@ -120,7 +120,14 @@ export async function runReembed(db: SupabaseClient, embedder: RecallEmbedder,
         // An embedder that never asks to reserve is charged its bound once, and
         // one that never reports its requests is counted as one request.
         let asked = false, heard = false, refused = false;
-        const reserveOnce = (tokens: number) => { asked = true; return reserve(tokens); };
+        const reserveOnce = async (tokens: number) => {
+          asked = true;
+          if (!reserve(tokens)) return false;
+          if (!opts.today || await opts.today(tokens).catch(() => false)) return true;
+          reserved -= tokens;   // refused for today, so it is never sent
+          report.stoppedForToday = true;
+          return false;
+        };
         const onAttempt = (u: { calls: number; inputTokens: number; failures: number }) => {
           heard = true;
           report.calls += u.calls;
@@ -131,7 +138,7 @@ export async function runReembed(db: SupabaseClient, embedder: RecallEmbedder,
           report.saved += await embedAndSave(db, embedder, held, "backfill", { reserve: reserveOnce, onAttempt });
           report.embedded += held.length;
         } catch (err) {
-          if (err instanceof BudgetExceeded) { report.stoppedAtCap = true; break accounts; }
+          if (err instanceof BudgetExceeded) { report.stoppedAtCap = !report.stoppedForToday; refused = !heard; break accounts; }
           // Taken back since the run began: nothing more of this account's is sent.
           if (err instanceof ConsentMissing) { refused = !heard; report.withheld += held.length; break; }
           if (err instanceof RetryDeferred) { report.deferred += held.length; continue; }
