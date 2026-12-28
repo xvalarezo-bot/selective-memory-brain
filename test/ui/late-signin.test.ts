@@ -487,7 +487,8 @@ test("another account's is stored right after this window's own, before its news
 }));
 test("a newer change gets its own moment for its news", async () => hurried(async () => {
   Object.assign(fake.apiModule.switchSettings, { newsMs: 150 });
-  try { await open("/todos", first()); await told(second(), Date.now()); await settle(130); put(again()); await told(again(), Date.now()); await settle(60); assert.equal(shows(), "nothing known"); await settle(200); assert.equal(shows(), EMAIL); }
+  try { await open("/todos", first()); await told(second(), Date.now()); await settle(250);   // past the first one's moment, and it can't be read
+    put(again()); await told(again(), Date.now()); await settle(60); assert.equal(shows(), "nothing known"); await settle(200); assert.equal(shows(), EMAIL); }
   finally { fake.apiModule.switchSettings.newsMs = 250; }
 }));
 test("the wait for what was ticked ends just as another account is heard of: it isn't sent", async () => hurried(async () => {

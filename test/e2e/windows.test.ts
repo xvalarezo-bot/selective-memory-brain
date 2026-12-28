@@ -165,6 +165,39 @@ both("two windows: one that was busy while the other signed out and in as someon
   } finally { await ctx.close(); }
 });
 
+both("two windows: a sign-in that comes while another one is waited for gets its own moment for its news", async () => {
+  const [a, c] = [await signUp(), await signUp()], ctx = await browser.newContext(), elsewhere = await browser.newContext();
+  try {
+    const signIn = async (p: Page, u: { email: string; password?: string }) => {
+      await p.goto(`${h.base}/`); await p.getByLabel("Email").first().fill(u.email); await p.getByLabel("Password").first().fill(u.password!);
+      await p.getByTestId("beta-accept").check(); await p.locator('form button[type="submit"]').first().click();
+      await p.getByTestId("signed-in-email").filter({ hasText: u.email }).waitFor({ timeout: 20_000 });
+    };
+    // The newest sign-in is a real one, made in a browser of its own.
+    const its = await elsewhere.newPage(); await signIn(its, c);
+    const [key, stored] = await its.evaluate(() => { const k = Object.keys(localStorage).find(x => x.endsWith("-auth-token"))!; return [k, localStorage.getItem(k)!]; });
+    const claims = JSON.parse(Buffer.from(JSON.parse(stored).access_token.split(".")[1], "base64url").toString());
+    const [one, two] = [await ctx.newPage(), await ctx.newPage()]; await signIn(one, a);
+    // A page of the site without the app: it stores and tells what this test says, and the auth client's news never comes.
+    await two.goto(`${h.base}/robots.txt`);
+    const tell = (who: string, session: string | null) => two.evaluate(([key, who, session]) => {
+      if (session) localStorage.setItem(key!, session);
+      const ch = new BroadcastChannel(`${key}-order`); ch.postMessage({ key: who, at: Date.now() }); setTimeout(() => ch.close(), 200);
+    }, [key, who, session]);
+    await one.evaluate(([key, email]) => {
+      const w = window as any; w.told = []; w.shown = 0;
+      new BroadcastChannel(`${key}-order`).onmessage = () => { w.told.push(performance.now()); };
+      new MutationObserver(() => { if (!w.shown && document.querySelector('[data-testid="signed-in-email"]')?.textContent === email) w.shown = performance.now(); }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    }, [key, c.email]);
+    // One that can't be read, for longer than its news is waited for (250 ms); then the newest one, there to read at once.
+    await tell(`${randomUUID()}:${randomUUID()}`, null); await one.waitForFunction(() => (window as any).told.length === 1);
+    await one.waitForTimeout(600); assert.equal(await one.getByTestId("signed-in-email").count(), 0);
+    await tell(`${claims.sub}:${claims.session_id}`, stored);
+    await one.getByTestId("signed-in-email").filter({ hasText: c.email }).waitFor({ timeout: 20_000 });
+    const waited = await one.evaluate(() => (window as any).shown - (window as any).told[1]); assert.ok(waited >= 200, `shown after ${Math.round(waited)} ms`);
+  } finally { await ctx.close(); await elsewhere.close(); }
+});
+
 both("two windows: simultaneous sign-ins converge automatically or through Reload, with no acceptance for the loser", async t => {
   const users = [await signUp(), await signUp()], ctx = await browser.newContext();
   try {

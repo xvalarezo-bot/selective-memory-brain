@@ -229,7 +229,8 @@ function Shell() {
         news.current++;
       }
       // The auth client's own news says what kind of sign-in it is (a reset link asks for a new password), and comes with this.
-      if (held === undefined ? about : held === target && (about || (awaiting.current && now >= awaiting.current.heard + switchSettings.newsMs))) {
+      // Each sign-in has its own moment for that: one that comes while another is waited for doesn't take over what is left of it.
+      if (held === undefined ? about : held === target && (about || (awaiting.current?.target === target && now >= awaiting.current.heard + switchSettings.newsMs))) {
         said = null;
         return show(about?.e ?? (target ? "SIGNED_IN" : "SIGNED_OUT"), about ? about.s : storedSession());
       }
