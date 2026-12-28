@@ -13,23 +13,25 @@
 import { AuthError, type Session } from "@supabase/supabase-js";
 import { SIGNED_IN_ELSEWHERE } from "./auth-url";
 
-/** One request that may bring a sign-in: the account that was here when it went out, and whether another one has come since. */
-interface Flight { from: string | null; overtaken: boolean; refresh: boolean; link: boolean }
+/** One request that may bring a sign-in: the account that was here when it went out, and whether another one has come since. `reset`: a password
+ *  reset link's, until it is in place. */
+interface Flight { from: string | null; overtaken: boolean; refresh: boolean; reset: boolean }
 type Kept = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 const read = (raw: string | null): Partial<Session> | null => { try { return JSON.parse(raw ?? "null"); } catch { return null; } };
 const userOf = (raw: string | null) => read(raw)?.user?.id ?? null;
 
 /** `onRefused`: one came too late. `onKept`: one that was asked for here is in place now. `onWritten`: this window has just stored
- *  a sign-in (its new token included), or removed it. */
-export function guardSignIns(onRefused: (late: { token: string; refresh: boolean }) => void, onKept: () => void = () => {}, onWritten: (s: Partial<Session> | null) => void = () => {}) {
+ *  a sign-in (its new token included), or removed it; `before` is what was there. `onReset`: one that a password reset link made is about to be stored. */
+export function guardSignIns(onRefused: (late: { token: string; refresh: boolean }) => void, onKept: () => void = () => {},
+  onWritten: (s: Partial<Session> | null, before: Partial<Session> | null) => void = () => {}, onReset: (s: Partial<Session>) => void = () => {}) {
   const flights = new Set<Flight>(), answered = new Map<string, Flight>();
-  let kept: Kept | null = null, key = "", linked: string | null = null, last: string | null = null;
+  let kept: Kept | null = null, key = "", last: string | null = null;
   try { kept = window.localStorage; } catch { /* no storage: the auth client keeps the sign-in in this page alone */ }
 
   const storage: Kept | undefined = kept ? {
     getItem: k => kept!.getItem(k),
-    removeItem: k => { kept!.removeItem(k); if (k === key) onWritten(null); },
+    removeItem: k => { const before = k === key ? read(kept!.getItem(k)) : null; kept!.removeItem(k); if (k === key) onWritten(null, before); },
     setItem: (k, value) => {
       const late = k === key ? read(value) : null, token = late?.access_token ?? "", flight = answered.get(token);
       if (flight) {
@@ -41,10 +43,12 @@ export function guardSignIns(onRefused: (late: { token: string; refresh: boolean
         }
         // The client may write the same sign-in again: from here on it holds its own place, and still takes nobody else's.
         flight.from = mine; flight.overtaken = false;
-        if (flight.link) linked = mine;
+        // Said before it is stored: whoever reads the sign-in knows what it is for.
+        if (flight.reset) { flight.reset = false; onReset(late!); }
       }
+      const before = late?.user ? read(kept!.getItem(key)) : null;
       kept!.setItem(k, value);
-      if (late?.user) onWritten(late);
+      if (late?.user) onWritten(late, before);
       if (flight && !flight.refresh) onKept();
     },
   } : undefined;
@@ -63,15 +67,13 @@ export function guardSignIns(onRefused: (late: { token: string; refresh: boolean
       const flight = answered.get(token), now = flight ? userOf(kept!.getItem(key)) : null;
       return now !== null && now !== flight!.from;
     },
-    /** The account that the link this page was opened from signed in, if it did. */
-    linked: () => linked,
     /** This account is signed in here now, or the page shows it: a sign-in still on its way for anyone else comes too late, even if this one leaves again. */
     seen(userId: string) { last = userId; for (const f of [...flights, ...answered.values()]) if (f.from !== userId) f.overtaken = true; },
-    /** Sends a request to the auth server, and notes whose place its answer may take. `shown`: the account on the page, undefined while nothing is shown yet. */
-    async watch(url: string, shown: string | null | undefined, send: () => Promise<Response>): Promise<Response> {
+    /** Sends a request to the auth server, and notes whose place its answer may take. `shown`: the account on the page, undefined while nothing is shown yet. `reset`: it uses a password reset link. */
+    async watch(url: string, shown: string | null | undefined, send: () => Promise<Response>, reset = false): Promise<Response> {
       if (!kept || !/\/auth\/v1\/(?:token|signup|verify)(?:[?#]|$)/.test(url)) return send();
       const flight: Flight = { from: shown === undefined ? userOf(kept.getItem(key)) : shown, overtaken: false,
-        refresh: url.includes("grant_type=refresh_token"), link: url.includes("grant_type=pkce") };
+        refresh: url.includes("grant_type=refresh_token"), reset };
       flights.add(flight);
       try {
         const res = await send();

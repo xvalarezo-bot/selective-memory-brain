@@ -49,6 +49,7 @@ fake.api = async (path, init) => {
   return own instanceof Response ? own : own && json(own);
 };
 const auth = () => fake.apiModule.supabase.auth;
+const signedInKey = () => fake.apiModule.signInKey(JSON.parse(localStorage.getItem(STORAGE_KEY)!)) as string;
 const store = (s: object | null) => { if (s) auth().storage.setItem(STORAGE_KEY, JSON.stringify(s)); else auth().storage.removeItem(STORAGE_KEY); };
 const first = () => fakeSession(), second = () => fakeSession({ other: true });
 const settle = (ms = 40) => act(async () => { await sleep(ms); });
@@ -145,7 +146,7 @@ const PRESSES: Record<string, Press> = {
   "delete the account": { at: "/privacy", press: async () => { await type([...main().querySelectorAll("input")].find(i => i.getAttribute("aria-label") === "Confirm delete")!, "delete my brain"); await click(button("Delete everything")); }, first: /DELETE \/account/ },
   "password: checking the current one": { at: "/profile", press: async () => { const f = byTest("profile-password")!; await fill("a-long-password-1", f); await submit("Change", f); }, first: /POST \/token/ },
   "password: saving the new one": { at: "/profile", press: async () => { const f = byTest("profile-password")!; await fill("a-long-password-1", f); await submit("Change", f); }, first: /PUT \/user/ },
-  "password: after a reset link": { at: "/", before: () => sessionStorage.setItem("password-recovery", A), press: async () => { await fill("a-long-password-1"); await submit("Save"); }, first: /PUT \/user/ },
+  "password: after a reset link": { at: "/", before: () => localStorage.setItem("password-recovery", signedInKey()), press: async () => { await fill("a-long-password-1"); await submit("Save"); }, first: /PUT \/user/ },
   "moving to another page": { at: "/todos", press: async () => { await act(async () => { [...document.querySelectorAll("a")].find(a => a.getAttribute("href") === "/rooms")!.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }) as any); }); }, first: /GET \/me/, noInvite: true },
   "signing in, with a box ticked on the form": { at: "/todos", me: { disclaimer: BETA }, press: async () => { await unmount(); sessionStorage.setItem("pending-disclaimer-accept", JSON.stringify({ version: "test", lang: "en", email: EMAIL })); await mount(); }, first: /POST \/disclaimer\/accept/ },
   "sign out": { at: "/profile", press: () => click([...main().querySelectorAll("button")].find(b => b.textContent === "Sign out")), first: /POST \/logout/ },
@@ -167,7 +168,7 @@ test(`${way}, while the first step's answer${fails ? ", a failure," : ""} is on 
     await change(); await settle(90);
     // Something of their own that the next account left in this browser meanwhile.
     if (!p.noInvite) localStorage.setItem("pending-invite", JSON.stringify({ code: "B".repeat(43), until: Date.now() + 3_600_000 }));
-    localStorage.setItem("pending-legal-accept", JSON.stringify({ email: OTHER_EMAIL, terms: "t", privacy: "p", lang: "en", at: Date.now() })); sessionStorage.setItem("password-recovery", B);
+    localStorage.setItem("pending-legal-accept", JSON.stringify({ email: OTHER_EMAIL, terms: "t", privacy: "p", lang: "en", at: Date.now() })); localStorage.setItem("password-recovery", `${B}:another-link`);
     const then = world(); held!.go(); await settle(90); const now = world();
     for (const k of Object.keys(then) as (keyof typeof then)[]) if (JSON.stringify(then[k]) !== JSON.stringify(now[k]))
       bad.push(`${what}: ${k} ${k === "page" ? `now says: ${document.body.textContent!.slice(0, 120)}` : `${JSON.stringify(then[k])} -> ${JSON.stringify(now[k])}`}`);

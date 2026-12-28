@@ -165,3 +165,14 @@ export function leaveInvite() {
   window.localStorage.setItem("pending-invite", JSON.stringify({ code: INVITE_CODE, until: Date.now() + 3_600_000 }));
 }
 export const inviteLeft = () => window.localStorage.getItem("pending-invite");
+
+/** What is written to the browser's storage from now on under these keys, in order, and whether the sign-in was stored by then. */
+export function writesTo(...keys: string[]): string[] {
+  const log: string[] = [], real = localStorage;
+  const watched = new Proxy(real, { get(t, k) {
+    if (k === "setItem") return (key: string, value: string) => { if (keys.includes(key)) log.push(key === STORAGE_KEY ? key : `${key}, with ${STORAGE_KEY} ${real.getItem(STORAGE_KEY) === null ? "absent" : "stored"}`); real.setItem(key, value); };
+    const v = Reflect.get(t, k); return typeof v === "function" ? v.bind(t) : v;
+  } });
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, writable: true, value: watched });
+  return log;
+}

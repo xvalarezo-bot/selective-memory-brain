@@ -4,6 +4,7 @@ import { STRINGS, currentLang } from "./i18n";
 import { clearInvite } from "./invite";
 import { guardSignIns, tellKept } from "./late-signin";
 import type { OpenAIAnswer } from "./openai-state";
+import { resetOver, resetStarted } from "./recovery";
 import { SignInOrder, orderBetweenWindows, type Who } from "./signin-order";
 import { serverError } from "./server-errors";
 import { useState } from "react";
@@ -38,14 +39,24 @@ const authFetch: typeof fetch = (input, init) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   if (verifyAbort && /\/auth\/v1\/verify(?:[?#]|$)/.test(url)) init = { ...init, signal: verifyAbort.signal };
   if (ended && url.includes("/auth/v1/logout?scope=local") && new Headers(init?.headers).get("Authorization") === `Bearer ${ended}`) return Promise.resolve(new Response(null, { status: 204 }));
-  return signIns.watch(url, shown, () => globalThis.fetch(input, init));
+  return signIns.watch(url, shown, () => globalThis.fetch(input, init), usesReset(url, init?.body));
 };
+/** Whether this request signs in with a password reset link: one tapped on its page, or a code this browser asked for. */
+function usesReset(url: string, body: unknown): boolean {
+  if (url.includes("grant_type=pkce")) return auth.recoveryCode;
+  if (!/\/auth\/v1\/verify(?:[?#]|$)/.test(url)) return false;
+  try { return JSON.parse(String(body)).type === "recovery"; } catch { return false; }
+}
 /** A sign-in answered after another account signed in here is not kept: that account stays (late-signin.ts). */
 const signIns = guardSignIns(({ token, refresh }) => {
   // One nobody will use doesn't stay open on the auth server. A refreshed one is an older sign-in, which may still be open elsewhere.
   if (!refresh) { void supabase.auth.admin.signOut(token, "local").catch(() => {}); tellKept(true); }
   readAgain();
-}, () => tellKept(false), s => { const key = keyOf(s); if (key !== order.last() || key === null) tellOthers(key); });
+}, () => tellKept(false), (s, before) => {
+  const key = keyOf(s), was = keyOf(before);
+  if (was && was !== key) resetOver(was);   // it never got its new password, and never will
+  if (key !== order.last() || key === null) tellOthers(key);
+}, s => resetStarted(keyOf(s)!));
 /** Which sign-in came last in this browser, whatever order its windows hear of it in. */
 export const order = new SignInOrder();
 let tellOthers: (key: Who) => void = () => {};
@@ -73,12 +84,8 @@ function keyOf(s: Partial<Session> | null): Who { return s?.user && s.access_tok
 export const aboutSignIn = signIns.about;
 /** What the page is told of a sign-in: whether it is still news, or another account has come since. */
 export function hearSignIn(s: Session): boolean { if (signIns.replaced(s.access_token)) return false; signIns.seen(s.user.id); return true; }
-/** The account that the email link this page was opened from signed in. */
-export const linkAccount = signIns.linked;
 /** What went wrong with the sign-in link this page was opened from, if anything. */
 export const linkProblem: Promise<LinkProblem | null> = auth.linkProblem;
-/** True when this page was opened from a password reset link this browser asked for, and it worked. */
-export const recoveryLink: Promise<boolean> = auth.recovery;
 
 /** An auth client apart from this browser's sign-in: what it holds stays in memory and goes with it. */
 function apart(name: string) {

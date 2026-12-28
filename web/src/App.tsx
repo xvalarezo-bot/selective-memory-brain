@@ -1,11 +1,11 @@
 import { SkyCameras, newCameras } from "./skyCamera";
 import { useMemo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { aboutSignIn, api, configured, followIfChanged, hearSignIn, order, storedSession, storedSignIn, switchSettings, whenTold, linkAccount, press, showing, forgetSignInEnded, rereadSignInWith, showAccount, linkProblem, openaiConsentVersion, readSession, recoveryLink, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
+import { aboutSignIn, api, configured, followIfChanged, hearSignIn, order, storedSession, storedSignIn, switchSettings, whenTold, press, showing, forgetSignInEnded, rereadSignInWith, showAccount, linkProblem, openaiConsentVersion, readSession, sameSignInId, signInEnded, signInIdOf, signInKey, signOut, supabase, withTimeout, type Me, type Profile, type Session } from "./api";
 import { ErrorBoundary, CrashNote, CrashPage } from "./ErrorBoundary";
 import { LinkProblemNote, NewPasswordPage } from "./pages/Password";
 import { ConfirmPage } from "./pages/Confirm";
 import { isConfirmPath } from "./confirm-link";
-import { clearRecovering, markRecovering, onRecoveryDoneElsewhere, recoveringAccount, recoveryDone } from "./recovery";
+import { onResetElsewhere, resetOnOpening, resetPending, resetSaved, resetStarted } from "./recovery";
 import type { LinkProblem } from "./auth-url";
 import { Brand, LangToggle, Link, ThemeButton, initials, navigate, under, usePath } from "./ui";
 import { Icon, type IconName } from "./icons";
@@ -144,6 +144,16 @@ function Shell() {
   /** Set while the page waits until it can read the sign-in that came last: which one, and when to say so. */
   const awaiting = useRef<{ target: string | null; heard: number; until: number } | null>(null);
   const session = switching ? undefined : signedIn;
+  // The brain is read again only when the account or its sign-in session changes:
+  // a refreshed token (TOKEN_REFRESHED) is the same sign-in and reloads nothing.
+  const signedInAs = signInKey(session);
+  // A password reset link made this sign-in: it is only for choosing a new password, in every window, until that is
+  // saved or the sign-in is gone (recovery.ts). Read while drawing, so that no window draws the app for it.
+  const [, drawAgain] = useState(0);
+  useState(() => resetOnOpening(storedSignIn()));
+  const resetting = !!signedInAs && resetPending() === signedInAs;
+  // The message that it is saved stays until it is read.
+  const [savedFor, setSavedFor] = useState<string | null>(null);
   // The sign-in couldn't be read (offline, no answer): say so, with a way to try again.
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [startTry, setStartTry] = useState(0);
@@ -177,14 +187,6 @@ function Shell() {
   // A friend's code was set aside on the sign-in form: draw again.
   const [, setInviteTick] = useState(0);
 
-  // Opened from a password reset link: the session is only for choosing a new
-  // password. Kept for this tab and this account, so a reload still asks for it
-  // until the new password is saved, and another account here is never asked.
-  const [recoveringFor, setRecoveringForState] = useState<string | null>(() => recoveringAccount());
-  const setRecoveringFor = useCallback((userId: string | null) => {
-    if (userId) markRecovering(userId); else clearRecovering();
-    setRecoveringForState(userId);
-  }, []);
   // A link the page was opened from that didn't work, shown to a signed-in person too.
   const [problem, setProblem] = useState<LinkProblem | null>(null);
   // Counts the news of the sign-in: only the newest is shown.
@@ -195,19 +197,14 @@ function Shell() {
     setSessionError(null);
     // The reset link is exchanged while the client starts; wait for it, so the app never shows before the new-password screen.
     // Reading the sign-in can fail or hang (offline, the auth server down): then say so, never wait forever.
-    void Promise.all([readSession(), withTimeout(recoveryLink).catch(() => false), withTimeout(linkProblem).catch(() => null)]).then(([session, recovery, p]) => {
+    void Promise.all([readSession(), withTimeout(linkProblem).catch(() => null)]).then(([session, p]) => {
       if (!live) return;
-      const id = session?.user.id ?? null;
-      // Only for the account the link was for: another one may have signed in since.
-      if (recovery && id && id === linkAccount()) setRecoveringFor(id);
-      // A mark left for another account (or none signed in) doesn't apply here.
-      else if (recoveringAccount() && recoveringAccount() !== id) setRecoveringFor(null);
       // Signed out, the sign-in form says it; signed in, the app does (and only for this page load).
       if (session) setProblem(p);
       if (news.current === turn) setSession(session);
     }, (e: unknown) => { if (live) setSessionError(e instanceof Error ? e.message : t.failed); });
     return () => { live = false; };
-  }, [startTry, setRecoveringFor, setSession]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [startTry, setSession]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     // The page has just opened: what is stored now is all it knows of.
     order.restart(storedSignIn() ?? null);
@@ -215,8 +212,8 @@ function Shell() {
     let said: { key: string | null; e: string; s: Session | null } | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const show = (e: string, s: Session | null) => {
-      if (e === "PASSWORD_RECOVERY" && s) setRecoveringFor(s.user.id);
-      else if (e === "SIGNED_OUT" || (s && recoveringAccount() && recoveringAccount() !== s.user.id)) setRecoveringFor(null);
+      // Marked already by the window that used the link, unless its app is from before that, or the browser keeps nothing.
+      if (e === "PASSWORD_RECOVERY" && s) resetStarted(signInKey(s)!);
       // Signed out (here or in another tab): a friend's code waiting on this device goes too.
       if (e === "SIGNED_OUT" && hadSession.current) clearInvite();
       if (s) setSessionError(null);
@@ -253,6 +250,8 @@ function Shell() {
       // The first session comes through the line above, together with what the link was.
       if (e === "INITIAL_SESSION") return;
       const key = signInKey(s) ?? null, held = storedSignIn();
+      // A new token is for a sign-in that was here already, never news of another one.
+      if (e === "TOKEN_REFRESHED" && held !== undefined && held !== key) return;
       order.heard(key, !awaiting.current && held === key);
       // An older one, said again or heard late.
       if (order.last() !== key) return;
@@ -263,10 +262,10 @@ function Shell() {
       if (said?.key !== key || said.e !== "PASSWORD_RECOVERY") said = { key, e, s };
       follow();
     });
-    // The new password was saved in another tab: this one stops asking for it.
-    const stop = onRecoveryDoneElsewhere(() => setRecoveringForState(null));
+    // The new password was saved in another window: this one stops asking for it.
+    const stop = onResetElsewhere(key => { if (signInKey(signedInNow.current) === key) drawAgain(n => n + 1); });
     return () => { news.current++; clearTimeout(timer); whenTold(() => {}); data.subscription.unsubscribe(); window.removeEventListener("storage", changedLate); stop(); };
-  }, [setRecoveringFor, setSession, reread]);
+  }, [setSession, reread]);
 
   // What was ticked on the sign-in form is sent a while after the session starts. Only an
   // account that still has something to accept waits for it: /me is read again after it. True if anything was sent.
@@ -291,7 +290,8 @@ function Shell() {
    *  screen waiting on the new /me (the beta notice) can say so and offer its buttons again. */
   const refreshMe = useCallback(async (opts?: { rethrow?: boolean }) => {
     const asked = uid.current;
-    if (!asked) return;
+    // Nothing but the new password's own screen reads or sends anything until it is saved.
+    if (!asked || resetPending() === signInKey(signedInNow.current)) return;
     // About whoever it was read as, and never over anything newer (openai-state.ts).
     const readMe = async () => {
       const read = readStarted(asked), ticket = countRead();
@@ -322,9 +322,6 @@ function Shell() {
     // The username names the account at the foot of the sidebar; it is not needed to show the app.
     api<Profile>("/profile").then(p => { if (asked && asked === uid.current) setProfileOf({ uid: asked, profile: p }); }).catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  // The brain is read again only when the account or its sign-in session changes:
-  // a refreshed token (TOKEN_REFRESHED) is the same sign-in and reloads nothing.
-  const signedInAs = signInKey(session);
   // An answer about OpenAI is bound to the sign-in this page shows (openai.tsx).
   const shown = useRef(signInIdOf(session));
   shown.current = signInIdOf(session);
@@ -335,12 +332,12 @@ function Shell() {
     return () => { rereadSignInWith(() => {}); showAccount(undefined); };
   }, [reread]);
   const answerAs = useMemo<AnswerAs | null>(() => {
-    const as = signInIdOf(session);
+    const as = resetting ? null : signInIdOf(session);
     return as && { as, live: () => sameSignInId(shown.current, as) };
-  }, [signedInAs]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [signedInAs, resetting]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setMeError(null);
-    if (!signedInAs) { setMeOf(null); setProfileOf(null); return; }
+    if (!signedInAs || resetting) { setMeOf(null); setProfileOf(null); return; }
     // So is what was ticked on the sign-up form, for that same address only.
     // Neither goes out before another window's sign-in had the time to be heard of here: nothing is accepted for an account that lost its place.
     let moment: Promise<unknown> | undefined;
@@ -355,7 +352,7 @@ function Shell() {
     accepting.current = Promise.all([sendPendingAccept(session!.user.email, stays), sendSignupLegal(id, session!.user.email, undefined, stays)]).then(sent => sent.some(Boolean));
     void refreshMe();
     return () => { gone = true; };
-  }, [signedInAs, refreshMe]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [signedInAs, resetting, refreshMe]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!openaiConsentVersion) return;
     const again = () => { if (uid.current) void refreshMe(); };
@@ -402,7 +399,7 @@ function Shell() {
     </div></main>;
   }
   // An email's link stays on the page through a switch: it may be on its way already.
-  if (switching && isConfirmPath(path)) return <ConfirmPage session={signedIn ?? null} onRecovery={setRecoveringFor} />;
+  if (switching && isConfirmPath(path)) return <ConfirmPage session={signedIn ?? null} />;
   if (session === undefined) {
     if (sessionError && !switching) return <StartProblem title={t.errors.sessionTitle} error={sessionError}
       onRetry={() => setStartTry(n => n + 1)} onSignOut={() => { void signOut("local").then(() => setStartTry(n => n + 1)); }} />;
@@ -416,11 +413,11 @@ function Shell() {
 
   // An email's confirm or reset link: a page with one button, signed in or out, in any browser.
   // It comes first, so a link opened where another account is signed in (or mid-reset) is still shown.
-  if (isConfirmPath(path)) return <ConfirmPage session={session} onRecovery={setRecoveringFor} />;
+  if (isConfirmPath(path)) return <ConfirmPage session={session} />;
 
   // A reset link signed the person in: a new password comes before anything else, the consent screen included.
-  if (session && recoveringFor === session.user.id) return <NewPasswordPage email={session.user.email ?? ""}
-    onSaved={() => recoveryDone(session.user.id)} onDone={() => setRecoveringForState(null)} />;
+  if (session && signedInAs && (resetting || savedFor === signedInAs)) return <NewPasswordPage key={signedInAs} email={session.user.email ?? ""}
+    onSaved={() => { if (signInKey(signedInNow.current) === signedInAs) setSavedFor(signedInAs); resetSaved(signedInAs); }} onDone={() => setSavedFor(null)} />;
 
   // The OAuth consent screen works signed in or out.
   // A new account that hasn't accepted the Terms and the Privacy Policy does that first.

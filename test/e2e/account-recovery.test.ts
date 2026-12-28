@@ -300,8 +300,8 @@ test("a password reset link opens a new-password screen first, and the new passw
   const page = await openResetLink(acct.email);
   assert.match(page.textContent ?? "", new RegExp(`password reset link for ${acct.email.replace(/[.+]/g, "\\$&")}`));
   assert.equal(byTestId("beta-gate"), null, "nothing else opens before the new password");
-  // A reload keeps the screen: the tab remembers it opened a reset link, for this account.
-  assert.equal(sessionStorage.getItem("password-recovery"), acct.id);
+  // A reload keeps the screen: the browser remembers that this sign-in came from a reset link.
+  const marked = localStorage.getItem("password-recovery"); assert.match(marked!, new RegExp(`^${acct.id}:[0-9a-f-]{36}$`));
   await reload();
   await until("new-password screen after a reload", () => byTestId("recover-page"));
 
@@ -321,10 +321,10 @@ test("a password reset link opens a new-password screen first, and the new passw
   await submit("Save new password");
   await until("saved", () => byTestId("recover-saved"));
   // Cleared the moment it was saved, while the success message still shows.
-  assert.equal(sessionStorage.getItem("password-recovery"), null);
+  assert.equal(localStorage.getItem("password-recovery"), null);
   await until("other tabs told", () => heard.length > 0);
   tabs.close();
-  assert.deepEqual(heard, [{ type: "recovery-done", userId: acct.id }]);
+  assert.deepEqual(heard, [{ type: "recovery-done", userId: acct.id, key: marked }]);
   // A reload on the success message doesn't ask for a new password again.
   await reload();
   // The account is new here, so the app goes on to its first screen: onboarding, the notice or the app.
@@ -346,12 +346,12 @@ test("a new password saved in another tab ends the new-password screen in this o
   otherTab.postMessage({ type: "recovery-done", userId: randomUUID() });
   await act(async () => { await sleep(200); });
   assert.ok(byTestId("recover-page"), "still asking: that was another account");
-  assert.equal(sessionStorage.getItem("password-recovery"), acct.id);
+  assert.ok(localStorage.getItem("password-recovery")!.startsWith(`${acct.id}:`));
   // The same account saved its new password in another tab.
   otherTab.postMessage({ type: "recovery-done", userId: acct.id });
   await until("left the new-password screen", () => !byTestId("recover-page"));
   otherTab.close();
-  assert.equal(sessionStorage.getItem("password-recovery"), null);
+  assert.equal(localStorage.getItem("password-recovery"), null);
   await reload();
   await act(async () => { await sleep(200); });
   assert.equal(byTestId("recover-page"), null, "a reload doesn't bring it back");
@@ -361,14 +361,13 @@ test("a new password saved in another tab ends the new-password screen in this o
 test("a reset mark left in the tab for one account never applies to another that signs in", async () => {
   const pw = `pw-${randomUUID()}`;
   const acct = await existingAccount(pw, { onboarded: true });
-  sessionStorage.setItem("password-recovery", randomUUID());
+  localStorage.setItem("password-recovery", `${randomUUID()}:${randomUUID()}`);
   await type("Email", acct.email);
   await type("Password", pw);
   await tick();
   await submit("Sign in");
   await until("app", () => document.querySelector(".shell"));
   assert.equal(byTestId("recover-page"), null);
-  assert.equal(sessionStorage.getItem("password-recovery"), null, "the other account's mark was cleared");
   await signOutApp();
 });
 

@@ -49,7 +49,7 @@ function go(url: string) { (window as any).happyDOM.setURL(url); }
 type Calls = string[];
 /** The app's client, made the way the app makes it, on its own storage key. */
 function appClient(storageKey: string, calls: Calls = [], answer?: (url: string) => Response | undefined) {
-  const { client, linkProblem, recovery } = startAuth(auth => {
+  const { client, linkProblem, recoveryCode } = startAuth(auth => {
     const c = createClient(URL_, ANON, { auth: { ...auth, storageKey }, global: {
       fetch: (input: any, init?: any) => {
         const url = String(input instanceof Request ? input.url : input);
@@ -60,7 +60,7 @@ function appClient(storageKey: string, calls: Calls = [], answer?: (url: string)
     clients.push(c);
     return c;
   });
-  return { client, linkProblem, recovery };
+  return { client, linkProblem, recoveryCode };
 }
 
 /** A client with the settings the app used before this fix: implicit flow, sessions read from the URL. */
@@ -207,9 +207,9 @@ test("a password reset link exchanged by PKCE is known as one, so the app asks f
     const verifier = JSON.stringify(`${"v".repeat(56)}/recovery`);
     window.localStorage.setItem(slot === "flow" ? `${k}-flow-${flow}-code-verifier` : `${k}-code-verifier`, verifier);
     go(`${SITE}/profile?code=${randomUUID()}${slot === "flow" ? `&sb_flow_id=${flow}` : ""}`);
-    const { client, linkProblem, recovery } = appClient(k, [], exchangeAnswer(reset.session));
+    const { client, linkProblem, recoveryCode } = appClient(k, [], exchangeAnswer(reset.session));
     assert.equal(await linkProblem, null, slot);
-    assert.equal(await recovery, true, slot);
+    assert.equal(recoveryCode, true, slot);
     assert.equal((await client.auth.getSession()).data.session?.user.id, reset.id, slot);
     assert.equal(window.location.search, "", `${slot}: the code leaves the address`);
     assert.equal(window.location.pathname, "/profile");
@@ -223,7 +223,7 @@ test("a sign-in link's code is not taken for a reset, and a failed reset link op
   go(`${SITE}/memories?code=${randomUUID()}`);
   const ok = appClient(k, [], exchangeAnswer(someone.session));
   assert.equal(await ok.linkProblem, null);
-  assert.equal(await ok.recovery, false, "a sign-in link is not a reset");
+  assert.equal(ok.recoveryCode, false, "a sign-in link is not a reset");
   assert.equal((await ok.client.auth.getSession()).data.session?.user.id, someone.id);
 
   // A reset link whose code the server refuses (used, expired, made up): no session, no new-password screen.
@@ -232,7 +232,7 @@ test("a sign-in link's code is not taken for a reset, and a failed reset link op
   go(`${SITE}/profile?code=${randomUUID()}`);
   const bad = appClient(k2);
   assert.equal(await bad.linkProblem, "failed");
-  assert.equal(await bad.recovery, false);
+  assert.equal(bad.recoveryCode, true, "it says what the code is for; without a session there is nothing to mark");
   assert.equal((await bad.client.auth.getSession()).data.session, null);
 });
 

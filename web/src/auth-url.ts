@@ -126,7 +126,7 @@ export function hasCode() { return new URL(window.location.href).searchParams.ha
  */
 export function startAuth<C extends { auth: { initialize(): Promise<{ error: unknown }> } }>(
   make: (auth: typeof AUTH_OPTIONS) => C,
-): { client: C; linkProblem: Promise<LinkProblem | null>; recovery: Promise<boolean> } {
+): { client: C; linkProblem: Promise<LinkProblem | null>; recoveryCode: boolean } {
   // Session tokens and auth errors leave the address before the client can see them.
   const urlProblem = scrubAuthUrl();
   const client = make(AUTH_OPTIONS);
@@ -146,7 +146,6 @@ export function startAuth<C extends { auth: { initialize(): Promise<{ error: unk
     if (isSignedInElsewhere(error)) return null;
     return "failed" as const;
   })();
-  // A reset link this browser asked for, exchanged: the person signs in only to choose a new password.
-  const recovery = linkProblem.then(p => p === null && hadCode && recoveryCode);
-  return { client, linkProblem, recovery };
+  // `recoveryCode`: the code is a reset link's, so whoever it signs in is here only to choose a new password (recovery.ts).
+  return { client, linkProblem, recoveryCode };
 }

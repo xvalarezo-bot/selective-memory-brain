@@ -91,7 +91,7 @@ test("a reset link's code answered after another account signed in: that account
   await until("the exchange", () => link.hit); await comes(second(), false); fake.calls = []; fake.logoutCalls = [];
   link.go(); await until("the other account's app", () => shows() === OTHER_EMAIL); await settle();
   assert.deepEqual(kept(), [B, "sid-other"]); assert.deepEqual(ended(), [["sid-late", "local"]], "the unused sign-in is closed");
-  assert.ok(byTest("other-kept"), "said"); assert.equal(sessionStorage.getItem("password-recovery"), null); assert.doesNotMatch(document.body.textContent!, /sign-in link didn't work/, "the link did work");
+  assert.ok(byTest("other-kept"), "said"); assert.equal(localStorage.getItem("password-recovery"), null); assert.doesNotMatch(document.body.textContent!, /sign-in link didn't work/, "the link did work");
   assert.deepEqual(fake.calls.filter(c => whoSent(c.auth)?.sub !== B), []);
 });
 
@@ -106,7 +106,7 @@ for (const [what, w] of Object.entries(WAYS)) for (const [how, c] of Object.entr
     assert.deepEqual(ended(), w.refresh ? [] : [["sid-late", "local"]], "only the late sign-in is closed");
     assert.equal(note(), w.refresh ? null : c.now ? W.otherKept : W.otherLeft, "said, when somebody pressed for it, and true of who is here now");
     assert.deepEqual(fake.calls.filter(x => whoSent(x.auth)?.sub !== B), [], "nothing is sent for the late one");
-    assert.equal(sessionStorage.getItem("password-recovery"), null);
+    assert.equal(localStorage.getItem("password-recovery"), null);
   });
 
 for (const [what, w] of Object.entries(WAYS))
@@ -116,7 +116,7 @@ for (const [what, w] of Object.entries(WAYS))
       if (!w.already) await change(); await settle(); fake.logoutCalls = [];
       mine.go(); await until("the sign-in", () => kept()?.[1] === "sid-late"); await until("its page", () => what === "reset link" || what === "confirmation link" || shows() === EMAIL); await settle();
       assert.deepEqual(kept(), [A, "sid-late"]); assert.equal(shows(), EMAIL); assert.equal(byTest("other-kept"), null); assert.deepEqual(ended(), []);
-      assert.equal(sessionStorage.getItem("password-recovery"), what === "reset link" ? A : null, "only a reset link asks for a new password");
+      assert.equal(localStorage.getItem("password-recovery"), what === "reset link" ? `${A}:sid-late` : null, "only a reset link asks for a new password");
     }
   });
 
@@ -176,7 +176,7 @@ for (const [what, n] of Object.entries(NEWS)) for (const [where, p] of Object.en
     // Nothing goes out for the account before, or for nobody.
     assert.deepEqual(fake.calls.map(c => whoSent(c.auth)?.sub).filter(x => x !== (s ? B : "")), []);
     if (p.at === "/" || p.at === "/todos") assert.equal(shows(), n.email); else { assert.ok(byTest("confirm-button")); assert.equal(byTest("confirm-signed-in")?.textContent?.includes(OTHER_EMAIL) ?? false, !!s); }
-    assert.equal(sessionStorage.getItem("password-recovery"), what === "a reset link" ? B : null);
+    assert.equal(localStorage.getItem("password-recovery"), what === "a reset link" ? `${B}:sid-other` : null);
   });
 
 /** Shorter waits, so that a storage far behind doesn't take minutes to test. */
@@ -202,7 +202,7 @@ for (const [what, n] of Object.entries(NEWS)) for (const from of [null, first]) 
         assert.deepEqual(fake.calls, [], "nothing is sent at all");
         if (how === "never") return;
         put(s); if (how === "with an event") await storageEvent(); else await settle(150);
-        assert.equal(shows(), n.email); assert.equal(!!byTest("catching-up"), false); assert.equal(sessionStorage.getItem("password-recovery"), what === "a reset link" ? B : null);
+        assert.equal(shows(), n.email); assert.equal(!!byTest("catching-up"), false); assert.equal(localStorage.getItem("password-recovery"), what === "a reset link" ? `${B}:sid-other` : null);
       });
       assert.deepEqual(errors, []); assert.deepEqual(notB(), []); assert.deepEqual(fake.logoutCalls, []);
     });
@@ -428,7 +428,7 @@ test("a message with no news after it: the page follows what is stored a moment 
 }));
 
 test("a reset link's news keeps asking for a new password when the same sign-in is said again before it can be read", async () => hurried(async () => {
-  await open("/"); await elsewhere("PASSWORD_RECOVERY", second()); await heard(second()); put(second()); await settle(100); assert.equal(sessionStorage.getItem("password-recovery"), B);
+  await open("/"); await elsewhere("PASSWORD_RECOVERY", second()); await heard(second()); put(second()); await settle(100); assert.equal(localStorage.getItem("password-recovery"), `${B}:sid-other`); assert.ok(byTest("recover-page"));
 }));
 
 test("a second change keeps the time at which the page says that it waits", async () => hurried(async () => {
