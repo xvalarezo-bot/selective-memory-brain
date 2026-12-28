@@ -181,6 +181,13 @@ recall to them at once, with nothing to re-embed.
   that could be billed, a retry after a lost answer included, reserves its whole bound first, and
   the run stops at the first one that doesn't fit, whether or not the API reports usage. Its report
   keeps the two apart: requests sent and tokens the API confirmed, and what was held against the cap.
+- **Daily ceiling:** every request to OpenAI, wherever it starts (a message or question, the backfill
+  beside it, the re-embed script, and each retry), is counted in the database before it goes, at that same bound
+  (`openai-spend.ts`, `openai_spend_reserve`). One lock and one transaction check the service's day and the
+  account's share and add to both, so servers at the same moment can't pass it together. A request that
+  doesn't fit, or can't be counted within 2 seconds, isn't sent: this fails closed, since recall has the
+  local model to go on with. `OpenAILargeEmbedder` takes no request without that check. Kept: one total a UTC
+  day for 30 days, and one row an account, written over each day.
 - **Usage counts:** every OpenAI request is counted with the admin counters, each attempt on its
   own, retries included (`AdminCounters.recordEmbeddingUsage`, only when `ADMIN_OWNER_ID` is set):
   calls, input tokens as the API confirmed them (0 for a failed request or one with no count), and
@@ -313,7 +320,7 @@ board is where things are.
   stays listed with that id; its board never comes back.
 - **Caps.** `MAX_ACTIVE_PROJECTS_PER_ACCOUNT` (default 20, 0 for no cap) counts active, closing and
   waiting projects. Per board: 50 steps, 20 open blockers, 50 decisions, 1000 log entries. Text: title 120,
-  goal 1000, step, next step and blocker 300, decision 500, note 1000, outcome 2000 characters; 1
+  goal 1000, step, next step and blocker 300, decision and note 4000, outcome 2000 characters; 1
   to 12 cues at close (2 to 6 distinctive phrases work best).
 - **Same rules as memories.** Every query is scoped to the account and RLS lets an owner read only
   their own rows and change none directly. Another account's project is not found (404).
@@ -797,6 +804,14 @@ the token or session, then the account's request limit, then (on `/api`) the bet
 is the body read, up to 4 MB on `/mcp` and 10 MB on `/api`. A caller nobody knows gets the same 401
 as ever, whatever they are sending, and the rest of it is thrown away unread. `/oauth/*` needs no
 account, so it takes 16 KB at most and has a limit per address.
+
+- **An account's limits hold across every instance** (`account-limits.ts`). An instance's own count answers first,
+  before the body is read and without a wait, so a flood stops there. Then `account_limits_take` counts the
+  request in the database, on one row per account and limit, in one statement each; on `/mcp` it runs beside reads
+  made there anyway. If the shared count can't be read within a second, the instance's own stands and the
+  request goes on: a limit is there so that one account can't crowd out the rest, and refusing everybody would do just that.
+- **A limit per address stays per instance**, wrong tokens and `/oauth/*` alike: sharing it would mean keeping
+  addresses in the database.
 - One address may present 300 wrong tokens or sessions a minute (`limiter.ts`). Right ones never
   count, and one accepted in the last 15 minutes skips the count but not the lookup, so apps that
   share a provider's address aren't locked out by someone else's bad tokens. IPv6 is counted by its
@@ -814,6 +829,10 @@ account, so it takes 16 KB at most and has a limit per address.
 approving an app, turning Review off and turning on OpenAI recall need a sign-in from the last 5
 minutes: the session's own, or a fresh one the web app makes by asking for the password. Saying no
 to an app, turning Review on and pausing need nothing.
+
+Importing needs one too, at every step that saves something: a whole file, starting or picking up a
+restore, and each piece. A piece refused for it changes nothing. The web app keeps the fresh sign-in for the next
+pieces, for 4.5 minutes at most, then asks once more and sends that same piece again.
 
 The same holds for whatever makes a standing rule take effect or changes one: approving it, alone or
 in a selection (`review_bulk_rules` looks again with the memories locked), writing one by hand,

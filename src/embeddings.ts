@@ -23,6 +23,9 @@ export const EMBEDDING_DIM = 384;
 /** text-embedding-3-large at its default size, as the Dec 2026 benchmark measured it. */
 export const RECALL_DIM = 3072;
 export const RECALL_MODEL = "text-embedding-3-large";
+/** USD per 1M tokens for text-embedding-3-large, as OpenAI's pricing page gave
+ *  it on 2026-12-27. Used for estimates and for both caps, never for a bill. */
+export const LARGE_PRICE_PER_M = 0.13;
 
 export interface Embedder {
   readonly name: string;
@@ -45,8 +48,9 @@ export interface RecallEmbedder {
  *    (mayUseOpenAI). It can't be left out. Anything but true, or an error,
  *    sends nothing and the call throws ConsentMissing.
  *  - `reserve` is asked before every request that could be billed (a retry
- *    too) for the most it could cost; false means stop, and the call throws
- *    BudgetExceeded without sending anything more.
+ *    too) for the most it could cost, and counts it (openai-spend.ts). It
+ *    can't be left out either. Anything but true, or an error, means stop, and
+ *    the call throws BudgetExceeded without sending anything more.
  *  - `beforeRetry` is asked before a batch is sent a second time, with where
  *    that batch starts in `texts` and how many it holds. Cue callers use it to
  *    read the cues again, so a cue whose memory was archived, sent back to
@@ -56,13 +60,13 @@ export interface RecallEmbedder {
  *    API confirmed, the same numbers the usage sink gets. */
 export interface EmbedOptions {
   allowed: () => Promise<boolean> | boolean;
-  reserve?: (tokens: number) => boolean;
+  reserve: (tokens: number) => Promise<boolean> | boolean;
   beforeRetry?: (start: number, count: number) => Promise<boolean> | boolean;
   onAttempt?: (u: EmbeddingUsage) => void;
 }
 
 export class BudgetExceeded extends Error {
-  constructor() { super("the spend cap was reached; nothing more was sent"); this.name = "BudgetExceeded"; }
+  constructor() { super("the spend cap was reached, or the spending could not be counted; nothing more was sent"); this.name = "BudgetExceeded"; }
 }
 
 /** The owner of these texts has not agreed to send them, or it couldn't be
@@ -204,7 +208,9 @@ export class OpenAILargeEmbedder implements RecallEmbedder {
       let agreed = false;
       try { agreed = (await opts?.allowed?.()) === true; } catch { /* no clear yes is a no */ }
       if (!agreed) throw new ConsentMissing();
-      if (opts.reserve && !opts.reserve(bound)) throw new BudgetExceeded();
+      let fits = false;
+      try { fits = (await opts.reserve?.(bound)) === true; } catch { /* not counted, so not sent */ }
+      if (!fits) throw new BudgetExceeded();
       let r: Response;
       try {
         r = await this.fetchImpl("https://api.openai.com/v1/embeddings", {

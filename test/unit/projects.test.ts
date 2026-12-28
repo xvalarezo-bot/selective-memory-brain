@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Brain, type WakeResult } from "../../src/brain.js";
 import {
-  PROJECT_LIMITS, Projects, applyChange, closingBodies, closingBody, currentStep, parseChange, type Project,
+  PROJECT_LIMITS, Projects, applyChange, closingBodies, closingBody, closingPartSummary, currentStep, parseChange, type Project,
 } from "../../src/projects.js";
 
 const ID = "00000000-0000-4000-8000-0000000000aa";
@@ -150,6 +150,31 @@ test("a board too large for one memory goes on in numbered parts, and nothing is
   assert.match(parts[0], new RegExp(`Continued in ${parts.length - 1} more memor`));
   assert.match(parts[1], new RegExp(`^Part 2 of ${parts.length} of the closing summary`));
   assert.match(parts.at(-1)!, /Opened by .* closed by Claude\.$/);
+});
+
+test("a board full of the longest decisions closes in parts that each fit, with every one named in the first", () => {
+  const L = PROJECT_LIMITS, long = (mark: string, n: number) => mark + "d".repeat(n - mark.length);
+  const full = project({ title: "t".repeat(L.title), goal: "g".repeat(L.goal), opened_by: "o".repeat(64), closed_by: "c".repeat(64),
+    decisions: Array.from({ length: L.decisions }, (_, i) => ({ text: long(`D${i}:`, L.decision), by: "b".repeat(64), at: AT })),
+    steps: Array.from({ length: L.steps }, (_, i) => ({ n: i + 1, text: long(`S${i}:`, L.step), done: false, done_by: null, done_at: null })),
+    blockers: Array.from({ length: L.blockers }, (_, i) => ({ n: i + 1, text: long(`B${i}:`, L.blocker), by: "x", at: AT })) });
+  const parts = closingBodies(full, "r".repeat(L.outcome));
+  assert.equal(parts.length, 14);
+  // Named as saved, with the longest summary a part can get.
+  const saved = parts.slice(1).map((_, i) => ({ id: ID, summary: `${closingPartSummary(full.title, i + 2, parts.length)} (9999)` }));
+  const named = closingBodies(full, "r".repeat(L.outcome), saved);
+  for (const list of [parts, named]) for (const b of list) assert.ok(b.length <= 20000, `part is ${b.length} characters`);
+  assert.equal(named[0].split(`(memory ${ID})`).length - 1, 13);
+  const all = parts.join("\n");
+  for (const d of [...full.decisions, ...full.steps, ...full.blockers]) assert.ok(all.includes(d.text), "whole");
+});
+
+test("a decision and a note hold 4,000 characters, the short kinds as before", () => {
+  for (const kind of ["decision", "note"] as const) {
+    assert.equal(parseChange({ kind, text: "x".repeat(4000) }).text!.length, 4000);
+    assert.throws(() => parseChange({ kind, text: "x".repeat(4001) }), /at most 4000/);
+  }
+  for (const kind of ["add_step", "next_step", "add_blocker"] as const) assert.throws(() => parseChange({ kind, text: "x".repeat(301) }), /at most 300/);
 });
 
 test("wake lists active projects with their next step, and nothing while paused", () => {

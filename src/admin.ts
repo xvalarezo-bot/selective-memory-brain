@@ -1,7 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { EmbeddingLane } from "./admin-counters.js";
-import { LARGE_PRICE_PER_M } from "./reembed.js";
+import { LARGE_PRICE_PER_M } from "./embeddings.js";
+import type { SpendLimits, spendToday } from "./openai-spend.js";
 
 // Explicit response allowlist, including nested rows. No arbitrary labels or
 // server error details cross the HTTP boundary, even on schema drift.
@@ -92,7 +93,9 @@ export async function adminOverview(db: SupabaseClient, pending: boolean): Promi
 
 // MCP is deliberately narrower than the dashboard. All leaves are numbers,
 // and every key is fixed, even when the database returns no rows for a lane.
-export function telemetry(report: AdminOverview) {
+/** `ceiling`: what today's requests to OpenAI could cost at most, beside the
+ *  limits they are held to. Left out when this server doesn't use OpenAI. */
+export function telemetry(report: AdminOverview, ceiling?: { limits: SpendLimits; today: Awaited<ReturnType<typeof spendToday>> }) {
   const operationTotals = (key: "sweep" | "recall" | "write") => {
     const row = report.operations.find(r => r.operation === key);
     return {
@@ -105,6 +108,11 @@ export function telemetry(report: AdminOverview) {
     operations: { sweep: operationTotals("sweep"), recall: operationTotals("recall"), write: operationTotals("write") },
     embeddings_available: Number(report.embeddings !== null),
     ...(report.embeddings !== null ? { embeddings: report.embeddings } : {}),
+    ...(ceiling ? { openai_today: {
+      ceiling_usd: ceiling.limits.serviceUsd, ceiling_per_account_usd: ceiling.limits.accountUsd, available: Number(ceiling.today !== null),
+      ...(ceiling.today ? { counted_usd: Number((ceiling.today.tokens * LARGE_PRICE_PER_M / 1e6).toFixed(6)),
+        ceiling_reached: Number(ceiling.today.serviceReached), accounts_at_share: ceiling.today.accountsReached } : {}),
+    } } : {}),
   };
 }
 

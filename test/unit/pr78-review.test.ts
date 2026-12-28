@@ -93,6 +93,6 @@ for (const bad of ["duplicate index", "non-numeric vector", "zero vector"]) {
         embedding: bad === "duplicate index" ? vector : Array(3072).fill(bad === "zero vector" ? 0 : null),
       }], usage: { prompt_tokens: 2 },
     }));
-    await assert.rejects(embedder.embedMany(["one", "two"], "backfill", { allowed: () => true }));
+    await assert.rejects(embedder.embedMany(["one", "two"], "backfill", { allowed: () => true, reserve: () => true }));
   });
 }

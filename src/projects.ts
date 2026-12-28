@@ -26,8 +26,8 @@ export const PROJECT_LIMITS = {
   step: 300,
   nextStep: 300,
   blocker: 300,
-  decision: 500,
-  note: 1000,
+  decision: 4000,
+  note: 4000,
   outcome: 2000,
   /** Steps on one board. */
   steps: 50,
@@ -783,9 +783,10 @@ export function closingBodies(p: Project, outcome: string, saved?: { id: string;
   if (p.blockers.length) blocks.push({ head: "Open blockers at close:", items: p.blockers.map(b => `- ${b.text}`) });
 
   // Room for the paragraphs of one part, leaving space for its footer and the
-  // line that says which part it is or names the others (a title is at most
-  // 120 characters, and a board fills at most a few parts).
-  const room = BODY_MAX - footer.length - 1500;
+  // line that says which part it is. The first part names every other one, at
+  // up to about 225 characters each (a title is at most 120), and a board full
+  // of the longest decisions fills about 14, so it leaves more.
+  const room = () => BODY_MAX - footer.length - (parts.length ? 500 : 4000);
   const parts: string[][] = [];
   let paras: string[] = [];
   let size = 0;
@@ -797,11 +798,11 @@ export function closingBodies(p: Project, outcome: string, saved?: { id: string;
   const nextPart = () => { flush(); parts.push(paras); paras = []; size = 0; };
   for (const b of blocks) {
     b.items.forEach((item, i) => {
-      if (open && size + item.length + 1 > room) nextPart();
+      if (open && size + item.length + 1 > room()) nextPart();
       if (!open) {
         const head = !b.head ? "" : i === 0 ? b.head : `${b.head.slice(0, -1)} (continued):`;
         const cost = 2 + (head ? head.length + 1 : 0);
-        if (paras.length && size + cost + item.length > room) nextPart();
+        if (paras.length && size + cost + item.length > room()) nextPart();
         open = { head, lines: [] };
         size += cost;
       }

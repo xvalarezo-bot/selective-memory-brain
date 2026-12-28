@@ -255,7 +255,7 @@ export class BrainRestore {
    *  another tab, a reload or a fresh sign-in. `mayStart` is asked only when a
    *  new run would be made: it answers 0, or the seconds to wait. */
   async startImportRun(p: { fingerprint?: unknown; pieces?: unknown; memory_pieces?: unknown; memories?: unknown; again?: unknown },
-    mayStart: () => number = () => 0): Promise<ImportRunStatus> {
+    mayStart: () => number | Promise<number> = () => 0): Promise<ImportRunStatus> {
     const fingerprint = typeof p.fingerprint === "string" ? p.fingerprint.toLowerCase() : "";
     if (!/^[0-9a-f]{64}$/.test(fingerprint)) throw new BrainError("fingerprint must be the file's SHA-256, in hex");
     const whole = (v: unknown, lo: number, hi: number, what: string) => {
@@ -287,7 +287,7 @@ export class BrainRestore {
     // without evidence when its pieces come again.
     // A start the hourly limit refuses changes nothing: the old run, and the
     // receipt of what it saved, stay until a new run may start.
-    const wait = mayStart();
+    const wait = await mayStart();
     if (wait) throw new BrainError(`too many imports this hour; try again in ${wait} seconds`, 429);
     // The old run goes and the new one starts in one transaction: a start
     // that fails part way leaves the old run and its receipt as they were.

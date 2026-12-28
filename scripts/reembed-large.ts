@@ -8,6 +8,9 @@
 //   npm run reembed:large -- --run --max-usd 0.25
 //   npm run reembed:large -- --run --owner <account id>   # one account only
 //
+// Its requests also count against the service's daily ceiling (OPENAI_DAILY_USD,
+// $5 unless set, as on the server), which live recall is held to as well.
+//
 // Reads SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, and for --run
 // RECALL_OPENAI_FROM, the same UTC time the server announces in its notice
 // (--run refuses before it, so no text goes to OpenAI ahead of the notice
@@ -24,7 +27,8 @@ import { createClient } from "@supabase/supabase-js";
 import { OpenAILargeEmbedder } from "../src/embeddings.js";
 import { AdminCounters } from "../src/admin-counters.js";
 import { planReembed, runReembed } from "../src/reembed.js";
-import { noticeTime } from "../src/config.js";
+import { noticeTime, spendLimits } from "../src/config.js";
+import { reserveSpend } from "../src/openai-spend.js";
 
 const { values } = parseArgs({ options: { run: { type: "boolean" }, "max-usd": { type: "string" }, owner: { type: "string" } } });
 
@@ -38,6 +42,7 @@ async function main() {
   const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
   const maxUsd = values["max-usd"] === undefined ? 1 : Number(values["max-usd"]);
   if (!Number.isFinite(maxUsd) || maxUsd <= 0 || maxUsd > 20) { console.error("--max-usd must be a number above 0 and at most 20"); process.exit(2); }
+  const daily = spendLimits();
   const owner = values.owner;
   if (owner !== undefined && !/^[0-9a-f-]{36}$/i.test(owner)) { console.error("--owner must be an account id"); process.exit(2); }
   if (values.run) {
@@ -62,10 +67,12 @@ async function main() {
   });
   const tokensSoFar = () => tokens;
   try {
-    const r = await runReembed(db, embedder, { maxUsd, tokensSoFar, owner });
+    // Counted against the service's daily ceiling too, so a bulk run and live
+    // recall together stay under it. No account's own share is touched.
+    const r = await runReembed(db, embedder, { maxUsd, tokensSoFar, owner, today: async t => (await reserveSpend(db, null, t, daily)) === "ok" });
     console.log(`embedded ${r.embedded}, saved ${r.saved}${r.deferred ? `, ${r.deferred} left for the next run (changed before a retry)` : ""}${r.withheld ? `, ${r.withheld} not sent (the account no longer agrees, or that couldn't be checked)` : ""}`);
     console.log(`API requests: ${r.calls}${r.failedCalls ? ` (${r.failedCalls} failed)` : ""}; tokens confirmed by OpenAI: ${r.tokens}, $${r.usd.toFixed(4)}`);
-    console.log(`held against the cap: ${r.reservedTokens} tokens at most, $${r.reservedUsd.toFixed(4)}${r.stoppedAtCap ? "; STOPPED at the cap, run again with a higher --max-usd" : ""}`);
+    console.log(`held against the cap: ${r.reservedTokens} tokens at most, $${r.reservedUsd.toFixed(4)}${r.stoppedAtCap ? "; STOPPED at the cap, run again with a higher --max-usd" : ""}${r.stoppedForToday ? `; STOPPED: the service's daily ceiling of $${daily.serviceUsd.toFixed(2)} has no room left today, or could not be read. Run it again after 00:00 UTC` : ""}`);
     const after = await planReembed(db, owner);
     console.log(`still without a larger vector: ${after.missing}`);
   } finally {

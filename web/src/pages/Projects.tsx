@@ -218,8 +218,9 @@ function Activity({ board }: { board: ProjectBoard }) {
 }
 
 /** One small inline form: a text box and a button that sends one board change. */
-function ChangeForm({ label, button, max, disabled, onSend }: {
-  label: string; button: string; max: number; disabled: boolean; onSend: (text: string) => Promise<boolean>;
+/** `long`: a box of a few lines, for text that can run to paragraphs. */
+function ChangeForm({ label, button, max, disabled, long, onSend }: {
+  label: string; button: string; max: number; disabled: boolean; long?: boolean; onSend: (text: string) => Promise<boolean>;
 }) {
   const [text, setText] = useState("");
   async function submit(e: FormEvent) {
@@ -229,7 +230,9 @@ function ChangeForm({ label, button, max, disabled, onSend }: {
   }
   return (
     <form className="todo-form" onSubmit={submit}>
-      <input value={text} maxLength={max} onChange={e => setText(e.target.value)} aria-label={label} placeholder={label} disabled={disabled} />
+      {long
+        ? <textarea rows={2} value={text} maxLength={max} onChange={e => setText(e.target.value)} aria-label={label} placeholder={label} disabled={disabled} />
+        : <input value={text} maxLength={max} onChange={e => setText(e.target.value)} aria-label={label} placeholder={label} disabled={disabled} />}
       <button className="btn small" type="submit" disabled={disabled || !text.trim()}>{button}</button>
     </form>
   );
@@ -422,14 +425,14 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
                   {p.decisions.map((d, i) => <li key={i}><span>{d.text}</span> <span className="muted small">{d.by}</span></li>)}
                 </ul>
               )}
-              <ChangeForm label={t.projects.decisionLabel} button={t.projects.addDecision} max={500} disabled={off || p.status !== "active"}
+              <ChangeForm label={t.projects.decisionLabel} button={t.projects.addDecision} max={4000} long disabled={off || p.status !== "active"}
                 onSend={async text => (await change("decision", text)) === true} />
             </div>
           </div>
 
           <div className="card stack">
             <h2>{t.projects.log}</h2>
-            <ChangeForm label={t.projects.noteLabel} button={t.projects.addNote} max={1000} disabled={off || p.status !== "active"}
+            <ChangeForm label={t.projects.noteLabel} button={t.projects.addNote} max={4000} long disabled={off || p.status !== "active"}
               onSend={async text => (await change("note", text)) === true} />
             <Activity board={board} />
           </div>

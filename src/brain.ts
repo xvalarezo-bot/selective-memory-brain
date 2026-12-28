@@ -8,6 +8,7 @@ import type { Embedder, RecallEmbedder } from "./embeddings.js";
 import { isRecallVector, toPgVector } from "./embeddings.js";
 import { claimCues, embedAndSave, missingCues } from "./recall-fill.js";
 import { mayUseOpenAI } from "./openai-consent.js";
+import { reserveSpend, type SpendLimits } from "./openai-spend.js";
 import { PROJECT_FENCE, TODO_FENCE, clampUnit, cueProblem, effectiveStrength, fence, humanGap, normalizeText, oneLine, quoteBody, quoted, safeLine } from "./text.js";
 import {
   keptOutOfMerges, mergedValence, normalizePrefix,
@@ -59,6 +60,9 @@ export interface LargeRecall {
   /** No text goes to the larger space's provider before this time (ms since
    *  1970): the date the in-app notice announces. Left out: at once (tests). */
   startsAt?: number;
+  /** What a day may cost at OpenAI, for the service and for this account.
+   *  Left out: the defaults (openai-spend.ts), never no ceiling. */
+  spend?: SpendLimits;
 }
 
 /** The larger matcher can't answer for this message: not migrated yet
@@ -318,7 +322,7 @@ export class Brain {
   /** The vector recall matches a message with. In the larger space only when
    *  it is on and has started (the notice date has passed), this account has
    *  agreed to it (mayUseOpenAI, read for this very message), the message
-   *  embedded cleanly, and every active cue of this account has a larger
+   *  embedded cleanly within today's ceiling (openai-spend.ts), and every active cue of this account has a larger
    *  vector once this request's backfill is done. Otherwise the 384-number
    *  vectors, which every cue always has, with the rule recall had before: a
    *  cue still waiting for its larger vector, or a failed backfill, never makes
@@ -331,7 +335,7 @@ export class Brain {
       let fresh = true;
       const allowed = () => fresh ? !(fresh = false) : mayUseOpenAI(this.db, this.ownerId);
       const [query, fill] = await Promise.allSettled([
-        recall.embedder.embedMany([text], lane, { allowed }),
+        recall.embedder.embedMany([text], lane, { allowed, reserve: tokens => this.withinCeiling(tokens) }),
         this.fillLargeVectors(BACKFILL_PER_SWEEP),
       ]);
       if (fill.status === "rejected")
@@ -341,6 +345,11 @@ export class Brain {
         return { vec, large: true, error: null };
     }
     return this.baseVector(text);
+  }
+
+  /** Counts what a request to OpenAI could cost against today, before it is sent. */
+  private async withinCeiling(tokens: number): Promise<boolean> {
+    return (await reserveSpend(this.db, this.ownerId, tokens, this.opts.recall?.spend)) === "ok";
   }
 
   private async baseVector(text: string): Promise<QueryVector> {
@@ -375,7 +384,7 @@ export class Brain {
       if (!candidates.length) return { saved: 0, remaining: false };
       const held = await claimCues(this.db, candidates.slice(0, max));
       if (!held.length) return { saved: 0, remaining: true };
-      const saved = await embedAndSave(this.db, recall.embedder, held, "backfill");
+      const saved = await embedAndSave(this.db, recall.embedder, held, "backfill", { reserve: tokens => this.withinCeiling(tokens) });
       // Read again: a memory made, restored or approved while this ran has
       // cues that the first read didn't see. (The matcher checks once more in
       // the snapshot it matches in.)

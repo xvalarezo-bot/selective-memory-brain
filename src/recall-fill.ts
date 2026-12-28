@@ -7,7 +7,8 @@
 //   two requests or two server instances never pay to embed the same cue. A
 //   claim lapses after CLAIM_MS, so a crashed holder delays a cue, never loses it.
 // - Every request asks first whether the cues' owners have agreed to OpenAI
-//   (embedAndSave), so no caller can forget to.
+//   (embedAndSave), so no caller can forget to, and is counted against the
+//   caller's ceiling before it is sent (EmbedOptions.reserve).
 // - Every vector is checked (3,072 finite numbers, not all zero) before it is saved.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -95,12 +96,12 @@ export async function releaseCues(db: SupabaseClient, rows: CueRow[]): Promise<v
  *  again only if its cues are all still eligible (stillEligible); otherwise
  *  the call throws RetryDeferred and the cues wait for the next sweep. */
 export async function embedAndSave(db: SupabaseClient, embedder: RecallEmbedder, rows: CueRow[], lane: EmbeddingLane,
-  opts?: Omit<EmbedOptions, "allowed">): Promise<number> {
+  opts: Omit<EmbedOptions, "allowed">): Promise<number> {
   if (!rows.length) return 0;
   const owners = [...new Set(rows.map(r => r.owner_id))];
   let vectors: number[][];
   try {
-    const theirs = opts?.beforeRetry;
+    const theirs = opts.beforeRetry;
     vectors = await embedder.embedMany(rows.map(r => r.cue_text), lane, {
       ...opts,
       allowed: () => mayUseOpenAI(db, owners),

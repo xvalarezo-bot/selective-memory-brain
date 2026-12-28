@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-12-26
+Last updated: 2026-12-28
 
 Selective Memory is a memory service for your AI apps, now in beta. This policy says what we keep,
 why, who else handles it, how long we keep it and what you can do about it. "We" means the people
@@ -46,6 +46,7 @@ cued, and easy to take with you or delete.
 | Your acceptance of the Terms and this policy: which versions, when, that you said you are 13 or older, on which screen, in which language, and the address you connected from | Your birthdate, which we never ask |
 | Each answer you gave about OpenAI: yes or no, to which wording, when and in which language | |
 | Server logs: the address you connect from, the time and the page or tool asked for | |
+| Use limits: how many requests your account made in the current minute or hour, and how much text it sent to OpenAI in a day, as numbers. The last ones stay until new ones replace them. Never what the text was | |
 
 ## Who can see it
 
@@ -137,6 +138,7 @@ let them read; whether they train on it is set by their own terms and your setti
 - **Supabase's own backups**: Supabase also makes a daily copy of the database and keeps each one for 7 days.
 - **Database and sign-in logs** (at Supabase): 7 days.
 - **Server logs** (at Google Cloud): up to 30 days.
+- **Use limits**: your account's last counts, until the next ones replace them or you delete your account.
 - **Meeting room turns**: until the room closes.
 - **Your acceptance of the Terms and this policy, with its address**: as long as your account exists.
 - **Beta notice accepts and your answers about OpenAI**: as long as your account exists.

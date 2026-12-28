@@ -35,7 +35,7 @@ interface Pending {
  *  With `keep`, for a screen where such steps come one after another (approving
  *  rules), the fresh sign-in is kept for the next ones, so the password is
  *  asked for once. It is ended when KEEP_MS have passed, the screen goes away
- *  or the sign-in changes. */
+ *  or the sign-in changes, or once the screen says it is done with it. */
 export function useReauth({ keep = false }: { keep?: boolean } = {}) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
@@ -154,5 +154,5 @@ export function useReauth({ keep = false }: { keep?: boolean } = {}) {
   ) : null;
 
   // A step already sent can't be called back: its answer still counts.
-  return { run, prompt, cancel: () => { if (!pending.current?.sent) close(undefined); } };
+  return { run, prompt, cancel: () => { if (!pending.current?.sent) close(undefined); }, done: dropKept };
 }
