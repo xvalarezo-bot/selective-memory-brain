@@ -88,6 +88,9 @@ recall to them at once, with nothing to re-embed.
 - **Fast matching** uses a pgvector 0.8+ HNSW index on `halfvec(3072)`. The first search asks for
   200 cues or eight per requested result, whichever is larger. Only the owner's active memories
   qualify. HNSW is approximate, so its nearest cues can differ from a full scan.
+- **A known pgvector bug.** Before 0.8.4, a save that runs while Postgres cleans up a vector index can
+  fail with `different vector dimensions 384 and 0` (or `halfvec`, 3072). The database undoes the
+  whole request, so `src/db.ts` sends it again, at most twice, for exactly that error.
 - **Distinct results.** Repeated writes or imports can give one memory hundreds of cues. If a
   full shortlist covers too few memories for the sweep's top set or the recall page, the matcher
   doubles the cue budget once. If it still lacks enough distinct memories, or the index returns
