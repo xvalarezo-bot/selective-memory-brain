@@ -316,6 +316,9 @@ nothing to OpenAI, `/health` says `recall_ready: false`, and request limits are 
 backup's format stays the same, so its job needs no rebuild; after a rebuild from a backup the day's count starts at 0.
 To undo: put the server before this one back first, then run the two files in `supabase/rollback`.
 
+`20270125000000_project_text` goes in the same way, before the server: it lets a project's decision or note be 4,000 characters
+long. In the other order only those over 1,000 are refused until it is there.
+
 ## Limits for a shared server
 
 `MAX_MEMORIES_PER_ACCOUNT` caps active memories per account. It defaults to 10000; only an explicit

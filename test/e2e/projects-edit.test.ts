@@ -183,3 +183,30 @@ test("review finding 4: a delete or edit confirmed against an older step text is
   // expect must be text.
   assert.equal((await change(u, id, { kind: "delete_step", n: 1, expect: 5 })).status, 400);
 });
+
+test("a decision and a note keep 4,000 characters, written, read back, approved after review, and closed", async () => {
+  const u = await signUp();
+  const id = await openWeb(u, "Synthetic: long handover");
+  const long = (mark: string) => mark + "x".repeat(4000 - mark.length);
+  for (const [kind, text] of [["decision", long("D1 ")], ["note", long("N1 ")]]) {
+    assert.equal((await change(u, id, { kind, text })).status, 200);
+    assert.equal((await change(u, id, { kind, text: `${text}x` })).status, 400);
+  }
+  const c = await mcp(h, (await personalToken(h, u)).token);
+  try {
+    assert.equal((await c.call("brain_project_update", { id, change: "note", text: long("N2 "), actor: "Synthetic" })).isError, false);
+    const board = (await c.call("brain_project_read", { id })).text;
+    for (const mark of ["D1 ", "N1 ", "N2 "]) assert.ok(board.includes(long(mark)), `${mark}reads back whole`);
+    // With review on, the app's change waits, whole, and lands on approval.
+    assert.equal((await web(h, u, "/settings", { method: "PATCH", body: { review_writes: true } })).status, 200);
+    await c.call("brain_project_update", { id, change: "decision", text: long("D2 "), actor: "Synthetic" });
+  } finally { await c.close(); }
+  const waiting = (await logRows(id)).filter(r => r.status === "staged");
+  assert.deepEqual(waiting.map(r => r.text), [long("D2 ")]);
+  assert.equal((await web(h, u, `/projects/changes/${waiting[0].id}/approve`, { method: "POST" })).status, 200);
+  const closed = await web(h, u, `/projects/${id}/close`, { body: { outcome: "Synthetic: handed over", cues: ["long handover"] } });
+  assert.equal(closed.status, 200, JSON.stringify(closed.body));
+  const { data } = await admin.from("memories").select("body").eq("owner_id", u.id);
+  const kept = (data as any[]).map(m => m.body).join("\n");
+  assert.ok(kept.includes(long("D1 ")) && kept.includes(long("D2 ")));
+});

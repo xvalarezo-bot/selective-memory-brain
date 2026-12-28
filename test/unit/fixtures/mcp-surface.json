@@ -980,7 +980,7 @@
             "text": {
               "description": "The note, step, next step, blocker or decision.",
               "type": "string",
-              "maxLength": 1000
+              "maxLength": 4000
             },
             "step": {
               "description": "For step_done: the step's number.",
@@ -2359,7 +2359,7 @@
             "text": {
               "description": "The note, step, next step, blocker or decision.",
               "type": "string",
-              "maxLength": 1000
+              "maxLength": 4000
             },
             "step": {
               "description": "For step_done: the step's number.",

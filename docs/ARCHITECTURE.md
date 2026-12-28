@@ -320,7 +320,7 @@ board is where things are.
   stays listed with that id; its board never comes back.
 - **Caps.** `MAX_ACTIVE_PROJECTS_PER_ACCOUNT` (default 20, 0 for no cap) counts active, closing and
   waiting projects. Per board: 50 steps, 20 open blockers, 50 decisions, 1000 log entries. Text: title 120,
-  goal 1000, step, next step and blocker 300, decision 500, note 1000, outcome 2000 characters; 1
+  goal 1000, step, next step and blocker 300, decision and note 4000, outcome 2000 characters; 1
   to 12 cues at close (2 to 6 distinctive phrases work best).
 - **Same rules as memories.** Every query is scoped to the account and RLS lets an owner read only
   their own rows and change none directly. Another account's project is not found (404).
