@@ -45,6 +45,8 @@ type Authed = WithBody & { ownerId?: string; userEmail?: string | null; signedIn
 /** The largest request body: from an AI app, and from the web app (a whole export to import). */
 const MCP_BODY_LIMIT = 4 * 1024 * 1024;
 const API_BODY_LIMIT = 10 * 1024 * 1024;
+/** The most messages in one MCP batch. The MCP SDK has the same limit; this one keeps the count per account from resting on it. */
+export const MAX_BATCH = 100;
 const sizeText = (bytes: number) => bytes >= 1024 * 1024 ? `${Math.floor(bytes / (1024 * 1024))} MB` : `${Math.floor(bytes / 1024)} KB`;
 
 /** Live personal tokens one account may have at once. */
@@ -261,16 +263,23 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
 
   const answerMcp = async (req: McpCall, res: Response) => {
     const caller = req.caller!;
+    // A batch costs what its messages would cost if each came by itself.
+    const messages = messageCount(req.body);
+    // Never run, so it costs the one request that mcpCaller counted, like a body that isn't JSON.
+    if (messages > MAX_BATCH)
+      return void res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: `Invalid Request: Batch must not exceed ${MAX_BATCH} messages` }, id: null });
     const calls = toolCalls(req.body);
     const more = ([[sweepLimit, calls.brain_sweep ?? 0], [wakeLimit, calls.brain_wake ?? 0]] as [AccountLimit, number][]).filter(([, n]) => n);
-    for (const [l, n] of more) {
+    // mcpCaller counted the first message here; the rest of a batch is counted now that it has been read.
+    const rest: [AccountLimit, number][] = messages > 1 ? [[mcpLimit, messages - 1]] : [];
+    for (const [l, n] of [...rest, ...more]) {
       const wait = counts.here(l, caller.ownerId, n);
       if (wait) return tooMany(res, wait, TOO_MANY_CALLS, rpcId(req.body));
     }
     // Asked together, so the shared count adds no wait of its own. The others only read, and what
     // they say is used only once the limits allow the request.
     const [wait, accepted, client, brain] = await Promise.all([
-      counts.everywhere(caller.ownerId, [[mcpLimit, 1], ...more]),
+      counts.everywhere(caller.ownerId, [[mcpLimit, messages], ...more]),
       accepts.check(caller.ownerId, caller.clientId).catch(() => false),
       caller.clientId ? getClient(db, caller.clientId).catch(() => null) : null,
       calls.brain_sweep || calls.brain_recall ? recallBrain(caller.ownerId) : brainFor(caller.ownerId),
@@ -297,7 +306,9 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     res.on("close", () => { void transport.close(); void server.close(); });
     try {
       await server.connect(transport);
-      await transport.handleRequest(req, res, req.body);
+      // Always the body that was counted above. Given undefined, the SDK reads the request by itself, and it takes a
+      // few Content-Types that jsonBody doesn't: a batch sent that way was never counted.
+      await transport.handleRequest(req, res, req.body ?? null);
     } catch (err) {
       console.error("mcp request failed", err);
       if (!res.headersSent) res.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: "internal error" }, id: null });
@@ -1051,6 +1062,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   });
 
   return Object.assign(app, { flushCounters: () => counters?.flush() });
+}
+
+/** How many messages one MCP request carries: those of a batch, whatever they
+ *  are, and never less than 1, since the request itself has to be answered. */
+export function messageCount(body: unknown): number {
+  return Array.isArray(body) ? Math.max(1, body.length) : 1;
 }
 
 /** How many times each tool is called in one MCP request (one message, or a
