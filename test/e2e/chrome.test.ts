@@ -923,7 +923,7 @@ test("two windows: one that was busy while the other signed out and in as someon
   } finally { await ctx.close(); }
 });
 
-test("two windows: simultaneous sign-ins converge automatically or through Reload, with no acceptance for the loser", { skip }, async () => {
+test("two windows: simultaneous sign-ins converge automatically or through Reload, with no acceptance for the loser", { skip }, async t => {
   const users = [await signUp(), await signUp()], ctx = await browser.newContext();
   try {
     const pages = [await ctx.newPage(), await ctx.newPage()], accepted: (string | null)[] = [];
@@ -946,7 +946,7 @@ test("two windows: simultaneous sign-ins converge automatically or through Reloa
       if (await waiting.isVisible()) {
         // Two written in the same millisecond, and the storage kept the other one than the windows
         // agreed on: no account is shown on a timer. Reload goes by what is stored, without accepting the loser.
-        const winner = await stored(p);
+        const winner = await stored(p); t.diagnostic("a window needed Reload");
         assert.deepEqual(accepted.filter(x => x !== winner), []);
         await waiting.getByRole("button", { name: "Reload the page", exact: true }).click();
         await app.or(gate).first().waitFor({ timeout: 15_000 });
@@ -956,7 +956,10 @@ test("two windows: simultaneous sign-ins converge automatically or through Reloa
     }
     const [one, two] = [await stored(pages[0]), await stored(pages[1])]; assert.equal(one, two);
     for (const p of pages) assert.equal(await p.getByTestId("signed-in-email").textContent(), one);
-    assert.ok(accepted.length); assert.deepEqual(accepted.filter(x => x !== one), []);
+    // These accounts have accepted before, so their app opens at once. What was ticked goes out 3 seconds after the sign-in.
+    for (const end = Date.now() + 10_000; !accepted.length && Date.now() < end;) await pages[0].waitForTimeout(100);
+    // Once, for the account that stayed, and nothing more in the time that the other window's would have taken.
+    await pages[0].waitForTimeout(3_500); assert.deepEqual(accepted, [one]);
   } finally { await ctx.close(); }
 });
 
