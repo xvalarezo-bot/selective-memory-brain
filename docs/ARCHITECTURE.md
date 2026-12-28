@@ -810,6 +810,9 @@ account, so it takes 16 KB at most and has a limit per address.
   request in the database, on one row per account and limit, in one statement each; on `/mcp` it runs beside reads
   made there anyway. If the shared count can't be read within a second, the instance's own stands and the
   request goes on: a limit is there so that one account can't crowd out the rest, and refusing everybody would do just that.
+- **A batch on `/mcp` costs what its messages would cost one at a time**, whatever they are. The first is counted
+  before the body is read and the rest as soon as it has been. A batch over this limit runs nothing and costs that
+  first one, so sending it again and again isn't free. Only the body counted here is handed to the MCP SDK.
 - **A limit per address stays per instance**, wrong tokens and `/oauth/*` alike: sharing it would mean keeping
   addresses in the database.
 - One address may present 300 wrong tokens or sessions a minute (`limiter.ts`). Right ones never

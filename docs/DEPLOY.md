@@ -324,7 +324,8 @@ long. In the other order only those over 1,000 are refused until it is there.
 `MAX_MEMORIES_PER_ACCOUNT` caps active memories per account. It defaults to 10000; only an explicit
 0 means no cap. There is no billing in this project; the cap keeps one account from filling the database.
 Each account also has rate limits, counted across all of its tokens, sessions and server instances:
-`RATE_LIMIT_API_PER_MINUTE` (600 web API requests), `RATE_LIMIT_MCP_PER_MINUTE` (600 MCP requests),
+`RATE_LIMIT_API_PER_MINUTE` (600 web API requests), `RATE_LIMIT_MCP_PER_MINUTE` (600 MCP messages; a batch counts
+each one in it, up to 100, and one larger than this limit never fits),
 `RATE_LIMIT_SWEEP_PER_MINUTE` (120 sweeps, from apps and the web app together),
 `RATE_LIMIT_WAKE_PER_MINUTE` (30 wakes) and `RATE_LIMIT_IMPORT_PER_HOUR` (10 imports). Each must be 1
 or more. The shared count is kept in the database. If it can't be read, each instance counts alone, so

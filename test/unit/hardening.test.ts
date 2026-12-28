@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { RateLimiter } from "../../src/limiter.js";
 import { DEFAULT_MAX_MEMORIES, DEFAULT_RATE_LIMITS, accountCaps, loadConfig, rateLimits } from "../../src/config.js";
 import { REAUTH_WINDOW_MS, authTimeOf, recentSignIn, requestedScope, storedScope } from "../../src/auth.js";
-import { OPEN_BEFORE_ACCEPT, toolCalls } from "../../src/app.js";
+import { MAX_BATCH, OPEN_BEFORE_ACCEPT, messageCount, toolCalls } from "../../src/app.js";
 
 function withEnv(env: Record<string, string | undefined>, fn: () => void) {
   const saved: Record<string, string | undefined> = {};
@@ -83,6 +83,11 @@ test("MCP tool calls are counted by name, in one message or a batch", () => {
     null, "x", { method: "tools/call", params: { name: 5 } },
   ]), { brain_sweep: 2, brain_wake: 1 });
   assert.deepEqual(toolCalls(undefined), {});
+});
+
+test("a batch counts every message in it, and nothing counts as less than one", () => {
+  for (const [body, n] of [[undefined, 1], [null, 1], [{}, 1], [{ method: "tools/call" }, 1], [[], 1], [[{}], 1], [[{}, null, "x", 5, []], 5], [{ length: 50 }, 1], [Array(MAX_BATCH + 1).fill({}), MAX_BATCH + 1]] as [unknown, number][])
+    assert.equal(messageCount(body), n, JSON.stringify(body)?.slice(0, 60));
 });
 
 test("only the notice itself, consent and the ways out open before the beta notice is accepted", () => {
