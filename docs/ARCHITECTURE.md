@@ -94,9 +94,12 @@ recall to them at once, with nothing to re-embed.
   earlier request read may no longer hold by then, so a request that writes cues checks in its own
   transaction all that the save depends on (Pause, Review, the memory being active, its cues):
   `memory_cues_add`, `reminders_fire`, `import_cues_add`, `share_accept` and the write functions.
-  What it uses up, it also hands back: `reminders_fire` returns the text to show as it is when it
-  marks a reminder fired, and leaves one whose memory is being changed at that moment for the next
-  message. A sweep reads its other memories again after that, since this chat won't see them twice.
+  What uses something up also hands back all that is shown with it: `reminders_fire` marks reminders
+  fired and returns their text, and the current text of what the server read before and shows beside
+  them, leaving out what no longer holds. It leaves a reminder whose memory is being changed at that
+  moment for the next message. A sweep and a wake call it last: what comes after it (strengthening,
+  noting what this chat has seen, the room line, friends' notices) is logged when it fails and never
+  fails the answer (`test/e2e/sweep-steps.test.ts` fails each step in turn).
 - **Distinct results.** Repeated writes or imports can give one memory hundreds of cues. If a
   full shortlist covers too few memories for the sweep's top set or the recall page, the matcher
   doubles the cue budget once. If it still lacks enough distinct memories, or the index returns

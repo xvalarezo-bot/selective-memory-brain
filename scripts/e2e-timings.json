@@ -97,6 +97,7 @@
  "test/e2e/stale-page-table.test.ts": 301,
  "test/e2e/standing-rule-sign-in.test.ts": 13,
  "test/e2e/standing-rule-ui.test.ts": 56,
+ "test/e2e/sweep-steps.test.ts": 60,
  "test/e2e/test-account-gaps.test.ts": 3,
  "test/e2e/todos-edit-ui.test.ts": 5,
  "test/e2e/todos-edit.test.ts": 3,

@@ -122,6 +122,24 @@ const REVIEW_REFUSES_STARTED = REVIEW_REFUSES + "This sleep cycle already starte
   "and the same plan finishes the rest if the owner turns review off. To go on without that, run brain_sleep for a new cycle and leave contradictions out; " +
   "the owner can archive the wrong memory in the web app.";
 
+/** A memory read before the reminders and shown beside them, with what must
+ *  still hold for it: the cue that woke it, the link that brought it, or that
+ *  it is a standing rule the owner approved. */
+interface ToShow { id: string; cue?: string; link?: string; rule?: true }
+interface Due { paused: boolean; reminders: Reminder[]; now: Map<string, { id: string; summary: string; type: Memory["type"] }> }
+
+/** What was found, as it is in the step that spent the reminders; as it was
+ *  found when there was no such step. */
+function asNow<T extends { id: string; summary: string }>(found: T[], due: Due | null): T[] {
+  if (!due) return found;
+  return found.flatMap(f => { const m = due.now.get(f.id); return m ? [{ ...f, summary: m.summary, ..."type" in f ? { type: m.type } : {} }] : []; });
+}
+
+const pausedWake = (now: Date): WakeResult => ({ session_id: null, now: now.toISOString(), last_session: null, memory_count: null,
+  standing_rules: [], reminders: [], todos: { items: [], more: 0 }, projects: { items: [], more: 0 }, dreams_pending: 0, paused: true });
+const pausedSweep = (now: Date) => ({ now: now.toISOString(), hits: [] as RecallHit[], linked: [] as LinkedNeighbor[], reminders: [] as Reminder[],
+  embedding_error: null as string | null, paused: true });
+
 /** JSON with object keys sorted, so a plan reads the same after a trip
  *  through jsonb (which reorders keys). */
 function canonicalJson(v: unknown): string {
@@ -196,9 +214,7 @@ export class Brain {
   async wake(actor: string, now = new Date(), opts: { readOnly?: boolean } = {}): Promise<WakeResult> {
     // While paused, an app learns only that memory is paused: no count, no
     // last session, no rules or reminders, and no session is recorded.
-    if ((await this.settings()).paused)
-      return { session_id: null, now: now.toISOString(), last_session: null, memory_count: null,
-        standing_rules: [], reminders: [], todos: { items: [], more: 0 }, projects: { items: [], more: 0 }, dreams_pending: 0, paused: true };
+    if ((await this.settings()).paused) return pausedWake(now);
     const { data: prev, error: prevErr } = await this.db.from("brain_sessions")
       .select("started_at, actor").eq("owner_id", this.ownerId)
       .order("started_at", { ascending: false }).limit(1);
@@ -217,14 +233,6 @@ export class Brain {
       .eq("owner_approved", true).gte("salience", 0.7).order("salience", { ascending: false }).limit(8);
     fail("read standing rules", rulesErr);
 
-    const { reminders } = await this.dueReminders(now, !opts.readOnly);
-    if (opts.readOnly && reminders.length) {
-      // Not spent by a read-only app, but not repeated in this chat either.
-      const { error: recErr } = await this.db.from("session_recalls").upsert(
-        reminders.map(r => ({ session_id: session!.id, memory_id: r.id, owner_id: this.ownerId })),
-        { onConflict: "session_id,memory_id", ignoreDuplicates: true });
-      fail("note session recalls", recErr);
-    }
     // To-dos are not memories: they are listed, never woken by cues. Overdue
     // and due-soon ones first, then the order the owner saved in the web app,
     // ranked over every open to-do so a card they ranked is never lost behind
@@ -237,6 +245,15 @@ export class Brain {
       .select("id, title, next_step", { count: "exact" }).eq("owner_id", this.ownerId).in("status", ["active", "closing"])
       .order("updated_at", { ascending: false }).order("id").limit(WAKE_PROJECT_LIMIT);
     fail("read active projects", projErr);
+    const dreams = await this.dreamsPending();
+    // A read-only app can't run a sleep, and an empty brain has nothing to weaken.
+    const sleepDue = opts.readOnly || !count ? null : await this.sleepDue(now);
+    // Last, because a reminder is used up by it: nothing after it may fail the wake.
+    const due = await this.dueReminders(now, (rules ?? []).map(r => ({ id: r.id as string, rule: true })), !opts.readOnly);
+    if (due?.paused) return pausedWake(now);
+    const reminders = due?.reminders ?? [];
+    // Not spent by a read-only app, but not repeated in this chat either.
+    if (opts.readOnly) await this.noteSeen(session!.id as string, reminders.map(r => r.id));
     const last = prev?.[0];
     return {
       session_id: session!.id as string,
@@ -247,13 +264,12 @@ export class Brain {
         gap_seconds: Math.max(0, (now.getTime() - new Date(last.started_at).getTime()) / 1000),
       } : null,
       memory_count: count ?? 0,
-      standing_rules: (rules ?? []) as { id: string; summary: string }[],
+      standing_rules: asNow((rules ?? []) as { id: string; summary: string }[], due),
       reminders,
       todos: { items: todos, more: Math.max(0, todoIndex.length - todos.length) },
       projects: { items: (projects ?? []) as WakeProject[], more: Math.max(0, (activeProjects ?? 0) - (projects ?? []).length) },
-      dreams_pending: await this.dreamsPending(),
-      // A read-only app can't run a sleep, and an empty brain has nothing to weaken.
-      sleep_due: opts.readOnly || !count ? null : await this.sleepDue(now),
+      dreams_pending: dreams,
+      sleep_due: sleepDue,
       paused: false,
     };
   }
@@ -402,7 +418,7 @@ export class Brain {
    *  message touches; returns nothing when nothing matches. */
   async sweep(message: string, sessionId: string | null, now = new Date(), opts: { dryRun?: boolean; readOnly?: boolean; includeLinked?: boolean } = {}) {
     if (!opts.dryRun && (await this.settings()).paused)
-      return { now: now.toISOString(), hits: [] as RecallHit[], linked: [] as LinkedNeighbor[], reminders: [] as Reminder[], embedding_error: null as string | null, paused: true };
+      return pausedSweep(now);
     const text = (message ?? "").slice(0, 8000);
     let q = await this.queryVector(text, "sweep");
     let embeddingError = q.error;
@@ -485,38 +501,22 @@ export class Brain {
     // A read-only connection leaves memories and reminders as they are: it does
     // not strengthen what it recalls or use up a reminder. It still notes what
     // this chat has seen, so the same thing isn't repeated on every message.
-    const due = opts.dryRun ? null : await this.dueReminders(now, !opts.readOnly);
-    let reminders = due?.reminders ?? [];
-    // Spending a reminder can take a while (src/db.ts sends it again), and what
-    // is shown now isn't shown again in this chat: so not an old text.
-    if (due?.asked) {
-      hits = await this.asNow(hits);
-      const woken = new Set(hits.map(h => h.id));
-      linked = (await this.asNow(linked)).filter(n => woken.has(n.via));
-    }
-    if (opts.readOnly && validSession && reminders.length) {
-      const { data: seenR, error: seenRErr } = await this.db.from("session_recalls").select("memory_id")
-        .eq("owner_id", this.ownerId).eq("session_id", validSession).in("memory_id", reminders.map(r => r.id));
-      fail("read session recalls", seenRErr);
-      const seenIds = new Set((seenR ?? []).map(r => r.memory_id as string));
-      reminders = reminders.filter(r => !seenIds.has(r.id));
-    }
+    const due = opts.dryRun ? null : await this.dueReminders(now, [...hits.map(h => ({ id: h.id, cue: h.matched_cue })), ...linked.map(n => ({ id: n.id, link: n.link_id }))],
+      !opts.readOnly, validSession);
+    if (due?.paused) return pausedSweep(now);
+    hits = asNow(hits, due);
+    const woken = new Set(hits.map(h => h.id));
+    linked = asNow(linked, due).filter(n => woken.has(n.via));
+    const reminders = due?.reminders ?? [];
+    // From here on a reminder is used up, so what fails is logged and the
+    // sweep still shows what it has: at worst the same is shown once more.
     // A linked neighbor counts as recalled only because it was returned here.
     const returned = [...hits.map(h => h.id), ...linked.map(n => n.id)];
-    const noted = [...returned, ...(opts.readOnly ? reminders.map(r => r.id) : [])];
     if (returned.length && !opts.dryRun && !opts.readOnly) {
       const { error: touchErr } = await this.db.rpc("brain_touch_memories", { p_owner: this.ownerId, p_ids: returned });
-      fail("strengthen memories", touchErr);
+      if (touchErr) console.error(`strengthen memories: ${touchErr.message}`);
     }
-    if (noted.length && !opts.dryRun) {
-      const ids = [...new Set(noted)];
-      if (validSession) {
-        const { error: recErr } = await this.db.from("session_recalls").upsert(
-          ids.map(id => ({ session_id: validSession, memory_id: id, owner_id: this.ownerId })),
-          { onConflict: "session_id,memory_id", ignoreDuplicates: true });
-        fail("note session recalls", recErr);
-      }
-    }
+    if (validSession && !opts.dryRun) await this.noteSeen(validSession, [...returned, ...(opts.readOnly ? reminders.map(r => r.id) : [])]);
     return { now: now.toISOString(), hits, linked, reminders, embedding_error: embeddingError, paused: false };
   }
 
@@ -541,39 +541,34 @@ export class Brain {
     return lines.join("\n");
   }
 
-  /** Temporal cues whose window has opened fire once and are then spent.
-   *  `asked` is true when the database was asked to spend any. */
-  private async dueReminders(now: Date, claim = true): Promise<{ reminders: Reminder[]; asked: boolean }> {
+  /** Temporal cues whose window has opened fire once and are then spent (not
+   *  by a read-only app: `spend` false, and then not one that its chat,
+   *  `session`, has seen). Null when none is due. `shown` is what
+   *  was read before and will be shown beside them; `now` holds what of it
+   *  still stands, as it is in the step that spends them. */
+  private async dueReminders(now: Date, shown: ToShow[], spend: boolean, session: string | null = null): Promise<Due | null> {
     const iso = now.toISOString();
-    // Expired windows are left out by the query itself: filtered afterwards,
-    // twenty expired reminders filled the page and a valid one never fired.
-    const { data, error } = await this.db.from("memory_cues")
-      .select("memory_id, cue_text, memories!inner(summary, status)")
+    // Only whether any is due. Which ones, and every text, come from the step
+    // that spends them: what was read before it may have changed.
+    const { data, error } = await this.db.from("memory_cues").select("id, memories!inner(status)")
       .eq("owner_id", this.ownerId).eq("kind", "temporal").is("fired_at", null)
-      .lte("fires_after", iso).or(`fires_until.is.null,fires_until.gte.${iso}`).eq("memories.status", "active")
-      .order("fires_after", { ascending: true }).order("id", { ascending: true }).limit(claim ? 1 : REMINDERS_SHOWN);
+      .lte("fires_after", iso).or(`fires_until.is.null,fires_until.gte.${iso}`).eq("memories.status", "active").limit(1);
     fail("read reminders", error);
-    if (!claim || !data?.length)
-      return { reminders: (data ?? []).map((r: any) => ({ id: r.memory_id, summary: r.memories.summary, cue: r.cue_text })), asked: false };
-    // That only says whether any is due. Which ones, and their text, come from
-    // the step that spends them: what was read before it may have changed.
-    const { data: fired, error: fireErr } = await this.db.rpc("reminders_fire", { p_owner: this.ownerId, p_now: iso, p_limit: REMINDERS_SHOWN });
+    if (!data?.length) return null;
+    const { data: r, error: fireErr } = await this.db.rpc("reminders_fire", {
+      p_owner: this.ownerId, p_now: iso, p_limit: REMINDERS_SHOWN, p_spend: spend, p_session: spend ? null : session, p_shown: shown });
     fail("mark reminders fired", fireErr);
-    const rows = (fired ?? []) as { memory_id: string; summary: string; cue: string }[];
-    return { reminders: rows.map(r => ({ id: r.memory_id, summary: r.summary, cue: r.cue })), asked: true };
+    const fired = r as { paused: boolean; reminders?: Reminder[]; shown?: { id: string; summary: string; type: Memory["type"] }[] };
+    return { paused: fired.paused, reminders: fired.reminders ?? [], now: new Map((fired.shown ?? []).map(m => [m.id, m])) };
   }
 
-  /** What a sweep found, as it is now: memories archived or deleted since are
-   *  left out, and a summary changed since is the new one. If that can't be
-   *  read, it stays as it was found: failing here would lose the reminders
-   *  that were just spent. */
-  private async asNow<T extends { id: string; summary: string }>(found: T[]): Promise<T[]> {
-    if (!found.length) return found;
-    const { data, error } = await this.db.from("memories").select("id, summary")
-      .eq("owner_id", this.ownerId).eq("status", "active").in("id", found.map(f => f.id));
-    if (error) { console.error(`read what a sweep found again: ${error.message}`); return found; }
-    const summaries = new Map((data ?? []).map(r => [r.id as string, r.summary as string]));
-    return found.filter(f => summaries.has(f.id)).map(f => ({ ...f, summary: summaries.get(f.id)! }));
+  /** Notes what this chat was shown, so it isn't repeated on every message. */
+  private async noteSeen(session: string, ids: string[]) {
+    if (!ids.length) return;
+    const { error } = await this.db.from("session_recalls").upsert(
+      [...new Set(ids)].map(id => ({ session_id: session, memory_id: id, owner_id: this.ownerId })),
+      { onConflict: "session_id,memory_id", ignoreDuplicates: true });
+    if (error) console.error(`note session recalls: ${error.message}`);
   }
 
   // ------------------------------------------------------------- recall

@@ -11,7 +11,8 @@
 -- more rarely, without a second try.
 --
 -- * memory_cues_add (new) adds hand-picked cues to active memories.
--- * reminders_fire (new) spends due reminders and says what to show for them.
+-- * reminders_fire (new) spends due reminders and says what to show for them
+--   and beside them.
 -- * import_cues_add and share_accept keep their name, arguments and grants, so
 --   the server before this one goes on working, and gets the checks too.
 --
@@ -86,34 +87,56 @@ grant execute on function public.memory_cues_add(uuid, jsonb, integer, boolean) 
 -- up while an older text of its memory is shown. None while memory is paused,
 -- so they wait for the owner to resume it. One whose memory somebody is
 -- changing at this moment waits too, and is shown with the next message; one
--- that another chat is spending at this moment is that chat's.
-create function public.reminders_fire(p_owner uuid, p_now timestamptz, p_limit integer)
-returns table (memory_id uuid, summary text, cue text)
+-- that another chat is spending at this moment is that chat's. Without
+-- p_spend (a read-only app) they are given back and stay unspent, except those
+-- its chat, p_session, has seen.
+--
+-- p_shown is what the server read before and shows beside them: { id, and what
+-- must still hold: cue (woken by it), link (brought by it) or rule (a standing
+-- rule the owner approved) }. What still stands comes back as it is now; the
+-- rest is left out, so it is neither shown nor noted as seen. It is part of
+-- this step so that no later request can fail between spending and showing.
+create function public.reminders_fire(p_owner uuid, p_now timestamptz, p_limit integer, p_spend boolean, p_session uuid, p_shown jsonb)
+returns jsonb
 language plpgsql
 set search_path = public, pg_temp
 as $$
+declare
+  v_reminders jsonb;
+  v_shown jsonb;
 begin
-  if public.import_paused_locked(p_owner) then return; end if;
-  return query
-    with due as materialized (
-      select c.id, c.memory_id, m.summary, c.cue_text, c.fires_after
-        from public.memory_cues c
-        join public.memories m on m.owner_id = c.owner_id and m.id = c.memory_id
-       where c.owner_id = p_owner and c.kind = 'temporal' and c.fired_at is null
-         and c.fires_after <= p_now and (c.fires_until is null or c.fires_until >= p_now)
-         and m.status = 'active'
-       order by c.fires_after, c.id
-       limit p_limit
-       for no key update of c skip locked
-       for share of m skip locked
-    ), spent as (
-      update public.memory_cues c set fired_at = p_now from due where c.id = due.id returning c.id
-    )
-    select d.memory_id, d.summary, d.cue_text from due d join spent on spent.id = d.id order by d.fires_after, d.id;
+  if public.import_paused_locked(p_owner) then return jsonb_build_object('paused', true); end if;
+  with due as materialized (
+    select c.id, c.memory_id, m.summary, c.cue_text, c.fires_after
+      from public.memory_cues c
+      join public.memories m on m.owner_id = c.owner_id and m.id = c.memory_id
+     where c.owner_id = p_owner and c.kind = 'temporal' and c.fired_at is null
+       and c.fires_after <= p_now and (c.fires_until is null or c.fires_until >= p_now)
+       and m.status = 'active'
+       and (p_session is null or not exists (select 1 from public.session_recalls r
+                                              where r.owner_id = p_owner and r.session_id = p_session and r.memory_id = m.id))
+     order by c.fires_after, c.id
+     limit p_limit
+     for no key update of c skip locked
+     for share of m skip locked
+  ), spent as (
+    update public.memory_cues c set fired_at = p_now from due where p_spend and c.id = due.id
+  )
+  select coalesce(jsonb_agg(jsonb_build_object('id', d.memory_id, 'summary', d.summary, 'cue', d.cue_text) order by d.fires_after, d.id), '[]')
+    into v_reminders from due d;
+  -- After the locks above: a memory that is in both has one text.
+  select coalesce(jsonb_agg(jsonb_build_object('id', m.id, 'summary', m.summary, 'type', m.type)), '[]') into v_shown
+    from jsonb_array_elements(p_shown) s
+    join public.memories m on m.owner_id = p_owner and m.id = (s->>'id')::uuid and m.status = 'active'
+   where (s->>'cue' is null or exists (select 1 from public.memory_cues c
+                                        where c.owner_id = p_owner and c.memory_id = m.id and c.kind = 'semantic' and c.cue_text = s->>'cue'))
+     and (s->>'link' is null or exists (select 1 from public.memory_links l where l.owner_id = p_owner and l.id = (s->>'link')::uuid and l.status = 'active'))
+     and (s->>'rule' is null or (m.type = 'procedural' and m.owner_approved and m.salience >= 0.7));
+  return jsonb_build_object('paused', false, 'reminders', v_reminders, 'shown', v_shown);
 end;
 $$;
-revoke execute on function public.reminders_fire(uuid, timestamptz, integer) from public, anon, authenticated;
-grant execute on function public.reminders_fire(uuid, timestamptz, integer) to service_role;
+revoke execute on function public.reminders_fire(uuid, timestamptz, integer, boolean, uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.reminders_fire(uuid, timestamptz, integer, boolean, uuid, jsonb) to service_role;
 
 -- As in 20270104000000, plus: a memory that was archived or deleted since the
 -- server read it gets nothing, and what it has by now (the same file imported
