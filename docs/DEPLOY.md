@@ -327,8 +327,9 @@ empty or its folder has no key, step 2 changes nothing and step 3 says HOLD. No 
 
    ```bash
    PUB=$(openssl pkey -in "${KEY:?}/private.pem" -pubout | sed -n 2p)
-   GOT=$(curl -sS -m 10 -A mcp-registry/1.0 -H 'Accept: text/plain' -w '\n%{http_code}' https://your-server/.well-known/mcp-registry-auth) &&
-     [ -n "$PUB" ] && [ "$GOT" = "v=MCPv1; k=ed25519; p=${PUB#MCowBQYDK2VwAyEA}"$'\n\n200' ] &&
+   (set -o pipefail; [ -n "$PUB" ] &&
+     curl -sS -m 10 -A mcp-registry/1.0 -H 'Accept: text/plain' -w '\n%{http_code}' https://your-server/.well-known/mcp-registry-auth |
+     cmp -s - <(printf 'v=MCPv1; k=ed25519; p=%s\n\n200' "${PUB#MCowBQYDK2VwAyEA}")) &&
      echo "PASS: the page shows the key in $KEY, and only that" || echo "HOLD: no complete answer with only the key in $KEY"
    ```
 
