@@ -3,6 +3,8 @@
 // in Google Chrome and in Firefox (Playwright's build of it), because the two pass a
 // change of the storage on at different moments.
 //
+// Last, the no-account demo at /demo, in one window: here because this file has both browsers.
+//
 // CI installs Firefox for this file (.github/workflows/ci.yml), and a missing browser
 // fails it there. On a machine without one, its tests are skipped and say so.
 import { test, before, after, type TestContext } from "node:test";
@@ -284,6 +286,38 @@ both("two windows: a password reset that is cancelled or signed out of leaves no
     await two.goto(await resetLink(b)); await two.getByTestId("confirm-button").click(); await asks(two); await asks(one);
     await one.getByTestId("recover-page").getByRole("button").last().click(); await form(one); await form(two);
     await signIn(one, b); await shows(one, b.email); await shows(two, b.email); for (const p of [one, two]) assert.equal(await p.getByTestId("recover-page").count(), 0);
+  } finally { await ctx.close(); }
+});
+
+both("the demo: a Spanish fact is saved and wakes in another app, the language in use can be clicked, and Start over empties the box", async () => {
+  const ctx = await browser.newContext({ locale: "en-US" });
+  try {
+    const p = await ctx.newPage(), problems: string[] = [];
+    p.on("pageerror", e => problems.push(e.message));
+    await p.goto(`${h.base}/demo`);
+    const box = p.locator("#msg"), say = async (text: string) => { await box.fill(text); await box.press("Enter"); }, app = (name: string) => p.locator("#apps").getByRole("button", { name, exact: true });
+    const seen = async () => ({ page: (await p.locator("main").innerText()), lang: await p.locator("html").getAttribute("lang"), app: await p.locator("#apps [aria-pressed=true]").allTextContents(), draft: await box.inputValue() });
+    await p.locator("[data-lang=es]").click();
+    const opened = await seen();
+    await say("Como tofu cada viernes");
+    assert.equal(await p.locator("#mems li b").first().textContent(), "Como tofu cada viernes");
+    await app("ChatGPT").click(); await say("¿Qué tofu como?");
+    assert.deepEqual(await p.locator("#mems li.on b").allTextContents(), ["Como tofu cada viernes"]);
+    assert.equal(await p.locator("#log .ai").last().textContent(), "Esto es lo que me has contado que encaja: Como tofu cada viernes.");
+    // The language already in use, by mouse and by keyboard, with something typed and the same brain off.
+    await p.locator("#same").click(); await box.fill("a medias");
+    const before = await seen();
+    assert.match(before.page, /11/); assert.equal(before.draft, "a medias");
+    await p.locator("[data-lang=es]").click(); assert.deepEqual(await seen(), before);
+    await p.locator("[data-lang=es]").press("Enter"); assert.deepEqual(await seen(), before);
+    await p.locator("#reset").click();
+    assert.deepEqual(await seen(), opened); assert.equal(opened.draft, "");
+    await say("Cuando viajo llevo a Canela"); assert.equal(await p.locator("#mems li").count(), 11);
+    await box.fill("When I travel I need an aisle seat."); await p.locator("[data-lang=en]").click();
+    assert.equal(await p.locator("#mems li").count(), 10);
+    assert.equal(await box.inputValue(), "When I travel I need an aisle seat.", "a change of language keeps what is not sent");
+    await box.press("Enter"); assert.equal(await p.locator("#mems li b").first().textContent(), "When I travel I need an aisle seat.");
+    assert.deepEqual(problems, []);
   } finally { await ctx.close(); }
 });
 

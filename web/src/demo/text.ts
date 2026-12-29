@@ -20,7 +20,8 @@ interface Words {
   forget: string; forgetThis: (text: string) => string;
   seeds: [string, AppName, string, string[]][];
   questions: Question[]; tell: string[];
-  asks: RegExp; stop: string; kin: [RegExp, string[]][];
+  /** How a question, and a request, open when no question mark says so. Read against said() in core.ts: words with their accents, each ended by a space. */
+  asks: RegExp; orders: RegExp; stop: string; kin: [RegExp, string[]][];
 }
 
 export const WORDS: Record<DemoLang, Words> = {
@@ -64,8 +65,11 @@ export const WORDS: Record<DemoLang, Words> = {
       { ask: "Draft an email about the launch.", needs: ["launch", "mail"], knows: "\u201cHi all, the launch has moved to April 9. Please update your plans. Thanks.\u201d Kept short, no exclamation marks.", blank: "Sure. What's launching, and on what date?" },
     ],
     tell: ["My son Leo starts guitar lessons in June.", "I can't stand cilantro in food.", "I'd rather take trains than fly."],
-    asks: /^(what|when|where|who|why|how|which|can|could|should|is|are|do|does|did|draft|write|help|plan|pick|suggest|find|give|show|tell me|remind|make|recommend)\b/,
-    stop: "a an the i im ive id ill my me we our you your is are was were be been am do does did have has had to of in on at for and or but not no with than then that this it its they she he her his from by as so just now really very would will can cant rather like start need want get about when there stand",
+    // "What should I", not "What I like"; "Can you", not "Can openers"; "When is", not "When I travel".
+    asks: /^(?:(?:what|who|how) (?!(?:i|im|ive|my|we|our|he|she|they|you|it|its|the|a|an|matters|makes) )|which (?!means |is why )|(?:when|where|why) (?:am|is|are|was|were|do|does|did|can|could|should|would|will|has|have|to|not) |(?:what|who|how|when|where|why)s |(?:am i|is|are|does) |(?:can|could|should|would|will) (?:i|you|we|he|she|it|they|my|our|your|the|a|an|this|that|these|those|there|any|anyone) |(?:do|did) (?:i|you|we|he|she|they|any|anyone) )/,
+    // "Plan a trip", not "Plan B is the beach", "Pick up Leo at five" or "Remind me to call Ana".
+    orders: /^(?:(?:draft|write|help|plan|pick|suggest|find|give|show|make|recommend) (?!(?:up|sure|every|my own|is|are|was|[b-z]) |\p{L}+ (?:is|are|was|were|has|have|gives?|needs?|closes?|opens?) )|tell me |remind (?!me (?:to|that) ))/u,
+    stop: "a an the i im ive id ill my me we our you your is are was were be been am do does did have has had to of in on at for and or but not no with than then that this it its they she he her his from by as so just now really very would will can cant rather like start need want get about when there stand what where who why how which could should",
     kin: [
       [/allerg|vegan|vegetarian|gluten|\beat\b|food|diet/, ["dinner", "cook", "recipe", "restaurant", "food"]],
       [/train|\bfly|flight|trip|travel|hotel|vacation/, ["travel", "trip", "flight", "booking"]],
@@ -113,12 +117,15 @@ export const WORDS: Record<DemoLang, Words> = {
       { ask: "Escribe un correo sobre el lanzamiento.", needs: ["launch", "mail"], knows: "«Hola a todos: el lanzamiento pasó al 9 de abril. Por favor, actualicen sus planes. Gracias.» Corto y sin signos de exclamación.", blank: "Claro. ¿Qué se lanza y en qué fecha?" },
     ],
     tell: ["Mi hijo Leo empieza clases de guitarra en junio.", "No soporto el cilantro en la comida.", "Prefiero el tren al avión."],
-    asks: /^(que|cual|cuales|cuando|donde|adonde|quien|como|cuanto|cuantos|por que|puedo|puedes|debo|escribe|redacta|ayudame|planea|elige|sugiere|busca|dame|muestra|dime|recuerdame|haz|recomienda)\b/,
-    stop: "el la los las un una unos unas yo mi mis me tu tus su sus es son era soy estoy esta esto ese esa de del en al a con sin por para y o pero no que se lo le les ya muy mas como cuando donde hay tengo tiene quiero necesito prefiero ahora solo empieza soporto",
+    // The accent tells "Cómo" (how) from "Como" (I eat, or since), so a bare como, cuando or donde opens a fact.
+    asks: /^(?:(?:(?:y|a|al|con|de|en|para|por|desde|hasta|sobre) )?(?:qué|cuál(?:es)?|cuándo|dónde|adónde|quién(?:es)?|cómo|cuánt[oa]s?) |(?:cual(?:es)?|por que|adonde) |que (?!no |yo |tenga|sea|conste |sepas )|cuant[oa]s? (?!m[aá]s |menos |antes )|quien(?:es)? (?:es|son|era|fue) )/,
+    // "Recuérdame el viaje" asks; "Recuérdame comprar pan" and "Recuérdame que..." tell.
+    orders: /^(?:puedes (?!llamarme )|escr[ií]be(?:me)? |redacta |ay[uú]dame |planea |elige |sugi[eé]re(?:me)? |b[uú]sca(?:me)? |dame |mu[eé]stra(?:me)? (?!de )|dime |haz(?:me)? |recomi[eé]nda(?:me)? |recu[eé]rdame (?!que |\p{L}+[aei]r(?:me|l[aeo]s?)? ))/u,
+    stop: "el la los las un una unos unas yo mi mis me tu tus su sus es son era soy estoy esta esto ese esa de del en al a con sin por para y o pero no que se lo le les ya muy mas como cuando donde hay tengo tiene quiero necesito prefiero ahora solo empieza soporto quien quienes cual cuales adonde porque puedo debo",
     kin: [
-      [/alergi|vegan|vegetarian|gluten|\bcomo\b|comida|dieta/, ["cena", "cocinar", "receta", "restaurante", "comida"]],
+      [/alergi|vegan|vegetarian|gluten|comida|dieta|(?:^|[.;] *|\b(?:yo|no|solo|siempre|nunca|tampoco|tambien|ya|casi|lunes|martes|miercoles|jueves|viernes|sabados?|domingos?|dias|noches|casa) )como\b/, ["cena", "cocinar", "receta", "restaurante", "comida"]],
       [/\btren|avion|vuelo|viaj|hotel|vacacion/, ["viaje", "viajar", "vuelo", "reserva"]],
-      [/cumpleanos|\bhij[oa]|espos[oa]|mama|papa\b|herman[oa]|amig[oa]/, ["familia", "cumpleaños", "regalo"]],
+      [/cumpleanos|\bhij[oa]|espos[oa]|mama|(?:^|\b(?!(?:la|una|con) )[a-z]+ )papa\b|herman[oa]|amig[oa]/, ["familia", "cumpleaños", "regalo"]],
       [/trabajo|jef[ea]|cliente|reunion|fecha limite/, ["trabajo", "reunión", "fecha límite"]],
     ],
   },

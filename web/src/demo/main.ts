@@ -83,11 +83,12 @@ function restart() { s = fresh(); words(); draw(); drawChips(); }
 $("logo").innerHTML = `<svg viewBox="${LOGO_BOX}" role="img" aria-label="${LOGO_NAME}"><path fill="currentColor" d="${LOGO_PATHS[0]}"/><circle cx="${LOGO_DOT.cx}" cy="${LOGO_DOT.cy}" r="${LOGO_DOT.r}" fill="${LOGO_DOT.fill}"/><path fill="currentColor" d="${LOGO_PATHS[1]}"/></svg>`;
 $("apps").append(...appButtons);
 $("same").onclick = () => { s.same = !s.same; s.woken = []; draw(); };
-$("reset").onclick = restart;
+$("reset").onclick = () => { $<HTMLInputElement>("msg").value = ""; restart(); };
 $("form").onsubmit = e => { e.preventDefault(); const box = $<HTMLInputElement>("msg"); send(box.value); box.value = ""; };
 document.querySelectorAll<HTMLElement>("[data-lang]").forEach(b => { b.onclick = () => {
-  lang = b.dataset.lang as DemoLang;
-  try { localStorage.setItem("lang", lang); } catch { /* this visit only */ }
-  restart();
+  const next = b.dataset.lang as DemoLang;
+  try { localStorage.setItem("lang", next); } catch { /* this visit only */ }
+  // A new language brings its own memories and chats, so it starts over; what is typed but not sent stays in the box.
+  if (next !== lang) { lang = next; restart(); }
 }; });
 restart();

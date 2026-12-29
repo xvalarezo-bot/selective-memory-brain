@@ -36,7 +36,16 @@ export function cuesFor(text: string, lang: DemoLang): string[] {
   return all.length ? all : words(text).slice(0, 3);
 }
 
-export const isQuestion = (t: string, lang: DemoLang) => /\?\s*$/.test(t) || WORDS[lang].asks.test(plain(t.trim().replace(/^[¿¡]/, "")));
+/** The words with their accents, which in Spanish can be all that tells a question from a fact, each ended by a space. */
+const said = (t: string) => (t.toLowerCase().normalize("NFC").replace(/['\u2019]/g, "").match(/[\p{L}\p{N}]+/gu) ?? []).map(w => `${w} `).join("");
+
+/** A question mark settles it. Without one, only an opening that is plainly a question or a request counts: a fact
+ *  taken for a question is never saved, while a question taken for a fact can be asked again with its mark. */
+export function isQuestion(t: string, lang: DemoLang): boolean {
+  const { asks, orders } = WORDS[lang], text = said(t);
+  if (/^[^\p{L}\p{N}]*\u00bf|\?[^\p{L}\p{N}]*$/u.test(t) || orders.test(text)) return true;
+  return !/![^\p{L}\p{N}]*$/u.test(t) && asks.test(text); // "What a trip!" tells.
+}
 
 /** The scripted answer, only when exactly its memories woke; else what woke, read back. */
 export function reply(message: string, hits: Hit[], lang: DemoLang): string {
