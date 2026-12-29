@@ -223,6 +223,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     res.type("text/plain").set("Cache-Control", "public, max-age=86400").send(securityTxt(cfg.publicUrl));
   });
 
+  // Shows the official MCP Registry which key speaks for this domain. Public
+  // keys only (config.ts). Never cached, so a key taken out is gone at once.
+  if (cfg.registryProof) app.get("/.well-known/mcp-registry-auth", (_req, res) => {
+    res.type("text/plain").set("Cache-Control", "no-store").send(cfg.registryProof);
+  });
+
   app.use(oauthRouter(db, cfg));
 
   // ---------------------------------------------------------------- MCP

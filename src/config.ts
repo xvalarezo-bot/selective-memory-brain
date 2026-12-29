@@ -28,6 +28,8 @@ export interface AppConfig {
   trustProxy: number;           // proxy hops in front of the server (0 = reached directly)
   /** Memory sharing between friends (MEMORY_SHARING=on). Off unless turned on. */
   sharing?: boolean;
+  /** The text at /.well-known/mcp-registry-auth. Unset: that address is a 404. */
+  registryProof?: string;
   /** Server-only Supabase user UUID. Unset disables admin and counters. */
   adminOwnerId?: string;
   /** Per-account request limits; DEFAULT_RATE_LIMITS when left out. */
@@ -249,6 +251,27 @@ export function adminOwnerId(raw: string | undefined): string | undefined {
   return id;
 }
 
+/** An Ed25519 public key as `openssl pkey -pubout` prints it between its BEGIN
+ *  and END lines: a fixed start that says what it is, then the key. A private
+ *  key never has that start, whole or as its bare 32 bytes, which look just
+ *  like a public key's. */
+const ED25519_PUBLIC = /^MCowBQYDK2VwAyEA([A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=)$/;
+
+/** MCP_REGISTRY_PUBLIC_KEY: the owner's public key, or two with a space between
+ *  them while one replaces the other, as the lines the official MCP Registry
+ *  reads to check who owns this domain. Any other value shows nothing rather
+ *  than stopping the server: the memories matter more than a listing. It is
+ *  never repeated in the log, since it may be a private key. */
+export function registryProof(raw: string | undefined): string | undefined {
+  const keys = (raw ?? "").split(/\s+/).filter(Boolean);
+  if (!keys.length) return undefined;
+  const lines = keys.map((k) => ED25519_PUBLIC.exec(k)?.[1]).map((p) => p && `v=MCPv1; k=ed25519; p=${p}\n`);
+  if (lines.length <= 2 && lines.every(Boolean)) return lines.join("");
+  console.error("MCP_REGISTRY_PUBLIC_KEY is not one or two Ed25519 public keys, so /.well-known/mcp-registry-auth stays a 404. " +
+    "If a private key was put there, make a new pair (docs/DEPLOY.md)");
+  return undefined;
+}
+
 export function loadConfig(): AppConfig {
   const port = num("PORT", 3000, 1, 65535);
   const provider = (process.env.EMBED_PROVIDER ?? "local").trim();
@@ -291,6 +314,7 @@ export function loadConfig(): AppConfig {
     webDir: process.env.WEB_DIR ?? null,
     trustProxy: num("TRUST_PROXY", 0, 0, 10),
     adminOwnerId: adminOwnerId(process.env.ADMIN_OWNER_ID),
+    registryProof: registryProof(process.env.MCP_REGISTRY_PUBLIC_KEY),
     sharing: process.env.MEMORY_SHARING === "on",
     rateLimits: rateLimits(),
   };

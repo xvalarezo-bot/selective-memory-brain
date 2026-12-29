@@ -289,6 +289,64 @@ Before you open the service to strangers, fill in what only the owner knows: the
 (`docs/PRIVACY`, `TERMS` and `SUPPORT`) and the registered copyright agent (`docs/COPYRIGHT`), in both languages.
 Until then those lines say "not published yet".
 
+## Proving you own the domain (official MCP Registry)
+
+Optional. The [official MCP Registry](https://github.com/modelcontextprotocol/registry) lists a server under your own domain
+only if the domain shows your public key at `/.well-known/mcp-registry-auth`. Set `MCP_REGISTRY_PUBLIC_KEY` and the server
+answers there with one plain-text line, `v=MCPv1; k=ed25519; p=<public key>`. Unset, the address is a 404. This publishes nothing.
+
+The private key stays with you: never in this repo, the server's settings or a chat. Whoever holds it can publish under your
+domain.
+
+### Making the key, and changing it
+
+Three steps, in bash with OpenSSL 3, in your home folder and not in your copy of the repo. **What they promise:** steps 2 and 3
+use the key in the folder that `KEY` names, and no other. Name an old folder, and step 2 shows that old key again. If `KEY` is
+empty or its folder has no key, step 2 changes nothing and step 3 says HOLD. No step moves, changes or deletes a key file.
+
+1. Make a key pair, in a new folder of its own. It sets `KEY` for this terminal. In a new terminal, paste the `KEY=` line it
+   printed first.
+
+   ```bash
+   KEY=$(umask 077; D=$(mktemp -d ~/mcp-registry-key.XXXXXX) && openssl genpkey -algorithm ed25519 -out "$D/private.pem" && echo "$D")
+   [ -n "$KEY" ] && printf 'DONE. The key folder is:\nKEY=%q\n' "$KEY" || echo "STOP: no key was made"
+   ```
+
+2. Show its public half on the page, in place of any other key. This changes that one variable and leaves the others.
+
+   ```bash
+   PUB=$(openssl pkey -in "${KEY:?}/private.pem" -pubout | sed -n 2p)
+   case "$PUB" in
+     MCowBQYDK2VwAyEA*) gcloud run services update <service> --region <region> --update-env-vars "MCP_REGISTRY_PUBLIC_KEY=$PUB" ;;
+     *) echo "STOP: no key in that folder, so nothing was changed" ;;
+   esac
+   ```
+
+3. Check the page the way the registry does. PASS means the whole answer came, with a 200 and exactly this key. On a HOLD, wait
+   a minute and run it again.
+
+   ```bash
+   PUB=$(openssl pkey -in "${KEY:?}/private.pem" -pubout | sed -n 2p)
+   (set -o pipefail; [ -n "$PUB" ] &&
+     curl -sS -m 10 -A mcp-registry/1.0 -H 'Accept: text/plain' -w '\n%{http_code}' https://your-server/.well-known/mcp-registry-auth |
+     cmp -s - <(printf 'v=MCPv1; k=ed25519; p=%s\n\n200' "${PUB#MCowBQYDK2VwAyEA}")) &&
+     echo "PASS: the page shows the key in $KEY, and only that" || echo "HOLD: no complete answer with only the key in $KEY"
+   ```
+
+**To change the key,** or if it's lost or somebody may have seen it, do the same three steps: step 1 makes a new folder. Delete the
+old folder by hand, and only after a PASS. The old key stops counting once the new one is shown (a sign-in just made with it lasts
+about 5 more minutes). If you can't get to a PASS and somebody may have the key that is shown, take the page down until you can:
+
+```bash
+gcloud run services update <service> --region <region> --remove-env-vars MCP_REGISTRY_PUBLIC_KEY
+```
+
+Going back to an earlier server revision brings back the key that revision had, so run step 3 after one.
+
+On another host, set `MCP_REGISTRY_PUBLIC_KEY` yourself to what `echo "$PUB"` prints after the first line of step 2. If the page
+is a 404, the log says whether the value was refused: anything but one or two such public keys is, so that a private key put there
+by mistake is never shown. The rest of the server runs on either way.
+
 ## What limits spending
 
 Nobody is charged for using the service, so these limits protect the owner's bill, not the user's:
