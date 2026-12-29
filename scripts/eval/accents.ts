@@ -99,6 +99,8 @@ export interface Row {
   woke: number;
   sweep: number | null; sweepScore: number | null; recall: number | null; recallScore: number | null;
   never: number | null;
+  /** Cosine similarity of the cue each of the two was woken by. */
+  sweepSim: number | null; neverSim: number | null;
 }
 export interface Run { embedder: Name; matcher: string; rows: Row[] }
 
@@ -170,8 +172,8 @@ export async function run(db: SupabaseClient, name: Name, opts: { cache?: string
         const [sweep, found] = await Promise.all([brain.sweep(c.message, null, new Date(), { dryRun: true }), brain.search(c.message, 10)]);
         if (sweep.embedding_error) throw new Error(sweep.embedding_error);
         const want = c.want && ids.get(c.want), never = c.never && ids.get(c.never);
-        const s = place(sweep.hits, want), r = place(found, want);
-        return { id: c.id, section: c.section, group: c.group, woke: sweep.hits.length, sweep: s, sweepScore: s && sweep.hits[s - 1].score, recall: r, recallScore: r && found[r - 1].score, never: place(sweep.hits, never) };
+        const s = place(sweep.hits, want), r = place(found, want), n = place(sweep.hits, never);
+        return { id: c.id, section: c.section, group: c.group, woke: sweep.hits.length, sweep: s, sweepScore: s && sweep.hits[s - 1].score, recall: r, recallScore: r && found[r - 1].score, never: n, sweepSim: s && sweep.hits[s - 1].similarity, neverSim: n && sweep.hits[n - 1].similarity };
       })));
     }
   } finally {
@@ -200,11 +202,23 @@ export function compare(before: Run, after: Run | null): string[] {
       const rows = before.rows.filter(r => r.section === section && r.group === group);
       out.push(`${group}: ` + (section.startsWith("look-alike") ? `woke the wrong one ${pair(rows, r => r.never !== null)}`
         : section.startsWith("unrelated") ? `woke something ${pair(rows, r => r.woke > 0)}`
-        : section.startsWith("both") ? `right one first ${pair(rows, r => r.sweep !== null && (r.never === null || r.sweep < r.never))}; wrong one woke too ${pair(rows, r => r.never !== null)}`
+        : section.startsWith("both") ? `right one first ${pair(rows, r => r.sweep !== null && (r.never === null || r.sweep < r.never))}; in the top two ${pair(rows, r => r.sweep !== null && r.sweep <= 2)}; wrong one woke too ${pair(rows, r => r.never !== null)}`
         : `sweep hit@2 ${pair(rows, r => r.sweep !== null && r.sweep <= 2)}${delta(rows, "sweepScore")}; recall hit@10 ${pair(rows, r => r.recall !== null)}${delta(rows, "recallScore")}`));
     }
   }
+  if (after) out.push("", ...gates(before, after));
   return out;
+}
+
+/** What the folding newly woke, right and wrong, and how much of each would be
+ *  left if a cue matched without its accents also had to be this close in
+ *  meaning. For deciding whether look-alikes are worth a rule of their own. */
+function gates(before: Run, after: Run): string[] {
+  const old = new Map(before.rows.map(r => [r.id, r]));
+  const right = after.rows.flatMap(r => r.sweep !== null && old.get(r.id)!.sweep === null ? [r.sweepSim ?? -1] : []);
+  const wrong = after.rows.flatMap(r => r.never !== null && old.get(r.id)!.never === null ? [r.neverSim ?? -1] : []);
+  return [`== newly woken: ${right.length} right, ${wrong.length} look-alikes; left if the matched cue's similarity also had to reach`,
+    ...[0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4].map(g => `${g.toFixed(2)}: right ${right.filter(x => x >= g).length}, look-alikes ${wrong.filter(x => x >= g).length}`)];
 }
 
 async function main() {

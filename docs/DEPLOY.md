@@ -381,6 +381,13 @@ long. In the other order only those over 1,000 are refused until it is there.
 functions it makes. It changes nothing stored, and the server before it works with it, so there is no hurry between the two. The
 backup job stays as it is. In the other order, adding cues and a sweep with a reminder due fail until it is there.
 
+`20270127000000_accent_folding` needs no new server: `npx --yes supabase db push --remote` is the whole deploy, and sweeps
+ignore accents from then on. It adds an empty column to `memory_cues`, a trigger and functions, and writes no row, so no
+vector index is rebuilt or grows (on 6,400 cues it took about 15 ms). It waits at most 5 seconds for the table and stops with
+an error, changing nothing, if something holds it longer: run it again. The backup job stays as it is; restore a backup made
+after it into a database that has it. To undo, run `supabase/rollback/20270127000000_accent_folding_down.sql`, whatever server
+is running.
+
 ## Limits for a shared server
 
 `MAX_MEMORIES_PER_ACCOUNT` caps active memories per account. It defaults to 10000; only an explicit

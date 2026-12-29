@@ -126,7 +126,7 @@ export function wideSql(parts: boolean): string {
      "lexical double precision, activation double precision, exact_cover double precision, penalized boolean)"],
     ["* (case when x.memory_id is null then 1.0 else 0.8 end) as activation",
      "* (case when x.memory_id is null then 1.0 else 0.8 end) as activation, " +
-     "(case when c.any_exact then __EXACT_WEIGHT__ * least(1.0, c.exact_words::double precision / msg.words) end) as exact_cover, " +
+     "(case when c.exact_words is not null then __EXACT_WEIGHT__ * least(1.0, c.exact_words::double precision / msg.words) end) as exact_cover, " +
      "x.memory_id is not null as penalized"],
     ["r.best_similarity, r.lexical, r.activation", "r.best_similarity, r.lexical, r.activation, r.exact_cover, r.penalized"],
   );
