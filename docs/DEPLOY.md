@@ -317,9 +317,81 @@ curl -i -A mcp-registry/1.0 -H 'Accept: text/plain' https://your-server/.well-kn
 It must say 200, without a redirect. If it is a 404, the log says whether the value was refused: anything but one or two such
 public keys is, so that a private key put there by mistake is never shown. The rest of the server runs on either way.
 
-**Lost key, or one somebody may have seen:** make a new pair and set its public key instead. The old one stops counting once
-the new revision serves (a sign-in just made with it lasts about 5 more minutes). To change keys without a gap, set both with a
-space between them, then the new one alone.
+### Changing the key
+
+The replacement gets a file of its own, `new-private.pem`. The commands above keep a `private.pem` that is already there, so
+running them again gives the same key. First paste this in the terminal you'll use, and again in any new one. `show` puts the
+keys of the files you name on the page, and `check` compares the page with them. Both read only the public half.
+
+```bash
+cd ~/.mcp-registry
+SERVICE="<service>" REGION="<region>" SITE="https://your-server"
+public() { openssl pkey -in "$1" -pubout | sed -n 2p; }
+show() (
+  V=; [ $# -gt 0 ] || exit 1
+  for f; do
+    K=$(public "$f")
+    case "$K" in MCowBQYDK2VwAyEA*) V="$V${V:+ }$K" ;; *) echo "STOP: no key in $f, so nothing was changed"; exit 1 ;; esac
+  done
+  gcloud run services update "$SERVICE" --region "$REGION" --update-env-vars "MCP_REGISTRY_PUBLIC_KEY=$V"
+)
+check() (
+  WANT=
+  for f; do WANT="${WANT}v=MCPv1; k=ed25519; p=$(public "$f" | cut -c17-)"$'\n'; done
+  GOT=$(curl -sS -m 10 -A mcp-registry/1.0 -H 'Accept: text/plain' -w '\n%{http_code}' "$SITE/.well-known/mcp-registry-auth")
+  if [ $# -gt 0 ] && [ "$GOT" = "$WANT"$'\n200' ]; then echo "PASS: the page shows the key of $*, and no other"
+  else echo "HOLD: the page does not show the key of $*, or not only that"; exit 1; fi
+)
+```
+
+**A planned change** has no gap. Steps 3 and 4 check the page first and do nothing unless it says PASS. On a HOLD, wait a minute and
+run the same step again. Until step 4 the old key's file stays where it is.
+
+1. Make the new pair. It never writes over a key:
+
+```bash
+if [ -e new-private.pem ]; then echo "STOP: new-private.pem is already there. Rename it, then run this again"
+else (umask 077; openssl genpkey -algorithm ed25519 -out new-private.pem) && ls -l new-private.pem; fi
+```
+
+2. Show both keys:
+
+```bash
+show private.pem new-private.pem && check private.pem new-private.pem
+```
+
+3. Once the page shows both, show the new key alone. The old one can't sign in from then on (a sign-in just made with it lasts
+   about 5 more minutes):
+
+```bash
+check private.pem new-private.pem && show new-private.pem
+```
+
+4. Once the page shows the new key alone, put the old key's file away in a folder of its own, and give the new one its name:
+
+```bash
+check new-private.pem && (
+  OLD=old-$(date -u +%Y%m%d-%H%M%S)
+  { [ ! -e private.pem ] || { mkdir -m 700 "$OLD" && mv private.pem "$OLD/"; }; } &&
+  openssl pkey -in new-private.pem -pubout -out public.pem &&
+  mv new-private.pem private.pem && echo "DONE: private.pem is the new key"
+)
+```
+
+**A lost key, or one somebody may have seen,** gets no overlap. Do step 1, then this in place of steps 2 and 3, then step 4:
+
+```bash
+show new-private.pem && check new-private.pem
+```
+
+If that says HOLD or STOP and somebody may have the old key, take the page down until it works:
+
+```bash
+gcloud run services update <service> --region <region> --remove-env-vars MCP_REGISTRY_PUBLIC_KEY
+```
+
+Going back to a server revision from before the change shows that revision's key again, so after one do this over, or take the
+page down.
 
 ## What limits spending
 
