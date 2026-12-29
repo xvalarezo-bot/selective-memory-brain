@@ -90,7 +90,10 @@ recall to them at once, with nothing to re-embed.
   qualify. HNSW is approximate, so its nearest cues can differ from a full scan.
 - **A known pgvector bug.** Before 0.8.4, a save that runs while Postgres cleans up a vector index can
   fail with `different vector dimensions 384 and 0` (or `halfvec`, 3072). The database undoes the
-  whole request, so `src/db.ts` sends it again, at most twice, for exactly that error.
+  whole request, so `src/db.ts` sends it again, at most twice, for exactly that error. What an
+  earlier request read may no longer hold by then, so a request that writes cues checks in its own
+  transaction all that the save depends on (Pause, Review, the memory being active, its cues):
+  `memory_cues_add`, `reminders_fire`, `import_cues_add`, `share_accept` and the write functions.
 - **Distinct results.** Repeated writes or imports can give one memory hundreds of cues. If a
   full shortlist covers too few memories for the sweep's top set or the recall page, the matcher
   doubles the cue budget once. If it still lacks enough distinct memories, or the index returns
@@ -171,7 +174,8 @@ recall to them at once, with nothing to re-embed.
 - **One payment per cue, current text only:** before a cue is sent it is claimed in one UPDATE
   (`memory_cues.large_claimed_at`) that also requires, in the same statement, the owner it was read
   for, no vector yet, no live claim by someone else and an active memory; the text sent is the one
-  the claim returned. Of two racing requests or instances one wins; a claim lapses after two
+  the claim returned. Of two racing requests or instances one wins, and the claim's time says whose
+  it is: a slower request can't let go of a newer one's or send under it. A claim lapses after two
   minutes. Requests for one account in one process also share one backfill. A batch that failed
   (a 429, a 5xx, a lost answer) is sent again only after its cues are read once more and are all
   still eligible with the same text; otherwise it is left for the next sweep or run, so a memory

@@ -9,7 +9,7 @@
 // it. Synthetic data only.
 import { before, after, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { admin, agreeToOpenAI, idsIn, mcp, personalToken, signUp, startServer, web, withUsername, type Harness, type User } from "./harness.js";
 import { createClient } from "@supabase/supabase-js";
@@ -18,6 +18,8 @@ import { connect, retryEmptiedIndexEntry } from "../../src/db.js";
 import { RECALL_DIM, createEmbedder, type RecallEmbedder } from "../../src/embeddings.js";
 import { parseImport, runImport } from "../../src/migration.js";
 import { OPENAI_CONSENT_VERSION, clearOpenAIVectors, recordNo } from "../../src/openai-consent.js";
+import { Shares } from "../../src/shares.js";
+import { Social } from "../../src/social.js";
 import { REV, fixture } from "../unit/migration-fixture.js";
 
 const dbUrl = process.env.LOCAL_DB_URL ?? "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
@@ -90,7 +92,8 @@ const file = (n: number) => ({ memories: Array.from({ length: n }, (_, i) => ({ 
 /** Counts what recall would pay for. */
 class Paid implements RecallEmbedder {
   readonly name = "stand-in"; readonly dims = RECALL_DIM; texts = 0;
-  async embedMany(texts: string[], _lane: unknown, o: { reserve?: (n: number) => unknown } = {}) {
+  async embedMany(texts: string[], _lane: unknown, o: { allowed?: () => unknown; reserve?: (n: number) => unknown } = {}) {
+    if (o.allowed && !(await o.allowed())) throw new Error("not agreed to OpenAI");
     if (o.reserve && !(await o.reserve(texts.length))) throw new Error("over the limit");
     this.texts += texts.length;
     return texts.map(text => Array.from({ length: RECALL_DIM }, (_, k) => k === text.length ? 1 : 0));
@@ -221,45 +224,316 @@ test("any other error is tried once, however much it looks like this one", async
   }
 });
 
-const setting = (u: User, patch: Record<string, boolean>) => async () => assert.ifError((await admin().from("brain_settings").update(patch).eq("owner_id", u.id)).error);
-test("what the owner changed between two tries counts for the second", async t => {
-  t.mock.method(console, "warn", () => {});
-  /** The account's database: its first save fails once, and `act` is done before that answer comes back. */
-  const between = (u: User, act: () => Promise<unknown>) => {
-    arm(u, 1_000);
-    let acted = false;
-    return createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false },
-      global: { fetch: retryEmptiedIndexEntry(async (url, init) => {
-        const res = await fetch(url, init);
-        if (!res.ok && !acted) { acted = true; disarm(u); await act(); }
-        return res;
-      }) } });
+const setting = (patch: Record<string, unknown>) => async (u: User) => assert.ifError((await admin().from("brain_settings").update(patch).eq("owner_id", u.id)).error);
+const sql = (q: string) => async (_u: User, id: string) => void psql(q.replaceAll("$1", `'${id}'`));
+const archived = sql("update public.memories set status = 'archived', archive_reason = 'FORGOTTEN', archived_at = now() where id = $1");
+const deleted = sql("delete from public.memories where id = $1");
+const saysNo = async (u: User) => { await recordNo(admin(), u.id, { id: randomUUID(), source: "settings", lang: "en" }); await clearOpenAIVectors(admin(), u.id); };
+const seenNow = async (id: string) => (await admin().from("memories").select("id, version, status").eq("id", id).single()).data!;
+const oars = { summary: "Synthetic: the oars are in the attic", cues: ["oars"] };
+
+/** What an app or the owner is told, or what came back, in one line without ids. */
+const said = async (go: () => Promise<unknown>) => {
+  let out: unknown;
+  try { out = await go(); } catch (e) { return `refused: ${(e as Error).message}`; }
+  return JSON.stringify(out ?? null).replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "ID");
+};
+interface Changing {
+  prepare?: (u: User) => Promise<any>;
+  /** Called with a database client that sends the request again as the server's does. */
+  go: (on: typeof db, u: User, id: any) => Promise<unknown>;
+  /** The request that writes the cue. */
+  request: RegExp;
+  /** What it answers when nothing changes meanwhile. */
+  plain: RegExp;
+  /** Cues OpenAI was paid for aren't sent back, so there a change that comes
+   *  later leaves something else than one that comes first: what is left is in the answer. */
+  leaves?: true;
+  /** What the owner or another app does meanwhile, and what the request must answer when that came first. */
+  changes: Record<string, [act: (u: User, id: any) => Promise<unknown>, then: RegExp, leaves?: "only the change"]>;
+}
+const as = (on: typeof db, u: User, more = {}) => new Brain(on, u.id, createEmbedder("hash"), { ...opts, ...more });
+const elsewhere = (cues: string[]) => (u: User, id: string) => brain(u).addCues([{ memory_id: id, cues }], { fromApp: false });
+const forOpenAI = async (u: User) => { const id = await add(u); await agreeToOpenAI(u.id); return id; };
+/** Gives the account's cues their larger vectors; says how many texts were paid for, and how many vectors are there after. */
+const fill = async (on: typeof db, u: User, paid = new Paid()) => {
+  const r = await as(on, u, { recall: { embedder: paid, floor: 0.4, top: 2, startsAt: 0 } }).fillLargeVectors(50).catch(e => ({ refused: e.message }));
+  return { ...r, paid: paid.texts, left: Number(psql(`select count(embedding_large) from public.memory_cues where owner_id = '${u.id}'`)) };
+};
+const PAUSED = /^refused: .*paused/;
+const CHANGING: Record<string, Changing> = {
+  "an app adds cues": { request: /memory_cues/, plain: /"added":2,"already_present":0,"memories_updated":1/, prepare: add,
+    go: (on, u, id) => as(on, u).addCues([{ memory_id: id, cues: ["harbor", "oars"] }], { fromApp: true }), changes: {
+      "memory is paused": [setting({ paused: true }), PAUSED],
+      "review is turned on": [setting({ review_writes: true }), /^refused: the owner has review on/],
+      "the memory is archived": [archived, /^refused: .* is not an active memory/],
+      "the memory is deleted": [deleted, /^refused: .* is not an active memory/],
+      "another app fills it up": [async (u, id) => { await elsewhere([1, 2, 3, 4, 5, 6].map(n => `mooring ${n}`))(u, id); await elsewhere([7, 8, 9].map(n => `mooring ${n}`))(u, id); }, /^refused: memory .* already has 12 cues/],
+      "another app adds one of them": [elsewhere(["oars"]), /"added":1,"already_present":1,"memories_updated":1/],
+      "the owner edits it": [(u, id) => brain(u).update(id, { summary: "Synthetic: the boat is at the pier", cues: ["pier"] }), /"added":2,"already_present":0/],
+    } },
+  "the owner adds cues": { request: /memory_cues/, plain: /"added":2/, prepare: add,
+    go: (on, u, id) => as(on, u).addCues([{ memory_id: id, cues: ["harbor", "oars"] }], { fromApp: false }), changes: {
+      "memory is paused": [setting({ paused: true }), PAUSED],
+      "review is turned on": [setting({ review_writes: true }), /"added":2/],
+    } },
+  "an app saves one that is here already": { request: /memory_write/, plain: /"merged":true.*"staged":false/, prepare: add,
+    go: (on, u) => as(on, u, { maxMemories: 2 }).write("App", [{ ...boat, cues: ["harbor"] }], { fromApp: true }), changes: {
+      "memory is paused": [setting({ paused: true }), PAUSED],
+      "review is turned on": [setting({ review_writes: true }), /"merged":false.*"staged":true/],
+      "it is archived": [archived, /"merged":false.*"staged":false/],
+      "it is deleted": [deleted, /"merged":false.*"staged":false/],
+      "the owner rewords it": [(u, id) => brain(u).update(id, { summary: "Synthetic: the boat is at the pier" }), /"merged":false.*"staged":false/],
+    } },
+  "an app saves a new one": { request: /memory_write/, plain: /"merged":false.*"staged":false/,
+    go: (on, u) => as(on, u, { maxMemories: 1 }).write("App", [boat], { fromApp: true }), changes: {
+      "another app saves the same": [u => brain(u).write("Another app", [boat], { fromApp: true }), /"merged":true/],
+      "the brain fills up": [u => brain(u).write("Another app", [oars], { fromApp: true }), /^refused: this brain holds at most 1/],
+    } },
+  "the owner edits one": { request: /memory_edit/, plain: /at the pier/, prepare: async u => seenNow(await add(u)),
+    go: async (on, u, seen) => (await as(on, u).update(seen.id, { summary: "Synthetic: the boat is at the pier", cues: ["pier"], seen })).summary, changes: {
+      "it is edited elsewhere": [(u, { id }) => brain(u).update(id, { body: "In the red shed." }), /^refused: .*changed/],
+      "an app adds a cue": [(u, { id }) => elsewhere(["harbor"])(u, id), /^refused: .*changed/],
+      "it is deleted": [(u, { id }) => deleted(u, id), /^refused: memory not found/],
+    } },
+  "the owner approves one that folds into another": { request: /memory_approve/, plain: /shed/, prepare: async u => {
+    await add(u);
+    await setting({ review_writes: true })(u);
+    const [waiting] = await brain(u).write("App", [{ ...boat, body: "By the door.", cues: ["door"] }], { fromApp: true });
+    const { data } = await admin().from("memories").select("id, version, status").eq("owner_id", u.id);
+    return { id: waiting.id, seen: data!.sort((a, b) => Number(b.id === waiting.id) - Number(a.id === waiting.id)) };
+  }, go: async (on, u, { id, seen }) => (await as(on, u).approve(id, { seen })).summary, changes: {
+      "it is rejected": [(u, { id }) => brain(u).reject(id), /^refused: /],
+      "the app adds to it": [u => brain(u).write("App", [{ ...boat, body: "By the window.", cues: ["window"] }], { fromApp: true }), /^refused: .*changed/],
+      "the other one is archived": [async u => void psql(`update public.memories set status = 'archived', archive_reason = 'FORGOTTEN', archived_at = now() where owner_id = '${u.id}' and status = 'active'`), /^refused: .*changed/],
+    } },
+  "a file gives a memory its missing cues": { request: /import_cues_add/, plain: /"imported":0,"merged":1/, prepare: u => add(u, { ...file(1).memories[0], cues: ["first tray"] }),
+    go: (on, u) => as(on, u).importMemories(file(1)), changes: {
+      "memory is paused": [setting({ paused: true }), PAUSED],
+      "the memory is archived": [archived, /"merged":1/, "only the change"],
+      "the memory is deleted": [deleted, /"merged":1/, "only the change"],
+      "another tab imports the same file": [u => brain(u).importMemories(file(1)), /"merged":1/],
+      "an app adds one of its cues": [elsewhere(["shelf 0"]), /"merged":1/],
+    } },
+  "a file gives a memory its reminders": { request: /import_cues_add/, plain: /"merged":1/, prepare: u => add(u, { ...file(1).memories[0] }),
+    go: (on, u) => as(on, u).importMemories(withReminder), changes: {
+      "memory is paused": [setting({ paused: true }), PAUSED],
+      "the memory is archived": [archived, /"merged":1/, "only the change"],
+      "the memory is deleted": [deleted, /"merged":1/, "only the change"],
+      "another tab imports the same file": [u => brain(u).importMemories(withReminder), /"merged":1/],
+    } },
+  "a piece of a restore": { request: /import_chunk_write/, plain: /"state":"done"/, prepare: async u =>
+      (await brain(u).startImportRun({ fingerprint: "b".repeat(64), pieces: 1, memory_pieces: 1, memories: 1 })).id,
+    go: (on, u, run) => as(on, u).importPiece(run, 0, file(1)), changes: {
+      "memory is paused": [setting({ paused: true }), PAUSED],
+      "another request takes the piece over": [sql(`insert into public.import_run_pieces (run_id, owner_id, piece, piece_hash, claim, claimed_at)
+        select id, owner_id, 0, repeat('b', 64), gen_random_uuid(), now() from public.import_runs where id = $1
+        on conflict (run_id, piece) do update set claim = excluded.claim, claimed_at = excluded.claimed_at`), /"state":"working"/],
+    } },
+  "an app accepts a friend's memory": { request: /share_accept/, plain: /"result":"accepted"/, prepare: async u => {
+    const from = await signUp(), [mine, theirs] = [await withUsername(h, u), await withUsername(h, from)];
+    await web(h, from, "/friends/requests", { body: { username: mine } });
+    const req = (await web(h, u, "/friends")).body.incoming.find((r: any) => r.from.username === theirs);
+    good(await web(h, u, `/friends/requests/${req.id}/accept`, { body: {} }));
+    good(await web(h, from, "/shares", { body: { friend: mine, memory_id: await add(from) } }));
+    return { share: (await web(h, u, "/shares")).body.incoming[0].id, theirs };
+  }, go: (on, u, { share }) => new Shares(on, u.id, createEmbedder("hash"), new Social(on, u.id), as(on, u), { maxMemories: 1 }).accept(share, { actor: "App", fromApp: true }), changes: {
+      "memory is paused": [setting({ paused: true }), PAUSED],
+      "review is turned on": [setting({ review_writes: true }), /"result":"staged"/],
+      "the owner saves the same": [u => add(u), /^refused: /],
+      "the brain fills up": [u => add(u, oars), /^refused: this brain holds at most 1/],
+      "the friend is removed": [async (u, { theirs }) => good(await web(h, u, `/friends/${theirs}`, { method: "DELETE" })), /^refused: /],
+      "the owner turns it down": [async (u, { share }) => good(await web(h, u, `/shares/${share}/decline`, { body: {} })), /^refused: /],
+    } },
+  "a due reminder fires": { request: /memory_cues|reminders_fire/, plain: /boat is in the shed/, prepare: u => add(u, { ...boat, remind_at: "2026-01-01T09:00:00Z" }),
+    go: async (on, u) => (await as(on, u).sweep("nothing in common", null)).reminders.map(r => r.summary), changes: {
+      "memory is paused": [setting({ paused: true }), /^\[\]$/],
+      "the memory is archived": [archived, /^\[\]$/],
+      "the memory is deleted": [deleted, /^\[\]$/],
+      "another chat fires it": [u => brain(u).sweep("nothing in common", null), /^\[\]$/],
+      "it is moved to later": [sql("update public.memory_cues set fires_after = '2030-01-01' where memory_id = $1 and kind = 'temporal'"), /^\[\]$/],
+      "its time runs out": [sql("update public.memory_cues set fires_until = '2026-01-02' where memory_id = $1 and kind = 'temporal'"), /^\[\]$/],
+    } },
+  "vectors for recall are saved": { request: /brain_cue_large_set/, leaves: true, plain: /"saved":3,"remaining":false,"paid":3,"left":3/, prepare: forOpenAI, go: (on, u) => fill(on, u), changes: {
+      "the owner says no to OpenAI": [saysNo, /"saved":0,"remaining":true,"paid":3,"left":0/],
+      "the memory is archived": [archived, /"saved":3,"remaining":false,"paid":3,"left":3/],
+      "the memory is deleted": [deleted, /"saved":0,"remaining":false,"paid":3,"left":0/],
+      "the owner edits it": [(u, id) => brain(u).update(id, { cues: ["pier"] }), /"saved":1,"remaining":true,"paid":3,"left":1/],
+    } },
+  "cues are claimed for OpenAI": { request: /PATCH .*memory_cues/, leaves: true, plain: /"saved":3,"remaining":false,"paid":3,"left":3/, prepare: forOpenAI, go: (on, u) => fill(on, u), changes: {
+      "the owner says no to OpenAI": [saysNo, /not agreed to OpenAI.*"paid":0,"left":0/],
+      "the memory is archived": [archived, /"saved":0.*"paid":0,"left":0/],
+      "the memory is deleted": [deleted, /"saved":0.*"paid":0,"left":0/],
+      "another request claims them": [async u => void psql(`update public.memory_cues set large_claimed_at = now() where owner_id = '${u.id}'`), /"saved":0,"remaining":true,"paid":0,"left":0/],
+    } },
+  "a consolidation merges two": { request: /consolidate_merge/, plain: /"merged":\[\{.*"staged":false/, prepare: async u => {
+    const ids = [await add(u), await add(u, { summary: "Synthetic: the boat has a blue cover", cues: ["cover"] })];
+    return { ids, cycle_id: (await brain(u).sleep("App")).cycle_id };
+  }, go: (on, u, { ids, cycle_id }) => as(on, u).consolidate("App", { cycle_id, merges: [{ ids, summary: "Synthetic: the boat is in the shed under a blue cover", cues: ["boat shed"] }], contradictions: [] } as any), changes: {
+      "memory is paused": [setting({ paused: true }), PAUSED],
+      "review is turned on": [setting({ review_writes: true }), /"merged":\[\{.*"staged":true/],
+      "one of them is archived": [(u, { ids }) => archived(u, ids[0]), /"not_merged":\[/],
+      "one of them is deleted": [(u, { ids }) => deleted(u, ids[0]), /"not_merged":\[/],
+    } },
+};
+const withReminder = { memories: [{ ...file(1).memories[0], cues: [...file(1).memories[0].cues.map(cue_text => ({ kind: "semantic", cue_text })), { kind: "temporal", cue_text: "reminder", fires_after: "2030-01-01T09:00:00.000Z" }] }] };
+
+/** The database as the server reaches it, with `act` done once just before the first try, or as the first or the second
+ *  try fails. Only this account's request is counted, here and not in the database, so several can run at once. */
+const SAVED = [...MEMORY, "memory_shares", "import_run_chunks"].filter(t => TABLES.includes(t));
+function meanwhile(u: User, request: RegExp, when: 0 | 1 | 2, act: () => Promise<unknown>) {
+  let n = 0;
+  return { sent: () => n, db: createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false },
+    global: { fetch: retryEmptiedIndexEntry(async (url, init) => {
+      const write = init?.method !== "GET" && request.test(`${init?.method} ${new URL(String(url)).pathname}`);
+      if (write && ++n === 1) await (when ? arm(u, 1_000_000) : act());
+      const res = await fetch(url, init);
+      if (write && when && n === when) { assert.equal(res.ok, false, "this try fails"); disarm(u); await act(); }
+      return res;
+    }) } }) };
+}
+for (const [name, p] of Object.entries(CHANGING)) test(`${name}: what changes meanwhile counts for every try`, { concurrency: 7 }, async t => {
+  t.mock.method(console, "warn", () => {}); t.mock.method(console, "error", () => {});
+  await Promise.all(Object.entries(p.changes).map(([change, [act, then, leaves]]) => t.test(change, async () => {
+    // As it is when the change comes first, before the request is even made
+    // (or, where the request would then be another one, when it is never made).
+    const first = await signUp(), ready = await p.prepare?.(first);
+    await act(first, ready);
+    if (!leaves) await said(() => p.go(db, first, ready));
+    for (const when of [0, 1, 2] as const) {
+      const u = await signUp(), id = await p.prepare?.(u), m = meanwhile(u, p.request, when, () => act(u, id));
+      const label = when ? `after try ${when}` : "before the first try";
+      assert.match(await said(() => p.go(m.db, u, id)), then, label);
+      assert.ok(m.sent() > when, `${label}: it was sent again`);
+      if (!p.leaves) assert.deepEqual(everything(u, SAVED), everything(first, SAVED), label);
+    }
+    // And when it comes after the last try: the request went through as always, and then this.
+    const [last, plain] = [await signUp(), await signUp()], [a, b] = [await p.prepare?.(last), await p.prepare?.(plain)];
+    assert.match(await said(() => p.go(meanwhile(last, p.request, 2, async () => {}).db, last, a)), p.plain);
+    await p.go(db, plain, b);
+    assert.deepEqual(everything(last), everything(plain), "after the last try");
+    await said(() => act(last, a)); await said(() => act(plain, b));
+    assert.deepEqual(everything(last), everything(plain), "after the last try, and then the change");
+  })));
+});
+
+test("who adds cues decides whether review stops them: an app's are refused, the owner's in the web app are saved", async t => {
+  for (const who of ["app", "owner"]) {
+    const u = await signUp(), id = await add(u), real = globalThis.fetch;
+    // Review is turned on after the server looked and before the cues are saved.
+    const f = t.mock.method(globalThis, "fetch", async (url: any, init?: RequestInit) => {
+      if (String(url).endsWith("/rpc/memory_cues_add")) psql(`update public.brain_settings set review_writes = true where owner_id = '${u.id}'`);
+      return real(url, init);
+    });
+    const go = who === "app" ? app(u, call => call("brain_memory_cues_commit", { updates: [{ memory_id: id, cues: ["harbor"] }] }))
+      : web(h, u, `/memories/${id}/cues`, { body: { cues: ["harbor"] } }).then(good);
+    if (who === "app") await assert.rejects(go, /review on, so apps can't add cues/); else assert.deepEqual(await go, { added: 1, already_present: 0, memories_updated: 1 });
+    f.mock.restore();
+    assert.equal(psql(`select count(*) from public.memory_cues where owner_id = '${u.id}' and cue_text = 'harbor'`), who === "app" ? "0" : "1");
+  }
+});
+
+test("a change that is still being saved when the request arrives is waited for", { concurrency: 7 }, async t => {
+  const pause = (u: User) => `update public.brain_settings set paused = true where owner_id = '${u.id}'`;
+  const archive = (_u: User, id: string) => `update public.memories set status = 'archived', archive_reason = 'FORGOTTEN', archived_at = now() where id = '${id}'`;
+  const remove = (_u: User, id: string) => `delete from public.memories where id = '${id}'`;
+  const cases: [path: string, change: string, act: (u: User, id: any) => string][] = [
+    ["an app adds cues", "memory is paused", pause], ["an app adds cues", "the memory is archived", archive], ["an app adds cues", "the memory is deleted", remove],
+    ["a file gives a memory its missing cues", "memory is paused", pause], ["a file gives a memory its missing cues", "the memory is archived", archive],
+    ["a file gives a memory its missing cues", "the memory is deleted", remove],
+    ["an app accepts a friend's memory", "memory is paused", pause], ["a due reminder fires", "memory is paused", pause],
+  ];
+  await Promise.all(cases.map(([path, change, act]) => t.test(`${path}: ${change}`, async () => {
+    const p = CHANGING[path], [alone, u] = [await signUp(), await signUp()], [a, id] = [await p.prepare?.(alone), await p.prepare?.(u)];
+    psql(act(alone, a));
+    // Someone else's change, made but not finished until the request has waited for it a while.
+    const m = meanwhile(u, p.request, 0, async () => {
+      const other = spawn("psql", [dbUrl, "-X", "-q", "-c", `begin; ${act(u, id)}; select pg_sleep(1) /* ${u.id} */; commit`]);
+      other.on("error", e => { throw e; });
+      while (psql(`select count(*) from pg_stat_activity where wait_event = 'PgSleep' and query like '%${u.id}%' and pid <> pg_backend_pid()`) === "0") await new Promise(r => setTimeout(r, 20));
+    });
+    assert.match(await said(() => p.go(m.db, u, id)), p.changes[change][1]);
+    assert.deepEqual(everything(u, SAVED), everything(alone, SAVED));
+  })));
+});
+
+/** An OpenAI stand-in that waits in its first request until it is told how that ends. */
+class Slow extends Paid {
+  sent = 0; private go!: () => void; readonly asked = new Promise<void>(r => { this.go = r; });
+  end!: (how: "fails" | "answers") => void; private readonly ended = new Promise<string>(r => { this.end = r; });
+  /** Whether it was asked before sending again, and the answer. */
+  again: boolean | null = null;
+  async embedMany(texts: string[], lane: unknown, o: { allowed?: () => unknown; reserve?: (n: number) => unknown; beforeRetry?: (start: number, n: number) => Promise<boolean> | boolean } = {}) {
+    const vectors = await super.embedMany(texts, lane, o);
+    this.go();
+    if (await this.ended === "answers") return vectors;
+    this.again = await o.beforeRetry!(0, texts.length);
+    if (!this.again) throw new Error("not sent again");
+    return super.embedMany(texts, lane, o);
+  }
+}
+const claims = (u: User) => psql(`select count(*), count(distinct large_claimed_at) from public.memory_cues where owner_id = '${u.id}' and large_claimed_at is not null`);
+/** How a second request comes to hold the cues while the first still waits for OpenAI. */
+const TAKEN: Record<string, (u: User) => Promise<unknown>> = {
+  "the first claim lapsed": async u => psql(`update public.memory_cues set large_claimed_at = large_claimed_at - interval '3 minutes' where owner_id = '${u.id}'`),
+  "the owner said no and then yes again": async u => { await saysNo(u); await agreeToOpenAI(u.id); },
+};
+for (const [how, act] of Object.entries(TAKEN)) test(`${how}, and a newer request holds the cues: the older one leaves its claim alone`, async t => {
+  // Each request comes from a server of its own, as fills in one server share one request.
+  const server = async () => (await import(`../../src/brain.js?${randomUUID()}`)).Brain as typeof Brain;
+  const work = async (u: User, paid: Paid) => new (await server())(db, u.id, createEmbedder("hash"), { ...opts, recall: { embedder: paid, floor: 0.4, top: 2, startsAt: 0 } })
+    .fillLargeVectors(50).catch((e: Error) => e.message);
+  const both = async () => {
+    const u = await signUp(), old = new Slow(), newer = new Slow();
+    await forOpenAI(u);
+    const first = work(u, old);
+    await old.asked; await act(u);
+    const second = work(u, newer);
+    await newer.asked;
+    assert.equal(claims(u), "3|1", "the newer one holds all three");
+    return { u, old, newer, first, second };
   };
-  const save = (u: User, act: () => Promise<unknown>) => new Brain(between(u, act), u.id, createEmbedder("hash"), opts).write("App", [boat], { fromApp: true });
-  await t.test("memory was paused: nothing is saved", async () => {
-    const u = await signUp();
-    await assert.rejects(save(u, setting(u, { paused: true })), /memory is paused/);
-    assert.deepEqual(await rows(u), []);
+  await t.test("it fails: it sends nothing again, and no third request can take the cues", async () => {
+    const { u, old, newer, first, second } = await both();
+    old.end("fails");
+    assert.equal(await first, "not sent again");
+    assert.equal(old.again, false);
+    assert.equal(claims(u), "3|1", "still held");
+    const third = new Paid();
+    assert.deepEqual(await work(u, third), { saved: 0, remaining: true });
+    newer.end("answers");
+    assert.deepEqual(await second, { saved: 3, remaining: false });
+    assert.deepEqual([old.texts, newer.texts, third.texts], [3, 3, 0], "paid for by the two that had asked, and by nobody else");
+    assert.equal(claims(u), "0|0");
   });
-  await t.test("review was turned on: what the app saves waits there", async () => {
-    const u = await signUp();
-    assert.equal((await save(u, setting(u, { review_writes: true })))[0].staged, true);
-    assert.deepEqual(await rows(u), [{ ...ONCE[0], status: "staged" }]);
+  await t.test("it answers late: what was paid for is kept, once, and nobody asks again", async () => {
+    const { u, old, newer, first, second } = await both();
+    old.end("answers");
+    assert.deepEqual(await first, { saved: 3, remaining: false });
+    newer.end("fails");
+    assert.equal(await second, "not sent again");
+    const third = new Paid();
+    assert.deepEqual(await work(u, third), { saved: 0, remaining: false });
+    assert.deepEqual([old.texts, newer.texts, third.texts], [3, 3, 0]);
+    assert.equal(psql(`select count(embedding_large) from public.memory_cues where owner_id = '${u.id}'`), "3");
   });
-  await t.test("another app saved the same: they become one", async () => {
-    const u = await signUp();
-    assert.equal((await save(u, () => brain(u).write("Another app", [boat], { fromApp: true })))[0].merged, true);
-    assert.deepEqual(await rows(u), [{ ...ONCE[0], evidence: 2 }]);
-  });
-  await t.test("the owner said no to OpenAI: no vector is saved", async () => {
-    const u = await signUp();
-    await add(u); await agreeToOpenAI(u.id);
-    const cue = (await admin().from("memory_cues").select("id, cue_text").eq("owner_id", u.id).limit(1).single()).data!;
-    const { data, error } = await between(u, () => recordNo(admin(), u.id, { id: randomUUID(), source: "settings", lang: "en" }))
-      .rpc("brain_cue_large_set", { p_owner: u.id, p_version: OPENAI_CONSENT_VERSION, p_rows: [{ id: cue.id, text: cue.cue_text, embedding: `[1${",0".repeat(RECALL_DIM - 1)}]` }] });
-    assert.deepEqual([data, error], [0, null]);
-    assert.equal(psql(`select count(*) from public.memory_cues where owner_id = '${u.id}' and embedding_large is not null`), "0");
-  });
+});
+test("a request that fails lets go of its own claim, also when letting go meets the error, so the next one can start at once", async t => {
+  t.mock.method(console, "warn", () => {});
+  for (const fails of [0, 2]) {
+    const u = await signUp(), old = new Slow(), next = new Paid();
+    await forOpenAI(u);
+    const first = fill(db, u, old);
+    await old.asked;
+    await archived(u, psql(`select id from public.memories where owner_id = '${u.id}'`));
+    if (fails) arm(u, fails, HALF);
+    old.end("fails");
+    assert.match(JSON.stringify(await first), /not sent again/);
+    disarm(u);
+    assert.equal(claims(u), "0|0");
+    psql(`update public.memories set status = 'active', archive_reason = null, archived_at = null where owner_id = '${u.id}'`);
+    assert.deepEqual(await fill(db, u, next), { saved: 3, remaining: false, paid: 3, left: 3 });
+  }
 });
 
 test("a batch of 20 saves sent while a cleanup runs is saved once each, and waits for its slowest save, not for all of them in turn", async t => {

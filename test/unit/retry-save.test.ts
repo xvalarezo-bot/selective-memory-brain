@@ -98,12 +98,25 @@ test("an update made without a function is sent again as it was, and only its pa
 });
 
 test("a try that took long is the last one", async t => {
-  let now = Date.now();
+  let now = performance.now();
   const { db, sent, logged } = client(t, [() => { now += RETRY_WITHIN_MS; return emptied(); }]);
-  t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   assert.equal((await save(db)).error!.message, ERROR.message);
   assert.equal(sent.length, 1);
   assert.match(logged[0], /try 1, giving up$/);
+});
+
+test("a try is never started late, however late the wait before it ends", async t => {
+  for (const late of [1, 2]) await t.test(`the wait after try ${late}`, async t => {
+    let now = performance.now(), waits = 0;
+    const { db, sent, logged } = client(t, [emptied, emptied].slice(0, late));
+    t.mock.method(performance, "now", () => now);
+    // The server was busy: the timer asked for a short wait and rang after the time was up.
+    t.mock.method(globalThis, "setTimeout", (f: () => void) => { if (++waits === late) now += RETRY_WITHIN_MS + 1; setImmediate(f); });
+    assert.equal((await save(db)).error!.message, ERROR.message);
+    assert.equal(sent.length, late);
+    assert.match(logged.at(-1)!, new RegExp(`try ${late}, too late, giving up$`));
+  });
 });
 
 test("a caller that stopped waiting is not saved for behind its back", async t => {
@@ -118,4 +131,11 @@ test("every client that writes memories is made by connect()", () => {
   const files = ["src", "scripts"].flatMap(d => readdirSync(d).filter(f => f.endsWith(".ts")).map(f => `${d}/${f}`));
   // openai-carry-over.ts writes one consent row and reads the rest.
   assert.deepEqual(files.filter(f => /\bcreateClient\(/.test(readFileSync(f, "utf8"))), ["src/db.ts", "scripts/openai-carry-over.ts"]);
+});
+
+test("a cue is written only by a function that checks in the same step what the save depends on", () => {
+  // Claims are the exception: each is one UPDATE that says which cues, whose and held by whom.
+  const files = ["src", "scripts"].flatMap(d => readdirSync(d).filter(f => f.endsWith(".ts")).map(f => `${d}/${f}`));
+  const writes = files.flatMap(f => [...readFileSync(f, "utf8").matchAll(/from\("memory_cues"\)\s*\.(insert|upsert|update|delete)\(([^)]*)/g)].map(m => `${f}: ${m[1]} ${m[2]}`));
+  assert.deepEqual(writes, ["src/recall-fill.ts: update { large_claimed_at: claim }", "src/recall-fill.ts: update { large_claimed_at: null }"]);
 });

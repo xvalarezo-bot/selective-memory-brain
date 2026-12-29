@@ -383,7 +383,7 @@ export class Brain {
       const candidates = await missingCues(this.db, { owner: this.ownerId, limit: max + 1 });
       if (!candidates.length) return { saved: 0, remaining: false };
       const held = await claimCues(this.db, candidates.slice(0, max));
-      if (!held.length) return { saved: 0, remaining: true };
+      if (!held.rows.length) return { saved: 0, remaining: true };
       const saved = await embedAndSave(this.db, recall.embedder, held, "backfill", { reserve: tokens => this.withinCeiling(tokens) });
       // Read again: a memory made, restored or approved while this ran has
       // cues that the first read didn't see. (The matcher checks once more in
@@ -545,10 +545,11 @@ export class Brain {
     const due = (data ?? []).filter((r: any) => !r.fires_until || r.fires_until >= iso);
     if (!due.length) return [];
     if (!claim) return due.map((r: any) => ({ id: r.memory_id, summary: r.memories.summary, cue: r.cue_text }));
-    const { data: claimed, error: upErr } = await this.db.from("memory_cues").update({ fired_at: iso })
-      .eq("owner_id", this.ownerId).in("id", due.map((r: any) => r.id)).is("fired_at", null).select("id");
+    // Checked again as they are spent: still due, still unspent, on a memory
+    // that is still active, and memory not paused since.
+    const { data: claimed, error: upErr } = await this.db.rpc("reminders_fire", { p_owner: this.ownerId, p_ids: due.map((r: any) => r.id), p_now: iso });
     fail("mark reminders fired", upErr);
-    const claimedIds = new Set((claimed ?? []).map(r => r.id as string));
+    const claimedIds = new Set((claimed ?? []) as string[]);
     return due.filter((r: any) => claimedIds.has(r.id)).map((r: any) => ({
       id: r.memory_id, summary: r.memories.summary, cue: r.cue_text,
     }));
@@ -1164,8 +1165,11 @@ export class Brain {
   cueAudit(...args: Parameters<BrainReports["cueAudit"]>) { return this.reports.cueAudit(...args); }
 
   /** Add cues to active memories. Cues a memory already has are skipped, so
-   *  sending the same list twice adds nothing the second time. */
-  async addCues(updates: { memory_id: string; cues: string[] }[]) {
+   *  sending the same list twice adds nothing the second time. What is read
+   *  here saves an embedding that would be refused; what counts is what
+   *  memory_cues_add finds as it saves. An app's is refused while the owner
+   *  has review on. */
+  async addCues(updates: { memory_id: string; cues: string[] }[], opts: { fromApp?: boolean } = {}) {
     await this.assertNotPaused();
     if (!updates.length || updates.length > 25) throw new BrainError("send 1 to 25 memories at a time");
     const seen = new Set<string>();
@@ -1184,12 +1188,13 @@ export class Brain {
     fail("read memories", error);
     const found = new Set((rows ?? []).map(r => r.id as string));
     const missing = ids.find(id => !found.has(id));
-    if (missing) throw new BrainError(`${missing} is not an active memory in this brain`);
+    const notActive = (id: string) => new BrainError(`${id} is not an active memory in this brain`);
+    const isFull = (id: string) => new BrainError(`memory ${id} already has ${MAX_CUES} cues`);
+    if (missing) throw notActive(missing);
     const { data: have, error: hErr } = await this.db.from("memory_cues").select("memory_id, cue_norm, auto")
       .eq("owner_id", this.ownerId).eq("kind", "semantic").in("memory_id", ids);
     fail("read cues", hErr);
-    let added = 0, already = 0;
-    const touched = new Set<string>();
+    let already = 0;
     const fresh: { memory_id: string; text: string }[] = [];
     for (const u of updates) {
       const mine = (have ?? []).filter(h => h.memory_id === u.memory_id);
@@ -1197,19 +1202,24 @@ export class Brain {
       let handPicked = mine.filter(h => !h.auto).length;
       for (const c of u.cues) {
         if (norms.has(normalizeText(c))) { already++; continue; }
-        if (handPicked >= MAX_CUES) throw new BrainError(`memory ${u.memory_id} already has ${MAX_CUES} cues`);
-        fresh.push({ memory_id: u.memory_id, text: c }); norms.add(normalizeText(c)); handPicked++; added++; touched.add(u.memory_id);
+        if (handPicked >= MAX_CUES) throw isFull(u.memory_id);
+        fresh.push({ memory_id: u.memory_id, text: c }); norms.add(normalizeText(c)); handPicked++;
       }
     }
-    if (fresh.length) {
-      const vectors = await this.embedder.embedMany(fresh.map(f => f.text));
-      const { error: insErr } = await this.db.from("memory_cues").insert(fresh.map((f, i) => ({
-        memory_id: f.memory_id, owner_id: this.ownerId, kind: "semantic", auto: false,
-        cue_text: f.text, cue_norm: normalizeText(f.text), embedding: toPgVector(vectors[i]),
-      })));
-      fail("save cues", insErr);
-    }
-    return { added, already_present: already, memories_updated: touched.size };
+    if (!fresh.length) return { added: 0, already_present: already, memories_updated: 0 };
+    const vectors = await this.embedder.embedMany(fresh.map(f => f.text));
+    const { data, error: addErr } = await this.db.rpc("memory_cues_add", {
+      p_owner: this.ownerId, p_max: MAX_CUES, p_app: opts.fromApp !== false,
+      p_rows: fresh.map((f, i) => ({ memory_id: f.memory_id, cue_text: f.text, cue_norm: normalizeText(f.text), embedding: toPgVector(vectors[i]) })),
+    });
+    fail("save cues", addErr);
+    const r = data as { outcome?: string; id?: string; added?: number; memories?: number } | null;
+    if (r?.outcome === "paused") throw pausedError();
+    if (r?.outcome === "review") throw new BrainError("the owner has review on, so apps can't add cues to memories. Tell the user; they add cues in the web app.", 409);
+    if (r?.outcome === "gone") throw notActive(r.id!);
+    if (r?.outcome === "full") throw isFull(r.id!);
+    if (r?.outcome !== "saved") throw new BrainError("saving cues returned an unexpected answer", 502);
+    return { added: r.added!, already_present: already + fresh.length - r.added!, memories_updated: r.memories! };
   }
 
   /** Find exactly one active memory by id or by the start of its summary. */

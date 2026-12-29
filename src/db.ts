@@ -12,8 +12,11 @@
 // it is handled here, once, under every request the server makes.
 //
 // Why sending it again is safe: PostgREST runs one request as one transaction
-// and answers with this error only after all of it was rolled back. The checks
-// inside it (pause, review, limits, claims, versions, consent) run again too.
+// and answers with this error only after all of it was rolled back. What it
+// checks inside (pause, review, limits, claims, versions, consent) it checks
+// again. So a request that writes cues must check inside itself all that its
+// save depends on: what an earlier request read may no longer hold by the
+// second try (20270126000000, test/e2e/retry-save.test.ts).
 // A request with no answer may have been saved, so it is never sent again
 // here, and what was done outside the database (an embedding, its count
 // against the day's limit) isn't part of the request, so it isn't repeated.
@@ -43,16 +46,21 @@ export function emptiedIndexEntry(error: unknown): boolean {
  *  stays the caller fails as it does for any other database error. */
 export function retryEmptiedIndexEntry(send: typeof fetch = (input, init) => fetch(input, init)): typeof fetch {
   return async (input, init) => {
-    const started = Date.now();
+    const started = performance.now();
+    /** Whether a try that starts this much later still starts in time. */
+    const inTime = (wait: number) => performance.now() - started + wait <= RETRY_WITHIN_MS;
     for (let tries = 1; ; tries++) {
       const res = await send(input, init);
       if (res.ok || !emptiedIndexEntry(await res.clone().json().catch(() => null))) return res;
       const wait = RETRY_WAITS_MS[tries - 1];
-      const again = wait !== undefined && Date.now() - started + wait <= RETRY_WITHIN_MS;
+      const again = wait !== undefined && inTime(wait);
       // The path only: a query can hold ids, and a body holds memories.
-      console.warn(`vector index entry emptied by a cleanup: ${new URL(String(input)).pathname}, try ${tries}, ${again ? "sending it again" : "giving up"}`);
+      const log = (then: string) => console.warn(`vector index entry emptied by a cleanup: ${new URL(String(input)).pathname}, try ${tries}, ${then}`);
+      log(again ? "sending it again" : "giving up");
       if (!again) return res;
       await new Promise(r => setTimeout(r, wait));
+      // A busy or paused server can wake up later than it asked to.
+      if (!inTime(0)) { log("too late, giving up"); return res; }
     }
   };
 }

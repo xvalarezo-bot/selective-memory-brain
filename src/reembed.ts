@@ -115,7 +115,7 @@ export async function runReembed(db: SupabaseClient, embedder: RecallEmbedder,
       }
       if (!fit.length) { report.stoppedAtCap = true; break accounts; }
       const held = await claimCues(db, fit);
-      if (held.length) {
+      if (held.rows.length) {
         report.batches++;
         // An embedder that never asks to reserve is charged its bound once, and
         // one that never reports its requests is counted as one request.
@@ -136,15 +136,15 @@ export async function runReembed(db: SupabaseClient, embedder: RecallEmbedder,
         };
         try {
           report.saved += await embedAndSave(db, embedder, held, "backfill", { reserve: reserveOnce, onAttempt });
-          report.embedded += held.length;
+          report.embedded += held.rows.length;
         } catch (err) {
           if (err instanceof BudgetExceeded) { report.stoppedAtCap = !report.stoppedForToday; refused = !heard; break accounts; }
           // Taken back since the run began: nothing more of this account's is sent.
-          if (err instanceof ConsentMissing) { refused = !heard; report.withheld += held.length; break; }
-          if (err instanceof RetryDeferred) { report.deferred += held.length; continue; }
+          if (err instanceof ConsentMissing) { refused = !heard; report.withheld += held.rows.length; break; }
+          if (err instanceof RetryDeferred) { report.deferred += held.rows.length; continue; }
           throw err;
         } finally {
-          if (!asked && !refused) reserved += held.reduce((a, r) => a + tokenBound(r.cue_text), 0);
+          if (!asked && !refused) reserved += held.rows.reduce((a, r) => a + tokenBound(r.cue_text), 0);
           if (!heard && !refused) report.calls++;
         }
       }

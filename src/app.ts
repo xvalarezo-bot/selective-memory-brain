@@ -721,7 +721,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   api.get("/cue-audit", h(async (req, res) => { res.json(await brainFor(req.ownerId!).cueAudit(100)); }));
   api.post("/memories/:id/cues", h(async (req, res) => {
     const cues = Array.isArray(req.body?.cues) ? req.body.cues.map(String) : [];
-    res.json(await brainFor(req.ownerId!).addCues([{ memory_id: String(req.params.id), cues }]));
+    res.json(await brainFor(req.ownerId!).addCues([{ memory_id: String(req.params.id), cues }], { fromApp: false }));
   }));
   api.get("/timeline", h(async (req, res) => {
     const around = new Date(typeof req.query.around === "string" ? req.query.around : Date.now());

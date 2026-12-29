@@ -335,7 +335,7 @@ test("a memory archived or sent back to review after its cue was read is not cla
   const other = await signUp();
   await remember(other, [{ summary: "Other plan fourteen", cue: "other plan fourteen", sim: 0.5 }]);
   const [otherCue] = await missingCues(db, { owner: other.id, limit: 1 });
-  const held = await claimCues(db, [...read, { ...otherCue, owner_id: f.u.id }]);
+  const { rows: held } = await claimCues(db, [...read, { ...otherCue, owner_id: f.u.id }]);
   const cueOf = (m: string) => read.find(r => r.cue_text.includes(m))!;
   assert.deepEqual(held.map(r => r.id).sort(), [cueOf("violin"), cueOf("passport"), cueOf("zebra")].map(r => r.id).sort());
   assert.equal(held.find(r => r.id === cueOf("violin").id)?.cue_text, "violin lesson moved fourteen");

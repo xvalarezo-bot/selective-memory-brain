@@ -86,6 +86,8 @@ function cleanBody(v: string | null): string | null {
   return text ? text.slice(0, 20000) : null;
 }
 
+const paused = () => new BrainError("memory is paused by its owner, so nothing was shared. They can resume it in the web app.", 423);
+
 export class Shares {
   constructor(
     private db: SupabaseClient,
@@ -110,7 +112,7 @@ export class Shares {
 
   private async live(by: Actor) {
     const settings = await this.brain.settings();
-    if (settings.paused) throw new BrainError("memory is paused by its owner, so nothing was shared. They can resume it in the web app.", 423);
+    if (settings.paused) throw paused();
     return settings;
   }
 
@@ -340,7 +342,9 @@ export class Shares {
     const out = (data as { outcome: string; copy_id: string | null }[])[0];
     switch (out?.outcome) {
       case "accepted": return { result: "accepted", memory_id: out.copy_id! };
+      // Also when review was turned on since it was read above.
       case "staged": return { result: "staged" };
+      case "paused": throw paused();
       case "duplicate": throw new BrainError(DUPLICATE, 409);
       case "full": throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories; archive some first`, 403);
       case "not_found": throw new BrainError(SHARE_NOT_FOUND, 404);

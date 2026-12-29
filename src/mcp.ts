@@ -228,7 +228,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
   }, guard(async ({ updates }) => {
     await awake();
     await notUnderReview("add cues to memories: a new cue changes what wakes a memory the owner approved", "add cues");
-    const r = await ctx.brain.addCues(updates.map(u => ({ memory_id: u.memory_id, cues: [...u.cues] })));
+    const r = await ctx.brain.addCues(updates.map(u => ({ memory_id: u.memory_id, cues: [...u.cues] })), { fromApp: true });
     return `cues: ${r.added} added, ${r.already_present} already there, ${r.memories_updated} memor${r.memories_updated === 1 ? "y" : "ies"} updated`;
   }));
 
