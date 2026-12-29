@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Demo: Selective Memory Brain</title>
+    <meta name="description" content="Tell one AI app something, ask another. Try a shared memory for AI apps in your browser, with no account." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any" />
+    <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  </head>
+  <body>
+    <header class="wrap top">
+      <div id="logo"></div>
+      <div class="lang" role="group" aria-label="Language / Idioma">
+        <button type="button" data-lang="en" aria-label="EN, English">EN</button>
+        <button type="button" data-lang="es" aria-label="ES, Español">ES</button>
+      </div>
+      <a href="/" data-t="signUp">Sign up</a>
+    </header>
+    <main>
+      <div class="wrap intro">
+        <h1 data-t="title">Tell one AI app. Ask another.</h1>
+        <p data-t="lead">Seven pretend AI chats, one brain. No account needed. The memories are made up, and nothing you type leaves this page.</p>
+      </div>
+      <div class="wrap" id="apps" role="group" data-label="pick"></div>
+      <div class="wrap stage">
+        <section class="chat" data-label="chat">
+          <div id="log" role="log" tabindex="0" data-label="log"></div>
+          <div id="chips"></div>
+          <form id="form"><input id="msg" maxlength="200" autocomplete="off" data-label="message" /><button data-t="send">Send</button></form>
+        </section>
+        <section class="brain" aria-labelledby="brain-title">
+          <div class="head"><h2 id="brain-title" data-t="brain">The brain</h2><button id="same" type="button"></button></div>
+          <p id="count"></p>
+          <ul id="mems" tabindex="0" data-label="saved"></ul>
+          <button id="reset" type="button" data-t="reset">Start over</button>
+        </section>
+      </div>
+      <section class="why"><div class="wrap">
+        <div><h2 data-t="sleepTitle"></h2><p data-t="sleep"></p></div>
+        <div><h2 data-t="realTitle"></h2><ul><li data-t="real1"></li><li data-t="real2"></li><li data-t="real3"></li></ul></div>
+        <div><h2 data-t="differTitle"></h2><ul><li data-t="differ1"></li><li data-t="differ2"></li><li data-t="differ3"></li></ul></div>
+      </div></section>
+      <section class="cta"><div class="wrap">
+        <div><h2 data-t="ctaTitle"></h2><p data-t="cta"></p></div>
+        <div><a href="/" data-t="ctaButton">Become a tester</a><small data-t="ctaWhere"></small></div>
+      </div></section>
+    </main>
+    <footer class="wrap" data-t="independent">An independent project: none of these apps made it or endorse it.</footer>
+    <noscript><p class="wrap">This demo needs JavaScript. / Esta demo necesita JavaScript.</p></noscript>
+    <script type="module" src="/src/demo/main.ts"></script>
+  </body>
+</html>

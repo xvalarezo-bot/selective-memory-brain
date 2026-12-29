@@ -1032,6 +1032,10 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   const webDir = cfg.webDir ?? path.resolve(process.cwd(), "dist/web");
   if (existsSync(path.join(webDir, "index.html"))) {
     app.use(express.static(webDir, { index: false, maxAge: "1h" }));
+    // The no-account demo: a page of its own that talks to no server.
+    if (existsSync(path.join(webDir, "demo.html"))) app.get("/demo", (_req, res) => {
+      res.set("Cache-Control", "no-store").sendFile(path.join(webDir, "demo.html"));
+    });
     app.get(/^\/(?!api\/|mcp|oauth\/|\.well-known\/).*/, (_req, res) => {
       res.set("Cache-Control", "no-store").sendFile(path.join(webDir, "index.html"));
     });
