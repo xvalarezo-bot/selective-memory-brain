@@ -23,7 +23,7 @@
 // throughout (a cue without a larger vector is matched once it has one).
 
 import { parseArgs } from "node:util";
-import { createClient } from "@supabase/supabase-js";
+import { connect } from "../src/db.js";
 import { OpenAILargeEmbedder } from "../src/embeddings.js";
 import { AdminCounters } from "../src/admin-counters.js";
 import { planReembed, runReembed } from "../src/reembed.js";
@@ -39,7 +39,7 @@ function env(name: string): string {
 }
 
 async function main() {
-  const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
+  const db = connect(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"));
   const maxUsd = values["max-usd"] === undefined ? 1 : Number(values["max-usd"]);
   if (!Number.isFinite(maxUsd) || maxUsd <= 0 || maxUsd > 20) { console.error("--max-usd must be a number above 0 and at most 20"); process.exit(2); }
   const daily = spendLimits();

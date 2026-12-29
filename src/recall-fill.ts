@@ -6,11 +6,14 @@
 // - A cue is claimed in the database (large_claimed_at) before it is sent, so
 //   two requests or two server instances never pay to embed the same cue. A
 //   claim lapses after CLAIM_MS, so a crashed holder delays a cue, never loses it.
+//   Its time says whose it is: a request sends again and lets go only under the
+//   claim it made, so one that was slow never undoes a newer one's.
 // - Every request asks first whether the cues' owners have agreed to OpenAI
 //   (embedAndSave), so no caller can forget to, and is counted against the
 //   caller's ceiling before it is sent (EmbedOptions.reserve).
 // - Every vector is checked (3,072 finite numbers, not all zero) before it is saved.
 
+import { randomInt } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isRecallVector, toPgVector, type EmbedOptions, type RecallEmbedder } from "./embeddings.js";
 import { OPENAI_CONSENT_VERSION, mayUseOpenAI } from "./openai-consent.js";
@@ -19,6 +22,8 @@ import type { EmbeddingLane } from "./admin-counters.js";
 export const CLAIM_MS = 120_000;
 
 export type CueRow = { id: string; owner_id: string; cue_text: string };
+/** Cues one claimCues call holds, all under the same large_claimed_at. */
+export type Held = { rows: CueRow[]; claim: string };
 
 /** Semantic cues of active memories that have no larger vector yet, by id. */
 export async function missingCues(db: SupabaseClient, opts: { owner?: string; after?: string | null; limit: number }): Promise<CueRow[]> {
@@ -40,12 +45,15 @@ export async function missingCues(db: SupabaseClient, opts: { owner?: string; af
  *  ago), and its memory must still be active in the same statement, so a memory
  *  archived or sent back to review after the read is never sent. Of two
  *  callers racing for a cue exactly one gets it. */
-export async function claimCues(db: SupabaseClient, rows: CueRow[], now = Date.now()): Promise<CueRow[]> {
-  if (!rows.length) return [];
+export async function claimCues(db: SupabaseClient, rows: CueRow[], now = Date.now()): Promise<Held> {
+  // Postgres keeps microseconds: three random digits keep two claims made in
+  // the same millisecond apart.
+  const claim = new Date(now).toISOString().replace("Z", `${String(randomInt(1000)).padStart(3, "0")}Z`);
+  if (!rows.length) return { rows: [], claim };
   const stale = new Date(now - CLAIM_MS).toISOString();
   const wanted = new Map(rows.map(r => [r.id, r]));
   const owners = [...new Set(rows.map(r => r.owner_id))];
-  const { data, error } = await db.from("memory_cues").update({ large_claimed_at: new Date(now).toISOString() })
+  const { data, error } = await db.from("memory_cues").update({ large_claimed_at: claim })
     .in("id", [...wanted.keys()]).in("owner_id", owners).eq("kind", "semantic").is("embedding_large", null)
     .or(`large_claimed_at.is.null,large_claimed_at.lt."${stale}"`)
     .eq("memories.status", "active")
@@ -60,19 +68,21 @@ export async function claimCues(db: SupabaseClient, rows: CueRow[], now = Date.n
     if (r.memories != null && r.memories.status !== "active") continue;
     held.set(want.id, { id: want.id, owner_id: want.owner_id, cue_text: r.cue_text });
   }
-  return rows.filter(r => held.has(r.id)).map(r => held.get(r.id)!);
+  return { rows: rows.filter(r => held.has(r.id)).map(r => held.get(r.id)!), claim };
 }
 
 /** True while every one of these cues may still be sent as it was claimed:
- *  it still belongs to the same owner, is still semantic, still lacks a larger
- *  vector, still has the same text, and its memory is still active. Asked
- *  before a failed batch is sent again, because the owner may have archived
- *  the memory, sent it back to review or edited the cue while the first
- *  attempt ran. Any doubt (a read error, a missing row) is a no. */
-export async function stillEligible(db: SupabaseClient, rows: CueRow[]): Promise<boolean> {
+ *  this claim still holds it, it still belongs to the same owner, is still
+ *  semantic, still lacks a larger vector, still has the same text, and its
+ *  memory is still active. Asked before a failed batch is sent again, because
+ *  the owner may have archived the memory, sent it back to review or edited
+ *  the cue while the first attempt ran. Any doubt (a read error, a missing
+ *  row) is a no. */
+export async function stillEligible(db: SupabaseClient, { rows, claim }: Held): Promise<boolean> {
   if (!rows.length) return true;
   const { data, error } = await db.from("memory_cues").select("id, owner_id, cue_text, memories!inner(status)")
-    .in("id", rows.map(r => r.id)).eq("kind", "semantic").is("embedding_large", null).eq("memories.status", "active");
+    .in("id", rows.map(r => r.id)).eq("kind", "semantic").is("embedding_large", null).eq("large_claimed_at", claim)
+    .eq("memories.status", "active");
   if (error) return false;
   const now = new Map(((data ?? []) as any[]).map(r => [String(r?.id), r]));
   return rows.every(r => {
@@ -82,11 +92,12 @@ export async function stillEligible(db: SupabaseClient, rows: CueRow[]): Promise
   });
 }
 
-/** Lets go of claims after a failed embed, so the next request can try at once. */
-export async function releaseCues(db: SupabaseClient, rows: CueRow[]): Promise<void> {
+/** Lets go of this claim after a failed embed, so the next request can try at
+ *  once. A cue someone else claimed since stays theirs. */
+export async function releaseCues(db: SupabaseClient, { rows, claim }: Held): Promise<void> {
   if (!rows.length) return;
   await db.from("memory_cues").update({ large_claimed_at: null })
-    .in("id", rows.map(r => r.id)).is("embedding_large", null);
+    .in("id", rows.map(r => r.id)).is("embedding_large", null).eq("large_claimed_at", claim);
 }
 
 /** Embeds claimed cues and saves their vectors. Returns how many were saved.
@@ -95,8 +106,9 @@ export async function releaseCues(db: SupabaseClient, rows: CueRow[]): Promise<v
  *  back meanwhile. Nothing is saved unless every vector is usable. A failed batch is sent
  *  again only if its cues are all still eligible (stillEligible); otherwise
  *  the call throws RetryDeferred and the cues wait for the next sweep. */
-export async function embedAndSave(db: SupabaseClient, embedder: RecallEmbedder, rows: CueRow[], lane: EmbeddingLane,
+export async function embedAndSave(db: SupabaseClient, embedder: RecallEmbedder, held: Held, lane: EmbeddingLane,
   opts: Omit<EmbedOptions, "allowed">): Promise<number> {
+  const { rows, claim } = held;
   if (!rows.length) return 0;
   const owners = [...new Set(rows.map(r => r.owner_id))];
   let vectors: number[][];
@@ -106,11 +118,11 @@ export async function embedAndSave(db: SupabaseClient, embedder: RecallEmbedder,
       ...opts,
       allowed: () => mayUseOpenAI(db, owners),
       beforeRetry: async (start, count) =>
-        (await stillEligible(db, rows.slice(start, start + count))) && (theirs ? await theirs(start, count) : true),
+        (await stillEligible(db, { rows: rows.slice(start, start + count), claim })) && (theirs ? await theirs(start, count) : true),
     });
     if (vectors.length !== rows.length || !vectors.every(isRecallVector)) throw new Error("embedding returned unusable vectors");
   } catch (err) {
-    await releaseCues(db, rows).catch(() => {});
+    await releaseCues(db, held).catch(() => {});
     throw err;
   }
   const byOwner = new Map<string, { id: string; text: string; embedding: string }[]>();

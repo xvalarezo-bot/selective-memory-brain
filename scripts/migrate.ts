@@ -17,7 +17,7 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { createClient } from "@supabase/supabase-js";
+import { connect } from "../src/db.js";
 import { createEmbedder } from "../src/embeddings.js";
 import { accountCaps, migrationEmbedProvider } from "../src/config.js";
 import { MigrationError, cleanupRun, currentRun, parseImport, runImport } from "../src/migration.js";
@@ -53,7 +53,7 @@ function embedProvider(): "local" {
 async function main() {
   const command = positionals[0];
   const owner = need("owner");
-  const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
+  const db = connect(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"));
   if (command === "import") {
     const caps = accountCaps();
     const embedder = createEmbedder(embedProvider());

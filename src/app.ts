@@ -7,7 +7,8 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import express from "express";
 import type { NextFunction, Request, Response } from "express";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { connect } from "./db.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { LEGAL_DOCS, legalLang, legalPage, legalTheme, sitemapXml, type LegalDoc } from "./legal.js";
 import { AcceptCache, DISCLAIMER_REQUIRED, DISCLAIMER_VERSION, acceptProblem, acceptStatus, recordAccept, type DisclaimerLang, type DisclaimerScreen } from "./disclaimer.js";
@@ -65,9 +66,7 @@ export const OPEN_BEFORE_ACCEPT: ReadonlySet<string> = new Set([
 export const OPEN_BEFORE_LEGAL: ReadonlySet<string> = OPEN_BEFORE_ACCEPT;
 
 export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmbedder: givenRecall }: AppDeps) {
-  const db = givenDb ?? createClient(cfg.supabaseUrl, cfg.supabaseServiceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  const db = givenDb ?? connect(cfg.supabaseUrl, cfg.supabaseServiceKey);
   const embedder = givenEmbedder ?? createEmbedder(cfg.embedProvider);
   // Paid embedding calls are counted by the admin counters (ADMIN_OWNER_ID),
   // like every other operation; with no admin they are not counted.
@@ -722,7 +721,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   api.get("/cue-audit", h(async (req, res) => { res.json(await brainFor(req.ownerId!).cueAudit(100)); }));
   api.post("/memories/:id/cues", h(async (req, res) => {
     const cues = Array.isArray(req.body?.cues) ? req.body.cues.map(String) : [];
-    res.json(await brainFor(req.ownerId!).addCues([{ memory_id: String(req.params.id), cues }]));
+    res.json(await brainFor(req.ownerId!).addCues([{ memory_id: String(req.params.id), cues }], { fromApp: false }));
   }));
   api.get("/timeline", h(async (req, res) => {
     const around = new Date(typeof req.query.around === "string" ? req.query.around : Date.now());

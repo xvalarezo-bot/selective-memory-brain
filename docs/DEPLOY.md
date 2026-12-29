@@ -319,6 +319,10 @@ To undo: put the server before this one back first, then run the two files in `s
 `20270125000000_project_text` goes in the same way, before the server: it lets a project's decision or note be 4,000 characters
 long. In the other order only those over 1,000 are refused until it is there.
 
+`20270126000000_cue_checks` goes in the same way, before the server: the new server adds cues and fires reminders through the two
+functions it makes. It changes nothing stored, and the server before it works with it, so there is no hurry between the two. The
+backup job stays as it is. In the other order, adding cues and a sweep with a reminder due fail until it is there.
+
 ## Limits for a shared server
 
 `MAX_MEMORIES_PER_ACCOUNT` caps active memories per account. It defaults to 10000; only an explicit

@@ -43,8 +43,10 @@ export async function wakeNotices(social: Social, shares: Shares | undefined, re
   const held = { friendRequests: (await social.held()).length, shares: shares ? await shares.heldCount() : 0 };
   const lines = formatWakeNotices(requests, waiting, added, held);
   // Counted as told only once the text that tells them exists; a read-only
-  // wake leaves them for the next one.
-  if (shares && !readOnly) await shares.markAnnounced(added.items.map(a => a.id));
+  // wake leaves them for the next one. If counting them fails they are told
+  // again, never left out: it may have been counted.
+  if (shares && !readOnly) await shares.markAnnounced(added.items.map(a => a.id))
+    .catch(err => console.error("shared memories not counted as told", err));
   return lines;
 }
 

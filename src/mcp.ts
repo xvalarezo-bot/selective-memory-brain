@@ -45,7 +45,13 @@ export function createMcpServer(ctx: Ctx): McpServer {
   const readOnly = !canWrite;
   // While the owner has paused memory, apps get nothing back and change nothing.
   const awake = () => ctx.brain.assertAwake();
-  const roomLine = async (actor: string, paused: boolean) => paused ? null : ctx.rooms.statusLine(actor);
+  // Added after a wake or a sweep, which may have used up a reminder: when it
+  // can't be read, the app is told so and still gets the rest.
+  const extra = async <T>(what: string, read: () => Promise<T>, otherwise: T): Promise<T> => {
+    try { return await read(); } catch (err) { console.error(`${what} left out`, err); return otherwise; }
+  };
+  const roomLine = async (actor: string, paused: boolean) => paused ? null
+    : extra("meeting room line", () => ctx.rooms.statusLine(actor), "(whether a meeting room is open can't be read right now)");
   // While the owner has review on, apps can't make changes the owner never
   // sees in Review: archiving, adding cues, removing links, completing to-dos.
   // They are refused, not staged; the owner does them in the web app.
@@ -77,7 +83,8 @@ export function createMcpServer(ctx: Ctx): McpServer {
     const w = await ctx.brain.wake(a, new Date(), { readOnly });
     const text = Brain.formatWake(w, await roomLine(a, w.paused));
     if (w.paused) return text;
-    const social = await wakeNotices(ctx.social, ctx.shares, readOnly);
+    const social = await extra("wake notices", () => wakeNotices(ctx.social, ctx.shares, readOnly),
+      ["(friend requests and shared memories can't be read right now)"]);
     return social.length ? `${text}\n${social.join("\n")}` : text;
   }));
 
@@ -228,7 +235,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
   }, guard(async ({ updates }) => {
     await awake();
     await notUnderReview("add cues to memories: a new cue changes what wakes a memory the owner approved", "add cues");
-    const r = await ctx.brain.addCues(updates.map(u => ({ memory_id: u.memory_id, cues: [...u.cues] })));
+    const r = await ctx.brain.addCues(updates.map(u => ({ memory_id: u.memory_id, cues: [...u.cues] })), { fromApp: true });
     return `cues: ${r.added} added, ${r.already_present} already there, ${r.memories_updated} memor${r.memories_updated === 1 ? "y" : "ies"} updated`;
   }));
 
