@@ -100,6 +100,13 @@ recall to them at once, with nothing to re-embed.
   moment for the next message. A sweep and a wake call it last: what comes after it (strengthening,
   noting what this chat has seen, the room line, friends' notices) is logged when it fails and never
   fails the answer (`test/e2e/sweep-steps.test.ts` fails each step in turn).
+- **Nothing shown is read early.** A sweep asks its questions one after the other although some could go out together: a
+  meeting room, a reminder or an "already seen" read before the match would show as it was, not as it is.
+  `test/e2e/sweep-fresh.test.ts` changes each of them in every request of a sweep.
+- **Starting.** The container runs `dist/start/server.js`, the whole server in one file
+  (`vite.server.config.ts`), because opening over 400 small files is a good part of a start and a host that sleeps
+  between requests makes the first answer wait for it. `@huggingface/transformers` stays a package and is loaded
+  when the built-in model is first used. `test/e2e/server-file.test.ts` runs that file as the container does.
 - **Distinct results.** Repeated writes or imports can give one memory hundreds of cues. If a
   full shortlist covers too few memories for the sweep's top set or the recall page, the matcher
   doubles the cue budget once. If it still lacks enough distinct memories, or the index returns

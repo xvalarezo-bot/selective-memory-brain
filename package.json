@@ -9,8 +9,8 @@
   },
   "scripts": {
     "dev": "concurrently -k -n server,web \"tsx watch src/index.ts\" \"vite\"",
-    "build": "vite build && tsc -p tsconfig.build.json",
-    "start": "node dist/server/index.js",
+    "build": "vite build && tsc -p tsconfig.build.json && vite build -c vite.server.config.ts",
+    "start": "node dist/start/server.js",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json",
     "test": "npm run test:unit && npm run test:ui",
     "test:unit": "NODE_ENV=test tsx --test test/unit/*.test.ts",
