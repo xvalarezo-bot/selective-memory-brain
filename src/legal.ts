@@ -148,6 +148,7 @@ export function sitemapXml(publicUrl: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
 <url><loc>${esc(base)}/</loc></url>
+<url><loc>${esc(base)}/demo</loc></url>
 ${Object.keys(LEGAL_DOCS).flatMap(d => [entry(d, "en"), entry(d, "es")]).join("\n")}
 </urlset>
 `;
