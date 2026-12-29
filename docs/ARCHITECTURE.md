@@ -806,6 +806,7 @@ test/e2e/         real server + real local Supabase, including the web pages; CI
 | `POST /mcp` | AI apps | OAuth access token or personal token |
 | `/api/*` | the web app | Supabase session (JWT) |
 | `/.well-known/oauth-*`, `/oauth/*` | AI apps during sign-in | OAuth |
+| `/.well-known/mcp-registry-auth` | the official MCP Registry | none; a 404 unless `MCP_REGISTRY_PUBLIC_KEY` is set |
 | `/connect` | you, during sign-in | the consent page |
 | `/add` | someone opening a friend's QR code or link | none to look; a session to accept |
 | `/health` | your host | none |

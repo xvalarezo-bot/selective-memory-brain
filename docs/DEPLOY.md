@@ -289,6 +289,38 @@ Before you open the service to strangers, fill in what only the owner knows: the
 (`docs/PRIVACY`, `TERMS` and `SUPPORT`) and the registered copyright agent (`docs/COPYRIGHT`), in both languages.
 Until then those lines say "not published yet".
 
+## Proving you own the domain (official MCP Registry)
+
+Optional. The [official MCP Registry](https://github.com/modelcontextprotocol/registry) lists a server under your own domain
+only if the domain shows your public key at `/.well-known/mcp-registry-auth`. Set `MCP_REGISTRY_PUBLIC_KEY` and the server
+answers there with one plain-text line, `v=MCPv1; k=ed25519; p=<public key>`. Unset, the address is a 404. This publishes nothing.
+
+The private key stays with you: never in this repo, the server's settings or a chat. Whoever holds it can publish under your
+domain. Make the pair outside your copy of the repo, with OpenSSL 3 or later:
+
+```bash
+mkdir -p -m 700 ~/.mcp-registry
+[ -e ~/.mcp-registry/private.pem ] || (umask 077; openssl genpkey -algorithm ed25519 -out ~/.mcp-registry/private.pem)
+openssl pkey -in ~/.mcp-registry/private.pem -pubout -out ~/.mcp-registry/public.pem
+cat ~/.mcp-registry/public.pem
+```
+
+The setting is the line between BEGIN and END in `public.pem`; it starts with `MCowBQYDK2VwAyEA`. On Cloud Run, this changes
+that one variable and leaves the others:
+
+```bash
+gcloud run services update <service> --region <region> \
+  --update-env-vars "MCP_REGISTRY_PUBLIC_KEY=$(sed -n 2p ~/.mcp-registry/public.pem)"
+curl -i -A mcp-registry/1.0 -H 'Accept: text/plain' https://your-server/.well-known/mcp-registry-auth
+```
+
+It must say 200, without a redirect. If it is a 404, the log says whether the value was refused: anything but one or two such
+public keys is, so that a private key put there by mistake is never shown. The rest of the server runs on either way.
+
+**Lost key, or one somebody may have seen:** make a new pair and set its public key instead. The old one stops counting once
+the new revision serves (a sign-in just made with it lasts about 5 more minutes). To change keys without a gap, set both with a
+space between them, then the new one alone.
+
 ## What limits spending
 
 Nobody is charged for using the service, so these limits protect the owner's bill, not the user's:
