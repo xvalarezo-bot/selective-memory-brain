@@ -97,9 +97,18 @@ recall to them at once, with nothing to re-embed.
   What uses something up also hands back all that is shown with it: `reminders_fire` marks reminders
   fired and returns their text, and the current text of what the server read before and shows beside
   them, leaving out what no longer holds. It leaves a reminder whose memory is being changed at that
-  moment for the next message. A sweep and a wake call it last: what comes after it (strengthening,
+  moment for the next message. A sweep and a wake call it last of all that can fail them: the rest (strengthening,
   noting what this chat has seen, the room line, friends' notices) is logged when it fails and never
   fails the answer (`test/e2e/sweep-steps.test.ts` fails each step in turn).
+- **Trips to the database.** Each request costs a trip, and a sweep makes about a dozen, so the ones
+  that need nothing from each other go out together: 7 waves for an account that agreed to OpenAI, 5 for
+  one that didn't. Whether memory is paused is asked alone and first; consent, then the day's limit, then OpenAI
+  stay one after the other; and nothing is written before all that can fail the sweep has been read.
+  `test/unit/sweep-waves.test.ts` holds the exact waves, so a new step in a sweep shows there.
+- **Starting.** The container runs `dist/start/server.js`, the whole server in one file
+  (`vite.server.config.ts`), because opening over 400 small files is most of a start and a host that sleeps
+  between requests makes the first answer wait for it. `@huggingface/transformers` stays a package and is loaded
+  when the built-in model is first used. `test/e2e/server-file.test.ts` runs that file as the container does.
 - **Distinct results.** Repeated writes or imports can give one memory hundreds of cues. If a
   full shortlist covers too few memories for the sweep's top set or the recall page, the matcher
   doubles the cue budget once. If it still lacks enough distinct memories, or the index returns

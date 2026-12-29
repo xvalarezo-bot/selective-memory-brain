@@ -26,4 +26,5 @@ RUN if [ "$WARM_MODEL" = "1" ]; then node dist/server/warmup.js; fi
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
-CMD ["node", "dist/server/index.js"]
+# The server as one file (vite.server.config.ts): it starts sooner than the many in dist/server.
+CMD ["node", "dist/start/server.js"]

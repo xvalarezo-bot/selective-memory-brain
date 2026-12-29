@@ -415,20 +415,26 @@ export class Brain {
 
   // ------------------------------------------------------------- sweep
   /** Passive recall for one user message. Wakes only memories whose cues the
-   *  message touches; returns nothing when nothing matches. */
-  async sweep(message: string, sessionId: string | null, now = new Date(), opts: { dryRun?: boolean; readOnly?: boolean; includeLinked?: boolean } = {}) {
+   *  message touches; returns nothing when nothing matches.
+   *
+   *  Each request to the database costs a trip, so the ones that need nothing
+   *  from each other go out together. The order that matters is kept: nothing
+   *  is asked before memory is known not to be paused, nothing goes to OpenAI
+   *  before the consent and then the day's limit said yes (queryVector), and
+   *  nothing is changed before all that can fail the sweep has been read.
+   *  `awake` is told as soon as memory is known not to be paused, so the
+   *  caller can read then what it shows beside the sweep. */
+  async sweep(message: string, sessionId: string | null, now = new Date(),
+    opts: { dryRun?: boolean; readOnly?: boolean; includeLinked?: boolean; awake?: () => void } = {}) {
     if (!opts.dryRun && (await this.settings()).paused)
       return pausedSweep(now);
+    opts.awake?.();
     const text = (message ?? "").slice(0, 8000);
-    let q = await this.queryVector(text, "sweep");
-    let embeddingError = q.error;
+    const anyDue = opts.dryRun ? null : this.anyDue(now);
     // Inside one session, do not surface the same memory twice.
-    let validSession: string | null = null;
-    if (sessionId && isUuid(sessionId)) {
-      const { data: s } = await this.db.from("brain_sessions").select("id")
-        .eq("owner_id", this.ownerId).eq("id", sessionId).maybeSingle();
-      validSession = s?.id ?? null;
-    }
+    const [vector, validSession] = await Promise.all([this.queryVector(text, "sweep"), this.ownSession(sessionId)]);
+    let q = vector;
+    let embeddingError = q.error;
     // The matcher leaves out what this chat has already seen before its limit,
     // so a long chat keeps finding later matches once the top ones were shown.
     // The matcher also weighs the rare words the message shares with a memory.
@@ -502,7 +508,7 @@ export class Brain {
     // not strengthen what it recalls or use up a reminder. It still notes what
     // this chat has seen, so the same thing isn't repeated on every message.
     const due = opts.dryRun ? null : await this.dueReminders(now, [...hits.map(h => ({ id: h.id, cue: h.matched_cue })), ...linked.map(n => ({ id: n.id, link: n.link_id }))],
-      !opts.readOnly, validSession);
+      !opts.readOnly, validSession, anyDue!);
     if (due?.paused) return pausedSweep(now);
     hits = asNow(hits, due);
     const woken = new Set(hits.map(h => h.id));
@@ -512,11 +518,10 @@ export class Brain {
     // sweep still shows what it has: at worst the same is shown once more.
     // A linked neighbor counts as recalled only because it was returned here.
     const returned = [...hits.map(h => h.id), ...linked.map(n => n.id)];
-    if (returned.length && !opts.dryRun && !opts.readOnly) {
-      const { error: touchErr } = await this.db.rpc("brain_touch_memories", { p_owner: this.ownerId, p_ids: returned });
-      if (touchErr) console.error(`strengthen memories: ${touchErr.message}`);
-    }
-    if (validSession && !opts.dryRun) await this.noteSeen(validSession, [...returned, ...(opts.readOnly ? reminders.map(r => r.id) : [])]);
+    await Promise.all([
+      returned.length && !opts.dryRun && !opts.readOnly ? this.touch(returned) : null,
+      validSession && !opts.dryRun ? this.noteSeen(validSession, [...returned, ...(opts.readOnly ? reminders.map(r => r.id) : [])]) : null,
+    ]);
     return { now: now.toISOString(), hits, linked, reminders, embedding_error: embeddingError, paused: false };
   }
 
@@ -545,14 +550,11 @@ export class Brain {
    *  by a read-only app: `spend` false, and then not one that its chat,
    *  `session`, has seen). Null when none is due. `shown` is what
    *  was read before and will be shown beside them; `now` holds what of it
-   *  still stands, as it is in the step that spends them. */
-  private async dueReminders(now: Date, shown: ToShow[], spend: boolean, session: string | null = null): Promise<Due | null> {
+   *  still stands, as it is in the step that spends them. `anyDue` is its
+   *  first read, when the caller already asked. */
+  private async dueReminders(now: Date, shown: ToShow[], spend: boolean, session: string | null = null, anyDue = this.anyDue(now)): Promise<Due | null> {
     const iso = now.toISOString();
-    // Only whether any is due. Which ones, and every text, come from the step
-    // that spends them: what was read before it may have changed.
-    const { data, error } = await this.db.from("memory_cues").select("id, memories!inner(status)")
-      .eq("owner_id", this.ownerId).eq("kind", "temporal").is("fired_at", null)
-      .lte("fires_after", iso).or(`fires_until.is.null,fires_until.gte.${iso}`).eq("memories.status", "active").limit(1);
+    const { data, error } = await anyDue;
     fail("read reminders", error);
     if (!data?.length) return null;
     const { data: r, error: fireErr } = await this.db.rpc("reminders_fire", {
@@ -560,6 +562,32 @@ export class Brain {
     fail("mark reminders fired", fireErr);
     const fired = r as { paused: boolean; reminders?: Reminder[]; shown?: { id: string; summary: string; type: Memory["type"] }[] };
     return { paused: fired.paused, reminders: fired.reminders ?? [], now: new Map((fired.shown ?? []).map(m => [m.id, m])) };
+  }
+
+  /** Only whether any reminder is due at `now`. Which ones, and every text,
+   *  come from the step that spends them: what was read before it may have
+   *  changed. The answer holds its error, so it can be asked early and looked
+   *  at later. */
+  private async anyDue(now: Date) {
+    const iso = now.toISOString();
+    return await this.db.from("memory_cues").select("id, memories!inner(status)")
+      .eq("owner_id", this.ownerId).eq("kind", "temporal").is("fired_at", null)
+      .lte("fires_after", iso).or(`fires_until.is.null,fires_until.gte.${iso}`).eq("memories.status", "active").limit(1);
+  }
+
+  /** This id if it is a session of this account, else null: the sweep then
+   *  goes on without a chat, as it does when the session can't be read. */
+  private async ownSession(id: string | null): Promise<string | null> {
+    if (!id || !isUuid(id)) return null;
+    const { data } = await this.db.from("brain_sessions").select("id")
+      .eq("owner_id", this.ownerId).eq("id", id).maybeSingle();
+    return data?.id ?? null;
+  }
+
+  /** Strengthens what was just recalled. */
+  private async touch(ids: string[]) {
+    const { error } = await this.db.rpc("brain_touch_memories", { p_owner: this.ownerId, p_ids: ids });
+    if (error) console.error(`strengthen memories: ${error.message}`);
   }
 
   /** Notes what this chat was shown, so it isn't repeated on every message. */
