@@ -56,7 +56,7 @@ trigger words; this one wakes one memory when the conversation touches its cue.
   starting over."
 - The spiderweb memory graph is the signature element; Xavier's verdict on it was "love".
   Everything else quiets down around it.
-- The five app names may be named in text. No app logos, no copied app screens, no implied
+- The app names may be named in text (seven in the no-account demo at /demo, as simulated chats). No app logos, no copied app screens, no implied
   endorsement by any AI company.
 - The README walkthrough wording ("purple umbrella", "the handoff worked") is the canonical demo.
 - Not wanted: a generic SaaS dashboard look, purple-gradient AI styling, cream and terracotta,
