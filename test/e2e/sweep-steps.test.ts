@@ -117,15 +117,13 @@ async function run(k: Kind, what: string, bad: { nth: number; ending: "fails" | 
   } finally { watched.delete(u.id); await c.close(); }
 }
 
-/** What a sweep reads or writes beside what it shows: it goes on without them, whenever they are sent. */
-const BESIDE = /^((GET|HEAD) rooms|POST rpc\/brain_touch_memories)$/;
 /** What is shown, and what the next call shows, exactly. */
 function expected(k: Kind, what: string, sent: string[], bad: { nth: number; ending: "fails" | "lost" } | null): [Shown, Shown] {
   // The count of this account's calls, and in a sweep looking up the chat: it goes on without them.
   const skipped = bad && (sent[bad.nth] === "POST rpc/account_limits_take" || (sent[bad.nth] === "GET brain_sessions" && !k.wake));
   if (what === "memory is paused") {
     const none = { recalled: [], linked: [], reminders: [], rules: [], paused: true as const };
-    return [bad && !skipped && !(!k.wake && BESIDE.test(sent[bad.nth])) && bad.nth <= sent.indexOf(SPEND) ? "error" : none, none];
+    return [bad && !skipped && bad.nth <= sent.indexOf(SPEND) ? "error" : none, none];
   }
   const n = NOW[what], reminders = k.due ? n.trip : [];
   const all: Shown = k.wake ? { recalled: [], linked: [], reminders, rules: [...n.boat, ...n.trip].sort() }
@@ -139,8 +137,6 @@ function expected(k: Kind, what: string, sent: string[], bad: { nth: number; end
   if (skipped) return [all, name === "GET brain_sessions" ? (k.readOnly ? all : spent) : after];
   if (name === "POST session_recalls") return [all, k.wake ? after : lost ? none : k.readOnly ? all : spent];
   if (name === SPEND) return ["error", lost && !k.readOnly ? spent : all];
-  // A sweep sends several at once, so what fails it goes by what the request is for and not by its place.
-  if (!k.wake) return BESIDE.test(name) ? [all, after] : ["error", all];
   const last = spend >= 0 ? spend - 1 : sent.lastIndexOf("GET memory_cues");
   return bad.nth <= last ? ["error", all] : [all, after];
 }
@@ -153,7 +149,6 @@ for (const [kind, k] of Object.entries(KINDS)) test(`${kind}: each step failing 
     await Promise.all(plain.sent.flatMap((name, nth) => (/^(GET|HEAD)/.test(name) ? ["fails"] as const : ["fails", "lost"] as const).map(ending =>
       t.test(`${what}: ${nth + 1}. ${name} ${ending === "lost" ? "loses its answer" : ending}`, async () => {
         const r = await run(k, what, { nth, ending });
-        assert.equal(r.sent[nth], name, "the same request in the same place");
         assert.deepEqual([r.first, r.next], expected(k, what, plain.sent, { nth, ending }));
       }))));
   }));

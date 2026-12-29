@@ -98,12 +98,8 @@ export function createMcpServer(ctx: Ctx): McpServer {
       actor: actorField,
     },
   }, guard(async ({ message, session_id, include_linked, actor }) => {
-    // The room line needs nothing from the sweep, so it is read beside it, once
-    // memory is known not to be paused. It only reads, and it never fails.
-    let room: Promise<string | null> | null = null;
-    const s = await ctx.brain.sweep(message, session_id ?? null, new Date(), { readOnly, includeLinked: !!include_linked,
-      awake: () => { room = roomLine(who(actor), false); } });
-    return Brain.formatSweep(s, await room);
+    const s = await ctx.brain.sweep(message, session_id ?? null, new Date(), { readOnly, includeLinked: !!include_linked });
+    return Brain.formatSweep(s, await roomLine(who(actor), s.paused));
   }, "sweep"));
 
   server.registerTool("brain_recall", {

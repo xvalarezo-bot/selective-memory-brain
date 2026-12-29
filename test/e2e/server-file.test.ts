@@ -48,6 +48,7 @@ test("it serves the web app, the legal pages, its health and the sign-in address
   const health = JSON.parse((await get("/health")).text);
   assert.deepEqual([health.ok, health.embeddings, health.recall_ready, health.legal_ready], [true, "hash", true, true]);
   assert.match((await get("/")).text, /<div id="root">/);
+  assert.match((await get("/demo")).text, /<script type="module"[^>]* src="\/assets\/demo-[^"]+\.js"/);
   assert.match((await get("/legal/privacy?lang=es")).text, /<html lang="es"/);
   assert.equal(JSON.parse((await get("/.well-known/oauth-protected-resource")).text).resource, `${h.base}/mcp`);
   assert.equal((await get("/api/me")).status, 401);
