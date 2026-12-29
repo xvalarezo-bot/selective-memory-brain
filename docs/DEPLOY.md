@@ -300,75 +300,51 @@ domain.
 
 ### Making the key, and changing it
 
-Both take the same three steps, in Cloud Shell or another Linux terminal with OpenSSL 3. Every key gets a numbered file of its
-own in `~/.mcp-registry`, outside your copy of the repo, and only the newest is ever shown. So any step can be run again, at any
-time: an older key never comes back, and no key file is written over or deleted. First paste this, and again in every new
-terminal:
+Three steps, in bash with OpenSSL 3, in your home folder and not in your copy of the repo. **What they promise:** steps 2 and 3
+use the key in the folder that `KEY` names, and no other. Name an old folder, and step 2 shows that old key again. If `KEY` is
+empty or its folder has no key, step 2 changes nothing and step 3 says HOLD. No step moves, changes or deletes a key file.
 
-```bash
-KEYDIR=~/.mcp-registry SERVICE="<service>" REGION="<region>" SITE="https://your-server"
-lock() { exec 9>"$KEYDIR/.lock" && flock -n 9 || { echo "STOP: no key folder, or another step is running. Nothing was changed"; exit 1; }; }
-newest() { ls "$KEYDIR" | grep -x 'key-[0-9]*\.pem' | sort | tail -1; }
-public() { openssl pkey -in "$1" -pubout | sed -n 2p | grep '^MCowBQYDK2VwAyEA'; }
-new_key() (
-  umask 077; mkdir -p "$KEYDIR/old"; lock; rm -f "$KEYDIR"/.new-*
-  LAST=$(ls "$KEYDIR" "$KEYDIR/old" | sed -n 's/^key-\([0-9]*\)\.pem$/\1/p' | sort -n | tail -1)
-  KEY=$(printf 'key-%03d.pem' $((10#${LAST:-0} + 1)))
-  trap 'rm -f "$TMP"' EXIT
-  TMP=$(mktemp "$KEYDIR/.new-XXXXXX") && openssl genpkey -algorithm ed25519 -out "$TMP" && public "$TMP" >/dev/null &&
-    ln "$TMP" "$KEYDIR/$KEY" && echo "DONE: made $KEY" || { echo "STOP: no key was made, and the others are as they were"; exit 1; }
-)
-show_key() (
-  lock; KEY=$(newest)
-  PUB=$(public "$KEYDIR/$KEY") || { echo "STOP: no key to show, so nothing was changed. Run new_key"; exit 1; }
-  gcloud run services update "$SERVICE" --region "$REGION" --update-env-vars "MCP_REGISTRY_PUBLIC_KEY=$PUB" &&
-    echo "DONE: sent the public half of $KEY. Run check_key"
-)
-check_key() (
-  lock; KEY=$(newest)
-  PUB=$(public "$KEYDIR/$KEY") || { echo "STOP: no key to check. Run new_key"; exit 1; }
-  GOT=$(curl -sS -m 10 -A mcp-registry/1.0 -H 'Accept: text/plain' -w '\n%{http_code}' "$SITE/.well-known/mcp-registry-auth")
-  [ "$GOT" = "v=MCPv1; k=ed25519; p=${PUB#MCowBQYDK2VwAyEA}"$'\n\n200' ] ||
-    { echo "HOLD: the page does not show $KEY alone. Nothing was moved"; exit 1; }
-  for OLD in $(ls "$KEYDIR" | grep -x 'key-[0-9]*\.pem'); do
-    [[ "$OLD" < "$KEY" ]] && { mv -n "$KEYDIR/$OLD" "$KEYDIR/old/" || exit 1; }
-  done
-  echo "PASS: the page shows $KEY and no other key"
-)
-```
-
-1. Make a key pair. Go on only when it says DONE:
+1. Make a key pair, in a new folder of its own. It sets `KEY` for this terminal. In a new terminal, paste the `KEY=` line it
+   printed first.
 
    ```bash
-   new_key
+   KEY=$(umask 077; D=$(mktemp -d ~/mcp-registry-key.XXXXXX) && openssl genpkey -algorithm ed25519 -out "$D/private.pem" && echo "$D")
+   [ -n "$KEY" ] && printf 'DONE. The key folder is:\nKEY=%q\n' "$KEY" || echo "STOP: no key was made"
    ```
 
-2. Show its public half on the page, in place of any other key. This changes that one variable and leaves the others:
+2. Show its public half on the page, in place of any other key. This changes that one variable and leaves the others.
 
    ```bash
-   show_key
+   PUB=$(openssl pkey -in "${KEY:?}/private.pem" -pubout | sed -n 2p)
+   case "$PUB" in
+     MCowBQYDK2VwAyEA*) gcloud run services update <service> --region <region> --update-env-vars "MCP_REGISTRY_PUBLIC_KEY=$PUB" ;;
+     *) echo "STOP: no key in that folder, so nothing was changed" ;;
+   esac
    ```
 
-3. Check the page the way the registry does. PASS means it shows exactly the new key, and only then are older key files moved to
-   `~/.mcp-registry/old`. On a HOLD nothing is moved: wait a minute and run it again.
+3. Check the page the way the registry does. PASS means the whole answer came, with a 200 and exactly this key. On a HOLD, wait
+   a minute and run it again.
 
    ```bash
-   check_key
+   PUB=$(openssl pkey -in "${KEY:?}/private.pem" -pubout | sed -n 2p)
+   GOT=$(curl -sS -m 10 -A mcp-registry/1.0 -H 'Accept: text/plain' -w '\n%{http_code}' https://your-server/.well-known/mcp-registry-auth) &&
+     [ -n "$PUB" ] && [ "$GOT" = "v=MCPv1; k=ed25519; p=${PUB#MCowBQYDK2VwAyEA}"$'\n\n200' ] &&
+     echo "PASS: the page shows the key in $KEY, and only that" || echo "HOLD: no complete answer with only the key in $KEY"
    ```
 
-**A lost key, or one somebody may have seen:** do the same three steps. The old key stops counting once the new revision serves (a
-sign-in just made with it lasts about 5 more minutes). If you can't get to a PASS and somebody may have the key that is shown,
-take the page down until you can:
+**To change the key,** or if it's lost or somebody may have seen it, do the same three steps: step 1 makes a new folder. Delete the
+old folder by hand, and only after a PASS. The old key stops counting once the new one is shown (a sign-in just made with it lasts
+about 5 more minutes). If you can't get to a PASS and somebody may have the key that is shown, take the page down until you can:
 
 ```bash
 gcloud run services update <service> --region <region> --remove-env-vars MCP_REGISTRY_PUBLIC_KEY
 ```
 
-Going back to an earlier server revision brings back the key that revision had. After one, run `show_key` and `check_key` again.
+Going back to an earlier server revision brings back the key that revision had, so run step 3 after one.
 
-On another host, set `MCP_REGISTRY_PUBLIC_KEY` yourself to what `public "$KEYDIR/$(newest)"` prints. It starts with
-`MCowBQYDK2VwAyEA`. If the page is a 404, the log says whether the value was refused: anything but one or two such public keys is,
-so that a private key put there by mistake is never shown. The rest of the server runs on either way.
+On another host, set `MCP_REGISTRY_PUBLIC_KEY` yourself to what `echo "$PUB"` prints after the first line of step 2. If the page
+is a 404, the log says whether the value was refused: anything but one or two such public keys is, so that a private key put there
+by mistake is never shown. The rest of the server runs on either way.
 
 ## What limits spending
 
