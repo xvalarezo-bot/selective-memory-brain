@@ -84,6 +84,8 @@ export interface FillResult { saved: number; remaining: boolean }
  *  yet (new since the last sweep, or missed by the re-embed). Kept small so one
  *  sweep never waits on a long backfill; `npm run reembed:large` does the bulk. */
 export const BACKFILL_PER_SWEEP = 50;
+/** Due reminders shown at once; more wait for the next message. */
+const REMINDERS_SHOWN = 20;
 
 /** A query vector and the space it belongs to. */
 interface QueryVector { vec: number[] | null; large: boolean; error: string | null }
@@ -215,7 +217,7 @@ export class Brain {
       .eq("owner_approved", true).gte("salience", 0.7).order("salience", { ascending: false }).limit(8);
     fail("read standing rules", rulesErr);
 
-    const reminders = await this.dueReminders(now, !opts.readOnly);
+    const { reminders } = await this.dueReminders(now, !opts.readOnly);
     if (opts.readOnly && reminders.length) {
       // Not spent by a read-only app, but not repeated in this chat either.
       const { error: recErr } = await this.db.from("session_recalls").upsert(
@@ -483,7 +485,15 @@ export class Brain {
     // A read-only connection leaves memories and reminders as they are: it does
     // not strengthen what it recalls or use up a reminder. It still notes what
     // this chat has seen, so the same thing isn't repeated on every message.
-    let reminders: Reminder[] = opts.dryRun ? [] : await this.dueReminders(now, !opts.readOnly);
+    const due = opts.dryRun ? null : await this.dueReminders(now, !opts.readOnly);
+    let reminders = due?.reminders ?? [];
+    // Spending a reminder can take a while (src/db.ts sends it again), and what
+    // is shown now isn't shown again in this chat: so not an old text.
+    if (due?.asked) {
+      hits = await this.asNow(hits);
+      const woken = new Set(hits.map(h => h.id));
+      linked = (await this.asNow(linked)).filter(n => woken.has(n.via));
+    }
     if (opts.readOnly && validSession && reminders.length) {
       const { data: seenR, error: seenRErr } = await this.db.from("session_recalls").select("memory_id")
         .eq("owner_id", this.ownerId).eq("session_id", validSession).in("memory_id", reminders.map(r => r.id));
@@ -531,28 +541,39 @@ export class Brain {
     return lines.join("\n");
   }
 
-  /** Temporal cues whose window has opened fire once and are then spent. */
-  private async dueReminders(now: Date, claim = true): Promise<Reminder[]> {
+  /** Temporal cues whose window has opened fire once and are then spent.
+   *  `asked` is true when the database was asked to spend any. */
+  private async dueReminders(now: Date, claim = true): Promise<{ reminders: Reminder[]; asked: boolean }> {
     const iso = now.toISOString();
     // Expired windows are left out by the query itself: filtered afterwards,
     // twenty expired reminders filled the page and a valid one never fired.
     const { data, error } = await this.db.from("memory_cues")
-      .select("id, memory_id, cue_text, fires_until, memories!inner(summary, status)")
+      .select("memory_id, cue_text, memories!inner(summary, status)")
       .eq("owner_id", this.ownerId).eq("kind", "temporal").is("fired_at", null)
       .lte("fires_after", iso).or(`fires_until.is.null,fires_until.gte.${iso}`).eq("memories.status", "active")
-      .order("fires_after", { ascending: true }).order("id", { ascending: true }).limit(20);
+      .order("fires_after", { ascending: true }).order("id", { ascending: true }).limit(claim ? 1 : REMINDERS_SHOWN);
     fail("read reminders", error);
-    const due = (data ?? []).filter((r: any) => !r.fires_until || r.fires_until >= iso);
-    if (!due.length) return [];
-    if (!claim) return due.map((r: any) => ({ id: r.memory_id, summary: r.memories.summary, cue: r.cue_text }));
-    // Checked again as they are spent: still due, still unspent, on a memory
-    // that is still active, and memory not paused since.
-    const { data: claimed, error: upErr } = await this.db.rpc("reminders_fire", { p_owner: this.ownerId, p_ids: due.map((r: any) => r.id), p_now: iso });
-    fail("mark reminders fired", upErr);
-    const claimedIds = new Set((claimed ?? []) as string[]);
-    return due.filter((r: any) => claimedIds.has(r.id)).map((r: any) => ({
-      id: r.memory_id, summary: r.memories.summary, cue: r.cue_text,
-    }));
+    if (!claim || !data?.length)
+      return { reminders: (data ?? []).map((r: any) => ({ id: r.memory_id, summary: r.memories.summary, cue: r.cue_text })), asked: false };
+    // That only says whether any is due. Which ones, and their text, come from
+    // the step that spends them: what was read before it may have changed.
+    const { data: fired, error: fireErr } = await this.db.rpc("reminders_fire", { p_owner: this.ownerId, p_now: iso, p_limit: REMINDERS_SHOWN });
+    fail("mark reminders fired", fireErr);
+    const rows = (fired ?? []) as { memory_id: string; summary: string; cue: string }[];
+    return { reminders: rows.map(r => ({ id: r.memory_id, summary: r.summary, cue: r.cue })), asked: true };
+  }
+
+  /** What a sweep found, as it is now: memories archived or deleted since are
+   *  left out, and a summary changed since is the new one. If that can't be
+   *  read, it stays as it was found: failing here would lose the reminders
+   *  that were just spent. */
+  private async asNow<T extends { id: string; summary: string }>(found: T[]): Promise<T[]> {
+    if (!found.length) return found;
+    const { data, error } = await this.db.from("memories").select("id, summary")
+      .eq("owner_id", this.ownerId).eq("status", "active").in("id", found.map(f => f.id));
+    if (error) { console.error(`read what a sweep found again: ${error.message}`); return found; }
+    const summaries = new Map((data ?? []).map(r => [r.id as string, r.summary as string]));
+    return found.filter(f => summaries.has(f.id)).map(f => ({ ...f, summary: summaries.get(f.id)! }));
   }
 
   // ------------------------------------------------------------- recall
@@ -1182,6 +1203,16 @@ export class Brain {
       if (cues.some(c => c.length > 200)) throw new BrainError("each cue must be 200 characters or fewer");
       u.cues = cues;
     }
+    // Planned again when a cue that was there has gone by the time it saves.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const saved = await this.addCuesOnce(updates, opts.fromApp !== false);
+      if (saved) return saved;
+    }
+    throw new BrainError("other changes kept coming in for these memories, so no cue was added; try again", 409);
+  }
+
+  /** One try of addCues, or null when what it was planned on has changed. */
+  private async addCuesOnce(updates: { memory_id: string; cues: string[] }[], fromApp: boolean) {
     const ids = updates.map(u => u.memory_id);
     const { data: rows, error } = await this.db.from("memories").select("id")
       .eq("owner_id", this.ownerId).eq("status", "active").in("id", ids);
@@ -1194,32 +1225,32 @@ export class Brain {
     const { data: have, error: hErr } = await this.db.from("memory_cues").select("memory_id, cue_norm, auto")
       .eq("owner_id", this.ownerId).eq("kind", "semantic").in("memory_id", ids);
     fail("read cues", hErr);
-    let already = 0;
-    const fresh: { memory_id: string; text: string }[] = [];
+    const there: { memory_id: string; text: string }[] = [], fresh: typeof there = [];
     for (const u of updates) {
       const mine = (have ?? []).filter(h => h.memory_id === u.memory_id);
       const norms = new Set(mine.map(h => h.cue_norm as string));
       let handPicked = mine.filter(h => !h.auto).length;
       for (const c of u.cues) {
-        if (norms.has(normalizeText(c))) { already++; continue; }
+        if (norms.has(normalizeText(c))) { there.push({ memory_id: u.memory_id, text: c }); continue; }
         if (handPicked >= MAX_CUES) throw isFull(u.memory_id);
         fresh.push({ memory_id: u.memory_id, text: c }); norms.add(normalizeText(c)); handPicked++;
       }
     }
-    if (!fresh.length) return { added: 0, already_present: already, memories_updated: 0 };
+    if (!fresh.length) return { added: 0, already_present: there.length, memories_updated: 0 };
     const vectors = await this.embedder.embedMany(fresh.map(f => f.text));
     const { data, error: addErr } = await this.db.rpc("memory_cues_add", {
-      p_owner: this.ownerId, p_max: MAX_CUES, p_app: opts.fromApp !== false,
-      p_rows: fresh.map((f, i) => ({ memory_id: f.memory_id, cue_text: f.text, cue_norm: normalizeText(f.text), embedding: toPgVector(vectors[i]) })),
+      p_owner: this.ownerId, p_max: MAX_CUES, p_app: fromApp,
+      p_rows: [...fresh, ...there].map((f, i) => ({ memory_id: f.memory_id, cue_text: f.text, cue_norm: normalizeText(f.text), embedding: i < fresh.length ? toPgVector(vectors[i]) : null })),
     });
     fail("save cues", addErr);
     const r = data as { outcome?: string; id?: string; added?: number; memories?: number } | null;
+    if (r?.outcome === "retry") return null;
     if (r?.outcome === "paused") throw pausedError();
     if (r?.outcome === "review") throw new BrainError("the owner has review on, so apps can't add cues to memories. Tell the user; they add cues in the web app.", 409);
     if (r?.outcome === "gone") throw notActive(r.id!);
     if (r?.outcome === "full") throw isFull(r.id!);
     if (r?.outcome !== "saved") throw new BrainError("saving cues returned an unexpected answer", 502);
-    return { added: r.added!, already_present: already + fresh.length - r.added!, memories_updated: r.memories! };
+    return { added: r.added!, already_present: there.length + fresh.length - r.added!, memories_updated: r.memories! };
   }
 
   /** Find exactly one active memory by id or by the start of its summary. */

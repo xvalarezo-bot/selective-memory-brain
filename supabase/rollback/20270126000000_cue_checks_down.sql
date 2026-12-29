@@ -2,7 +2,7 @@
 -- the new one calls memory_cues_add and reminders_fire. Nothing stored changes.
 begin;
 drop function public.memory_cues_add(uuid, jsonb, integer, boolean);
-drop function public.reminders_fire(uuid, uuid[], timestamptz);
+drop function public.reminders_fire(uuid, timestamptz, integer);
 create or replace function public.import_cues_add(p_owner uuid, p_rows jsonb) returns jsonb
 language plpgsql
 security invoker

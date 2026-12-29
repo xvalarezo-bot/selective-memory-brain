@@ -260,6 +260,27 @@ const fill = async (on: typeof db, u: User, paid = new Paid()) => {
   const r = await as(on, u, { recall: { embedder: paid, floor: 0.4, top: 2, startsAt: 0 } }).fillLargeVectors(50).catch(e => ({ refused: e.message }));
   return { ...r, paid: paid.texts, left: Number(psql(`select count(embedding_large) from public.memory_cues where owner_id = '${u.id}'`)) };
 };
+const monday = { summary: "Synthetic: the boat leaves on Monday", cues: ["departure"], remind_at: "2026-01-01T09:00:00Z" };
+const shown = (r: { reminders: { summary: string }[] }) => r.reminders.map(x => x.summary);
+const shownHits = (r: { hits: { summary: string }[] }) => r.hits.map(x => x.summary);
+const reword = (u: User, id: string) => brain(u).update(id, { summary: "Synthetic: the boat leaves on Tuesday", cues: ["departure"] });
+const onReminder = (set: string) => sql(`update public.memory_cues set ${set} where memory_id = $1 and kind = 'temporal'`);
+const NONE = /^\[\]$/, MONDAY = /^\["Synthetic: the boat leaves on Monday"\]$/, TUESDAY = /^\["Synthetic: the boat leaves on Tuesday"\]$/;
+/** What can happen to a due reminder, and what is shown when it came first. That it is still waiting when it isn't
+ *  shown, and used up when it is, is in the rows that are compared. */
+const REMINDED: Changing["changes"] = {
+  "the owner rewords it": [reword, TUESDAY],
+  "memory is paused": [setting({ paused: true }), NONE],
+  "review is turned on": [setting({ review_writes: true }), MONDAY],
+  "the memory is archived": [archived, NONE],
+  "the memory is deleted": [deleted, NONE],
+  "another chat fires it": [u => brain(u).sweep("nothing in common", null), NONE],
+  "it is put off": [onReminder("fires_after = '2030-01-01'"), NONE],
+  "it is moved, and still due": [onReminder("fires_after = '2026-01-02'"), MONDAY],
+  "its time runs out": [onReminder("fires_until = '2026-01-02'"), NONE],
+  "it is given more time": [onReminder("fires_until = '2030-01-02'"), MONDAY],
+  "it is cleared": [sql("delete from public.memory_cues where memory_id = $1 and kind = 'temporal'"), NONE],
+};
 const PAUSED = /^refused: .*paused/;
 const CHANGING: Record<string, Changing> = {
   "an app adds cues": { request: /memory_cues/, plain: /"added":2,"already_present":0,"memories_updated":1/, prepare: add,
@@ -345,14 +366,18 @@ const CHANGING: Record<string, Changing> = {
       "the friend is removed": [async (u, { theirs }) => good(await web(h, u, `/friends/${theirs}`, { method: "DELETE" })), /^refused: /],
       "the owner turns it down": [async (u, { share }) => good(await web(h, u, `/shares/${share}/decline`, { body: {} })), /^refused: /],
     } },
-  "a due reminder fires": { request: /memory_cues|reminders_fire/, plain: /boat is in the shed/, prepare: u => add(u, { ...boat, remind_at: "2026-01-01T09:00:00Z" }),
-    go: async (on, u) => (await as(on, u).sweep("nothing in common", null)).reminders.map(r => r.summary), changes: {
-      "memory is paused": [setting({ paused: true }), /^\[\]$/],
-      "the memory is archived": [archived, /^\[\]$/],
-      "the memory is deleted": [deleted, /^\[\]$/],
-      "another chat fires it": [u => brain(u).sweep("nothing in common", null), /^\[\]$/],
-      "it is moved to later": [sql("update public.memory_cues set fires_after = '2030-01-01' where memory_id = $1 and kind = 'temporal'"), /^\[\]$/],
-      "its time runs out": [sql("update public.memory_cues set fires_until = '2026-01-02' where memory_id = $1 and kind = 'temporal'"), /^\[\]$/],
+  "an app adds a cue beside one that is there": { request: /memory_cues/, plain: /"added":1,"already_present":1,"memories_updated":1/, prepare: add,
+    go: (on, u, id) => as(on, u).addCues([{ memory_id: id, cues: ["boat shed", "harbor"] }], { fromApp: true }), changes: {
+      "the owner takes that one out": [(u, id) => brain(u).update(id, { cues: ["pier"] }), /"added":2,"already_present":0,"memories_updated":1/],
+      "the memory is archived": [archived, /^refused: .* is not an active memory/],
+    } },
+  ...Object.fromEntries((["sweep", "wake"] as const).map(how => [`a due reminder fires in a ${how}`, { request: /memory_cues|reminders_fire/, plain: /^\["Synthetic: the boat leaves on Monday"\]$/,
+    prepare: u => add(u, monday), go: async (on, u) => shown(await (how === "wake" ? as(on, u).wake("App") : as(on, u).sweep("nothing in common", null))), changes: REMINDED } satisfies Changing])),
+  "a sweep wakes a memory while a reminder fires": { request: /memory_cues|reminders_fire/, plain: /^\["Synthetic: the boat is in the shed"\]$/, prepare: async u => { await add(u, monday); return add(u); },
+    go: async (on, u) => shownHits(await as(on, u).sweep("where is the boat shed", null)), changes: {
+      "the owner rewords it": [(u, id) => brain(u).update(id, { summary: "Synthetic: the boat is at the pier" }), /^\["Synthetic: the boat is at the pier"\]$/],
+      "it is archived": [archived, /^\[\]$/],
+      "it is deleted": [deleted, /^\[\]$/],
     } },
   "vectors for recall are saved": { request: /brain_cue_large_set/, leaves: true, plain: /"saved":3,"remaining":false,"paid":3,"left":3/, prepare: forOpenAI, go: (on, u) => fill(on, u), changes: {
       "the owner says no to OpenAI": [saysNo, /"saved":0,"remaining":true,"paid":3,"left":0/],
@@ -441,7 +466,8 @@ test("a change that is still being saved when the request arrives is waited for"
     ["an app adds cues", "memory is paused", pause], ["an app adds cues", "the memory is archived", archive], ["an app adds cues", "the memory is deleted", remove],
     ["a file gives a memory its missing cues", "memory is paused", pause], ["a file gives a memory its missing cues", "the memory is archived", archive],
     ["a file gives a memory its missing cues", "the memory is deleted", remove],
-    ["an app accepts a friend's memory", "memory is paused", pause], ["a due reminder fires", "memory is paused", pause],
+    ["an app accepts a friend's memory", "memory is paused", pause],
+    ["a due reminder fires in a sweep", "memory is paused", pause], ["a due reminder fires in a wake", "memory is paused", pause],
   ];
   await Promise.all(cases.map(([path, change, act]) => t.test(`${path}: ${change}`, async () => {
     const p = CHANGING[path], [alone, u] = [await signUp(), await signUp()], [a, id] = [await p.prepare?.(alone), await p.prepare?.(u)];
@@ -455,6 +481,93 @@ test("a change that is still being saved when the request arrives is waited for"
     assert.match(await said(() => p.go(m.db, u, id)), p.changes[change][1]);
     assert.deepEqual(everything(u, SAVED), everything(alone, SAVED));
   })));
+});
+
+test("a reminder whose memory is being changed as it fires isn't used up: the next message shows it as it is then", { concurrency: 7 }, async t => {
+  const cases: [change: string, sql: string, next: RegExp][] = [
+    ["the owner rewords it", "update public.memories set summary = 'Synthetic: the boat leaves on Tuesday' where id = $1", TUESDAY],
+    ["the memory is archived", "update public.memories set status = 'archived', archive_reason = 'FORGOTTEN', archived_at = now() where id = $1", NONE],
+    ["the memory is deleted", "delete from public.memories where id = $1", NONE],
+    ["it is put off", "update public.memory_cues set fires_after = '2030-01-01' where memory_id = $1 and kind = 'temporal'", NONE],
+    ["its time runs out", "update public.memory_cues set fires_until = '2026-01-02' where memory_id = $1 and kind = 'temporal'", NONE],
+    ["it is cleared", "delete from public.memory_cues where memory_id = $1 and kind = 'temporal'", NONE],
+    ["the change is given up", "update public.memories set summary = 'Synthetic: never saved' where id = $1", MONDAY],
+  ];
+  await Promise.all((["sweep", "wake"] as const).flatMap(how => cases.map(([change, q, next]) => t.test(`${change} (${how})`, async () => {
+    const u = await signUp(), id = await add(u, monday), given = change === "the change is given up";
+    const go = async () => how === "wake" ? shown(await brain(u).wake("App")) : shown(await brain(u).sweep("nothing in common", null));
+    // Somebody else's change, held open until this message was answered.
+    const other = spawn("psql", [dbUrl, "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1"]);
+    const ended = new Promise((ok, no) => { other.on("close", ok); other.on("error", no); });
+    const made = new Promise(ok => other.stdout.once("data", ok));
+    other.stdin.write(`begin; ${q.replaceAll("$1", `'${id}'`)}; select 'made';\n`);
+    await made;
+    const answered = go().finally(() => other.stdin.end(`${given ? "rollback" : "commit"};\n`));
+    const late = setTimeout(() => other.kill(), 20_000);
+    assert.deepEqual(await answered, [], "not shown while it is being changed, and nobody waits for the change");
+    clearTimeout(late);
+    assert.equal(await ended, 0);
+    assert.match(JSON.stringify(await go()), next);
+    assert.deepEqual(await go(), [], "once");
+  }))));
+});
+
+test("two apps at once: each due reminder is shown by exactly one of them, also when the first tries fail", async t => {
+  t.mock.method(console, "warn", () => {});
+  for (const fails of [0, 1]) for (let round = 0; round < 4; round++) {
+    const u = await signUp();
+    for (const n of [1, 2, 3]) await add(u, { summary: `Synthetic: boat ${n} leaves`, cues: [`departure ${n}`], remind_at: `2026-01-0${n}T09:00:00Z` });
+    if (fails) arm(u, fails);
+    const got = await Promise.all([brain(u).sweep("nothing in common", null), brain(u).wake("App"), brain(u).sweep("nothing in common", null)]);
+    disarm(u);
+    // One that was being spent by a try that then failed can be left for the next message.
+    const all = [...got, await brain(u).sweep("nothing in common", null)].flatMap(shown);
+    assert.deepEqual(all.sort(), [1, 2, 3].map(n => `Synthetic: boat ${n} leaves`));
+  }
+});
+
+test("due reminders come soonest first, twenty at a time, and none is lost", async () => {
+  const u = await signUp();
+  good(await web(h, u, "/import", { body: { memories: Array.from({ length: 23 }, (_, i) => ({ summary: `Synthetic: boat ${i} leaves`,
+    cues: [{ kind: "semantic", cue_text: `departure ${i}` }, { kind: "temporal", cue_text: "r", fires_after: `2026-01-${String(28 - i).padStart(2, "0")}T09:00:00.000Z` }] })) } }));
+  const want = Array.from({ length: 23 }, (_, i) => `Synthetic: boat ${22 - i} leaves`);
+  assert.deepEqual(shown(await brain(u).wake("App")), want.slice(0, 20));
+  assert.deepEqual(shown(await brain(u).sweep("nothing in common", null)), want.slice(20));
+});
+
+test("a reminder whose answer is lost was used up: it is not shown again, and the app is told the sweep failed", async t => {
+  t.mock.method(console, "warn", () => {});
+  for (const fails of [0, 2]) {
+    const u = await signUp();
+    await add(u, monday);
+    const lossy = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false },
+      global: { fetch: retryEmptiedIndexEntry(async (url, init) => {
+        const res = await fetch(url, init);
+        if (res.ok && init?.method !== "GET" && /reminders_fire|\/memory_cues/.test(new URL(String(url)).pathname)) { await res.arrayBuffer(); throw new TypeError("fetch failed"); }
+        return res;
+      }) } });
+    if (fails) arm(u, fails);
+    await assert.rejects(as(lossy, u).sweep("nothing in common", null), /mark reminders fired: TypeError: fetch failed/);
+    disarm(u);
+    assert.deepEqual(shown(await brain(u).sweep("nothing in common", null)), []);
+  }
+});
+
+test("a linked memory a sweep brings along is shown as it is once the reminder has fired", async t => {
+  t.mock.method(console, "warn", () => {});
+  for (const [change, act, want] of [
+    ["reworded", (u: User, id: string) => brain(u).update(id, { summary: "Synthetic: the oars are in the barn" }), ["Synthetic: the oars are in the barn"]],
+    ["archived", archived, []],
+    ["the one that brought it is archived", (u: User, _id: string, boatId: string) => archived(u, boatId), []],
+  ] as [string, (u: User, id: string, boatId: string) => Promise<unknown>, string[]][]) await t.test(change, async () => {
+    const u = await signUp(), id = await add(u), other = await add(u, oars);
+    await add(u, monday);
+    good(await web(h, u, "/links", { body: { from: id, to: other, type: "related" } }));
+    const m = meanwhile(u, /reminders_fire/, 1, () => act(u, other, id));
+    const r = await as(m.db, u).sweep("where is the boat shed", null, new Date(), { includeLinked: true });
+    assert.deepEqual(r.linked.map(n => n.summary), want);
+    assert.deepEqual(shown(r), ["Synthetic: the boat leaves on Monday"]);
+  });
 });
 
 /** An OpenAI stand-in that waits in its first request until it is told how that ends. */
