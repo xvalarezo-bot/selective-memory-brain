@@ -119,7 +119,7 @@
       {
         "name": "brain_write",
         "title": "Save memories",
-        "description": "Save one or more durable memories, one per fact, each with its own cues. Call it in the same reply in which the user shares something lasting, without being asked; if unsure, save. A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.",
+        "description": "Save one or more durable memories, one per fact, each with its own cues. Call it in the same reply in which the user shares something lasting, without being asked; if unsure, save. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -226,7 +226,7 @@
       {
         "name": "brain_checkpoint",
         "title": "Checkpoint mid-chat",
-        "description": "Save where a long chat stands. You choose the moment, such as when a topic ends or a decision lands, and ask the user once, in plain words, first. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
+        "description": "Save where a long chat stands. You choose the moment, such as when a topic ends or a decision lands, and ask the user once, in plain words, first. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -744,7 +744,7 @@
       {
         "name": "brain_room_close",
         "title": "Close the meeting room",
-        "description": "Close the room with a summary that is saved as a memory; the turns are then deleted. Allowed only when the chair approved closing in the web app and every participant's latest TURN says \"Ready: yes\". You must have read every turn first. While the owner has review on, apps can't close the meeting room: tell the user, who does it in the web app.",
+        "description": "Close the room with a summary that is saved as a memory; the turns are then deleted. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Allowed only when the chair approved closing in the web app and every participant's latest TURN says \"Ready: yes\". You must have read every turn first. While the owner has review on, apps can't close the meeting room: tell the user, who does it in the web app.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1013,7 +1013,7 @@
       {
         "name": "brain_project_close",
         "title": "Close a project",
-        "description": "Close a finished project with its outcome. Saves ONE summary memory (the outcome plus the board's goal, steps and decisions) with the cues you give, then clears the board and its log; a board too large for one memory goes on in numbered parts saved with it, so nothing is cut. The project stays listed as closed with the id of that memory. Closing again changes nothing. While the owner has review on, apps can't close projects: tell the user, who closes it in the web app.",
+        "description": "Close a finished project with its outcome. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Saves ONE summary memory (the outcome plus the board's goal, steps and decisions) with the cues you give, then clears the board and its log; a board too large for one memory goes on in numbered parts saved with it, so nothing is cut. The project stays listed as closed with the id of that memory. Closing again changes nothing. While the owner has review on, apps can't close projects: tell the user, who closes it in the web app.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1498,7 +1498,7 @@
       {
         "name": "brain_write",
         "title": "Save memories",
-        "description": "Save one or more durable memories, one per fact, each with its own cues. Call it in the same reply in which the user shares something lasting, without being asked; if unsure, save. A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.",
+        "description": "Save one or more durable memories, one per fact, each with its own cues. Call it in the same reply in which the user shares something lasting, without being asked; if unsure, save. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1605,7 +1605,7 @@
       {
         "name": "brain_checkpoint",
         "title": "Checkpoint mid-chat",
-        "description": "Save where a long chat stands. You choose the moment, such as when a topic ends or a decision lands, and ask the user once, in plain words, first. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
+        "description": "Save where a long chat stands. You choose the moment, such as when a topic ends or a decision lands, and ask the user once, in plain words, first. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -2123,7 +2123,7 @@
       {
         "name": "brain_room_close",
         "title": "Close the meeting room",
-        "description": "Close the room with a summary that is saved as a memory; the turns are then deleted. Allowed only when the chair approved closing in the web app and every participant's latest TURN says \"Ready: yes\". You must have read every turn first. While the owner has review on, apps can't close the meeting room: tell the user, who does it in the web app.",
+        "description": "Close the room with a summary that is saved as a memory; the turns are then deleted. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Allowed only when the chair approved closing in the web app and every participant's latest TURN says \"Ready: yes\". You must have read every turn first. While the owner has review on, apps can't close the meeting room: tell the user, who does it in the web app.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -2392,7 +2392,7 @@
       {
         "name": "brain_project_close",
         "title": "Close a project",
-        "description": "Close a finished project with its outcome. Saves ONE summary memory (the outcome plus the board's goal, steps and decisions) with the cues you give, then clears the board and its log; a board too large for one memory goes on in numbered parts saved with it, so nothing is cut. The project stays listed as closed with the id of that memory. Closing again changes nothing. While the owner has review on, apps can't close projects: tell the user, who closes it in the web app.",
+        "description": "Close a finished project with its outcome. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Saves ONE summary memory (the outcome plus the board's goal, steps and decisions) with the cues you give, then clears the board and its log; a board too large for one memory goes on in numbered parts saved with it, so nothing is cut. The project stays listed as closed with the id of that memory. Closing again changes nothing. While the owner has review on, apps can't close projects: tell the user, who closes it in the web app.",
         "inputSchema": {
           "type": "object",
           "properties": {

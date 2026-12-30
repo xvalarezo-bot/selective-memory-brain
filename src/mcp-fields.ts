@@ -37,6 +37,11 @@ export const actorField = z.string().max(64).optional()
 export const includeLinkedField = z.boolean().optional()
   .describe(`Off by default. When true, each memory returned also brings the memories it is directly linked to (one hop; at most ${LINKED_PER_MEMORY} per memory and ${LINKED_TOTAL} in all), listed apart and marked as linked, never as if a cue woke them.`);
 
+/** In the description of every tool that saves words an app wrote as a memory.
+ *  INSTRUCTIONS says it too, but an app may never show those to its model. It
+ *  only tells: nothing here reads a memory for a password. */
+export const KEEP_OUT = "Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out.";
+
 export const memoryShape = z.object({
   summary: z.string().min(1).max(500).describe("One line that states one fact on its own, with its details (names, numbers, dates), not a headline."),
   body: z.string().max(20000).optional().describe("The rest of the detail: the reason, what changed, what was said. Optional."),

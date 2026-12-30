@@ -90,9 +90,9 @@ If Brain isn't available, just carry on normally.
 ```
 
 This version has no line on passwords, refused saves, checkpoints or sharing: Gemini refused an English
-draft that had them. The server tells every app those rules when it connects, but whether Gemini reads
-them there isn't known, so keep passwords, codes and card numbers out of what you ask Gemini to save.
-Gemini did take the Spanish version with those lines, so the two differ.
+draft that had them. Gemini did take the Spanish version with those lines, so the two differ. The server
+tells every app those rules when it connects, and the tools that save a new memory repeat the one on
+passwords, sign-in codes and card numbers. Nothing blocks such a save, so don't ask an app to make one.
 
 ## Claude (claude.ai, desktop and mobile)
 

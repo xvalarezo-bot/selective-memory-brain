@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { INSTRUCTIONS } from "../../src/mcp-catalog.js";
-import { memoryShape } from "../../src/mcp-fields.js";
+import { KEEP_OUT, memoryShape } from "../../src/mcp-fields.js";
 import { STRINGS } from "../../web/src/i18n.js";
 import { CUE_CASES } from "../../scripts/cue-cases.js";
 import { OLD_LINE, parseAnswer, promptFor, score } from "../../scripts/eval/cue-apps.js";
@@ -42,6 +42,16 @@ test("every copy of the instructions carries the whole rule", () => {
 test("the wording before it is seen as missing the rule", () => {
   assert.deepEqual(missing(OLD_LINE), Object.keys(RULE).slice(2));
   assert.deepEqual(missing("4 a 6 pistas que yo diría, al menos una en el idioma del recuerdo"), Object.keys(RULE).slice(3));
+});
+
+test("every tool that saves new memory text tells the app to keep passwords and codes out", () => {
+  // The listing mcp-surface.test.ts holds the server to. brain_consolidate_commit only folds text already saved.
+  const { tools } = JSON.parse(readFileSync("test/unit/fixtures/mcp-surface.json", "utf8")) as { tools: Record<string, { name: string; description: string }[]> };
+  const say = (list: string) => tools[list].filter(t => t.description.includes(KEEP_OUT)).map(t => t.name).sort();
+  assert.deepEqual(say("write"), ["brain_checkpoint", "brain_project_close", "brain_room_close", "brain_write"]);
+  assert.deepEqual(say("read_only"), [], "a read-only app saves nothing");
+  for (const word of ["passwords", "sign-in codes", "card numbers", "anything the user asks you to keep out"])
+    for (const [name, text] of [["the tools", KEEP_OUT], ["the server's instructions", INSTRUCTIONS]]) assert.ok(text.includes(word), `${name}: ${word}`);
 });
 
 test("the old wording is gone from the server, the app and the docs", () => {

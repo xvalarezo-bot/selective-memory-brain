@@ -10,7 +10,7 @@ import { UNDO_DAYS, type SharePerson } from "./shares.js";
 import { LINKED_PER_MEMORY, LINKED_TOTAL, formatNeighbors } from "./neighbors.js";
 import { fence, safeLine } from "./text.js";
 import { INSTRUCTIONS, SERVER_NAME, SERVER_VERSION } from "./mcp-catalog.js";
-import { actorField, boundActor, includeLinkedField, memoryShape, text, type Ctx, type ToolKit } from "./mcp-fields.js";
+import { KEEP_OUT, actorField, boundActor, includeLinkedField, memoryShape, text, type Ctx, type ToolKit } from "./mcp-fields.js";
 import { registerRoomTools } from "./mcp-tools-rooms.js";
 import { registerTodoTools } from "./mcp-tools-todos.js";
 import { registerProjectTools } from "./mcp-tools-projects.js";
@@ -133,7 +133,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_write", {
     title: "Save memories",
-    description: "Save one or more durable memories, one per fact, each with its own cues. Call it in the same reply in which the user shares something lasting, without being asked; if unsure, save. A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.",
+    description: `Save one or more durable memories, one per fact, each with its own cues. Call it in the same reply in which the user shares something lasting, without being asked; if unsure, save. ${KEEP_OUT} A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.`,
     inputSchema: { memories: z.array(memoryShape).min(1).max(25), actor: actorField },
   }, guard(async ({ memories, actor }) => {
     return formatSaved(await ctx.brain.write(who(actor), memories, { fromApp: true }));
@@ -141,7 +141,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_checkpoint", {
     title: "Checkpoint mid-chat",
-    description: "Save where a long chat stands. You choose the moment, such as when a topic ends or a decision lands, and ask the user once, in plain words, first. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
+    description: `Save where a long chat stands. You choose the moment, such as when a topic ends or a decision lands, and ask the user once, in plain words, first. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. ${KEEP_OUT} Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).`,
     inputSchema: { memories: z.array(memoryShape).min(1).max(25), actor: actorField },
   }, guard(async ({ memories, actor }) => {
     return formatSaved(await ctx.brain.write(who(actor), memories, { fromApp: true }), "checkpointed");
