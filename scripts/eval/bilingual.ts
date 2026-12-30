@@ -42,7 +42,7 @@ export function buildArms(): { brains: Record<string, Memory[]>; cases: Case[] }
       for (const ask of ["en", "es"] as const) add(`${LANG[ask]} asks, ${LANG[mem]} memory`, p.id, p[ask].ask, p.id);
       if (p.sg) add(`Spanglish asks, ${LANG[mem]} memory`, p.id, p.sg, p.id);
     }
-    OFF_TOPIC.forEach((m, i) => add("off topic", String(i), m));
+    for (const ask of ["en", "es"] as const) OFF_TOPIC[ask].forEach((m, i) => add(`${LANG[ask]} asks, ${LANG[mem]} memory, off topic`, String(i), m));
   }
   return { brains, cases };
 }
@@ -65,10 +65,13 @@ export function tables(r: Run): string[] {
     table(`${name}: recall hit@10`, count(x => x.recall !== null));
   }
   const all = ["pr111", "new"];
-  table("both sets: what else woke", [
-    ["off-topic messages that woke something", a => { const x = rows(a, all, g => g === "off topic"); return pct(x.filter(y => y.woke > 0).length, x.length); }],
-    ["wrong memories woken by the other messages", a => String(rows(a, all, g => g !== "off topic").reduce((n, y) => n + y.woke - (y.sweep === null ? 0 : 1), 0))],
-  ]);
+  // Split by language: cues in a second language can also draw messages in it.
+  table("both sets: off-topic messages that woke something (fewer is better)", GROUPS.slice(0, 4).map((g): [string, (a: Arm) => string] => {
+    const [ask, mem] = g.split(", "), name = `${ask.replace(" asks", "")} message, ${mem}`;
+    return [name, a => { const x = rows(a, all, y => y === `${g}, off topic`); return pct(x.filter(y => y.woke > 0).length, x.length); }];
+  }));
+  table("both sets: wrong memories woken per message (fewer is better)", GROUPS.filter(g => rows(BASE, all, x => x === g).length).map((g): [string, (a: Arm) => string] =>
+    [g, a => { const x = rows(a, all, y => y === g); return (x.reduce((n, y) => n + y.woke - (y.sweep === null ? 0 : 1), 0) / x.length).toFixed(2); }]));
   out.push("", `== both sets: sweep hits gained and lost against "${BASE}", message by message`);
   const base = new Map(r.rows.filter(x => x.id.startsWith(`${BASE}|`)).map(x => [x.id.slice(BASE.length), swept(x)]));
   for (const arm of ["3+1", "2+2"] as const) for (const g of GROUPS) {

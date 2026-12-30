@@ -110,5 +110,5 @@ export type Arm = keyof typeof ARMS;
 export const ARM_NAMES = Object.keys(ARMS) as Arm[];
 
 /** Off-topic messages in both languages: nothing should wake. */
-export const OFF_TOPIC: string[] = [...QUIET.en, ...QUIET.es];
+export const OFF_TOPIC: Record<Two, string[]> = { en: QUIET.en, es: QUIET.es };
 export { FILLER };

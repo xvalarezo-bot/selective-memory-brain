@@ -50,7 +50,7 @@ test("every arm but the first gives four cues, all from the right language", () 
   assert.deepEqual(Object.fromEntries(ARM_NAMES.map(a => [a, ARMS[a](own, other)])), {
     two: ["o1", "o2"], "same 4": ["o1", "o2", "o3", "o4"], "3+1": ["o1", "o2", "o3", "x1"], "2+2": ["o1", "o2", "x1", "x2"],
   });
-  assert.equal(OFF_TOPIC.length, 30);
+  assert.deepEqual([OFF_TOPIC.en.length, OFF_TOPIC.es.length], [15, 15]);
 });
 
 test("the arms ask the same messages of the same memories, and only the cues differ", () => {
@@ -98,11 +98,14 @@ test("the tables count what they say: a made-up model that hears one language at
 });
 
 test("tables: third place is no sweep hit, and a lost message shows as lost", () => {
-  const row = (arm: string, sweep: number | null, id = "x") => ({ id: `${arm}|new|en|English asks, English memory|${id}`, section: "", group: "English asks, English memory", woke: sweep ?? 0, sweep, recall: 1, sweepScore: null, recallScore: null, never: null, sweepSim: null, neverSim: null });
+  const row = (arm: string, sweep: number | null, id = "x", group = "English asks, English memory", woke = sweep ?? 0) => ({ id: `${arm}|new|en|${group}|${id}`, section: "", group, woke, sweep, recall: 1, sweepScore: null, recallScore: null, never: null, sweepSim: null, neverSim: null });
   const out = tables({ embedder: "hash", matcher: "m", rows: [row("two", 2), row("same 4", 1), row("3+1", 3), row("2+2", null),
-    ...["two", "same 4", "3+1", "2+2"].map(a => row(a, null, "missed by all"))] });
+    ...["two", "same 4", "3+1", "2+2"].map(a => row(a, null, "missed by all")),
+    row("same 4", null, "1", "Spanish asks, English memory, off topic"), row("2+2", null, "1", "Spanish asks, English memory, off topic", 2)] });
   const k = out.indexOf("== both sets: sweep hit@2");
   assert.match(out[k + 2], /1\/2 50%\s+1\/2 50%\s+0\/2 0%\s+0\/2 0%$/);
   assert.ok(out.includes("3+1  English asks, English memory: +0 -1 of 2"));
-  assert.match(out.find(l => l.startsWith("wrong memories woken"))!, /1\s+0\s+2\s+0$/);
+  const under = (title: string, start: string) => { const i = out.findIndex(l => l.startsWith(`== ${title}`)); return out.slice(i).find(l => l.startsWith(start))!.slice(start.length).trim().split(/\s{2,}/); };
+  assert.deepEqual(under("both sets: wrong memories woken per message", "English asks, English memory"), ["0.50", "0.00", "1.00", "0.00"]);
+  assert.deepEqual(under("both sets: off-topic messages", "Spanish message, English memory"), ["0/0 NaN%", "0/1 0%", "0/0 NaN%", "1/1 100%"]);
 });
