@@ -43,7 +43,7 @@ export const memoryShape = z.object({
   type: z.enum(["episodic", "semantic", "procedural"]).optional()
     .describe("episodic = something that happened; semantic = a fact or preference (default); procedural = how the user wants things done (shown at wake as a standing rule only after the owner approves it in the web app)."),
   cues: z.array(z.string().min(1).max(200)).min(1).max(12)
-    .describe("4 to 6 distinctive words or phrases the user would really say when this matters: slang, Spanish or any other language they use, and half-sentences. A cue made only of common words (the, you, de, que...) is refused."),
+    .describe("4 to 6 distinctive words or phrases the user would really say when this matters, such as slang and half-sentences. At least one in the memory's own language and at least one in English, or in the user's other language when the memory is in English (all in English if they have only ever used English). A cue made only of common words (the, you, de, que...) is refused."),
   salience: z.number().min(0).max(1).optional().describe("How important it is, 0 to 1 (default 0.5)."),
   remind_at: z.string().optional().describe("Optional ISO date-time: also surface this memory once after this time."),
   remind_until: z.string().optional().describe("Optional ISO date-time when that reminder stops applying."),

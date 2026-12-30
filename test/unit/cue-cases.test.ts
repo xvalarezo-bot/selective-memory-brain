@@ -23,11 +23,11 @@ test("the cases cover each side of the rule", () => {
 });
 
 test("each way of breaking the rule is named, and only that", () => {
-  const dentist = byId("en+es dentist"), swim = byId("es+en swimming"), seat = byId("en only seat"), mixed = byId("mixed meeting"), bike = byId("en+fr bike"), names = byId("en only names");
+  const hair = byId("en+es haircut"), swim = byId("es+en swimming"), seat = byId("en only seat"), mixed = byId("mixed meeting"), bike = byId("en+fr bike"), names = byId("en only names");
   const cases: [string, CueCase, string[], Problem[]][] = [
-    ["English memory, all English", dentist, ["dentist appointment", "that tooth thing", "Friday at 9", "teeth cleaning"], ["none in the second language"]],
-    ["English memory, all Spanish", dentist, ["lo del dentista", "la muela", "cita del viernes", "mi dentista"], ["none in the memory's language"]],
-    ["only a name in Spanish letters", dentist, ["dentist appointment", "that tooth thing", "Friday at 9", "Dr. Abara"], ["none in the second language"]],
+    ["English memory, all English", hair, ["my haircut", "the barber", "Friday at 9", "hair appointment"], ["none in the second language"]],
+    ["English memory, all Spanish", hair, ["corte de pelo", "la peluquería", "cita del viernes", "mi barbero"], ["none in the memory's language"]],
+    ["only a name in Spanish letters", hair, ["my haircut", "the barber", "Friday at 9", "Benito Peña"], ["none in the second language"]],
     ["the wrong second language", bike, ["bike repair", "the shop", "Cobb Street", "mi bici"], ["none in the second language"]],
     ["Spanish memory, all Spanish", swim, ["clase de natación", "los jueves", "la alberca", "mi hija"], ["none in the second language"]],
     ["Spanish memory, all English", swim, ["swim class", "Thursday at 5", "my daughter", "the pool"], ["none in the memory's language"]],

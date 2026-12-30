@@ -98,10 +98,11 @@ test("the tables count what they say: a made-up model that hears one language at
 });
 
 test("tables: third place is no sweep hit, and a lost message shows as lost", () => {
-  const row = (arm: string, sweep: number | null) => ({ id: `${arm}|new|en|English asks, English memory|x`, section: "", group: "English asks, English memory", woke: sweep ?? 0, sweep, recall: 1, sweepScore: null, recallScore: null, never: null, sweepSim: null, neverSim: null });
-  const out = tables({ embedder: "hash", matcher: "m", rows: [row("two", 2), row("same 4", 1), row("3+1", 3), row("2+2", null)] });
+  const row = (arm: string, sweep: number | null, id = "x") => ({ id: `${arm}|new|en|English asks, English memory|${id}`, section: "", group: "English asks, English memory", woke: sweep ?? 0, sweep, recall: 1, sweepScore: null, recallScore: null, never: null, sweepSim: null, neverSim: null });
+  const out = tables({ embedder: "hash", matcher: "m", rows: [row("two", 2), row("same 4", 1), row("3+1", 3), row("2+2", null),
+    ...["two", "same 4", "3+1", "2+2"].map(a => row(a, null, "missed by all"))] });
   const k = out.indexOf("== both sets: sweep hit@2");
-  assert.match(out[k + 2], /1\/1 100%\s+1\/1 100%\s+0\/1 0%\s+0\/1 0%$/);
-  assert.ok(out.includes("3+1  English asks, English memory: +0 -1 of 1"));
+  assert.match(out[k + 2], /1\/2 50%\s+1\/2 50%\s+0\/2 0%\s+0\/2 0%$/);
+  assert.ok(out.includes("3+1  English asks, English memory: +0 -1 of 2"));
   assert.match(out.find(l => l.startsWith("wrong memories woken"))!, /1\s+0\s+2\s+0$/);
 });

@@ -5,6 +5,12 @@
 A memory is a summary, optional details, and 4 to 6 **cues**: short phrases that should bring it
 back. Its summary is added as one more cue automatically. Each cue is stored with an embedding.
 
+Apps are told to write them in two languages: at least one cue in the memory's own language and
+one in English, or in the user's other language when the memory is in English. Matching across
+languages by meaning alone scores lower, so a question in the other language can stay under the sweep's
+floor. Someone who only uses English gets English cues. The server doesn't check any of this.
+`scripts/eval/bilingual.sh` measures what it gains.
+
 When a message arrives (`brain_sweep`), the server:
 
 1. Normalizes the message (lower case, punctuation removed) and embeds it once.

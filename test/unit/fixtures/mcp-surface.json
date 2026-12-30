@@ -7,7 +7,7 @@
     "SERVER_NAME": "selective-memory-brain",
     "SERVER_VERSION": "2.0.0"
   },
-  "instructions_sha256": "5e998ef13c5ebe2e9d16d7a0e5437fefec5bdcebad558cff0af7b40dcee62f97",
+  "instructions_sha256": "b9102d0f502e8003e8af9a4b218927d3c52d661655cefd3ce42b557e9cfe9acc",
   "instructions_match_export": true,
   "tools": {
     "write_sharing_admin": [
@@ -159,7 +159,7 @@
                       "minLength": 1,
                       "maxLength": 200
                     },
-                    "description": "4 to 6 distinctive words or phrases the user would really say when this matters: slang, Spanish or any other language they use, and half-sentences. A cue made only of common words (the, you, de, que...) is refused."
+                    "description": "4 to 6 distinctive words or phrases the user would really say when this matters, such as slang and half-sentences. At least one in the memory's own language and at least one in English, or in the user's other language when the memory is in English (all in English if they have only ever used English). A cue made only of common words (the, you, de, que...) is refused."
                   },
                   "salience": {
                     "description": "How important it is, 0 to 1 (default 0.5).",
@@ -266,7 +266,7 @@
                       "minLength": 1,
                       "maxLength": 200
                     },
-                    "description": "4 to 6 distinctive words or phrases the user would really say when this matters: slang, Spanish or any other language they use, and half-sentences. A cue made only of common words (the, you, de, que...) is refused."
+                    "description": "4 to 6 distinctive words or phrases the user would really say when this matters, such as slang and half-sentences. At least one in the memory's own language and at least one in English, or in the user's other language when the memory is in English (all in English if they have only ever used English). A cue made only of common words (the, you, de, que...) is refused."
                   },
                   "salience": {
                     "description": "How important it is, 0 to 1 (default 0.5).",
@@ -1538,7 +1538,7 @@
                       "minLength": 1,
                       "maxLength": 200
                     },
-                    "description": "4 to 6 distinctive words or phrases the user would really say when this matters: slang, Spanish or any other language they use, and half-sentences. A cue made only of common words (the, you, de, que...) is refused."
+                    "description": "4 to 6 distinctive words or phrases the user would really say when this matters, such as slang and half-sentences. At least one in the memory's own language and at least one in English, or in the user's other language when the memory is in English (all in English if they have only ever used English). A cue made only of common words (the, you, de, que...) is refused."
                   },
                   "salience": {
                     "description": "How important it is, 0 to 1 (default 0.5).",
@@ -1645,7 +1645,7 @@
                       "minLength": 1,
                       "maxLength": 200
                     },
-                    "description": "4 to 6 distinctive words or phrases the user would really say when this matters: slang, Spanish or any other language they use, and half-sentences. A cue made only of common words (the, you, de, que...) is refused."
+                    "description": "4 to 6 distinctive words or phrases the user would really say when this matters, such as slang and half-sentences. At least one in the memory's own language and at least one in English, or in the user's other language when the memory is in English (all in English if they have only ever used English). A cue made only of common words (the, you, de, que...) is refused."
                   },
                   "salience": {
                     "description": "How important it is, 0 to 1 (default 0.5).",

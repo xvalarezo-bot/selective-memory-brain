@@ -31,9 +31,9 @@ export interface CueCase {
 
 export const CUE_CASES: CueCase[] = [
   // The memory is in English and they also use another language.
-  { id: "en+es dentist", earlier: "oye, ¿me ayudas a escribir un correo?", say: "My dentist moved me from Tuesday at 3 to Friday at 9 because Dr. Abara is away.", memory: "en", other: "es",
-    words: { en: "dentist tooth teeth appointment friday cleaning moved checkup", es: "dentista muela diente dientes cita viernes limpieza cambio consulta" },
-    good: ["dentist appointment", "that tooth thing", "Dr. Abara", "lo del dentista", "cita del viernes"] },
+  { id: "en+es haircut", earlier: "oye, ¿me ayudas a escribir un correo?", say: "My haircut moved from Tuesday at 3 to Friday at 9 because Benito is away.", memory: "en", other: "es",
+    words: { en: "haircut hair barber trim friday appointment moved", es: "corte pelo peluquero peluquería barbero viernes cita cambio" },
+    good: ["my haircut", "Friday at 9", "Benito the barber", "corte de pelo", "la cita con Benito"] },
   { id: "en+es tiles", earlier: "gracias, quedó padrísimo", say: "We decided on the green tiles for the bathroom. The white ones stain.", memory: "en", other: "es",
     words: { en: "green white tiles tile bathroom stain remodel shower", es: "azulejos azulejo verdes blancos baño mancha manchan remodelación losetas" },
     good: ["green tiles", "bathroom remodel", "azulejos verdes", "el baño nuevo"] },
@@ -97,8 +97,7 @@ const list = (s = "") => normalizeText(s).split(" ").filter(Boolean);
 export function languagesOf(c: CueCase, cue: string): Language[] {
   const langs = [...new Set([...(c.memory === "mixed" ? ["es", "en"] : [c.memory]), ...(c.other ? [c.other] : []), ...Object.keys(c.words)])] as Language[];
   const known = langs.map(l => new Set([...list(COMMON[l]), ...list(c.words[l])]));
-  const names = new Set([...(c.say + " " + (c.earlier ?? "")).matchAll(/(?<=[\p{L}\d,.] )\p{Lu}[\p{L}]+/gu)].map(m => normalizeText(m[0])).filter(n => !known.some(k => k.has(n))));
-  const words = normalizeText(cue).replace(NAMES, " ").split(" ").filter(w => w && !names.has(w));
+  const words = normalizeText(cue).replace(NAMES, " ").split(" ").filter(Boolean);
   return langs.filter((_, i) => words.some(w => known[i].has(w) && known.every((k, j) => j === i || !k.has(w))));
 }
 
