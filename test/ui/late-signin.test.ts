@@ -6,6 +6,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { act } from "react";
 import { fake, fakeMe, fakeSession, json, mount, unmount, sleep, startApp, stopApp, until, click, byTest, whoSent, EMAIL, OTHER_EMAIL, OTHER_USER_ID as B, STORAGE_KEY, SUPABASE, USER_ID as A } from "../e2e/fake-app.js";
+import { MIN_AGE, PRIVACY_VERSION, TERMS_VERSION } from "../../src/legal-versions.js";
 import { STRINGS } from "../../web/src/i18n.js";
 
 /** The sign-in that answers late, as A, in a session of its own. */
@@ -530,7 +531,7 @@ test("the same for Terms and Privacy alone, ticked on the sign-up form", async (
   fake.api = (path, init) => { if (path === "/legal/accept") { blocked = false; return json({}); } return path === "/me" ? json(fakeMe({ id: A, email: EMAIL, legal: { blocked, ask: blocked, terms: "t", privacy: "p" } })) : usual(path, init); };
   const o = new window.MutationObserver(() => { gate ||= !!byTest("beta-gate"); }); o.observe(document.body as any, { childList: true, subtree: true });
   try {
-    await open("/"); await unmount(); put(first()); localStorage.setItem("pending-legal-accept", JSON.stringify({ email: EMAIL, terms: "", privacy: "", lang: "en", at: Date.now() })); gate = false; await mount();
+    await open("/"); await unmount(); put(first()); localStorage.setItem("pending-legal-accept", JSON.stringify({ email: EMAIL, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, min_age: MIN_AGE, lang: "en", at: Date.now() })); gate = false; await mount();
     await until("the app", () => document.querySelector(".shell"), 8000); assert.equal(blocked, false); assert.equal(gate, false);
   } finally { o.disconnect(); fake.api = usual; }
 });

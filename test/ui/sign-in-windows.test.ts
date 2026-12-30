@@ -7,6 +7,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { act } from "react";
 import { fake, fakeMe, fakeSession, json, mount, unmount, sleep, startApp, stopApp, until, click, button, byTest, whoSent, writesTo, EMAIL, OTHER_EMAIL, OTHER_USER_ID as B, STORAGE_KEY, SUPABASE, USER_ID as A } from "../e2e/fake-app.js";
+import { MIN_AGE, PRIVACY_VERSION, TERMS_VERSION } from "../../src/legal-versions.js";
 
 const HASH = "a".repeat(56), MARK = "password-recovery";
 const first = () => fakeSession({ sid: "sid-first" }), reset = (n = 7) => fakeSession({ n, sid: sid() }), other = () => fakeSession({ other: true }), plain = () => fakeSession({ n: 9, sid: "sid-plain" });
@@ -68,7 +69,7 @@ async function type(el: Element, value: string) {
 async function savesPassword() { for (const el of document.querySelectorAll('[data-testid="recover-page"] input')) await type(el, "a-new-password-1"); await click(document.querySelector('[data-testid="recover-page"] button[type="submit"]')); await until("saved", () => byTest("recover-saved")); }
 /** What this browser still has to send for the account, once it may. */
 const owes = () => {
-  localStorage.setItem(`pending-tour-done-${A}`, "1"); localStorage.setItem("pending-legal-accept", JSON.stringify({ email: EMAIL, terms: "", privacy: "", lang: "en", at: Date.now() }));
+  localStorage.setItem(`pending-tour-done-${A}`, "1"); localStorage.setItem("pending-legal-accept", JSON.stringify({ email: EMAIL, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, min_age: MIN_AGE, lang: "en", at: Date.now() }));
   sessionStorage.setItem("pending-disclaimer-accept", JSON.stringify({ version: "test", lang: "en", email: EMAIL }));
 };
 /** What another window that opened a reset link leaves in this browser. */
@@ -263,7 +264,7 @@ for (const [where, on] of Object.entries(SCREENS)) for (const [i, [what, ev]] of
       const at = `${how}, ${then}`; links++; mine = on.me; theirs = ev.theirs ?? {}; await on.opens(); if (screen() !== on.on) { wrong.push(`${at}: starts on ${screen()}`); continue; }
       const want = WANT[where][i] === "waiting" && then !== "nothing more" ? "app" : WANT[where][i], now = want === "form" ? null : want.startsWith("other's") ? B : A, s = ev.s();
       // Something of the account that isn't here afterwards waits in this browser: it is never sent for the one that is.
-      const gone = now === A ? OTHER_EMAIL : EMAIL; localStorage.setItem("pending-legal-accept", JSON.stringify({ email: gone, terms: "", privacy: "", lang: "en", at: Date.now() })); localStorage.setItem(`pending-tour-done-${now === A ? B : A}`, "1"); sessionStorage.setItem("pending-disclaimer-accept", JSON.stringify({ version: "test", lang: "en", email: gone }));
+      const gone = now === A ? OTHER_EMAIL : EMAIL; localStorage.setItem("pending-legal-accept", JSON.stringify({ email: gone, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, min_age: MIN_AGE, lang: "en", at: Date.now() })); localStorage.setItem(`pending-tour-done-${now === A ? B : A}`, "1"); sessionStorage.setItem("pending-disclaimer-accept", JSON.stringify({ version: "test", lang: "en", email: gone }));
       if (what === "a new token" && !s) { await elsewhere("TOKEN_REFRESHED", fakeSession({ n: 40, sid: "sid-long-gone" })); await settle(20); } else { if (what === "a new token") put(s); fake.calls = []; await comes(ev.event, s, !!ev.reset); }
       const from = fake.calls.length; await settle(how.startsWith("heard late") ? 130 : 110);
       if (then !== "nothing more") await loads(then === "loaded again" ? "this window" : "another window");

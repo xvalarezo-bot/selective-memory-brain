@@ -283,7 +283,9 @@ uniqueness rule still applies.
 
 An account made from Dec 26 2026 21:33 UTC on accepts the Terms and the Privacy Policy before the web app
 does anything for it. An older one sees a note it can put aside. When the wording of either page changes in a
-way that matters, change its date, `TERMS_VERSION` or `PRIVACY_VERSION` in `src/legal-consent.ts`, and everyone sees the note.
+way that matters, change its date, `TERMS_VERSION` or `PRIVACY_VERSION` in `src/legal-versions.ts`, and everyone sees the note.
+The minimum age is `MIN_AGE` in the same file. The app is built with all three and sends them with each accept, so a page
+opened before a deploy can't have its ticks recorded as ones on the new wording: it is told to reload.
 
 Before you open the service to strangers, fill in what only the owner knows: the business name and postal address
 (`docs/PRIVACY`, `TERMS` and `SUPPORT`) and the registered copyright agent (`docs/COPYRIGHT`), in both languages.

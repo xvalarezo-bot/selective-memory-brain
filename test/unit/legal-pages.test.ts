@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { LEGAL_DOCS, legalPage, sitemapXml, type LegalDoc } from "../../src/legal.js";
-import { PRIVACY_VERSION, TERMS_VERSION, legalProblem, plainAddress } from "../../src/legal-consent.js";
+import { MIN_AGE, PRIVACY_VERSION, TERMS_VERSION, legalProblem, plainAddress } from "../../src/legal-consent.js";
 import { OPEN_BEFORE_ACCEPT } from "../../src/app.js";
 import { STRINGS } from "../../web/src/i18n.js";
 
@@ -89,8 +89,8 @@ test("the instructions on the Connect page and in docs/CONNECT.md are the same, 
   }
 });
 
-test("an acceptance needs both versions and the age box; an address is kept only when it is one", () => {
-  const ok = { account: "a", terms: TERMS_VERSION, privacy: PRIVACY_VERSION, age_ok: true, screen: "gate", lang: "es" };
+test("an acceptance needs both versions and the age the box showed; an address is kept only when it is one", () => {
+  const ok = { account: "a", terms: TERMS_VERSION, privacy: PRIVACY_VERSION, min_age: MIN_AGE, screen: "gate", lang: "es" };
   assert.equal(legalProblem(ok), null);
   for (const k of Object.keys(ok)) assert.ok(legalProblem({ ...ok, [k]: undefined }), k);
   assert.deepEqual(["::ffff:192.0.2.1", "2001:db8::1", "fe80::1%eth0", "nonsense", undefined].map(plainAddress), ["192.0.2.1", "2001:db8::1", "fe80::1", null, null]);

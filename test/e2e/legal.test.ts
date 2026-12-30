@@ -41,7 +41,7 @@ test("the privacy policy, terms and accessibility statement are public pages, in
 
 test("the privacy policy covers what the go-live rules ask for", async () => {
   const en = await (await fetch(`${h.base}/legal/privacy?lang=en`)).text();
-  for (const re of [/never sell/i, /share/i, /train/i, /13/, /Supabase\): 7 days/, /Resend/, /pending-legal-accept/, /pending-disclaimer-accept/, /password-recovery/, /sb-&lt;project&gt;-auth-token|sb-<project>-auth-token/])
+  for (const re of [/never sell/i, /share/i, /train/i, /18 years old/, /Supabase\): 7 days/, /Resend/, /pending-legal-accept/, /pending-disclaimer-accept/, /password-recovery/, /sb-&lt;project&gt;-auth-token|sb-<project>-auth-token/])
     assert.match(en, re, `privacy policy mentions ${re}`);
   const es = await (await fetch(`${h.base}/legal/privacy?lang=es`)).text();
   for (const re of [/nunca vendemos/i, /Supabase\): 7 días/, /Resend/])

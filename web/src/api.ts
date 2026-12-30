@@ -10,7 +10,7 @@ import { serverError } from "./server-errors";
 import { useState } from "react";
 
 declare global {
-  interface Window { __BRAIN_CONFIG__?: { supabaseUrl: string; supabaseAnonKey: string; publicUrl: string; disclaimerVersion?: string; termsVersion?: string; privacyVersion?: string; openaiConsentVersion?: string } }
+  interface Window { __BRAIN_CONFIG__?: { supabaseUrl: string; supabaseAnonKey: string; publicUrl: string; disclaimerVersion?: string; openaiConsentVersion?: string } }
 }
 
 const cfg = window.__BRAIN_CONFIG__;
@@ -18,9 +18,6 @@ export const configured = !!cfg?.supabaseUrl && !!cfg?.supabaseAnonKey;
 export const publicUrl = cfg?.publicUrl ?? window.location.origin;
 /** The version of the beta disclaimer the server asks people to accept now. */
 export const disclaimerVersion = cfg?.disclaimerVersion ?? "";
-/** The Terms and the Privacy Policy the server asks people to accept now. */
-export const termsVersion = cfg?.termsVersion ?? "";
-export const privacyVersion = cfg?.privacyVersion ?? "";
 /** The wording to agree to before any text goes to OpenAI; empty when this server never uses it. */
 export const openaiConsentVersion = cfg?.openaiConsentVersion ?? "";
 // The account the app shows now: null on the signed-out screens, undefined
