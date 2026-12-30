@@ -16,7 +16,7 @@ const RULE = {
   "the memory's language": /at least one (cue )?in the memory's (own )?language|al menos una (pista )?en el idioma del recuerdo/i,
   "and one in English": /memory's (own )?language,? and (at least )?one in English|idioma del recuerdo y (al menos )?una en inglés/,
   "the other language for an English memory": /or in (the user's|my) other language when the memory is in English|Memory in English: one in my other language|en mi otro idioma cuando el recuerdo está en inglés|\(si ya es inglés, en mi otro idioma\)/,
-  "nothing invented for English only": /all in English if they have only ever used English|only ever used English, keep them all in English|my other language, if I use one|Si solo he usado inglés, déjalas todas en inglés/,
+  "nothing invented for English only": /all in English if they have only ever used English|only ever used English, keep them all in English|my other language, if I use one|If I have only ever used English, I like them all in English|Si solo he usado inglés, (déjalas|me gustan) todas en inglés/,
 };
 const missing = (text: string) => Object.entries(RULE).filter(([, re]) => !re.test(text)).map(([k]) => k);
 /** The one sentence run on cues, so a word elsewhere can't stand in for it. */
@@ -29,6 +29,8 @@ const COPIES: Record<string, string> = {
   "full version": part(en.instruction, /- Give each one/, "\n"),
   "short version": part(en.instructionShort, /4 to 6 cues/, " Never passwords"),
   "full version, Spanish": part(es.instruction, /- Dale a cada uno/, "\n"),
+  "Gemini version": part(en.instructionGemini, /I like 4 to 6 cues/, "\n"),
+  "Gemini version, Spanish": part(es.instructionGemini, /Me gustan de 4 a 6/, "\n"),
 };
 
 test("every copy of the instructions carries the whole rule", () => {

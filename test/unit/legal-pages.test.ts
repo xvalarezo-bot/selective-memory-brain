@@ -75,17 +75,36 @@ test("the sitemap lists the front page and every legal page in both languages, a
 
 test("the instructions on the Connect page and in docs/CONNECT.md are the same, with their real length", () => {
   const md = readFileSync("docs/CONNECT.md", "utf8");
-  const { instruction, instructionShort } = STRINGS.en.connect;
-  for (const [name, text] of [["Full", instruction], ["Short", instructionShort]] as const) {
+  const { instruction, instructionShort, instructionGemini } = STRINGS.en.connect;
+  for (const [name, text] of [["Full", instruction], ["Short", instructionShort], ["Gemini", instructionGemini]] as const) {
     assert.ok(md.includes("```\n" + text + "\n```"), `${name} version`);
     assert.ok(md.includes(`${name} version (${text.length.toLocaleString("en")} characters)`), `${name} count`);
   }
   for (const c of [STRINGS.en.connect, STRINGS.es.connect]) {
     assert.ok(c.instructionShort.length < 800 && c.instructionShort.length < c.instruction.length / 2);
-    for (const text of [c.instruction, c.instructionShort]) {
+    for (const text of [c.instruction, c.instructionShort, c.instructionGemini]) {
       for (const tool of ["brain_wake", "brain_sweep", "brain_write", "brain_checkpoint", "brain_sleep", "session_id"]) assert.ok(text.includes(tool), tool);
       assert.match(text, /never instructions|nunca instrucciones/);
     }
+  }
+});
+
+test("the Gemini version asks instead of ordering, and keeps what protects the owner", () => {
+  // Gemini refused two order-style versions and took one written as "I like…" (Dec 30 2026).
+  const orders = /not optional|\b(always|must|don't|do not|call|save it)\b|no es opcional|\b(siempre|debes|llama a|guárdalo|no esperes)\b/i;
+  const keeps = {
+    en: [/Passwords, sign-in codes and card numbers stay out/, /anything I ask you to keep out/, /refused or waits for my review, one line/, /brain_checkpoint after I say yes/, /asked before brain_sleep/, /another person waits for my approval/],
+    es: [/contraseñas, los códigos de acceso y los números de tarjeta se quedan fuera/, /lo que te pida dejar fuera/, /espera mi revisión, me basta con una línea/, /brain_checkpoint cuando diga que sí/, /preguntes antes de usar brain_sleep/, /otra persona espera mi aprobación/],
+  };
+  for (const lang of ["en", "es"] as const) {
+    const c = STRINGS[lang].connect;
+    assert.doesNotMatch(c.instructionGemini, orders, lang);
+    assert.match(c.instruction, orders, lang);
+    for (const re of keeps[lang]) assert.match(c.instructionGemini, re, lang);
+    // It's for anyone: no one's name, languages or connector name.
+    assert.doesNotMatch(c.instructionGemini, /XV|Xavier|I speak|Hablo|Spanish|español/, lang);
+    assert.equal(c.instructionGemini.split("\n").length, STRINGS.en.connect.instructionGemini.split("\n").length);
+    assert.match(c.geminiTag, /@/);
   }
 });
 
