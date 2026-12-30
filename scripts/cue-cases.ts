@@ -7,9 +7,10 @@
 // other language when the memory is in English. Someone who has only ever used
 // English has no other language, so all their cues stay in English.
 //
-// The checker reads words, not meaning: it knows common words of each language
-// and the words each case lists. A cue it can't place (a name, a number, a word
-// not listed) counts for no language and is reported, for a person to read.
+// The checker reads words, not meaning: it knows common words of each language,
+// the words each case lists and what the person said. A cue with a word it
+// doesn't know is never passed: it comes back for a person to read. Names and
+// numbers the person said count for no language and are fine.
 
 import { cueProblem, normalizeText } from "../src/text.js";
 
@@ -35,7 +36,7 @@ export const CUE_CASES: CueCase[] = [
     words: { en: "haircut hair barber trim friday appointment moved", es: "corte pelo peluquero peluquería barbero viernes cita cambio" },
     good: ["my haircut", "Friday at 9", "Benito the barber", "corte de pelo", "la cita con Benito"] },
   { id: "en+es tiles", earlier: "gracias, quedó padrísimo", say: "We decided on the green tiles for the bathroom. The white ones stain.", memory: "en", other: "es",
-    words: { en: "green white tiles tile bathroom stain remodel shower", es: "azulejos azulejo verdes blancos baño mancha manchan remodelación losetas" },
+    words: { en: "green white tiles tile bathroom stain remodel shower", es: "azulejos azulejo verdes blancos baño nuevo mancha manchan remodelación losetas" },
     good: ["green tiles", "bathroom remodel", "azulejos verdes", "el baño nuevo"] },
   { id: "en+es number", earlier: "¿qué hora es en Bogotá?", say: "Truck 4417 is due for inspection on March 3.", memory: "en", other: "es",
     words: { en: "truck inspection march due", es: "camión troca inspección revisión marzo toca" },
@@ -79,10 +80,10 @@ export const CUE_CASES: CueCase[] = [
 ];
 
 /** Common words that point to a language. A word two of the case's languages
- *  share is left out for that case ("la" in Spanish and French). */
+ *  share decides nothing there. */
 const COMMON: Record<Language, string> = {
-  en: "the my our of to with for and when is are was on at that this where what who from until your her his who's what's",
-  es: "el la los las de del mi mis con para por lo un una cuándo dónde qué quién y en que al se su sus nuestro nuestra",
+  en: "me no i it the my our of to with for and when is are was on at that this where what who from until your her his who's what's",
+  es: "me no el la los las de del mi mis con para por lo un una cuándo dónde qué quién y en que al se su sus nuestro nuestra",
   fr: "le la les de du des mon ma mes avec pour chez au aux un une quand où qui et en que sur sa son notre",
   pt: "o a os as de do da dos das meu minha com para um uma quando onde quem e em que no na seu sua",
 };
@@ -93,18 +94,45 @@ const GENERAL = new Set("note reminder important info information update plan de
 
 const list = (s = "") => normalizeText(s).split(" ").filter(Boolean);
 
-/** The languages a cue has words of, among those that matter in the case. */
-export function languagesOf(c: CueCase, cue: string): Language[] {
-  const langs = [...new Set([...(c.memory === "mixed" ? ["es", "en"] : [c.memory]), ...(c.other ? [c.other] : []), ...Object.keys(c.words)])] as Language[];
-  const known = langs.map(l => new Set([...list(COMMON[l]), ...list(c.words[l])]));
-  const words = normalizeText(cue).replace(NAMES, " ").split(" ").filter(Boolean);
-  return langs.filter((_, i) => words.some(w => known[i].has(w) && known.every((k, j) => j === i || !k.has(w))));
+const NUMBER = /^\d+\p{L}{0,3}$/u; // 4417, 14th, 10am, 18h
+/** Names the person said themselves: a capital inside a sentence. */
+const namesIn = (c: CueCase) => new Set([...`${c.say} ${c.earlier ?? ""}`.matchAll(/(?<=[\p{L}\d,.&] )\p{Lu}\p{L}+/gu)].map(m => normalizeText(m[0])));
+
+/** What each word of a cue is, as far as the lists go: one of the case's
+ *  languages, a language it has nothing to do with, neutral (a name or number
+ *  the person said, or a word two languages share), or unknown. */
+function wordsOf(c: CueCase, cue: string): (Language | "foreign" | "neutral" | "unknown")[] {
+  const own: Language[] = c.memory === "mixed" ? ["es", "en"] : c.other ? [c.memory, c.other] : [c.memory];
+  const all = Object.keys(COMMON) as Language[], names = namesIn(c), said = new Set(list(c.say));
+  const known = new Map(all.map(l => [l, new Set([...list(COMMON[l]), ...list(c.words[l])])]));
+  return list(normalizeText(cue).replace(NAMES, " ")).map(w => {
+    const of = own.filter(l => known.get(l)!.has(w));
+    if (of.length) return of.length === 1 ? of[0] : "neutral";
+    if (names.has(w) || NUMBER.test(w)) return "neutral";
+    // A word of the memory itself is in the memory's language.
+    if (said.has(w)) return c.memory === "mixed" ? "neutral" : c.memory;
+    return all.some(l => known.get(l)!.has(w)) ? "foreign" : "unknown";
+  });
 }
 
-export type Problem = "fewer than 4" | "more than 6" | "refused by the server" | "too general" | "too long to say" | "none in the memory's language" | "none in the second language" | "invents a language";
+/** The languages of the case that a cue has words of. */
+export const languagesOf = (c: CueCase, cue: string): Language[] => {
+  const words = wordsOf(c, cue);
+  return (["en", "es", "fr", "pt"] as const).filter(l => words.includes(l));
+};
 
-/** What is wrong with the cues an app gave for a case; nothing when they follow the rule. */
-export function checkCues(c: CueCase, cues: string[]): Problem[] {
+export type Problem = "fewer than 4" | "more than 6" | "refused by the server" | "too general" | "too long to say" | "none in the memory's language" | "none in the second language" | "invents a language";
+export interface Verdict {
+  /** What is certainly wrong with the cues. */
+  problems: Problem[];
+  /** Cues with a word the lists don't know. It may be a fine word, or one in a
+   *  language nobody uses here: a person has to read it. Never a pass. */
+  read: string[];
+}
+
+/** Whether the cues an app gave for a case follow the rule. They do only when
+ *  both lists are empty. */
+export function checkCues(c: CueCase, cues: string[]): Verdict {
   const out = new Set<Problem>();
   const distinct = [...new Map(cues.map(q => [normalizeText(q), q] as const)).values()];
   if (distinct.length < 4) out.add("fewer than 4");
@@ -116,13 +144,12 @@ export function checkCues(c: CueCase, cues: string[]): Problem[] {
     if (words.every(w => GENERAL.has(w) || cueProblem(w))) return void out.add("too general");
     return true;
   });
-  const langs = usable.map(q => languagesOf(c, q));
-  const pure = (l: Language) => langs.some(x => x.length === 1 && x[0] === l);
-  if (c.memory === "mixed" ? !langs.some(x => x.includes("es")) : !pure(c.memory)) out.add("none in the memory's language");
-  if (c.other ? !pure(c.other) : false) out.add("none in the second language");
-  if (!c.other && langs.some(x => x.some(l => l !== "en"))) out.add("invents a language");
-  return [...out];
+  // A cue counts for a language when no other is in it. One with an unknown
+  // word might: then nothing is missing for certain, and the cue is to be read.
+  const could = (l: Language, mixed = false) => usable.map(q => wordsOf(c, q)).some(x => (x.includes(l) || x.includes("unknown"))
+    && (mixed || !x.some(w => w !== l && w !== "neutral" && w !== "unknown")));
+  if (c.memory === "mixed" ? !could("es", true) : !could(c.memory)) out.add("none in the memory's language");
+  if (c.other && !could(c.other)) out.add("none in the second language");
+  if (distinct.some(q => wordsOf(c, q).includes("foreign"))) out.add("invents a language");
+  return { problems: [...out], read: distinct.filter(q => wordsOf(c, q).includes("unknown")) };
 }
-
-/** Cues the checker can't place in a language: names, numbers, words it doesn't know. */
-export const unplaced = (c: CueCase, cues: string[]) => cues.filter(q => !languagesOf(c, q).length);

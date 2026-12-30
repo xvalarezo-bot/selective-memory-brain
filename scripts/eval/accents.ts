@@ -154,11 +154,12 @@ async function account(db: SupabaseClient, list: Memory[], vec: Map<string, numb
   return { owner, ids: new Map(rows.map(r => [r.m.id, r.id])) };
 }
 
-export async function run(db: SupabaseClient, name: Name, opts: { cache?: string; maxUsd?: number; built?: ReturnType<typeof build> } = {}): Promise<Run> {
+export async function run(db: SupabaseClient, name: Name, opts: { cache?: string; maxUsd?: number; built?: ReturnType<typeof build>; vectors?: Map<string, number[]>; guard?: boolean } = {}): Promise<Run> {
   const large = name.endsWith("-large");
   const { brains, cases } = opts.built ?? build();
-  const vec = await vectorsFor(name, [...cases.map(c => c.message), ...Object.values(brains).flat().flatMap(m => [m.summary, ...m.cues])], opts.cache, opts.maxUsd ?? 0.05);
-  const ready = { name, dims: RECALL_DIM, embedMany: async (texts: string[]) => texts.map(t => vec.get(t)!) };
+  const vec = opts.vectors ?? await vectorsFor(name, [...cases.map(c => c.message), ...Object.values(brains).flat().flatMap(m => [m.summary, ...m.cues])], opts.cache, opts.maxUsd ?? 0.05);
+  // The built-in model's sweeps are guarded in other languages (src/meaning-guard.ts), as in the server.
+  const ready = { name, dims: RECALL_DIM, englishOnly: name === "local" && opts.guard !== false, embedMany: async (texts: string[]) => texts.map(t => vec.get(t)!) };
   const floor = large ? LARGE_RECALL_DEFAULTS.floor : defaultThreshold(name as "hash" | "local");
   const rows: Row[] = [];
   const owners: string[] = [];

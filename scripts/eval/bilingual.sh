@@ -33,4 +33,9 @@ for e in "$@"; do
   SUPABASE_URL="$API_URL" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" OPENAI_API_KEY="$([ "$e" = openai-large ] && printf %s "$KEY" || true)" \
     npx tsx scripts/eval/bilingual.ts run --embedder "$e" --out "$OUT/bilingual-$e.json" --cache "$OUT/vectors-$e.json" --max-usd 0.02
 done
+# On the built-in model, once more without the guard: what it changes.
+for e in "$@"; do if [ "$e" = local ]; then
+  SUPABASE_URL="$API_URL" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" npx tsx scripts/eval/bilingual.ts run --embedder local --no-guard --out "$OUT/bilingual-local-no-guard.json"
+  echo; npx tsx scripts/eval/bilingual.ts guard "$OUT/bilingual-local-no-guard.json" "$OUT/bilingual-local.json"
+fi; done
 for e in "$@"; do echo; npx tsx scripts/eval/bilingual.ts show "$OUT/bilingual-$e.json"; done

@@ -29,6 +29,9 @@ export const LARGE_PRICE_PER_M = 0.13;
 
 export interface Embedder {
   readonly name: string;
+  /** Says little about texts in other languages, so a sweep asks for more than
+   *  closeness there (meaning-guard.ts). */
+  readonly englishOnly?: boolean;
   embedMany(texts: string[]): Promise<number[][]>;
 }
 
@@ -104,6 +107,7 @@ export function createEmbedder(provider: "local" | "openai" | "hash"): Embedder 
 
 class LocalEmbedder implements Embedder {
   readonly name = "local:all-MiniLM-L6-v2";
+  readonly englishOnly = true;
   private pipe: Promise<any> | null = null;
 
   private load(): Promise<any> {

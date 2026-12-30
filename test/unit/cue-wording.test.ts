@@ -68,14 +68,17 @@ test("an answer is read with a fence or without, and refused when a number is mi
   assert.throws(() => parseAnswer("I can't do that"), /every number/);
 });
 
-test("scores: a set that follows the rule, and one that stays in the memory's language", () => {
+test("scores: sets that follow the rule, break it, or have to be read", () => {
   const good = Object.fromEntries(CUE_CASES.map((c, i) => [i + 1, c.good]));
-  const oneLanguage = { ...good, 5: ["clase de natación", "los jueves", "la alberca", "mi hija"], 12: ["aisle seat", "book my flight", "the plane", "asiento de pasillo"] };
-  const out = score([{ name: "new", answer: good }, { name: "old", answer: oneLanguage }, { name: "old", answer: good }]);
-  assert.deepEqual(out.slice(0, 4), [
-    "new: 1 answer; follows every rule 14/14; both languages where two are due 11/11; stays in English for English only 3/3",
-    "old: 2 answers; follows every rule 26/28; both languages where two are due 21/22; stays in English for English only 5/6",
+  const mixed = { ...good, 5: ["clase de natación", "los jueves", "la alberca", "mi hija"], 12: ["aisle seat", "book my flight", "the plane", "asiento de pasillo"], 13: ["spare key", "the house", "number 14", "Ersatzschlüssel"] };
+  assert.deepEqual(score([{ name: "new", answer: good }, { name: "old", answer: mixed }, { name: "old", answer: good }]), [
+    "new: 1 answer, 14 sets of cues; follow the rule 14, break it 0, to be read first 0",
+    "old: 2 answers, 28 sets of cues; follow the rule 25, break it 2, to be read first 1",
     "    none in the second language: 1", "    invents a language: 1",
+    "", "broke a rule",
+    "old  es+en swimming: none in the second language  [clase de natación | los jueves | la alberca | mi hija]",
+    "old  en only seat: invents a language  [aisle seat | book my flight | the plane | asiento de pasillo]",
+    "", "read these: a word the checker doesn't know, which may be fine or in a language nobody used",
+    "old  en only key: Ersatzschlüssel",
   ]);
-  assert.equal(out.length, 8);
 });

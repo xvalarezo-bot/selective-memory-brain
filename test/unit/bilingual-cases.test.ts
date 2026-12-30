@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ARMS, ARM_NAMES, HELD_OUT, NEW_PAIRS, OFF_TOPIC, SETS, WORD_ASKS, type Pair, type Two } from "../../scripts/bilingual-cases.js";
-import { buildArms, byMeaning, tables } from "../../scripts/eval/bilingual.js";
+import { brokenTargets, buildArms, byMeaning, guardTable, tables } from "../../scripts/eval/bilingual.js";
 import { CONCEPTS, bare } from "../../scripts/accent-cases.js";
 import { cueProblem, normalizeText } from "../../src/text.js";
 
@@ -56,8 +56,8 @@ test("every arm but the first gives four cues, all from the right language", () 
 test("the arms ask the same messages of the same memories, and only the cues differ", () => {
   const { brains, cases } = buildArms();
   assert.equal(new Set(cases.map(c => c.id)).size, cases.length);
-  // 4 arms x (40 pairs x 2 memories x 2 asks + 20 Spanglish x 2 + 4 accounts x 30 off topic)
-  assert.equal(cases.length, 4 * (160 + 40 + 120));
+  // 4 arms x (40 pairs x 2 memories x 2 asks + 20 Spanglish x 2 + 20 with a word x 2 x 2 + 4 accounts x (30 off topic + 85 held out))
+  assert.equal(cases.length, 4 * (160 + 40 + 80 + 460));
   const shape = (arm: string) => cases.filter(c => c.brain.startsWith(`${arm}|`)).map(c => [c.id.slice(arm.length), c.message, c.want]);
   for (const arm of ARM_NAMES) {
     assert.deepEqual(shape(arm), shape("two"), arm);
@@ -76,17 +76,22 @@ test("the tables count what they say: a made-up model that hears one language at
   // the message can reach the floor. What must come out is then known exactly.
   const { cases, brains } = buildArms();
   const at = new Map<string, [string, Two]>();
-  for (const x of PAIRS) for (const l of ["en", "es"] as const) for (const t of [x[l].summary, x[l].ask, ...x[l].cues]) at.set(t, [x.id, l]);
+  for (const x of PAIRS) for (const l of ["en", "es"] as const) for (const t of [x[l].summary, x[l].ask, ...x[l].cues, ...(WORD_ASKS[x.id] ? [WORD_ASKS[x.id][l]] : [])]) at.set(t, [x.id, l]);
   at.delete("KX-41"); // the one cue that is the same in both languages
   const topics = [...new Set(PAIRS.map(x => x.id))];
-  const embedder = { name: "made-up", dims: 1, embedMany: async (texts: string[]) => texts.map(t => {
+  // Everything in Spanish that belongs nowhere is 0.5 alike to every Spanish
+  // text, as on the built-in model.
+  const quietEs = new Set([...OFF_TOPIC.es, ...HELD_OUT.es]);
+  const embedder = { name: "made-up", englishOnly: true, embedMany: async (texts: string[]) => texts.map(t => {
     const v = new Array(topics.length * 3 + 1).fill(0), here = at.get(t);
+    if (quietEs.has(t)) { topics.forEach((_, i) => { v[i * 3 + 2] = 0.6; }); return v; }
     if (!here) { v[v.length - 1] = 1; return v; }
     const k = topics.indexOf(here[0]) * 3;
     v[k] = Math.sqrt(0.3); v[k + (here[1] === "en" ? 1 : 2)] = Math.sqrt(0.7);
     return v;
   }) };
-  const out = await byMeaning(embedder as never, 0.4, 2);
+  const { without, guarded } = await byMeaning(embedder, 0.4, 2);
+  const out = tables(without);
   const line = (from: number, start: string) => out.slice(from).find(l => l.startsWith(start))!.slice(start.length).trim().split(/\s{2,}/);
   const sweep = out.indexOf("== both sets: sweep hit@2");
   assert.deepEqual(line(sweep, "English asks, English memory"), ["40/40 100%", "40/40 100%", "40/40 100%", "40/40 100%"]);
@@ -95,13 +100,40 @@ test("the tables count what they say: a made-up model that hears one language at
   assert.ok(out.includes("3+1  English asks, Spanish memory: +40 -0 of 40"));
   assert.ok(out.includes("2+2  Spanish asks, Spanish memory: +0 -0 of 40"));
   assert.ok(cases.length && Object.keys(brains).length === 16);
+  // The guard: only a Spanish message with a word of a cue still wakes one.
+  const guard = guardTable(without, guarded);
+  assert.ok(guard.includes("  Spanish message, English memory: 30 -> 3 of 30"), guard.join("\n"));
+  assert.ok(guard.includes("  English asks, English memory: 40 -> 40 of 40"));
+  assert.ok(guard.includes("  Spanish asks, English memory: 40 -> 0 of 40"));
+  assert.ok(guard.includes("  Spanish asks with a cue's word, English memory: 20 -> 20 of 20"));
+  // A word that is only in the summary doesn't count: these memories have cues.
+  assert.ok(guard.includes("  Spanish message, Spanish memory: 30 -> 5 of 30") && guard.includes("  held out: Spanish message, Spanish memory: 60 -> 4 of 60"), guard.join("\n"));
+  // (Three messages share a word by chance, and here every one is close enough.)
+  const three = "Spanish message, English memory: 3 of 30 woke something, more than 1 in 15";
+  assert.deepEqual(brokenTargets(without, guarded), [three]);
+  assert.deepEqual(brokenTargets(without, without), [
+    "Spanish message, English memory: 30 of 30 woke something, more than 1 in 15",
+    "held out: Spanish message, English memory: 60 of 60 woke something, more than 1 in 15",
+  ]);
+  // Losing one English hit, or three of the Spanish ones with a word, is a miss.
+  const lose = (group: string, n: number) => ({ ...guarded, rows: guarded.rows.map(r => r.id.startsWith("3+1|") && r.group === group && n-- > 0 ? { ...r, sweep: null } : r) });
+  assert.deepEqual(brokenTargets(without, lose("English asks, English memory", 1)), [three, "English asks, English memory: 40 -> 39 hits, and the guard may not touch English"]);
+  assert.deepEqual(brokenTargets(without, lose("Spanish asks with a cue's word, English memory", 2)), [three]);
+  assert.deepEqual(brokenTargets(without, lose("Spanish asks with a cue's word, English memory", 3)), [three, "Spanish asks with a cue's word, English memory: 17 of 20 hits, fewer than 9 in 10"]);
+  // A search has a floor of its own, 0.15 under the sweep's: 0.3 across languages is over it.
+  const recall = out.indexOf("== both sets: recall hit@10");
+  assert.deepEqual(line(recall, "English asks, Spanish memory")[0], "40/40 100%");
+  // Another model is never guarded, so both runs are the same there.
+  const other = await byMeaning({ ...embedder, englishOnly: false }, 0.46, 2), higher = tables(other.without);
+  assert.deepEqual(other.guarded.rows, other.without.rows);
+  assert.deepEqual(higher.slice(higher.indexOf("== both sets: recall hit@10")).find(l => l.startsWith("English asks, Spanish memory"))!.match(/\d+\/40/g), ["0/40", "0/40", "40/40", "40/40"]);
 });
 
 test("tables: third place is no sweep hit, and a lost message shows as lost", () => {
   const row = (arm: string, sweep: number | null, id = "x", group = "English asks, English memory", woke = sweep ?? 0) => ({ id: `${arm}|new|en|${group}|${id}`, section: "", group, woke, sweep, recall: 1, sweepScore: null, recallScore: null, never: null, sweepSim: null, neverSim: null });
   const out = tables({ embedder: "hash", matcher: "m", rows: [row("two", 2), row("same 4", 1), row("3+1", 3), row("2+2", null),
     ...["two", "same 4", "3+1", "2+2"].map(a => row(a, null, "missed by all")),
-    row("same 4", null, "1", "Spanish asks, English memory, off topic"), row("2+2", null, "1", "Spanish asks, English memory, off topic", 2)] });
+    row("same 4", null, "1", "Spanish message, English memory"), row("2+2", null, "1", "Spanish message, English memory", 2)] });
   const k = out.indexOf("== both sets: sweep hit@2");
   assert.match(out[k + 2], /1\/2 50%\s+1\/2 50%\s+0\/2 0%\s+0\/2 0%$/);
   assert.ok(out.includes("3+1  English asks, English memory: +0 -1 of 2"));

@@ -6,8 +6,9 @@
 //   EMBED_PROVIDER=openai npm run calibrate:recall
 //   npm run calibrate:recall -- --check      # exit 1 if the default threshold scores poorly
 //
-// It also prints how much two-language cues help with this embedder (made-up
-// cases, by meaning only, no pass or fail; see eval/bilingual.ts).
+// It also prints how much two-language cues help with this embedder, without
+// and with the guard on messages in other languages (made-up cases, by meaning
+// only; see eval/bilingual.ts). With --check the guard's targets have to hold.
 //
 // It then checks the dream thresholds on the pairs in dream-cases.ts with the
 // same embedder (see calibrate-dreams.ts), so the recall check in CI covers both.
@@ -18,8 +19,7 @@
 import { createEmbedder } from "../src/embeddings.js";
 import { defaultThreshold } from "../src/config.js";
 import { RECALL_CASES } from "./recall-cases.js";
-import { dump } from "./eval/dump-vectors.js";
-import { byMeaning } from "./eval/bilingual.js";
+import { brokenTargets, byMeaning, guardTable, tables } from "./eval/bilingual.js";
 import { DREAM_BARS, calibrateDreams } from "./calibrate-dreams.js";
 
 const provider = (process.env.EMBED_PROVIDER ?? "local") as "local" | "openai" | "hash";
@@ -75,8 +75,9 @@ async function main() {
       if (should !== did) console.log(`${did ? "WRONG" : "MISS "} ${s.toFixed(3)}  "${m.text}"  ->  ${memories[k].summary}`);
     }));
   }
-  if (process.env.CI) await dump(embedder);
-  const bilingual = await byMeaning(embedder, current, 5);
+  const { without, guarded } = await byMeaning(embedder, current, 5);
+  const broken = embedder.englishOnly ? brokenTargets(without, guarded) : [];
+  const bilingual = [...(embedder.englishOnly ? [...guardTable(without, guarded), ""] : []), ...tables(guarded)];
   console.log(["", "cues in one language against cues in two", ...bilingual].join("\n"));
   const dreams = await calibrateDreams(embedder, provider);
   console.log(dreams.lines.join("\n"));
@@ -95,6 +96,10 @@ async function main() {
   }
   if (check && (now.precision < 0.8 || now.recall < 0.6)) {
     console.error(`\nthe current threshold scores below the bar (precision >= 0.8, recall >= 0.6)`);
+    process.exit(1);
+  }
+  if (check && broken.length) {
+    console.error(`\nthe guard on the built-in model misses its targets:\n${broken.join("\n")}`);
     process.exit(1);
   }
   if (check && !dreams.ok) {

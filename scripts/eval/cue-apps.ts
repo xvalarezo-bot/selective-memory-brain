@@ -10,7 +10,7 @@
 // (new=a.json new=b.json); their counts are added up. Made-up text only.
 
 import { readFileSync } from "node:fs";
-import { CUE_CASES, checkCues, unplaced, type Problem } from "../cue-cases.js";
+import { CUE_CASES, checkCues, type Problem } from "../cue-cases.js";
 import { STRINGS } from "../../web/src/i18n.js";
 
 /** The line on cues in the full version for pasting, before Dec 30 2026. */
@@ -39,23 +39,24 @@ export function parseAnswer(text: string): Answer {
   return got;
 }
 
-/** One line of counts per wording and rule, then every cue set that broke it. */
+/** One line of counts per wording, then every set of cues that broke a rule or
+ *  has to be read. A set with a word the checker doesn't know is never counted
+ *  as following the rule. */
 export function score(answers: { name: string; answer: Answer }[]): string[] {
-  const out: string[] = [], detail: string[] = [];
+  const out: string[] = [], broke: string[] = [], toRead: string[] = [];
   for (const name of new Set(answers.map(a => a.name))) {
-    const runs = answers.filter(a => a.name === name), seen = new Map<Problem, number>();
-    let ok = 0, two = 0, needTwo = 0, english = 0, needEnglish = 0;
+    const runs = answers.filter(a => a.name === name), seen = new Map<Problem, number>(), of = runs.length * CUE_CASES.length;
+    let follows = 0, breaks = 0, read = 0;
     for (const { answer } of runs) CUE_CASES.forEach((c, i) => {
-      const cues = answer[i + 1], bad = checkCues(c, cues), left = unplaced(c, cues);
-      if (!bad.length) ok++;
-      if (c.other) { needTwo++; if (!bad.some(b => b.startsWith("none in"))) two++; } else { needEnglish++; if (!bad.includes("invents a language")) english++; }
-      for (const b of bad) seen.set(b, (seen.get(b) ?? 0) + 1);
-      if (bad.length) detail.push(`${name}  ${c.id}: ${bad.join(", ")}  [${cues.join(" | ")}]${left.length ? `  couldn't place: ${left.join(" | ")}` : ""}`);
+      const cues = answer[i + 1], v = checkCues(c, cues), line = `${name}  ${c.id}: `;
+      if (v.problems.length) { breaks++; broke.push(`${line}${v.problems.join(", ")}  [${cues.join(" | ")}]`); }
+      else if (v.read.length) read++; else follows++;
+      if (v.read.length) toRead.push(`${line}${v.read.join(" | ")}`);
+      for (const p of v.problems) seen.set(p, (seen.get(p) ?? 0) + 1);
     });
-    out.push(`${name}: ${runs.length} answer${runs.length === 1 ? "" : "s"}; follows every rule ${ok}/${runs.length * CUE_CASES.length}; both languages where two are due ${two}/${needTwo}; stays in English for English only ${english}/${needEnglish}`,
-      ...[...seen].map(([b, n]) => `    ${b}: ${n}`));
+    out.push(`${name}: ${runs.length} answer${runs.length === 1 ? "" : "s"}, ${of} sets of cues; follow the rule ${follows}, break it ${breaks}, to be read first ${read}`, ...[...seen].map(([p, n]) => `    ${p}: ${n}`));
   }
-  return [...out, ...(detail.length ? ["", "read these: the checker knows only its own word lists", ...detail] : [])];
+  return [...out, ...(broke.length ? ["", "broke a rule", ...broke] : []), ...(toRead.length ? ["", "read these: a word the checker doesn't know, which may be fine or in a language nobody used", ...toRead] : [])];
 }
 
 function main() {
