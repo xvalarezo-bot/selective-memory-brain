@@ -18,6 +18,7 @@
 import { createEmbedder } from "../src/embeddings.js";
 import { defaultThreshold } from "../src/config.js";
 import { RECALL_CASES } from "./recall-cases.js";
+import { dump } from "./eval/dump-vectors.js";
 import { byMeaning } from "./eval/bilingual.js";
 import { DREAM_BARS, calibrateDreams } from "./calibrate-dreams.js";
 
@@ -74,6 +75,7 @@ async function main() {
       if (should !== did) console.log(`${did ? "WRONG" : "MISS "} ${s.toFixed(3)}  "${m.text}"  ->  ${memories[k].summary}`);
     }));
   }
+  if (process.env.CI) await dump(embedder);
   const bilingual = await byMeaning(embedder, current, 5);
   console.log(["", "cues in one language against cues in two", ...bilingual].join("\n"));
   const dreams = await calibrateDreams(embedder, provider);

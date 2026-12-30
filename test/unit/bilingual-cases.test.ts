@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ARMS, ARM_NAMES, NEW_PAIRS, OFF_TOPIC, SETS, type Pair, type Two } from "../../scripts/bilingual-cases.js";
+import { ARMS, ARM_NAMES, HELD_OUT, NEW_PAIRS, OFF_TOPIC, SETS, WORD_ASKS, type Pair, type Two } from "../../scripts/bilingual-cases.js";
 import { buildArms, byMeaning, tables } from "../../scripts/eval/bilingual.js";
 import { CONCEPTS, bare } from "../../scripts/accent-cases.js";
 import { cueProblem, normalizeText } from "../../src/text.js";
@@ -108,4 +108,30 @@ test("tables: third place is no sweep hit, and a lost message shows as lost", ()
   const under = (title: string, start: string) => { const i = out.findIndex(l => l.startsWith(`== ${title}`)); return out.slice(i).find(l => l.startsWith(start))!.slice(start.length).trim().split(/\s{2,}/); };
   assert.deepEqual(under("both sets: wrong memories woken per message", "English asks, English memory"), ["0.50", "0.00", "1.00", "0.00"]);
   assert.deepEqual(under("both sets: off-topic messages", "Spanish message, English memory"), ["0/0 NaN%", "0/1 0%", "0/0 NaN%", "1/1 100%"]);
+});
+
+test("the held-out messages are new, and some share a word with a cue by chance", () => {
+  assert.deepEqual(Object.fromEntries(Object.entries(HELD_OUT).map(([k, l]) => [k, l.length])), { en: 30, es: 30, sg: 10, other: 15 });
+  const all = Object.values(HELD_OUT).flat(), seen = new Set([...OFF_TOPIC.en, ...OFF_TOPIC.es, ...PAIRS.flatMap(x => [x.en.ask, x.es.ask])]);
+  assert.equal(new Set(all).size, 85);
+  assert.deepEqual(all.filter(m => seen.has(m)), []);
+  // "¿por qué el cielo es azul?" and "vestido azul": a guard that asks for a
+  // shared word has to be tried on messages that share one for no reason.
+  const words = (t: string) => normalizeText(bare(t)).split(" ").filter(w => cueProblem(w) === null);
+  const cues = new Set(PAIRS.flatMap(x => [...x.en.cues, ...x.es.cues]).flatMap(words));
+  const shared = (list: string[]) => [...new Set(list.flatMap(words).filter(w => cues.has(w)))].sort();
+  assert.deepEqual(Object.fromEntries(Object.entries(HELD_OUT).map(([k, l]) => [k, shared(l)])), {
+    en: ["blue", "chapel", "rules", "table", "three"], es: ["azul", "capilla", "huevo", "reglas", "tres"], sg: ["tres"], other: ["azul", "tres"],
+  });
+});
+
+test("the word messages share a word with the first cue, and two hold a whole cue", () => {
+  assert.deepEqual(Object.keys(WORD_ASKS), NEW_PAIRS.map(x => x.id));
+  const whole: string[] = [];
+  for (const x of NEW_PAIRS) for (const l of ["en", "es"] as const) {
+    const ask = WORD_ASKS[x.id][l];
+    assert.ok(echo(x[l].cues[0], ask).length, `${x.id} ${l}`);
+    if (x[l].cues.some(c => ` ${normalizeText(ask)} `.includes(` ${normalizeText(c)} `))) whole.push(`${x.id} ${l}`);
+  }
+  assert.deepEqual(whole, ["haircut en", "compost es"]);
 });

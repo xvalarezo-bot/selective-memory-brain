@@ -93,9 +93,11 @@ export async function byMeaning(embedder: Embedder, floor: number, limit: number
   const rows = cases.map(c => {
     const v = vec.get(c.message)!;
     const ranked = brains[c.brain].map(m => ({ id: m.id, sim: Math.max(...[m.summary, ...m.cues].filter(t => !cueProblem(t)).map(t => cos(v, vec.get(t)!))) })).sort((a, b) => b.sim - a.sim);
+    // A search has a floor too: Brain.search takes the sweep's, less 0.15.
+    const searched = ranked.filter(m => m.sim >= Math.max(0.2, floor - 0.15)).slice(0, 10);
     const place = (list: typeof ranked) => { const k = list.findIndex(m => m.id === c.want); return k < 0 ? null : k + 1; };
     const woke = ranked.filter(m => m.sim >= floor).slice(0, limit);
-    return { id: c.id, section: c.section, group: c.group, woke: woke.length, sweep: place(woke), recall: place(ranked.slice(0, 10)), sweepScore: null, recallScore: null, never: null, sweepSim: null, neverSim: null };
+    return { id: c.id, section: c.section, group: c.group, woke: woke.length, sweep: place(woke), recall: place(searched), sweepScore: null, recallScore: null, never: null, sweepSim: null, neverSim: null };
   });
   return tables({ embedder: embedder.name as Run["embedder"], matcher: `meaning only, no database; floor ${floor.toFixed(2)}, at most ${limit} wake`, rows });
 }

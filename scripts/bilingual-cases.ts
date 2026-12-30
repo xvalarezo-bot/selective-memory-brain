@@ -111,4 +111,63 @@ export const ARM_NAMES = Object.keys(ARMS) as Arm[];
 
 /** Off-topic messages in both languages: nothing should wake. */
 export const OFF_TOPIC: Record<Two, string[]> = { en: QUIET.en, es: QUIET.es };
+
+/** More messages that should wake nothing, for the guard on the built-in model
+ *  (src/meaning-guard.ts). Written and committed before the guard, and not used
+ *  to choose its numbers: they are the check on it. Ordinary chat, short
+ *  replies included, and three languages the instructions never mention. */
+export const HELD_OUT: Record<Two | "sg" | "other", string[]> = {
+  en: [
+    "thanks, that's perfect", "make it shorter and a bit friendlier", "what's the difference between a llama and an alpaca", "write a regex that matches a hex color",
+    "ok, go on", "who painted the Sistine Chapel ceiling", "summarize this article in three bullets", "why do cats purr", "convert 70 miles per hour to kilometers",
+    "give me a synonym for stubborn", "is Pluto a planet again", "explain compound interest like I'm twelve", "what year did the Titanic sink", "can you fix the grammar in this paragraph",
+    "how does a heat pump work", "write a haiku about traffic", "what's the capital of Mongolia", "tell me a joke about accountants", "how long do I boil an egg", "is it safe to mix bleach and ammonia",
+    "draft a polite no to a sales pitch", "what does the fox say", "which element has the symbol W", "no, the second option", "compare Rust and Go for a small CLI",
+    "when was the printing press invented", "how do tides work", "turn this list into a table", "what are the rules of offside", "why is the sky blue",
+  ],
+  es: [
+    "gracias, quedó perfecto", "hazlo más corto y un poco más amable", "¿cuál es la diferencia entre una llama y una alpaca?", "escribe una expresión regular para un color hexadecimal",
+    "sí, dale", "¿quién pintó el techo de la Capilla Sixtina?", "resume este artículo en tres puntos", "¿por qué ronronean los gatos?", "convierte 70 millas por hora a kilómetros",
+    "dame un sinónimo de terco", "¿Plutón ya es planeta otra vez?", "explícame el interés compuesto como si tuviera doce años", "¿en qué año se hundió el Titanic?", "corrige la gramática de este párrafo",
+    "¿cómo funciona una bomba de calor?", "escribe un haiku sobre el tráfico", "¿cuál es la capital de Mongolia?", "cuéntame un chiste de contadores", "¿cuánto tiempo hiervo un huevo?", "¿es peligroso mezclar cloro con amoniaco?",
+    "redacta un no amable para un vendedor", "que significa la palabra resiliencia", "que elemento tiene el simbolo W", "no, la segunda opción", "compara Rust y Go para un programa chico",
+    "cuando se invento la imprenta", "¿cómo funcionan las mareas?", "pasa esta lista a una tabla", "¿cuáles son las reglas del fuera de juego?", "¿por qué el cielo es azul?",
+  ],
+  sg: [
+    "gracias bro, that works", "hazlo más short y un poco más friendly", "¿cuál es la difference entre TCP y UDP?", "ok pero en inglés please", "resume este article en tres bullets",
+    "dame un synonym de terco", "¿cómo funciona un heat pump?", "write it otra vez pero más formal", "¿cuál es el capital de Mongolia?", "cuéntame un joke de contadores",
+  ],
+  other: [
+    "merci, c'est parfait", "quelle est la capitale de la Mongolie ?", "pourquoi le ciel est-il bleu ?", "résume cet article en trois points", "explique-moi les marées",
+    "obrigado, ficou ótimo", "qual é a capital da Mongólia?", "por que o céu é azul?", "resuma este artigo em três pontos", "me conta uma piada de contador",
+    "danke, das passt so", "was ist die Hauptstadt der Mongolei?", "warum ist der Himmel blau?", "空はなぜ青いの？", "モンゴルの首都はどこ？",
+  ],
+};
+
+/** The new facts asked about the way people often do: with one word of the
+ *  first cue in that language, never the whole cue but
+ *  for "haircut" and "la composta". For what a guard that wants
+ *  a shared word still lets through. */
+export const WORD_ASKS: Record<string, Record<Two, string>> = {
+  remote: { en: "the remote died again, what does it need?", es: "se murió otra vez el control, ¿qué lleva?" },
+  wifi: { en: "what's the wifi for people who come over?", es: "¿cuál es el wifi para la gente que viene?" },
+  knee: { en: "how many minutes was I doing the exercises?", es: "¿cuántos minutos eran los ejercicios?" },
+  plumber: { en: "where do I turn the valve?", es: "¿dónde está la llave para que deje de salir agua?" },
+  anniversary: { en: "what did we settle on for our anniversary?", es: "¿en qué quedamos para el aniversario?" },
+  suitcase: { en: "can I take the big suitcase to Peru?", es: "¿puedo llevarme la maleta grande a Perú?" },
+  coffee: { en: "is it too late for a coffee?", es: "¿ya es muy tarde para un café?" },
+  landlord: { en: "how early do I tell the landlord?", es: "¿con cuánto tiempo le digo al casero?" },
+  podcast: { en: "are we doing the podcast on Tuesday?", es: "¿el martes hacemos el pódcast?" },
+  snowtires: { en: "who has my tires?", es: "¿quién tiene mis llantas?" },
+  volcano: { en: "when is the volcano thing due?", es: "¿para cuándo es lo del volcán?" },
+  freezer: { en: "where should I plug in the freezer?", es: "¿dónde enchufo el congelador?" },
+  haircut: { en: "do I need a haircut before the trip?", es: "¿me toca corte antes del viaje?" },
+  choir: { en: "did the choir change rooms?", es: "¿el coro cambió de lugar?" },
+  bees: { en: "should I open my beehives now?", es: "¿abro mis colmenas ahora?" },
+  dress: { en: "is my dress ready?", es: "¿ya está mi vestido?" },
+  compost: { en: "does this go in the compost?", es: "¿esto va en la composta?" },
+  motorcycle: { en: "how long is the motorcycle thing?", es: "¿cuánto dura lo de la moto?" },
+  jam: { en: "how much sugar for the jam?", es: "¿cuánta azúcar lleva la mermelada?" },
+  telescope: { en: "the telescope is full of dust", es: "el telescopio está lleno de polvo" },
+};
 export { FILLER };
