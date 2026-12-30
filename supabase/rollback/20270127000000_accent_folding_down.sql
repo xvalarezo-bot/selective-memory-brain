@@ -290,6 +290,7 @@ $$;
 drop trigger memory_cues_keep_fold on public.memory_cues;
 drop function public.memory_cues_keep_fold();
 alter table public.memory_cues drop column cue_fold;
+drop function if exists public.brain_stay_behind(double precision, double precision);
 drop function public.brain_fold_terms(text[]);
 drop function public.brain_fold(text);
 commit;

@@ -39,17 +39,24 @@ When a message arrives (`brain_sweep`), the server:
 5. Adds any reminders that are due. A reminder fires once.
 
 **Accents.** An exact match doesn't depend on typing accents (`20270127000000_accent_folding`, in both matchers): "reunion"
-wakes the cue "reunión" and the other way round. Only the letters a to z lose their marks, so が is still not か, and ø, ł
-and ß stay letters of their own. An n in the message may stand for a cue's ñ ("manana" wakes "mañana"), because people type
-it on keyboards without one; a ñ in the message is never an n, so "año" doesn't wake "ano". The spelling as typed comes
-first: when an active memory has the cue exactly as typed, the same cue with other accents (papá and papa) still wakes but
-gets no exact bonus and no word score, so it ranks on meaning alone and passes no true match because of this. The price is that a
-look-alike whose twin isn't saved wakes like the word itself. Rare words follow the same rule. This is for matching only:
-`cue_norm`, `summary_norm` and `normalizeText`, which decide what is a duplicate, keep accents. The folded form is kept in
-`memory_cues.cue_fold` as a cue is saved, only for cues with an accent. Empty means "not kept": the matcher works it out,
-at about 0.02 ms a cue, so cues from before the migration and rows from a backup match the same. The last look of a search,
-the words of a summary in order (`summary_norm`), still needs accents typed as saved. `scripts/eval/accents.sh` measures all
-of this on made-up cases in English, Spanish, Spanglish and Japanese, before and after.
+matches the cue "reunión" and the other way round. Only the letters a to z lose their marks, so が is still not か, and ø, ł
+and ß stay letters of their own. An n in the message may stand for a cue's ñ ("manana" matches "mañana"), because people type
+it on keyboards without one; a ñ in the message is never an n, so "año" doesn't match "ano". Two rules keep it from doing harm:
+
+- **The floor holds.** A cue spelled as typed wakes its memory whatever its meaning. In another spelling it is a match only if
+  its own similarity to the message reaches the floor, so ignoring accents wakes nothing far in meaning. Without a vector (the
+  embedding failed) only the spelling as typed counts. In the larger space such a match doesn't need a place in the top two.
+- **The spelling as typed comes first.** When an active memory has a cue with the word as typed, the same word with other
+  accents (papá and papa) is no match: its memories can still wake on meaning, but always below. And ignoring accents never
+  lifts a memory over one that has a cue spelled as typed. The matcher keeps them far enough apart for the strength and
+  importance that the server adds (`brain_stay_behind`): change that when the server's ranking changes.
+
+Rare words follow the same rule and wake nothing by themselves. This is for matching only: `cue_norm`, `summary_norm` and
+`normalizeText`, which decide what is a duplicate, keep accents. The folded form is kept in `memory_cues.cue_fold` as a cue is
+saved, only for cues with an accent. Empty means "not kept": the matcher works it out, at about 0.02 ms a cue, so cues from
+before the migration and rows from a backup match the same. A cue with two ñ matches when both are typed or neither is, not one
+of each. The last look of a search, the words of a summary in order (`summary_norm`), still needs accents typed as saved.
+`scripts/eval/accents.sh` measures all of this on made-up cases in English, Spanish, Spanglish and Japanese, before and after.
 
 Nothing is loaded when nothing matches. The one exception is standing rules: memories of the kind
 Standing rule with importance 70% or higher (up to 8) that the owner approved come back at every

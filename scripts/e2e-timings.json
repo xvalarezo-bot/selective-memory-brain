@@ -1,6 +1,6 @@
 {
  "test/drill/restore-drill.test.ts": 161,
- "test/e2e/accent-folding.test.ts": 12,
+ "test/e2e/accent-folding.test.ts": 120,
  "test/e2e/account-link-problem.test.ts": 2,
  "test/e2e/account-link-refused.test.ts": 3,
  "test/e2e/account-recovery.test.ts": 6,

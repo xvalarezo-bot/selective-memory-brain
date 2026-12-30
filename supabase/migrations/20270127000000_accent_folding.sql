@@ -13,14 +13,21 @@
 -- * ñ: an n in the message may stand for the ñ of a cue ("manana" wakes
 --   "mañana"), because people type it on keyboards that have no ñ. A ñ in
 --   the message is never an n, so "año" doesn't wake "ano".
--- * The spelling as typed comes first. When an active memory has the cue
---   exactly as typed, the same cue with other accents still wakes its
---   memories but gets no exact bonus: with papá and papa both saved, the one
---   not typed ranks on meaning alone, so it passes no true match because of
---   this. (Whole cues are compared: "mi papa" is another cue than "papá".)
+-- * Another spelling never skips the floor. A cue spelled as typed wakes its
+--   memory whatever its meaning, as before. The same cue with other accents
+--   counts as a match only if its own similarity to the message reaches the
+--   floor (p_threshold), so without a vector it doesn't count at all.
+-- * The spelling as typed comes first. When an active memory has a cue with the
+--   word as typed, the same word with other accents is no match: its memories
+--   can still wake on meaning, as before, but stay behind (mi papa / papá). And
+--   ignoring accents never lifts a memory over any that has a cue spelled as
+--   typed: those score as before (unless the message names another session or
+--   PR than theirs, see below), the others are held below them
+--   (brain_stay_behind). Five copies of papá can't push papa out.
 -- * The rare words a message shares with a memory follow the same rule: a word
 --   counts as typed if any active memory spells it that way, else without
---   accents.
+--   accents. They never wake anything by themselves. An identifier too:
+--   "sesion 4" conflicts with a cue "sesión 3".
 -- * Nothing else changes: the floors, the sweep's top two, the word weights,
 --   the x0.8 identifier conflict and what happens to text with no accents.
 --
@@ -31,7 +38,7 @@
 -- saved, and only for a cue that has an accent. An empty one means "not kept",
 -- never "none": the matcher then works it out from cue_norm. So the cues saved
 -- before this, and rows loaded with triggers off (backup/restore.sh), match
--- the same with nothing filled in, only a little slower (about 0.02 ms for
+-- the same with nothing filled in, only a little slower (about 0.01 ms for
 -- each cue with an accent).
 --
 -- That is why this is safe for the vector indexes. It adds one empty column
@@ -70,10 +77,23 @@ as $$
   select string_to_array(f, ' ') || case when position('ñ' in f) > 0 then string_to_array(replace(f, 'ñ', 'n'), ' ') end
   from (select public.brain_fold(array_to_string(p_terms, ' ')) as f) x;
 $$;
+-- A score held below another one, in the same order as before (with none to
+-- stay behind, the score as it is). The server ranks a
+-- sweep by score * (0.85 to 1, for strength) + (0 to 0.05, for salience), so
+-- this far below, no strength or salience can turn the two around (src/brain.ts).
+create function public.brain_stay_behind(p_score double precision, p_ahead double precision)
+returns double precision
+language sql immutable parallel safe
+set search_path = pg_catalog
+as $$
+  select least(p_score, 0.85 * p_ahead - 0.06 - 0.01 * (1 - p_score));
+$$;
 revoke execute on function public.brain_fold(text) from public, anon, authenticated;
 revoke execute on function public.brain_fold_terms(text[]) from public, anon, authenticated;
+revoke execute on function public.brain_stay_behind(double precision, double precision) from public, anon, authenticated;
 grant execute on function public.brain_fold(text) to service_role;
 grant execute on function public.brain_fold_terms(text[]) to service_role;
+grant execute on function public.brain_stay_behind(double precision, double precision) to service_role;
 
 create function public.memory_cues_keep_fold() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
@@ -85,6 +105,7 @@ $$;
 revoke execute on function public.memory_cues_keep_fold() from public, anon, authenticated;
 create trigger memory_cues_keep_fold before insert or update of cue_norm, cue_fold on public.memory_cues
   for each row execute function public.memory_cues_keep_fold();
+
 
 create or replace function public.brain_match_cues(
   p_owner uuid,
@@ -110,11 +131,12 @@ set jit = off
 as $$
   with msg as (
     select greatest(1, coalesce(array_length(string_to_array(nullif(p_message_norm, ''), ' '), 1), 0)) as words,
-           ' ' || p_message_norm || ' ' as typed, ' ' || public.brain_fold(p_message_norm) || ' ' as folded
+           ' ' || p_message_norm || ' ' as typed, f.t as folded, replace(f.t, 'ñ', 'n') as sound,
+           string_to_array(p_message_norm, ' ') as typed_words
+    from (select ' ' || public.brain_fold(p_message_norm) || ' ' as t) f
   ), base as materialized (
     select c.id, c.memory_id, c.cue_text, c.cue_norm, k.fold,
-           k.fold <> '' and (position(' ' || k.fold || ' ' in msg.folded) > 0
-             or (position('ñ' in k.fold) > 0 and position(' ' || replace(k.fold, 'ñ', 'n') || ' ' in msg.folded) > 0)) as exact,
+           k.fold <> '' and position(' ' || replace(k.fold, 'ñ', 'n') || ' ' in msg.sound) > 0 as alike,
            case when c.cue_norm = '' then 0
                 else array_length(string_to_array(c.cue_norm, ' '), 1) end as cue_words,
            case when c.embedding is null or p_embedding is null then null
@@ -128,31 +150,39 @@ as $$
   ), corpus as (
     select count(*)::double precision as n from active
   ), hits as materialized (
-    -- Cues whose words are in the message, spelled that way or not.
-    select b.id, b.memory_id, replace(b.fold, 'ñ', 'n') as word,
-           position(' ' || b.cue_norm || ' ' in msg.typed) > 0 as spelled
+    -- Cues whose words are in the message in some spelling. spelled: as typed.
+    -- folded: without accents, and an n in the message may stand for a ñ. The
+    -- rest (a cue "ano" on "año") match nothing and are here to be kept behind.
+    select b.id, b.memory_id, s.spelled,
+           not s.spelled and (position(' ' || b.fold || ' ' in msg.folded) > 0
+             or position(' ' || replace(b.fold, 'ñ', 'n') || ' ' in msg.folded) > 0) as folded,
+           string_to_array(replace(b.fold, 'ñ', 'n'), ' ') as words,
+           -- The words of it that the message spells another way.
+           coalesce(nullif(array(
+             select replace(w.plain, 'ñ', 'n')
+             from unnest(string_to_array(b.cue_norm, ' '), string_to_array(b.fold, ' ')) as w(own, plain)
+             where w.own <> all (msg.typed_words)), '{}'), string_to_array(replace(b.fold, 'ñ', 'n'), ' ')) as respelled
     from base b cross join msg
-    where b.exact
-  ), typed_words as (
-    select distinct h.word from hits h join active a on a.id = h.memory_id where h.spelled
-  ), earned as materialized (
-    -- The exact bonus: the cue as typed, or, when nobody's cue is spelled as
-    -- typed, the same word with other accents.
-    select h.id, h.spelled from hits h
-    where h.spelled or h.word not in (select word from typed_words)
+    cross join lateral (select position(' ' || b.cue_norm || ' ' in msg.typed) > 0 as spelled) s
+    where b.alike
+  ), typed_words as materialized (
+    -- The words of the cues that active memories spell as typed.
+    select array(select distinct w.word from hits h join active a on a.id = h.memory_id
+                 cross join lateral unnest(h.words) as w(word) where h.spelled) as words
   ), scored as (
-    select b.*, e.id is not null as earned, coalesce(e.spelled, false) as spelled
-    from base b left join earned e on e.id = b.id
+    select b.*, h.spelled is true as spelled, (h.spelled or (h.folded and b.similarity >= p_threshold and not h.respelled && (select words from typed_words))) is true as exact
+    from base b left join hits h on h.id = b.id
   ), per_memory as (
     select s.memory_id,
            bool_or(s.exact) as any_exact,
-           max(s.cue_words) filter (where s.earned) as exact_words,
+           max(s.cue_words) filter (where s.exact) as exact_words,
+           max(s.cue_words) filter (where s.spelled) as typed_words,
            max(s.similarity) as best_similarity
     from scored s
     group by s.memory_id
   ), cand as (
     -- Who may wake is decided here, before words are counted.
-    select p.*
+    select p.*, p.best_similarity >= p_threshold as on_meaning
     from per_memory p join memories m on m.id = p.memory_id
     where m.owner_id = p_owner and m.status = 'active'
       and (p.any_exact or p.best_similarity >= p_threshold)
@@ -180,12 +210,13 @@ as $$
   ), other as materialized (
     -- What to look for instead of the terms no active memory spells as typed.
     select distinct plain from q where term not in (select term from found)
+      and (plain = term or plain not in (select term from q))
   ), term_matches as materialized (
-    select memory_id, term from found
+    select memory_id, term, term in (select term from q) as spelled from found
     where term in (select term from q) or term in (select plain from other)
     union
     -- And in cues with accents: read only the few that hold such a word.
-    select c.memory_id, t.term
+    select c.memory_id, t.term, false
     from base b
     join active a on a.id = b.memory_id
     join memory_cues c on c.id = b.id
@@ -210,9 +241,11 @@ as $$
     cross join lateral unnest(public.brain_fold_terms(c.lex_terms)) as t(term)
     where b.memory_id in (select memory_id from cand) and (b.fold <> b.cue_norm or position('ñ' in b.fold) > 0)
   ), lex as materialized (
-    select ct.memory_id, sum(qi.idf) as s
-    from (select * from term_matches where memory_id in (select memory_id from cand)) ct join q_idf qi on qi.term = ct.term and qi.distinctive
-    group by ct.memory_id
+    -- The rare words shared as typed, and with those shared only without accents.
+    select t.memory_id, sum(qi.idf) filter (where t.spelled) as s, sum(qi.idf) as s_folded
+    from term_matches t join q_idf qi on qi.term = t.term and qi.distinctive
+    where t.memory_id in (select memory_id from cand)
+    group by t.memory_id
   ), fam as (
     -- Identifier kinds the message names, with the identifiers it names.
     select split_part(term, ':', 1) as family, term from q_df where position(':' in term) > 0
@@ -230,23 +263,48 @@ as $$
     select distinct on (s.memory_id) s.memory_id, s.cue_text, s.exact, s.similarity
     from scored s
     where s.memory_id in (select memory_id from cand)
-    order by s.memory_id, s.exact desc, s.spelled desc, s.earned desc, (case when s.exact then s.cue_words end) desc nulls last, s.similarity desc nulls last
-  ), ranked as (
-    select c.memory_id, b.cue_text, b.exact, b.similarity, c.best_similarity, w.lexical,
+    order by s.memory_id, s.exact desc, (case when s.exact then s.cue_words end) desc nulls last, s.similarity desc nulls last
+  ), scores as (
+    -- Each memory's score as typed, which is all a memory with a cue spelled
+    -- as typed gets, and its score with accents ignored. on_meaning: it would be
+    -- here without ignoring them, so it keeps the place it has as typed.
+    select c.memory_id, c.best_similarity, c.on_meaning, c.typed_words is not null as is_typed,
+           w.spelled as lexical, w.folded as lexical_folded,
+           (case when c.typed_words is not null then
+                   1 - (1 - (0.25 + 0.25 * least(1.0, c.typed_words::double precision / msg.words))) * (1 - w.sem)
+                 else w.sem end) * w.fit as score,
            (case when c.exact_words is not null then
-                   1 - (1 - (0.25 + 0.25 * least(1.0, c.exact_words::double precision / msg.words))) * (1 - w.sem)
-                 else w.sem end)
-           * (case when x.memory_id is null then 1.0 else 0.8 end) as activation
+                   1 - (1 - (0.25 + 0.25 * least(1.0, c.exact_words::double precision / msg.words))) * (1 - w.sem_folded)
+                 else w.sem_folded end) * w.fit as score_folded
     from cand c
-    join best b on b.memory_id = c.memory_id
     cross join msg
     left join lex l on l.memory_id = c.memory_id
     left join conflict x on x.memory_id = c.memory_id
     cross join lateral (
-      select coalesce(l.s / (l.s + 5), 0.0) as lexical,
-             1 - (1 - greatest(0.0, least(1.0, coalesce(c.best_similarity, 0.0))))
-               * (1 - 0.5 * coalesce(l.s / (l.s + 5), 0.0)) as sem
+      select coalesce(l.s / (l.s + 5), 0.0) as spelled, coalesce(l.s_folded / (l.s_folded + 5), 0.0) as folded,
+             1 - greatest(0.0, least(1.0, coalesce(c.best_similarity, 0.0))) as far,
+             case when x.memory_id is null then 1.0 else 0.8 end as fit
+    ) v
+    cross join lateral (
+      select v.spelled, v.folded, v.fit, 1 - v.far * (1 - 0.5 * v.spelled) as sem, 1 - v.far * (1 - 0.5 * v.folded) as sem_folded
     ) w
+  ), behind as (
+    -- The lowest place that each memory with another spelling must stay under:
+    -- that of the memories whose cue has the same word as typed.
+    select h.memory_id, min(s.score) as score
+    from hits h join hits t on t.spelled and t.words && h.respelled
+    join scores s on s.memory_id = t.memory_id and s.is_typed
+    where not h.spelled
+    group by h.memory_id
+  ), ranked as (
+    select s.memory_id, b.cue_text, b.exact, b.similarity, s.best_similarity,
+           case when s.is_typed then s.lexical else s.lexical_folded end as lexical,
+           case when s.is_typed then s.score
+                else public.brain_stay_behind(greatest(case when s.on_meaning then s.score end, public.brain_stay_behind(s.score_folded, a.score)), o.score) end as activation
+    from scores s
+    join best b on b.memory_id = s.memory_id
+    cross join (select min(score) as score from scores where is_typed) a
+    left join behind o on o.memory_id = s.memory_id
   )
   select m.id, m.summary, m.type, m.actor, m.strength, m.salience, m.created_at, m.last_fired_at,
          r.cue_text, r.exact, r.similarity, r.best_similarity, r.lexical, r.activation
@@ -283,7 +341,9 @@ set jit = off
 as $$
   with msg as (
     select greatest(1, coalesce(array_length(string_to_array(nullif(p_message_norm, ''), ' '), 1), 0)) as words,
-           ' ' || p_message_norm || ' ' as typed, ' ' || public.brain_fold(p_message_norm) || ' ' as folded
+           ' ' || p_message_norm || ' ' as typed, f.t as folded, replace(f.t, 'ñ', 'n') as sound,
+           string_to_array(p_message_norm, ' ') as typed_words
+    from (select ' ' || public.brain_fold(p_message_norm) || ' ' as t) f
   ), near as materialized (
     -- The account's nearest semantic cues and their exact cosine distances,
     -- as brain_match_cues_large found them through the HNSW index.
@@ -291,8 +351,7 @@ as $$
   ), base as materialized (
     -- Every semantic cue, for exact cues and word counts. No vector is read.
     select c.id, c.memory_id, c.cue_text, c.cue_norm, k.fold,
-           k.fold <> '' and (position(' ' || k.fold || ' ' in msg.folded) > 0
-             or (position('ñ' in k.fold) > 0 and position(' ' || replace(k.fold, 'ñ', 'n') || ' ' in msg.folded) > 0)) as exact,
+           k.fold <> '' and position(' ' || replace(k.fold, 'ñ', 'n') || ' ' in msg.sound) > 0 as alike,
            case when c.cue_norm = '' then 0
                 else array_length(string_to_array(c.cue_norm, ' '), 1) end as cue_words,
            n.dist as near_dist
@@ -306,18 +365,25 @@ as $$
   ), corpus as (
     select count(*)::double precision as n from active
   ), hits as materialized (
-    -- Cues whose words are in the message, spelled that way or not.
-    select b.id, b.memory_id, replace(b.fold, 'ñ', 'n') as word,
-           position(' ' || b.cue_norm || ' ' in msg.typed) > 0 as spelled
+    -- Cues whose words are in the message in some spelling. spelled: as typed.
+    -- folded: without accents, and an n in the message may stand for a ñ. The
+    -- rest (a cue "ano" on "año") match nothing and are here to be kept behind.
+    select b.id, b.memory_id, s.spelled,
+           not s.spelled and (position(' ' || b.fold || ' ' in msg.folded) > 0
+             or position(' ' || replace(b.fold, 'ñ', 'n') || ' ' in msg.folded) > 0) as folded,
+           string_to_array(replace(b.fold, 'ñ', 'n'), ' ') as words,
+           -- The words of it that the message spells another way.
+           coalesce(nullif(array(
+             select replace(w.plain, 'ñ', 'n')
+             from unnest(string_to_array(b.cue_norm, ' '), string_to_array(b.fold, ' ')) as w(own, plain)
+             where w.own <> all (msg.typed_words)), '{}'), string_to_array(replace(b.fold, 'ñ', 'n'), ' ')) as respelled
     from base b cross join msg
-    where b.exact
-  ), typed_words as (
-    select distinct h.word from hits h join active a on a.id = h.memory_id where h.spelled
-  ), earned as materialized (
-    -- The exact bonus: the cue as typed, or, when nobody's cue is spelled as
-    -- typed, the same word with other accents.
-    select h.id, h.spelled from hits h
-    where h.spelled or h.word not in (select word from typed_words)
+    cross join lateral (select position(' ' || b.cue_norm || ' ' in msg.typed) > 0 as spelled) s
+    where b.alike
+  ), typed_words as materialized (
+    -- The words of the cues that active memories spell as typed.
+    select array(select distinct w.word from hits h join active a on a.id = h.memory_id
+                 cross join lateral unnest(h.words) as w(word) where h.spelled) as words
   ), q as materialized (
     -- The message's terms, as typed and without accents.
     select t.term, case when t.term ~ '[\u00C0-\u024F\u1E00-\u1EFF\u0300-\u036F]' then public.brain_fold(t.term) else t.term end as plain
@@ -337,12 +403,13 @@ as $$
   ), other as materialized (
     -- What to look for instead of the terms no active memory spells as typed.
     select distinct plain from q where term not in (select term from found)
+      and (plain = term or plain not in (select term from q))
   ), term_matches as materialized (
-    select memory_id, term from found
+    select memory_id, term, term in (select term from q) as spelled from found
     where term in (select term from q) or term in (select plain from other)
     union
     -- And in cues with accents: read only the few that hold such a word.
-    select c.memory_id, t.term
+    select c.memory_id, t.term, false
     from base b
     join active a on a.id = b.memory_id
     join memory_cues c on c.id = b.id
@@ -361,26 +428,29 @@ as $$
     -- also promote a memory by a rare word even when no entire cue matches.
     -- Score all cues of that memory, then apply the usual floor in cand.
     select b.memory_id
-    from base b join active a on a.id = b.memory_id
-    where b.exact
+    from hits b join active a on a.id = b.memory_id
+    where b.spelled or b.folded
     union
     select t.memory_id
     from term_matches t join q_idf qi on qi.term = t.term
     where p_semantic_top is null and qi.distinctive
   ), scored as (
-    select b.memory_id, b.cue_text, b.exact, b.cue_words,
-           e.id is not null as earned, coalesce(e.spelled, false) as spelled,
-           case when b.near_dist is not null then 1 - b.near_dist
+    select b.memory_id, b.cue_text, b.cue_words, h.spelled is true as spelled, s.similarity,
+           (h.spelled or (h.folded and s.similarity >= p_threshold and not h.respelled && (select words from typed_words))) is true as exact
+    from base b left join hits h on h.id = b.id
+    cross join lateral (
+      select case when b.near_dist is not null then 1 - b.near_dist
                 when p_embedding is not null and b.memory_id in (select h.memory_id from hit h) then (
                   select 1 - (c2.embedding_large <=> p_embedding::extensions.halfvec(3072))
                   from memory_cues c2
                   where c2.id = b.id and c2.owner_id = p_owner and c2.embedding_large is not null)
            end as similarity
-    from base b left join earned e on e.id = b.id
+    ) s
   ), per_memory as (
     select s.memory_id,
            bool_or(s.exact) as any_exact,
-           max(s.cue_words) filter (where s.earned) as exact_words,
+           max(s.cue_words) filter (where s.exact) as exact_words,
+           max(s.cue_words) filter (where s.spelled) as typed_words,
            max(s.similarity) as best_similarity
     from scored s
     group by s.memory_id
@@ -395,11 +465,12 @@ as $$
     limit greatest(coalesce(p_semantic_top, 0), 0)
   ), cand as (
     -- Word matches alone never bypass the floor or the sweep's top set.
-    select p.*
+    select p.*, o.n as on_meaning
     from per_memory p join memories m on m.id = p.memory_id
+    cross join lateral (select p.best_similarity >= p_threshold
+      and (p_semantic_top is null or p.memory_id in (select memory_id from sem_top)) as n) o
     where m.owner_id = p_owner and m.status = 'active'
-      and (p.any_exact or (p.best_similarity >= p_threshold
-           and (p_semantic_top is null or p.memory_id in (select memory_id from sem_top))))
+      and (p.any_exact or o.n)
       -- A memory this chat has already seen is left out before the limit, so
       -- later matches still surface once the top ones have all been shown.
       and (p_session is null or not exists (
@@ -415,9 +486,11 @@ as $$
     cross join lateral unnest(public.brain_fold_terms(c.lex_terms)) as t(term)
     where b.memory_id in (select memory_id from cand) and (b.fold <> b.cue_norm or position('ñ' in b.fold) > 0)
   ), lex as materialized (
-    select ct.memory_id, sum(qi.idf) as s
-    from (select * from term_matches where memory_id in (select memory_id from cand)) ct join q_idf qi on qi.term = ct.term and qi.distinctive
-    group by ct.memory_id
+    -- The rare words shared as typed, and with those shared only without accents.
+    select t.memory_id, sum(qi.idf) filter (where t.spelled) as s, sum(qi.idf) as s_folded
+    from term_matches t join q_idf qi on qi.term = t.term and qi.distinctive
+    where t.memory_id in (select memory_id from cand)
+    group by t.memory_id
   ), fam as (
     -- Identifier kinds the message names, with the identifiers it names.
     select split_part(term, ':', 1) as family, term from q_df where position(':' in term) > 0
@@ -435,23 +508,48 @@ as $$
     select distinct on (s.memory_id) s.memory_id, s.cue_text, s.exact, s.similarity
     from scored s
     where s.memory_id in (select memory_id from cand)
-    order by s.memory_id, s.exact desc, s.spelled desc, s.earned desc, (case when s.exact then s.cue_words end) desc nulls last, s.similarity desc nulls last
-  ), ranked as (
-    select c.memory_id, b.cue_text, b.exact, b.similarity, c.best_similarity, w.lexical,
+    order by s.memory_id, s.exact desc, (case when s.exact then s.cue_words end) desc nulls last, s.similarity desc nulls last
+  ), scores as (
+    -- Each memory's score as typed, which is all a memory with a cue spelled
+    -- as typed gets, and its score with accents ignored. on_meaning: it would be
+    -- here without ignoring them, so it keeps the place it has as typed.
+    select c.memory_id, c.best_similarity, c.on_meaning, c.typed_words is not null as is_typed,
+           w.spelled as lexical, w.folded as lexical_folded,
+           (case when c.typed_words is not null then
+                   1 - (1 - (0.25 + 0.25 * least(1.0, c.typed_words::double precision / msg.words))) * (1 - w.sem)
+                 else w.sem end) * w.fit as score,
            (case when c.exact_words is not null then
-                   1 - (1 - (0.25 + 0.25 * least(1.0, c.exact_words::double precision / msg.words))) * (1 - w.sem)
-                 else w.sem end)
-           * (case when x.memory_id is null then 1.0 else 0.8 end) as activation
+                   1 - (1 - (0.25 + 0.25 * least(1.0, c.exact_words::double precision / msg.words))) * (1 - w.sem_folded)
+                 else w.sem_folded end) * w.fit as score_folded
     from cand c
-    join best b on b.memory_id = c.memory_id
     cross join msg
     left join lex l on l.memory_id = c.memory_id
     left join conflict x on x.memory_id = c.memory_id
     cross join lateral (
-      select coalesce(l.s / (l.s + 5), 0.0) as lexical,
-             1 - (1 - greatest(0.0, least(1.0, coalesce(c.best_similarity, 0.0))))
-               * (1 - 0.5 * coalesce(l.s / (l.s + 5), 0.0)) as sem
+      select coalesce(l.s / (l.s + 5), 0.0) as spelled, coalesce(l.s_folded / (l.s_folded + 5), 0.0) as folded,
+             1 - greatest(0.0, least(1.0, coalesce(c.best_similarity, 0.0))) as far,
+             case when x.memory_id is null then 1.0 else 0.8 end as fit
+    ) v
+    cross join lateral (
+      select v.spelled, v.folded, v.fit, 1 - v.far * (1 - 0.5 * v.spelled) as sem, 1 - v.far * (1 - 0.5 * v.folded) as sem_folded
     ) w
+  ), behind as (
+    -- The lowest place that each memory with another spelling must stay under:
+    -- that of the memories whose cue has the same word as typed.
+    select h.memory_id, min(s.score) as score
+    from hits h join hits t on t.spelled and t.words && h.respelled
+    join scores s on s.memory_id = t.memory_id and s.is_typed
+    where not h.spelled
+    group by h.memory_id
+  ), ranked as (
+    select s.memory_id, b.cue_text, b.exact, b.similarity, s.best_similarity,
+           case when s.is_typed then s.lexical else s.lexical_folded end as lexical,
+           case when s.is_typed then s.score
+                else public.brain_stay_behind(greatest(case when s.on_meaning then s.score end, public.brain_stay_behind(s.score_folded, a.score)), o.score) end as activation
+    from scores s
+    join best b on b.memory_id = s.memory_id
+    cross join (select min(score) as score from scores where is_typed) a
+    left join behind o on o.memory_id = s.memory_id
   )
   select m.id, m.summary, m.type, m.actor, m.strength, m.salience, m.created_at, m.last_fired_at,
          r.cue_text, r.exact, r.similarity, r.best_similarity, r.lexical, r.activation
