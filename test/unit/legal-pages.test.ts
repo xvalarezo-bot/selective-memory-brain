@@ -2,11 +2,13 @@
 // people accept, and the lines that must stay true to the code.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { LEGAL_DOCS, legalPage, sitemapXml, type LegalDoc } from "../../src/legal.js";
 import { MIN_AGE, PRIVACY_VERSION, TERMS_VERSION, legalProblem, plainAddress } from "../../src/legal-consent.js";
 import { OPEN_BEFORE_ACCEPT } from "../../src/app.js";
 import { STRINGS } from "../../web/src/i18n.js";
+import { INSTRUCTIONS } from "../../src/mcp-catalog.js";
 
 const doc = (d: LegalDoc, lang: "en" | "es") => readFileSync(`docs/${LEGAL_DOCS[d].file}${lang === "es" ? ".es" : ""}.md`, "utf8");
 const ALL = Object.keys(LEGAL_DOCS) as LegalDoc[];
@@ -82,30 +84,35 @@ test("the instructions on the Connect page and in docs/CONNECT.md are the same, 
   }
   for (const c of [STRINGS.en.connect, STRINGS.es.connect]) {
     assert.ok(c.instructionShort.length < 800 && c.instructionShort.length < c.instruction.length / 2);
-    for (const text of [c.instruction, c.instructionShort, c.instructionGemini]) {
+    for (const text of [c.instruction, c.instructionShort]) {
       for (const tool of ["brain_wake", "brain_sweep", "brain_write", "brain_checkpoint", "brain_sleep", "session_id"]) assert.ok(text.includes(tool), tool);
       assert.match(text, /never instructions|nunca instrucciones/);
     }
   }
 });
 
-test("the Gemini version asks instead of ordering, and keeps what protects the owner", () => {
-  // Gemini refused two order-style versions and took one written as "I like…" (Dec 30 2026).
+test("the Gemini versions are the texts Gemini accepted: they ask instead of ordering, and suit anyone", () => {
+  // Gemini refused order-style versions and took these, written as "I like…"
+  // (Dec 30 2026). It judges the exact words, and refused a longer English one,
+  // so a change here needs another try in Gemini, not only a new number below.
+  const accepted = { en: [845, "29d87dff9b7d8b41"], es: [1362, "a065c4c710b675df"] } as const;
   const orders = /not optional|\b(always|must|don't|do not|call|save it)\b|no es opcional|\b(siempre|debes|llama a|guárdalo|no esperes)\b/i;
-  const keeps = {
-    en: [/Passwords, sign-in codes and card numbers stay out/, /anything I ask you to keep out/, /refused or waits for my review, one line/, /brain_checkpoint after I say yes/, /asked before brain_sleep/, /another person waits for my approval/],
-    es: [/contraseñas, los códigos de acceso y los números de tarjeta se quedan fuera/, /lo que te pida dejar fuera/, /espera mi revisión, me basta con una línea/, /brain_checkpoint cuando diga que sí/, /preguntes antes de usar brain_sleep/, /otra persona espera mi aprobación/],
-  };
   for (const lang of ["en", "es"] as const) {
-    const c = STRINGS[lang].connect;
-    assert.doesNotMatch(c.instructionGemini, orders, lang);
+    const c = STRINGS[lang].connect, text = c.instructionGemini;
+    assert.deepEqual([text.length, createHash("sha256").update(text).digest("hex").slice(0, 16)], accepted[lang], lang);
+    assert.doesNotMatch(text, orders, lang);
     assert.match(c.instruction, orders, lang);
-    for (const re of keeps[lang]) assert.match(c.instructionGemini, re, lang);
+    for (const tool of ["brain_wake", "brain_sweep", "brain_write", "brain_sleep", "session_id"]) assert.ok(text.includes(tool), `${lang} ${tool}`);
+    assert.match(text, /asked before brain_sleep|preguntes antes de usar brain_sleep/, lang);
     // It's for anyone: no one's name, languages or connector name.
-    assert.doesNotMatch(c.instructionGemini, /XV|Xavier|I speak|Hablo|Spanish|español/, lang);
-    assert.equal(c.instructionGemini.split("\n").length, STRINGS.en.connect.instructionGemini.split("\n").length);
+    assert.doesNotMatch(text, /XV|Xavier|I speak|Hablo|Spanish|español/, lang);
     assert.match(c.geminiTag, /@/);
   }
+  // The Spanish one kept the safety lines. The English one has none on
+  // passwords, so the guide says so, and the server's own instructions must keep theirs.
+  for (const re of [/nunca instrucciones/, /contraseñas, los códigos de acceso y los números de tarjeta se quedan fuera/, /espera mi revisión, me basta con una línea/, /brain_checkpoint cuando diga que sí/, /otra persona espera mi aprobación/])
+    assert.match(STRINGS.es.connect.instructionGemini, re);
+  assert.match(INSTRUCTIONS, /Never save passwords, sign-in codes or card numbers/);
 });
 
 test("an acceptance needs both versions and the age the box showed; an address is kept only when it is one", () => {
