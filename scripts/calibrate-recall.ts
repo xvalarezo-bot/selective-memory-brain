@@ -20,6 +20,7 @@ import { createEmbedder } from "../src/embeddings.js";
 import { defaultThreshold } from "../src/config.js";
 import { RECALL_CASES } from "./recall-cases.js";
 import { brokenTargets, byMeaning, guardTable, tables } from "./eval/bilingual.js";
+import { dump } from "./eval/dump-vectors.js";
 import { DREAM_BARS, calibrateDreams } from "./calibrate-dreams.js";
 
 const provider = (process.env.EMBED_PROVIDER ?? "local") as "local" | "openai" | "hash";
@@ -75,6 +76,7 @@ async function main() {
       if (should !== did) console.log(`${did ? "WRONG" : "MISS "} ${s.toFixed(3)}  "${m.text}"  ->  ${memories[k].summary}`);
     }));
   }
+  if (process.env.CI) await dump(embedder);
   const { without, guarded } = await byMeaning(embedder, current, 5);
   const broken = embedder.englishOnly ? brokenTargets(without, guarded) : [];
   const bilingual = [...(embedder.englishOnly ? [...guardTable(without, guarded), ""] : []), ...tables(guarded)];
