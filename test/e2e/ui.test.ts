@@ -24,7 +24,7 @@ before(async () => {
     nodeFetch(typeof input === "string" && input.startsWith("/") ? `${h.base}${input}` : input, init)) as typeof fetch;
   (window as any).fetch = globalThis.fetch;
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-  (window as any).__BRAIN_CONFIG__ = { supabaseUrl: h.cfg.supabaseUrl, supabaseAnonKey: h.cfg.supabaseAnonKey, publicUrl: h.base, disclaimerVersion: DISCLAIMER_VERSION, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION };
+  (window as any).__BRAIN_CONFIG__ = { supabaseUrl: h.cfg.supabaseUrl, supabaseAnonKey: h.cfg.supabaseAnonKey, publicUrl: h.base, disclaimerVersion: DISCLAIMER_VERSION };
   const appPath = "../../web/src/App.tsx";
   const { App } = await import(appPath);
   appSupabase = (await import("../../web/src/api.ts" as string)).supabase;

@@ -13,6 +13,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { act } from "react";
 import { fake, fakeMe, fakeSession, json, leaveInvite, inviteLeft, mount, unmount, sleep, startApp, stopApp, until, click, button, byTest, whoSent, EMAIL, OTHER_EMAIL, OTHER_USER_ID as B, STORAGE_KEY, USER_ID as A } from "../e2e/fake-app.js";
+import { MIN_AGE, PRIVACY_VERSION, TERMS_VERSION } from "../../src/legal-versions.js";
 
 const MARK = "belongs to the first account";
 const Q = "client_id=c1&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&state=s&code_challenge=x&code_challenge_method=S256";
@@ -234,7 +235,7 @@ test("what waits in the browser for the first account isn't sent or shown for th
   for (const [way, change] of Object.entries(WAYS)) {
     await open("/welcome", NEW); mes[B] = NEW;
     sessionStorage.setItem("pending-disclaimer-accept", JSON.stringify({ version: "test", lang: "en", email: EMAIL }));
-    localStorage.setItem("pending-legal-accept", JSON.stringify({ email: EMAIL, lang: "en", at: Date.now() }));
+    localStorage.setItem("pending-legal-accept", JSON.stringify({ email: EMAIL, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, min_age: MIN_AGE, lang: "en", at: Date.now() }));
     localStorage.setItem(`pending-tour-done-${A}`, "1"); leaveInvite();
     await change(); await until("their introduction", () => byTest("tour")); await settle();
     assert.deepEqual(sent, [], way);

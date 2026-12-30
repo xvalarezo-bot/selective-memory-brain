@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { LEGAL_DOCS } from "../../src/legal.js";
-import { PRIVACY_VERSION, TERMS_VERSION, legalProblem } from "../../src/legal-consent.js";
+import { MIN_AGE, PAGE_OUTDATED, PRIVACY_VERSION, TERMS_VERSION, legalProblem } from "../../src/legal-consent.js";
 import { STRINGS } from "../../web/src/i18n.js";
 
 const WORDS: Record<string, number> = { twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, "twenty-one": 21,
@@ -43,22 +43,20 @@ test("18 is the only age stated anywhere, in exactly these places", () => {
     "docs/CONNECT.md": [18],                     // Google's own rule for custom apps
     "docs/PRIVACY.es.md": [18, 18, 18], "docs/PRIVACY.md": [18, 18, 18],
     "docs/TERMS.es.md": [18], "docs/TERMS.md": [18],
-    "src/legal-consent.ts": [18],                // what the server answers without the age box
     "web/src/i18n.ts": [18, 18, 18, 18],         // the box and the note, English then Spanish
     "web/src/pages/Auth.tsx": [18],              // a comment
   });
 });
 
-test("the box, the note and the server's answer say it in both languages", () => {
+test("the box and the note say the age the app sends, in both languages", () => {
   assert.equal(STRINGS.en.legal.agreeTerms, "I'm 18 or older, and I agree to the");
   assert.equal(STRINGS.es.legal.agreeTerms, "Tengo 18 años o más y acepto los");
   for (const lang of ["en", "es"] as const) {
-    const { noteBody, later } = STRINGS[lang].legal;
-    assert.deepEqual(ages(noteBody), [18], lang);
+    const { agreeTerms, noteBody, later } = STRINGS[lang].legal;
+    assert.deepEqual([ages(agreeTerms), ages(noteBody)], [[MIN_AGE], [MIN_AGE]], lang);
     assert.match(noteBody, lang === "en" ? /New accounts.*yours stays open/ : /cuentas nuevas.*la tuya sigue abierta/);
     assert.ok(noteBody.includes(later), `${lang}: the note names the button that puts it aside`);
   }
-  assert.equal(legalProblem({ account: "a", terms: TERMS_VERSION, privacy: PRIVACY_VERSION, screen: "signup", lang: "en" }), "send age_ok: true, only if the person is 18 or older");
 });
 
 test("the rule is for making an account; one from when the age was lower can stay, and nothing on the pages says otherwise", () => {
@@ -77,4 +75,21 @@ test("the rule is for making an account; one from when the age was lower can sta
 
 test("the versions differ from the ones that said 13, so the record shows which age was accepted", () => {
   assert.ok(TERMS_VERSION > "2026-12-26", TERMS_VERSION); assert.ok(PRIVACY_VERSION > "2026-12-28", PRIVACY_VERSION);
+});
+
+test("only an accept that names both versions and 18 counts; any other wording is told to reload, in words older pages put into Spanish", async () => {
+  const { serverError } = await import("../../web/src/server-errors.ts" as string);
+  const ok = { account: "a", terms: TERMS_VERSION, privacy: PRIVACY_VERSION, min_age: 18, screen: "gate", lang: "en" };
+  assert.equal(MIN_AGE, 18); assert.equal(legalProblem(ok), null);
+  const { min_age: _, ...none } = ok;
+  for (const [what, sent] of Object.entries({
+    "a page from before 18, naming the versions the server gave it": { ...none, age_ok: true },
+    "the same, with its own versions": { ...none, age_ok: true, terms: "2026-12-26", privacy: "2026-12-28" },
+    "13": { ...ok, min_age: 13 }, "17": { ...ok, min_age: 17 }, "21": { ...ok, min_age: 21 }, "words": { ...ok, min_age: "18" }, "true": { ...ok, min_age: true }, "a list": { ...ok, min_age: [18] },
+    "older Terms": { ...ok, terms: "2026-12-26" }, "older Privacy Policy": { ...ok, privacy: "2026-12-28" }, "newer Terms": { ...ok, terms: "2027-06-01" },
+  })) assert.equal(legalProblem(sent), PAGE_OUTDATED, what);
+  // The rule for it is in the pages already deployed: /^accept the current (Terms|Privacy Policy)/i.
+  assert.match(PAGE_OUTDATED, /^accept the current (Terms|Privacy Policy)/i); assert.match(PAGE_OUTDATED, /Reload the page/);
+  assert.equal(serverError(PAGE_OUTDATED, 400, "es"), "Los Términos o la Política de privacidad cambiaron. Recarga la página y léelos de nuevo.");
+  assert.equal(serverError(PAGE_OUTDATED, 400, "en"), PAGE_OUTDATED);
 });

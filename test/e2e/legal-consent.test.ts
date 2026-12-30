@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createClient } from "@supabase/supabase-js";
 import { admin, freshSignIn, signUp, startServer, web, type Harness, type User } from "./harness.js";
-import { PRIVACY_VERSION, TERMS_VERSION } from "../../src/legal-consent.js";
+import { MIN_AGE, PAGE_OUTDATED, PRIVACY_VERSION, TERMS_VERSION } from "../../src/legal-consent.js";
 
 let h: Harness;
 before(async () => { h = await startServer(); });
@@ -15,7 +15,7 @@ const DB = process.env.LOCAL_DB_URL!;
 const sql = (q: string) => execFileSync("psql", [DB, "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", q], { encoding: "utf8" }).trim();
 const rows = async (u: User) => (await admin().from("legal_acceptances").select("*").eq("owner_id", u.id)).data ?? [];
 const body = (u: User, over: Record<string, unknown> = {}) =>
-  ({ account: u.id, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, age_ok: true, screen: "signup", lang: "en", ...over });
+  ({ account: u.id, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, min_age: MIN_AGE, screen: "signup", lang: "en", ...over });
 const accept = (u: User, over: Record<string, unknown> = {}) => web(h, u, "/legal/accept", { body: body(u, over) });
 /** A new account made straight at the auth server, as a request sent without the form makes one; the beta notice accepted. */
 async function boxless(): Promise<User> {
@@ -44,11 +44,11 @@ test("a sign-up without the boxes can do nothing but accept, export and delete",
   assert.equal((await web(h, u, "/memories")).status, 200, "it counts at once");
 });
 
-test("only both current versions, the age box and the right account are recorded, with the server's time and address", async () => {
+test("only both current versions, the age shown and the right account are recorded, with the server's time and address", async () => {
   const u = await boxless(); const other = await boxless();
   for (const [over, status] of [
     [{ terms: undefined }, 400], [{ privacy: undefined }, 400], [{ terms: "2026-12-13" }, 400], [{ privacy: "2020-01-01" }, 400],
-    [{ age_ok: undefined }, 400], [{ age_ok: false }, 400], [{ age_ok: "true" }, 400], [{ screen: "main" }, 400], [{ lang: "fr" }, 400],
+    [{ min_age: undefined }, 400], [{ min_age: undefined, age_ok: true }, 400], [{ min_age: 13 }, 400], [{ min_age: "18" }, 400], [{ screen: "main" }, 400], [{ lang: "fr" }, 400],
     [{ account: undefined }, 400], [{ account: other.id }, 409],
   ] as const) assert.equal((await accept(u, over)).status, status, JSON.stringify(over));
   assert.equal((await web(h, null, "/legal/accept", { body: body(u) })).status, 401);
@@ -119,6 +119,26 @@ test("an account that accepted when the age was 13 keeps working with its record
   assert.deepEqual(now.filter(r => r.terms_version === "2026-12-26"), before, "the old record is as it was");
   assert.deepEqual(now.filter(r => r.terms_version !== "2026-12-26").map(r => [r.terms_version, r.privacy_version, r.age_confirmed, r.screen]), [[TERMS_VERSION, PRIVACY_VERSION, true, "notice"]]);
   assert.equal((await web(h, u, "/me")).body.legal.ask, false, "and it isn't asked again");
+});
+
+test("a page from before the age was 18 records nothing on any screen, the account stays held or asked, and the reloaded page goes on", async () => {
+  // What main's page sent (d0e458d): no age by name. Its accept screen sent the versions the server gave it, its form and note those of its own opening.
+  const old = { min_age: undefined, age_ok: true };
+  for (const lang of ["en", "es"]) for (const [screen, versions] of [["gate", {}], ["signup", {}], ["notice", {}], ["signup", { terms: "2026-12-26", privacy: "2026-12-28" }], ["notice", { terms: "2026-12-26", privacy: "2026-12-28" }]] as const) {
+    const u = await boxless(), what = `${screen} ${lang} ${JSON.stringify(versions)}`;
+    if (screen === "notice") sql(`select public.legal_accept('${u.id}', '2026-12-26', '2026-12-28', true, 'signup', 'en', null)`);
+    const had = await rows(u);
+    for (let twice = 0; twice < 2; twice++) {
+      const r = await accept(u, { ...old, ...versions, screen, lang });
+      assert.deepEqual([r.status, r.body.error], [400, PAGE_OUTDATED], what);
+    }
+    assert.deepEqual(await rows(u), had, `${what}: nothing recorded`);
+    assert.deepEqual((await web(h, u, "/me")).body.legal, { blocked: screen !== "notice", ask: true, terms: TERMS_VERSION, privacy: PRIVACY_VERSION }, what);
+    assert.equal((await web(h, u, "/memories")).status, screen === "notice" ? 200 : 403, what);
+    assert.equal((await accept(u, { screen, lang })).status, 201, `${what}, reloaded`);
+    assert.deepEqual((await rows(u)).length, had.length + 1, what);
+    assert.equal((await web(h, u, "/memories")).status, 200, what);
+  }
 });
 
 test("the record is in the owner's export only, no browser key reads or writes it, and it goes with the account", async () => {

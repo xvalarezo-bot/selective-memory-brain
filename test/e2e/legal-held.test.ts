@@ -12,7 +12,7 @@ import { pkceChallenge } from "../../src/oauth.js";
 import { trackedFetch } from "./in-flight.js";
 import { admin, signUp, startServer, web, type Harness, type User } from "./harness.js";
 import { DISCLAIMER_VERSION } from "../../src/disclaimer.js";
-import { PRIVACY_VERSION, TERMS_VERSION } from "../../src/legal-consent.js";
+import { MIN_AGE, PRIVACY_VERSION, TERMS_VERSION } from "../../src/legal-consent.js";
 
 const nodeFetch = globalThis.fetch;
 /** The server asks for the password again this long after a sign-in. */
@@ -40,7 +40,7 @@ before(async () => {
   }) as typeof fetch;
   (window as any).fetch = globalThis.fetch;
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-  (window as any).__BRAIN_CONFIG__ = { supabaseUrl: h.cfg.supabaseUrl, supabaseAnonKey: h.cfg.supabaseAnonKey, publicUrl: h.base, disclaimerVersion: DISCLAIMER_VERSION, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION };
+  (window as any).__BRAIN_CONFIG__ = { supabaseUrl: h.cfg.supabaseUrl, supabaseAnonKey: h.cfg.supabaseAnonKey, publicUrl: h.base, disclaimerVersion: DISCLAIMER_VERSION };
   ({ App } = await import("../../web/src/App.tsx" as string));
   auth = (await import("../../web/src/api.ts" as string)).supabase.auth;
   legal = await import("../../web/src/legal-accept.tsx" as string);
@@ -278,7 +278,7 @@ for (const [what, path, opts] of [
   assert.deepEqual([await accepts(u), await betaAccepts(u)], [had, 0], "exporting accepted nothing");
   assert.ok($("beta-gate"), "and opened nothing");
 
-  localStorage.setItem("pending-legal-accept", JSON.stringify({ email: u.email, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, lang: "en", at: Date.now() }));
+  localStorage.setItem("pending-legal-accept", JSON.stringify({ email: u.email, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, min_age: MIN_AGE, lang: "en", at: Date.now() }));
   const gone = button("Delete everything")!;
   assert.equal(gone.disabled, true, "not before the phrase");
   await type(document.querySelector('input[aria-label="Type to confirm"], .danger-zone input') as HTMLInputElement, "delete my brain");
