@@ -97,12 +97,13 @@ test("the right memory is found behind any number of foreign cues that are close
   await remember(u, [{ summary: "The phrase", cues: ["ni modo pues"], as: { "The phrase": "snow tires", "ni modo pues": "snow tires" } }]);
   assert.deepEqual((await sweep(brain(u), "ni modo pues / buenas noches")).map(x => x.summary).sort(), ["The phrase", "The right one"]);
   assert.equal((await sweep(brain(u), "nota de voz / buenas noches")).length, 5);
-  // The second question leaves out what this chat has seen and weighs words, as the first does.
+  // Asked twice more, turned and without a vector: both leave out what this chat has seen and weigh words, as the first does.
   const db = admin(), asked: Record<string, unknown>[] = [], rpc = db.rpc.bind(db);
   db.rpc = ((name: string, args: Record<string, unknown>) => { if (name === "brain_match_cues") asked.push(args); return rpc(name, args); }) as typeof db.rpc;
   const { session_id } = await brain(u).wake("test");
   await new Brain(db, u.id, model(true), { semanticThreshold: 0.4, sweepLimit: 5, maxMemories: 0 }).sweep("hola / buenas noches", session_id, new Date(), { dryRun: true });
-  assert.deepEqual(asked.map(x => [x.p_session, x.p_message, x.p_limit]), Array(2).fill([session_id, "hola / buenas noches", 50]));
+  assert.deepEqual(asked.map(x => [x.p_session, x.p_message, x.p_limit]), Array(3).fill([session_id, "hola / buenas noches", 50]));
+  assert.deepEqual([asked.filter(x => x.p_embedding === null).length, new Set(asked.map(x => x.p_embedding)).size], [1, 3]);
 });
 
 test("archived, already seen or another account's: none of them wake", async () => {

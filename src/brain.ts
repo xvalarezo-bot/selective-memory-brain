@@ -17,7 +17,7 @@ import {
 } from "./maintenance.js";
 import { capNeighbors, formatNeighbors, linkedNeighbors, type LinkedNeighbor } from "./neighbors.js";
 import { wakeOrder } from "./todo-order.js";
-import { asTyped, counted, turned, type Cue, type Match } from "./meaning-guard.js";
+import { counted, turned, type Cue, type Match } from "./meaning-guard.js";
 import { openTodoIndex, openTodosById, savedTodoOrder } from "./todo-index.js";
 import {
   BrainError, CUE_COLUMNS, MAX_CUES, MEMORY_COLUMNS, MemoryChanged, ReauthRequired, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, checkSeen, cleanCues, fail, isUuid, pageAll, pausedError,
@@ -480,12 +480,14 @@ export class Brain {
     if (guarded()) {
       const rows = (data ?? []) as Match[];
       // A full answer may leave out memories behind those that cues in another
-      // language brought: ask again with those cues further away.
+      // language brought: ask again with those cues further away, and for the
+      // cues that are in the message word for word, which need no vector.
       if (rows.length === GUARDED_MATCHES) {
-        const { data: more, error: e } = await match(...asked, turned(q.vec!, this.opts.semanticThreshold));
-        fail("match cues", e);
         const had = new Set(rows.map(r => r.memory_id));
-        for (const r of (more ?? []) as Match[]) if (!had.has(r.memory_id)) rows.push(asTyped(text, r));
+        for (const { data: more, error: e } of await Promise.all([turned(q.vec!, this.opts.semanticThreshold), { vec: null, floor: this.opts.semanticThreshold }].map(by => match(...asked, by)))) {
+          fail("match cues", e);
+          for (const r of (more ?? []) as Match[]) if (!had.has(r.memory_id)) { had.add(r.memory_id); rows.push({ ...r, again: true }); }
+        }
       }
       const cues = rows.length ? await this.cuesOf(rows.map(r => r.memory_id)) : [];
       data = counted(text, q.vec!, this.opts.semanticThreshold, rows, cues, foreign!).slice(0, this.opts.sweepLimit * 3);

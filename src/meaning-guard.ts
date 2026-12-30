@@ -81,48 +81,68 @@ export function sharesWord(message: string, cues: string[]): boolean {
   return cues.some(c => telling(c).some(w => said.has(w) || said.has(noMarks(w)) || (UNSPACED.test(w) && whole.includes(w))));
 }
 
-/** A row of brain_match_cues, as far as it is judged here. */
-export interface Match { memory_id: string; cue_text: string; exact: boolean; similarity: number | null; best_similarity: number | null; lexical: number; activation: number }
+/** A row of brain_match_cues, as far as it is judged here. `again` is one that
+ *  only came up when it was asked again, turned or without a vector. */
+export interface Match { memory_id: string; cue_text: string; exact: boolean; similarity: number | null; best_similarity: number | null; lexical: number; activation: number; again?: boolean }
 export interface Cue { memory_id: string; cue_text: string; auto: boolean; vec: number[] | null }
 
+const count = (norm: string) => norm.split(" ").length;
 /** The score in brain_match_cues, before what it takes off for a different
- *  identifier: how close, raised by rare words in common and by a cue said word
- *  for word. */
-function score(close: number, r: Match, message: string): number {
-  const far = (1 - Math.max(0, Math.min(1, close))) * (1 - 0.5 * Number(r.lexical));
-  if (!r.exact) return 1 - far;
-  const words = (t: string) => normalizeText(t).split(" ").length;
-  return 1 - (0.75 - 0.25 * Math.min(1, words(r.cue_text) / words(message))) * far;
+ *  identifier: how close, raised by rare words in common and by a cue of so
+ *  many words said word for word. */
+function score(close: number, lexical: number, exact: number, message: string): number {
+  const far = (1 - Math.max(0, Math.min(1, close))) * (1 - 0.5 * lexical);
+  return exact ? 1 - (0.75 - 0.25 * Math.min(1, exact / count(normalizeText(message)))) * far : 1 - far;
 }
-
-/** The same match when its cue isn't in the message as it is spelled, and only
- *  a floor too low for that let it count as one word for word. */
-export function asTyped<R extends Match>(message: string, r: R): R {
-  if (!r.exact || ` ${normalizeText(message)} `.includes(` ${normalizeText(r.cue_text)} `)) return r;
-  const close = Number(r.best_similarity ?? 0), as = { ...r, exact: false };
-  return { ...as, activation: Number(r.activation) * score(close, as, message) / score(close, r, message) };
-}
+/** brain_stay_behind, for a cue spelled another way than one that is there as typed. */
+const behind = (own: number, ahead: number) => Math.min(own, 0.85 * ahead - 0.06 - 0.01 * (1 - own));
+const within = (norm: string, cue: string) => ` ${norm} `.includes(` ${cue} `);
+/** Accents gone, ñ as n: what two spellings of a word have in common. */
+const sound = (norm: string) => noMarks(norm);
 
 /** The matches as they are when only the cues that count do: without the
  *  memories that no such cue brings to the floor, the others scored on the
- *  closest one. A cue word for word always wakes its memory. */
+ *  closest one. A cue word for word always wakes its memory, and one spelled
+ *  as typed keeps the score the matcher gives it, so that the memories the
+ *  matcher keeps behind it for another spelling stay there: theirs only fall. */
 export function counted<R extends Match>(message: string, vec: number[], floor: number, rows: R[], cues: Cue[], foreign: (vec: number[]) => boolean): R[] {
-  const of = new Map<string, Cue[]>(rows.map(r => [r.memory_id, []]));
+  const norm = normalizeText(message), words = norm.split(" "), sounds = sound(norm), of = new Map<string, Cue[]>(rows.map(r => [r.memory_id, []]));
   for (const c of cues) of.get(c.memory_id)?.push(c);
-  return rows.flatMap(r => {
-    const own = of.get(r.memory_id)!, given = own.some(c => !c.auto);
-    let best = -1, by = "";
-    for (const c of own) {
-      if (!c.vec) continue;
-      const close = dot(vec, c.vec);
-      // A summary in another language has no say when the memory was given cues.
-      if (close > best && (!foreign(c.vec) || (!(c.auto && given) && sharesWord(message, [c.cue_text])))) [best, by] = [close, c.cue_text];
+  const judged = rows.map(r => {
+    const own = of.get(r.memory_id)!.map(c => ({ ...c, norm: normalizeText(c.cue_text), close: c.vec ? dot(vec, c.vec) : -1 })), given = own.some(c => !c.auto);
+    // A summary in another language has no say when the memory was given cues.
+    const say = own.filter(c => c.vec && (!foreign(c.vec) || (!(c.auto && given) && sharesWord(message, [c.cue_text]))));
+    const by = say.reduce((a, c) => c.close > a.close ? c : a, { close: -1, cue_text: "" }), was = Number(r.best_similarity ?? 0);
+    const exact = own.filter(c => c.norm && within(norm, c.norm)), other = own.filter(c => c.norm && !exact.includes(c) && within(sounds, sound(c.norm)));
+    return { r, own, by, was, typed: exact.length ? Math.max(...exact.map(c => count(c.norm))) : 0, exact, other, first: Math.max(0, ...own.map(c => c.close)) };
+  });
+  const place = (r: R, activation: number) => ({ ...r, activation: Number(activation.toFixed(12)) }); // Rounded, so that equal ones stay equal.
+  // What the matcher takes off for another identifier. A score it held behind
+  // another one doesn't show that, so then only a message with no number is safe.
+  const fit = (r: R, whole: number) => { const part = Number(r.activation) / whole; return Math.abs(part - 1) < 1e-6 ? 1 : Math.abs(part - 0.8) < 1e-6 || /\d/.test(norm) ? 0.8 : 1; };
+  const typed = judged.filter(x => x.typed).map(x => ({ ...x, r: x.r.again
+    ? { ...place(x.r, score(x.first, Number(x.r.lexical), x.typed, message) * fit(x.r, score(x.was, Number(x.r.lexical), x.typed, message))), best_similarity: x.first, similarity: x.own.find(c => c.cue_text === x.r.cue_text)?.close ?? null } : x.r }));
+  const lowest = Math.min(...typed.map(x => x.r.activation));
+  const rest = judged.filter(x => !x.typed).flatMap(({ r, own, by, was, other }) => {
+    const lexical = Number(r.lexical), spelled = r.exact ? count(normalizeText(r.cue_text)) : 0;
+    if (!r.again) {
+      if (by.close > was - 1e-6) return [r]; // Never raised, not even by rounding.
+      if (!r.exact && by.close < floor) return [];
+      return [{ ...place(r, Number(r.activation) * score(by.close, lexical, spelled, message) / score(was, lexical, spelled, message)), best_similarity: Math.max(0, by.close), ...(r.exact ? {} : { similarity: by.close, cue_text: by.cue_text }) }];
     }
-    const was = Number(r.best_similarity ?? 0);
-    if (Math.abs(best - was) < 1e-6) return [r];
-    if (!r.exact && best < floor) return [];
-    // Rounded, so that equal ones stay equal.
-    const activation = Number((Number(r.activation) * score(best, r, message) / score(was, r, message)).toFixed(12));
-    return [{ ...r, activation, best_similarity: Math.max(0, best), ...(r.exact ? {} : { similarity: best, cue_text: by }) }];
-  }).sort((a, b) => b.activation - a.activation || (a.memory_id < b.memory_id ? -1 : 1));
+    // Asked again, the floor was lower: a cue spelled another way has to be
+    // close enough by itself to count as one word for word.
+    const exact = r.exact && other.some(c => c.close >= floor) ? spelled : 0;
+    if (!exact && by.close < floor) return [];
+    const off = fit(r, score(was, lexical, spelled, message));
+    let activation = score(by.close, lexical, exact, message) * off;
+    // As in the matcher: nothing gained by ignoring accents goes ahead of a cue as typed,
+    const loose = own.some(c => c.norm.split(" ").some(w => !words.includes(w) && within(sounds, sound(w))));
+    if (loose && typed.length) activation = Math.max(by.close >= floor ? score(by.close, 0, 0, message) * off : 0, behind(activation, lowest));
+    // and a cue that is there in another spelling stays behind the one that has the word as typed.
+    const respelled = new Set(other.flatMap(c => { const l = c.norm.split(" "), not = l.filter(w => !words.includes(w)); return (not.length ? not : l).map(sound); }));
+    for (const t of typed) if (t.exact.some(c => c.norm.split(" ").some(w => respelled.has(sound(w))))) activation = behind(activation, t.r.activation);
+    return [{ ...place(r, activation), exact: !!exact, best_similarity: Math.max(0, by.close), ...(exact ? {} : { similarity: by.close, cue_text: by.cue_text }) }];
+  });
+  return [...typed.map(x => x.r), ...rest].sort((a, b) => b.activation - a.activation || (a.memory_id < b.memory_id ? -1 : 1));
 }

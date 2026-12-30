@@ -25,10 +25,13 @@ When a message arrives (`brain_sweep`), the server:
    another language counts by meaning only if the message has a telling word of it, accents aside. A cue
    is judged by its own vector, not by a word list: texts in other languages lie on one side of a
    direction in that model's space, learned from about 2,100 short texts (`scripts/foreign-cues`). A
-   memory is then ranked on the closest cue that counts. The database function returns at most 50
-   memories, so when it returns that many it is asked once more with the message turned away from that
-   side, which brings up the English cues behind. A cue said word for word, `brain_recall` and the
-   larger model are not guarded. The larger model's fallback to the built-in one is.
+   memory is then ranked on the closest cue that counts. The guard only lowers scores, and never that of
+   a memory with a cue spelled as typed, so another spelling stays behind it (see "Accents" below). The
+   database function returns at most 50 memories, so when it returns that many it is asked twice more:
+   with the message turned away from that side, which brings up the English cues behind, and without a
+   vector, which brings up the cues said word for word. A cue said word for word always wakes its
+   memory. `brain_recall` and the larger model are not guarded; the larger model's fallback to the
+   built-in one is.
 3. Ranks the memories those cues belong to by one activation per memory, then by importance, how strong the memory is
    and how recently it was used (strength fades with a 90-day half-life and grows a little each time
    it's recalled). Activation is the best meaning similarity of any of its cues; an exact hit
