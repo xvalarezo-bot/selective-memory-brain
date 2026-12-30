@@ -7,8 +7,9 @@
 //   npm run calibrate:recall -- --check      # exit 1 if the default threshold scores poorly
 //
 // It also prints how much two-language cues help with this embedder, without
-// and with the guard on messages in other languages (made-up cases, by meaning
-// only; see eval/bilingual.ts). With --check the guard's targets have to hold.
+// and with the guard on cues in other languages (made-up cases, by meaning only;
+// see eval/bilingual.ts and foreign-cues/check.ts). With --check the guard's
+// rules and targets have to hold.
 //
 // It then checks the dream thresholds on the pairs in dream-cases.ts with the
 // same embedder (see calibrate-dreams.ts), so the recall check in CI covers both.
@@ -20,6 +21,7 @@ import { createEmbedder } from "../src/embeddings.js";
 import { defaultThreshold } from "../src/config.js";
 import { RECALL_CASES } from "./recall-cases.js";
 import { brokenTargets, byMeaning, guardTable, tables } from "./eval/bilingual.js";
+import { checkRules, RULE_SETS } from "./foreign-cues/check.js";
 import { DREAM_BARS, calibrateDreams } from "./calibrate-dreams.js";
 
 const provider = (process.env.EMBED_PROVIDER ?? "local") as "local" | "openai" | "hash";
@@ -76,8 +78,9 @@ async function main() {
     }));
   }
   const { without, guarded } = await byMeaning(embedder, current, 5);
-  const broken = embedder.foreign ? brokenTargets(without, guarded) : [];
-  const bilingual = [...(embedder.foreign ? [...guardTable(without, guarded), ""] : []), ...tables(guarded)];
+  const rules = embedder.foreign ? await Promise.all(RULE_SETS.map(set => checkRules(embedder, current, set))) : [];
+  const broken = embedder.foreign ? [...brokenTargets(without, guarded), ...rules.flatMap(x => x.broken)] : [];
+  const bilingual = [...(embedder.foreign ? [...rules.flatMap(x => [...x.lines, ""]), ...guardTable(without, guarded), ""] : []), ...tables(guarded)];
   console.log(["", "cues in one language against cues in two", ...bilingual].join("\n"));
   const dreams = await calibrateDreams(embedder, provider);
   console.log(dreams.lines.join("\n"));

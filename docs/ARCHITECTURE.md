@@ -9,8 +9,8 @@ Apps are told to write them in two languages: at least one cue in the memory's o
 one in English, or in the user's other language when the memory is in English. Matching across
 languages by meaning alone scores lower, so a question in the other language can stay under the sweep's
 floor. Someone who only uses English gets English cues. The server doesn't check any of this.
-`scripts/eval/bilingual.sh` measures what it gains. On the built-in model it only helps when the
-message has a word of one of those cues (see "The guard" below).
+`scripts/eval/bilingual.sh` measures what it gains. On the built-in model a cue in
+another language only helps when the message has a word of it (see "The guard" below).
 
 When a message arrives (`brain_sweep`), the server:
 
@@ -20,11 +20,14 @@ When a message arrives (`brain_sweep`), the server:
    HNSW index inside the `brain_match_cues` database function.
    Exact matches ignore accents (see "Accents" below).
    **The guard:** the built-in model was trained on English and finds nearly any two texts in another
-   language alike, so no threshold tells the right memory from the rest. On that model, a sweep message
-   that isn't in English, or mixes languages, wakes a memory by meaning only if it also has a telling
-   word of one of the cues the memory was given (`src/meaning-guard.ts`, no accents needed). It looks
-   among the 50 best matches, the most the database function returns, so in an account with thousands
-   of memories it can miss some. English messages, a cue said word for word, `brain_recall` and the
+   language alike, so no threshold tells the right memory from the rest. On that model each cue is
+   judged (`src/meaning-guard.ts`): one in English counts as always, whatever the message is; one in
+   another language counts by meaning only if the message has a telling word of it, accents aside. A cue
+   is judged by its own vector, not by a word list: texts in other languages lie on one side of a
+   direction in that model's space, learned from about 2,100 short texts (`scripts/foreign-cues`). A
+   memory is then ranked on the closest cue that counts. The database function returns at most 50
+   memories, so when it returns that many it is asked once more with the message turned away from that
+   side, which brings up the English cues behind. A cue said word for word, `brain_recall` and the
    larger model are not guarded. The larger model's fallback to the built-in one is.
 3. Ranks the memories those cues belong to by one activation per memory, then by importance, how strong the memory is
    and how recently it was used (strength fades with a 90-day half-life and grows a little each time

@@ -82,7 +82,7 @@ test("the tables count what they say: a made-up model that hears one language at
   // Everything in Spanish that belongs nowhere is 0.5 alike to every Spanish
   // text, as on the built-in model.
   const quietEs = new Set([...OFF_TOPIC.es, ...HELD_OUT.es]);
-  const embedder = { name: "made-up", englishOnly: true, embedMany: async (texts: string[]) => texts.map(t => {
+  const embedder = { name: "made-up", foreign: (v: number[]) => v.some((x, i) => i % 3 === 2 && x > 0), embedMany: async (texts: string[]) => texts.map(t => {
     const v = new Array(topics.length * 3 + 1).fill(0), here = at.get(t);
     if (quietEs.has(t)) { topics.forEach((_, i) => { v[i * 3 + 2] = 0.6; }); return v; }
     if (!here) { v[v.length - 1] = 1; return v; }
@@ -124,7 +124,7 @@ test("the tables count what they say: a made-up model that hears one language at
   const recall = out.indexOf("== both sets: recall hit@10");
   assert.deepEqual(line(recall, "English asks, Spanish memory")[0], "40/40 100%");
   // Another model is never guarded, so both runs are the same there.
-  const other = await byMeaning({ ...embedder, englishOnly: false }, 0.46, 2), higher = tables(other.without);
+  const other = await byMeaning({ ...embedder, foreign: undefined }, 0.46, 2), higher = tables(other.without);
   assert.deepEqual(other.guarded.rows, other.without.rows);
   assert.deepEqual(higher.slice(higher.indexOf("== both sets: recall hit@10")).find(l => l.startsWith("English asks, Spanish memory"))!.match(/\d+\/40/g), ["0/40", "0/40", "40/40", "40/40"]);
 });

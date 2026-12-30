@@ -106,8 +106,9 @@ export function guardTable(without: Run, guarded: Run, arm: Arm = "3+1"): string
 
 /** What has to hold for two-language cues on the built-in model, as set when PR
  *  112 was held: near 1 in 30 off-topic Spanish messages wake an English
- *  memory, English is no worse than before the guard, and a Spanish message
- *  with a word of a cue still wakes its memory. Nothing when all of it holds. */
+ *  memory, an English message finds English memories as before the guard, and a
+ *  Spanish message with a word of a cue still wakes its memory. Nothing when
+ *  all of it holds. */
 export function brokenTargets(without: Run, guarded: Run): string[] {
   const count = (r: Run, g: string, f: (x: Run["rows"][number]) => boolean) => { const x = r.rows.filter(y => y.id.startsWith("3+1|") && y.group === g); return [x.filter(f).length, x.length]; };
   const woke = (x: Run["rows"][number]) => x.woke > 0, hit = (x: Run["rows"][number]) => x.sweep !== null && x.sweep <= 2;
@@ -116,7 +117,7 @@ export function brokenTargets(without: Run, guarded: Run): string[] {
     const [n, of] = count(guarded, g, woke);
     if (n > of / 15) out.push(`${g}: ${n} of ${of} woke something, more than 1 in 15`);
   }
-  for (const g of GROUPS.concat(WORD_GROUPS).filter(g => g.startsWith("English"))) {
+  for (const g of GROUPS.concat(WORD_GROUPS).filter(g => g.startsWith("English") && g.endsWith("English memory"))) {
     const [b] = count(without, g, hit), [a] = count(guarded, g, hit);
     if (a !== b) out.push(`${g}: ${b} -> ${a} hits, and the guard may not touch English`);
   }
