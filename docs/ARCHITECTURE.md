@@ -11,6 +11,7 @@ When a message arrives (`brain_sweep`), the server:
 2. Finds cues that either **appear in the message as a phrase** (exact match) or are **close in
    meaning** (cosine similarity at or above `SEMANTIC_THRESHOLD`, default 0.4 for the local model, set from `npm run calibrate:recall`), using a pgvector
    HNSW index inside the `brain_match_cues` database function.
+   Exact matches ignore accents (see "Accents" below).
 3. Ranks the memories those cues belong to by one activation per memory, then by importance, how strong the memory is
    and how recently it was used (strength fades with a 90-day half-life and grows a little each time
    it's recalled). Activation is the best meaning similarity of any of its cues; an exact hit
@@ -36,6 +37,26 @@ When a message arrives (`brain_sweep`), the server:
    a long chat keeps finding later matches), returns at most `SWEEP_LIMIT`, and marks them
    recalled.
 5. Adds any reminders that are due. A reminder fires once.
+
+**Accents.** An exact match doesn't depend on typing accents (`20270127000000_accent_folding`, in both matchers): "reunion"
+matches the cue "reunión" and the other way round. Only the letters a to z lose their marks, so が is still not か, and ø, ł
+and ß stay letters of their own. An n in the message may stand for a cue's ñ ("manana" matches "mañana"), because people type
+it on keyboards without one; a ñ in the message is never an n, so "año" doesn't match "ano". Two rules keep it from doing harm:
+
+- **The floor holds.** A cue spelled as typed wakes its memory whatever its meaning. In another spelling it is a match only if
+  its own similarity to the message reaches the floor, so ignoring accents wakes nothing far in meaning. Without a vector (the
+  embedding failed) only the spelling as typed counts. In the larger space such a match doesn't need a place in the top two.
+- **The spelling as typed comes first.** When an active memory has a cue with the word as typed, the same word with other
+  accents (papá and papa) is no match: its memories can still wake on meaning, but always below. And ignoring accents never
+  lifts a memory over one that has a cue spelled as typed. The matcher keeps them far enough apart for the strength and
+  importance that the server adds (`brain_stay_behind`): change that when the server's ranking changes.
+
+Rare words follow the same rule and wake nothing by themselves. This is for matching only: `cue_norm`, `summary_norm` and
+`normalizeText`, which decide what is a duplicate, keep accents. The folded form is kept in `memory_cues.cue_fold` as a cue is
+saved, only for cues with an accent. Empty means "not kept": the matcher works it out, at about 0.02 ms a cue, so cues from
+before the migration and rows from a backup match the same. A cue with two ñ matches when both are typed or neither is, not one
+of each. The last look of a search, the words of a summary in order (`summary_norm`), still needs accents typed as saved.
+`scripts/eval/accents.sh` measures all of this on made-up cases in English, Spanish, Spanglish and Japanese, before and after.
 
 Nothing is loaded when nothing matches. The one exception is standing rules: memories of the kind
 Standing rule with importance 70% or higher (up to 8) that the owner approved come back at every
@@ -800,7 +821,7 @@ web/src/          React web app (Vite)
 supabase/         local config and the database migration
 test/unit/        fast tests, no services
 scripts/          setup, deploy check, recall and dream calibration (dream-cases.ts), migrate.ts,
-                  convert-xv-brain.ts
+                  convert-xv-brain.ts, eval/ (recall evals on a local database)
 test/ui/          the web pages in a made-up browser and with a made-up server, no database
 test/e2e/         real server + real local Supabase, including the web pages; CI splits the files
                   over four runners (scripts/e2e-shards.ts) and checks that each ran once

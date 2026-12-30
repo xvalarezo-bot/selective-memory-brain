@@ -116,7 +116,18 @@ end $$;` : ""}
 // The exact-hit weight is read from the live matcher: 0.5 + 0.5 * cover before
 // 20261231000000_sweep_exact_half, 0.25 + 0.25 * cover after it.
 const EXACT_WEIGHTS = ["0.25 + 0.25", "0.5 + 0.5"];
-export function wideSql(parts: boolean): string {
+export const wideSql = (parts: boolean) => `do $$ declare d text; w text; begin
+  d := pg_get_functiondef('public.brain_match_cues(uuid, extensions.vector, text, double precision, integer, uuid, text)'::regprocedure);
+  -- With accents ignored (20270127000000_accent_folding) or before it.
+  if position('brain_stay_behind' in d) > 0 then
+${wideSteps(parts, true)}
+  else
+${wideSteps(parts, false)}
+  end if;
+  execute d;
+end $$;`;
+function wideSteps(parts: boolean, folding: boolean): string {
+  const words = folding ? "typed_words" : "exact_words";
   const swaps: [string, string][] = [
     ["limit greatest(1, least(p_limit, 50))", "limit greatest(1, p_limit)"],
     ["FUNCTION public.brain_match_cues(", "FUNCTION pg_temp.match_wide("],
@@ -124,10 +135,17 @@ export function wideSql(parts: boolean): string {
   if (parts) swaps.push(
     ["lexical double precision, activation double precision)",
      "lexical double precision, activation double precision, exact_cover double precision, penalized boolean)"],
-    ["* (case when x.memory_id is null then 1.0 else 0.8 end) as activation",
-     "* (case when x.memory_id is null then 1.0 else 0.8 end) as activation, " +
-     "(case when c.any_exact then __EXACT_WEIGHT__ * least(1.0, c.exact_words::double precision / msg.words) end) as exact_cover, " +
-     "x.memory_id is not null as penalized"],
+    // With accents ignored, a memory that is held behind another one ends below
+    // what its parts add up to, and only a cue spelled as typed counts here.
+    ...(folding ? [
+      ["* w.fit as score,", "* w.fit as score, (case when c.typed_words is not null then __EXACT_WEIGHT__ * least(1.0, c.typed_words::double precision / msg.words) end) as exact_cover, w.fit < 1 as penalized,"],
+      ["o.score) end as activation", "o.score) end as activation, s.exact_cover, s.penalized"],
+    ] as [string, string][] : [
+      ["* (case when x.memory_id is null then 1.0 else 0.8 end) as activation",
+       "* (case when x.memory_id is null then 1.0 else 0.8 end) as activation, " +
+       "(case when c.any_exact then __EXACT_WEIGHT__ * least(1.0, c.exact_words::double precision / msg.words) end) as exact_cover, " +
+       "x.memory_id is not null as penalized"],
+    ] as [string, string][]),
     ["r.best_similarity, r.lexical, r.activation", "r.best_similarity, r.lexical, r.activation, r.exact_cover, r.penalized"],
   );
   const checks = swaps.map(([from]) => `  if position(${lit(from)} in d) = 0 then
@@ -135,16 +153,12 @@ export function wideSql(parts: boolean): string {
   end if;`).join("\n");
   const applied = swaps.reduce((d, [from, to]) => `replace(${d}, ${lit(from)}, ${lit(to)})`, "d");
   const weight = parts ? `  w := case
-${EXACT_WEIGHTS.map(x => `    when position(${lit(`(${x} * least(1.0, c.exact_words::double precision / msg.words))`)} in d) > 0 then ${lit(x)}`).join("\n")}
+${EXACT_WEIGHTS.map(x => `    when position(${lit(`(${x} * least(1.0, c.${words}::double precision / msg.words))`)} in d) > 0 then ${lit(x)}`).join("\n")}
   end;
   if w is null then
     raise exception 'brain_match_cues is not the version this script reads; stopping';
   end if;
 ` : "";
-  return `do $$ declare d text; w text; begin
-  d := pg_get_functiondef('public.brain_match_cues(uuid, extensions.vector, text, double precision, integer, uuid, text)'::regprocedure);
-${checks}
-${weight}  d := ${applied};${parts ? "\n  d := replace(d, '__EXACT_WEIGHT__', w);" : ""}
-  execute d;
-end $$;`;
+  return `${checks}
+${weight}  d := ${applied};${parts ? "\n  d := replace(d, '__EXACT_WEIGHT__', w);" : ""}`;
 }
