@@ -246,13 +246,15 @@ test("the sign-up form, the accept screen, the tour, the note and every legal pa
     execFileSync("psql", [process.env.LOCAL_DB_URL!, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c",
       `delete from public.legal_acceptances where owner_id = '${u.id}'; update auth.users set created_at = '2026-12-01' where id = '${u.id}'; update public.brain_settings set onboarded = true where owner_id = '${u.id}'`]);
     await p.goto(`${h.base}/connect-apps`);
-    await p.getByTestId("legal-note").waitFor();
+    await p.getByTestId("legal-note").getByText("I'm 18 or older").waitFor();
     await check(p, `${colorScheme} note and Connect apps`);
     await p.getByRole("button", { name: "Not now" }).click();
     await p.getByTestId("legal-note").waitFor({ state: "detached" });
     // The introduction doesn't come back.
     await p.goto(`${h.base}/welcome`);
     await p.waitForURL(/\/memories$/);
+    // The note does, at each opening, until both boxes are accepted.
+    await p.getByTestId("legal-note").waitFor();
     await ctx.close();
   }
   assert.deepEqual(found, []);

@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-12-28
+Last updated: 2026-12-30
 
 Selective Memory is a memory service for your AI apps, now in beta. This policy says what we keep,
 why, who else handles it, how long we keep it and what you can do about it. "We" means the people
@@ -29,7 +29,7 @@ cued, and easy to take with you or delete.
 - Delete a memory or your whole account in the app and its text is gone from the live service at once. The
   search index can keep some numbers made from it for a while (see "How long we keep it"). The database
   is backed up every night and each backup is kept for 35 days, so a copy can stay in one until then.
-- You must be at least 13 years old to use Selective Memory.
+- You must be at least 18 years old to create an account. Accounts from before this rule can stay (see "Children").
 
 ## What is stored
 
@@ -43,7 +43,7 @@ cued, and easy to take with you or delete.
 | Your username, your friends, the nicknames you gave them, who you blocked, requests and codes | Your email shown to anyone: friends find you by username; a request by email never says whether you have an account |
 | Shared memories: a copy of the text from when it was sent, and on yours, who shared it and when | QR codes and share links in readable form. Only a hash of each is kept |
 | Each time you accepted the beta notice: which version, when, on which screen and in which language | |
-| Your acceptance of the Terms and this policy: which versions, when, that you said you are 13 or older, on which screen, in which language, and the address you connected from | Your birthdate, which we never ask |
+| Your acceptance of the Terms and this policy: which versions, when, that you said you met the minimum age in them (18 or older in the current ones), on which screen, in which language, and the address you connected from | Your birthdate, which we never ask |
 | Each answer you gave about OpenAI: yes or no, to which wording, when and in which language | |
 | Server logs: the address you connect from, the time and the page or tool asked for | |
 | Use limits: how many requests your account made in the current minute or hour, and how much text it sent to OpenAI in a day, as numbers. The last ones stay until new ones replace them. Never what the text was | |
@@ -189,9 +189,11 @@ States, your state's attorney general.
 
 ## Children
 
-You must be at least 13 years old to use Selective Memory. If the law where you live sets a higher
-age for using a service like this on your own, you must be at least that age. We don't knowingly
-keep data about anyone younger; if you think we do, write to us and we will delete it.
+You must be at least 18 years old to create an account. If you accepted an earlier version of the
+[Terms](TERMS.md), when the minimum age was lower, you can keep your account. In either case, if the
+law where you live sets a higher age for using a service like this on your own, you must be at least
+that age. We don't knowingly keep an account whose owner was below the minimum age when it was
+created; if you think we do, write to us and we will delete it.
 
 ## Changes to this policy
 

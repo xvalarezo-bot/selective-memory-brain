@@ -142,7 +142,7 @@ test("a new person signs up and is walked through onboarding", async () => {
   assert.match(document.querySelector('[data-testid="beta-signin"]')?.textContent ?? "", /Privacy Policy/);
   assert.equal(document.querySelector('[data-testid="beta-signin"] a[href="/legal/privacy?lang=en"]')?.textContent, "Privacy Policy");
   assert.ok(document.querySelector('[data-testid="beta-signin"] a[href="/legal/terms?lang=en"]'));
-  await see("I'm 13 or older, and I agree to the Terms");
+  await see("I'm 18 or older, and I agree to the Terms");
   assert.equal((document.querySelector('[data-testid="beta-accept"]') as HTMLInputElement).required, true, "the form can't be sent without the accept");
   for (const id of ["accept-terms", "accept-privacy"]) {
     const box = document.querySelector(`[data-testid="${id}"]`) as HTMLInputElement;
@@ -181,7 +181,7 @@ test("the accept ticked at sign-up is recorded with its version, screen and lang
   assert.equal(me.disclaimer.accepted, true);
   const exported = await get("/export");
   // The two boxes from the sign-up form, recorded for this account; nothing of them stays in the browser.
-  assert.deepEqual(exported.legal_acceptances.map((r: any) => [r.screen, r.lang, r.age_confirmed, !!r.ip]), [["signup", "en", true, true]]);
+  assert.deepEqual(exported.legal_acceptances.map((r: any) => [r.screen, r.lang, r.age_confirmed, !!r.ip, r.terms_version, r.privacy_version]), [["signup", "en", true, true, TERMS_VERSION, PRIVACY_VERSION]]);
   assert.equal(localStorage.getItem("pending-legal-accept"), null);
   assert.equal(document.querySelector('[data-testid="legal-note"]'), null, "not asked again");
   // What another address ticked in this browser is never this account's, and it goes after a day.

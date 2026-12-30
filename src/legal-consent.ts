@@ -6,8 +6,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 /** The "Last updated" dates in docs/TERMS.md and docs/PRIVACY.md (a test holds
  *  them equal). Changing one asks everyone again, with a note nobody has to
  *  answer; it blocks no account that accepted an earlier version. */
-export const TERMS_VERSION = "2026-12-26";
-export const PRIVACY_VERSION = "2026-12-28";
+export const TERMS_VERSION = "2026-12-30";
+export const PRIVACY_VERSION = "2026-12-30";
 
 export const LEGAL_SCREENS = ["signup", "gate", "notice"] as const;
 export type LegalScreen = typeof LEGAL_SCREENS[number];
@@ -30,7 +30,7 @@ export function legalProblem(b: Sent): string | null {
   if (typeof b.account !== "string" || !b.account) return "send account: the id of the account that accepts";
   if (b.terms !== TERMS_VERSION) return `accept the current Terms, version ${TERMS_VERSION}`;
   if (b.privacy !== PRIVACY_VERSION) return `accept the current Privacy Policy, version ${PRIVACY_VERSION}`;
-  if (b.age_ok !== true) return "send age_ok: true, only if the person is 13 or older";
+  if (b.age_ok !== true) return "send age_ok: true, only if the person is 18 or older";
   if (typeof b.screen !== "string" || !(LEGAL_SCREENS as readonly string[]).includes(b.screen)) return `screen must be one of ${LEGAL_SCREENS.join(", ")}`;
   if (b.lang !== "en" && b.lang !== "es") return "lang must be en or es";
   return null;

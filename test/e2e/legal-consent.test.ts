@@ -97,6 +97,30 @@ test("an account from before the boxes is asked but never blocked, and a newer v
   assert.equal((await web(h, u, "/memories")).status, 200);
 });
 
+test("an account that accepted when the age was 13 keeps working with its record untouched; accepting again adds a second one", async () => {
+  // The two versions that said 13, recorded as they were on Dec 28 2026.
+  const u = await boxless();
+  sql(`select public.legal_accept('${u.id}', '2026-12-26', '2026-12-28', true, 'signup', 'es', '198.51.100.7')`);
+  sql(`update public.legal_acceptances set accepted_at = '2026-12-28 12:00:00+00' where owner_id = '${u.id}'`);
+  const before = await rows(u);
+  assert.equal(before.length, 1);
+
+  assert.deepEqual((await web(h, u, "/me")).body.legal, { blocked: false, ask: true, terms: TERMS_VERSION, privacy: PRIVACY_VERSION });
+  assert.equal((await web(h, u, "/memories")).status, 200);
+  assert.equal((await web(h, u, "/sweep", { body: { message: "hi" } })).status, 200);
+  assert.equal((await web(h, u, "/tokens", { body: { name: "x", scope: "read" } })).body.code === "legal_required", false);
+  assert.deepEqual(await rows(u), before, "using the app writes nothing about it");
+  for (const old of [{ terms: "2026-12-26" }, { privacy: "2026-12-28" }, { terms: "2026-12-26", privacy: "2026-12-28" }])
+    assert.equal((await accept(u, { ...old, screen: "notice" })).status, 400, `the old wording can't be accepted any more: ${JSON.stringify(old)}`);
+  assert.deepEqual(await rows(u), before);
+
+  assert.equal((await accept(u, { screen: "notice" })).status, 201);
+  const now = await rows(u);
+  assert.deepEqual(now.filter(r => r.terms_version === "2026-12-26"), before, "the old record is as it was");
+  assert.deepEqual(now.filter(r => r.terms_version !== "2026-12-26").map(r => [r.terms_version, r.privacy_version, r.age_confirmed, r.screen]), [[TERMS_VERSION, PRIVACY_VERSION, true, "notice"]]);
+  assert.equal((await web(h, u, "/me")).body.legal.ask, false, "and it isn't asked again");
+});
+
 test("the record is in the owner's export only, no browser key reads or writes it, and it goes with the account", async () => {
   const u = await boxless(); const other = await signUp();
   await accept(u);
