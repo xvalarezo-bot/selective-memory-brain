@@ -22,6 +22,7 @@
 // end), so it refuses any that isn't local. Prints and saves case ids and
 // numbers only, never text.
 
+import { seenAsForeign } from "../../src/meaning-guard.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -158,8 +159,8 @@ export async function run(db: SupabaseClient, name: Name, opts: { cache?: string
   const large = name.endsWith("-large");
   const { brains, cases } = opts.built ?? build();
   const vec = opts.vectors ?? await vectorsFor(name, [...cases.map(c => c.message), ...Object.values(brains).flat().flatMap(m => [m.summary, ...m.cues])], opts.cache, opts.maxUsd ?? 0.05);
-  // The built-in model's sweeps are guarded in other languages (src/meaning-guard.ts), as in the server.
-  const ready = { name, dims: RECALL_DIM, englishOnly: name === "local" && opts.guard !== false, embedMany: async (texts: string[]) => texts.map(t => vec.get(t)!) };
+  // The built-in model's sweeps judge cues in other languages (src/meaning-guard.ts), as in the server.
+  const ready = { name, dims: RECALL_DIM, foreign: name === "local" && opts.guard !== false ? seenAsForeign : undefined, embedMany: async (texts: string[]) => texts.map(t => vec.get(t)!) };
   const floor = large ? LARGE_RECALL_DEFAULTS.floor : defaultThreshold(name as "hash" | "local");
   const rows: Row[] = [];
   const owners: string[] = [];

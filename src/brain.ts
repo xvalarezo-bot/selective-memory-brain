@@ -17,7 +17,7 @@ import {
 } from "./maintenance.js";
 import { capNeighbors, formatNeighbors, linkedNeighbors, type LinkedNeighbor } from "./neighbors.js";
 import { wakeOrder } from "./todo-order.js";
-import { notEnglish, sharesWord } from "./meaning-guard.js";
+import { asTyped, counted, turned, type Cue, type Match } from "./meaning-guard.js";
 import { openTodoIndex, openTodosById, savedTodoOrder } from "./todo-index.js";
 import {
   BrainError, CUE_COLUMNS, MAX_CUES, MEMORY_COLUMNS, MemoryChanged, ReauthRequired, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, checkSeen, cleanCues, fail, isUuid, pageAll, pausedError,
@@ -87,9 +87,9 @@ export interface FillResult { saved: number; remaining: boolean }
 export const BACKFILL_PER_SWEEP = 50;
 /** Due reminders shown at once; more wait for the next message. */
 const REMINDERS_SHOWN = 20;
-/** Matches read for a message that the built-in model can't judge, before those
- *  without a word in common are dropped (meaning-guard.ts). The most that
- *  brain_match_cues returns. */
+/** Matches read on the built-in model, before those are dropped that only a cue
+ *  in another language brings (meaning-guard.ts): the most that brain_match_cues
+ *  returns. Then the cues of so many of them at a time. */
 const GUARDED_MATCHES = 50;
 
 /** A query vector and the space it belongs to. */
@@ -384,20 +384,15 @@ export class Brain {
     }
   }
 
-  /** Of the matches of a message the built-in model can't judge, those with
-   *  more than closeness to show: a cue word for word, or a word in common with
-   *  a cue the memory was given (its summary, if it was given none). */
-  private async withSharedWord<R extends { memory_id: string; exact: boolean }>(message: string, rows: R[]): Promise<R[]> {
-    const unsure = rows.filter(r => !r.exact).map(r => r.memory_id);
-    if (!unsure.length) return rows;
-    const { data, error } = await this.db.from("memory_cues").select("memory_id, cue_text, auto")
-      .eq("owner_id", this.ownerId).eq("kind", "semantic").in("memory_id", unsure);
-    fail("read cues", error);
-    return rows.filter(r => {
-      if (r.exact) return true;
-      const all = (data ?? []).filter(c => c.memory_id === r.memory_id), given = all.filter(c => !c.auto);
-      return sharesWord(message, (given.length ? given : all).map(c => c.cue_text));
-    });
+  /** The cues of these memories, with the built-in model's vectors. */
+  private async cuesOf(ids: string[]): Promise<Cue[]> {
+    const parts = Array.from({ length: Math.ceil(ids.length / GUARDED_MATCHES) }, (_, k) => ids.slice(k * GUARDED_MATCHES, (k + 1) * GUARDED_MATCHES));
+    return (await Promise.all(parts.map(async part => {
+      const { data, error } = await this.db.from("memory_cues").select("memory_id, cue_text, auto, embedding")
+        .eq("owner_id", this.ownerId).eq("kind", "semantic").in("memory_id", part);
+      fail("read cues", error);
+      return (data ?? []).map(c => ({ memory_id: c.memory_id, cue_text: c.cue_text, auto: c.auto, vec: c.embedding ? JSON.parse(c.embedding) as number[] : null }));
+    }))).flat();
   }
 
   private matchLarge(vec: number[], text: string, floor: number, limit: number, session: string | null, top: number) {
@@ -453,18 +448,19 @@ export class Brain {
     // The matcher leaves out what this chat has already seen before its limit,
     // so a long chat keeps finding later matches once the top ones were shown.
     // The matcher also weighs the rare words the message shares with a memory.
-    // On the built-in model a message in another language is close to nearly
-    // everything, so more matches are read and most are dropped below.
-    const guarded = () => !q.large && q.vec !== null && this.embedder.englishOnly === true && notEnglish(text);
-    const match = (session: string | null, words: boolean) => this.db.rpc("brain_match_cues", {
+    // On the built-in model some of the cues don't count for this message, so
+    // more matches are read and judged below.
+    const foreign = this.embedder.foreign, guarded = () => !!foreign && !q.large && q.vec !== null;
+    let asked: [session: string | null, words: boolean] = [null, false];
+    const match = (session: string | null, words: boolean, by = { vec: q.vec, floor: this.opts.semanticThreshold }) => (asked = [session, words], this.db.rpc("brain_match_cues", {
       p_owner: this.ownerId,
-      p_embedding: q.vec ? toPgVector(q.vec) : null,
+      p_embedding: by.vec ? toPgVector(by.vec) : null,
       p_message_norm: normalizeText(text),
-      p_threshold: this.opts.semanticThreshold,
+      p_threshold: by.floor,
       p_limit: guarded() ? GUARDED_MATCHES : this.opts.sweepLimit * 3,
       ...(session ? { p_session: session } : {}),
       ...(words ? { p_message: text } : {}),
-    });
+    }));
     let { data, error } = q.large
       ? await this.matchLarge(q.vec!, text, this.opts.recall!.floor, this.opts.sweepLimit * 3, validSession, this.opts.recall!.top)
       : await match(validSession, true);
@@ -481,7 +477,19 @@ export class Brain {
     if (error && (error as { code?: string }).code === "PGRST202") ({ data, error } = await match(validSession, false));
     if (error && validSession && (error as { code?: string }).code === "PGRST202") ({ data, error } = await match(null, false));
     fail("match cues", error);
-    if (guarded()) data = await this.withSharedWord(text, data ?? []);
+    if (guarded()) {
+      const rows = (data ?? []) as Match[];
+      // A full answer may leave out memories behind those that cues in another
+      // language brought: ask again with those cues further away.
+      if (rows.length === GUARDED_MATCHES) {
+        const { data: more, error: e } = await match(...asked, turned(q.vec!, this.opts.semanticThreshold));
+        fail("match cues", e);
+        const had = new Set(rows.map(r => r.memory_id));
+        for (const r of (more ?? []) as Match[]) if (!had.has(r.memory_id)) rows.push(asTyped(text, r));
+      }
+      const cues = rows.length ? await this.cuesOf(rows.map(r => r.memory_id)) : [];
+      data = counted(text, q.vec!, this.opts.semanticThreshold, rows, cues, foreign!).slice(0, this.opts.sweepLimit * 3);
+    }
 
     let hits: RecallHit[] = (data ?? []).map((r: any) => {
       const activation = Number(r.activation);

@@ -16,7 +16,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { connect } from "../../src/db.js";
 import { type Embedder } from "../../src/embeddings.js";
-import { notEnglish, sharesWord } from "../../src/meaning-guard.js";
+import { sharesWord } from "../../src/meaning-guard.js";
 import { cueProblem } from "../../src/text.js";
 import { ARMS, ARM_NAMES, FILLER, HELD_OUT, OFF_TOPIC, SETS, WORD_ASKS, type Arm, type Two } from "../bilingual-cases.js";
 import { EMBEDDERS, run, type Case, type Memory, type Run } from "./accents.js";
@@ -145,15 +145,16 @@ export async function byMeaning(embedder: Embedder, floor: number, limit: number
     if (s === undefined) { const a = vec.get(message)!, b = vec.get(cue)!; s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; of.set(cue, s); }
     return s;
   };
-  const refused = new Set(texts.filter(t => cueProblem(t)));
+  const refused = new Set(texts.filter(t => cueProblem(t))), foreign = new Set(embedder.foreign ? texts.filter(t => embedder.foreign!(vec.get(t)!)) : []);
   const matched = Object.fromEntries(Object.entries(brains).map(([name, list]) => [name, list.map(m => ({
     id: m.id, given: m.cues.length ? m.cues : [m.summary], cues: [m.summary, ...m.cues].filter(t => !refused.has(t)) }))]));
+  /** The cues that count for a message: src/meaning-guard.ts, on these texts. */
+  const counts = (message: string, m: { given: string[]; cues: string[] }) => m.cues.filter(t => !foreign.has(t) || (m.given.includes(t) && sharesWord(message, [t])));
   const score = (guard: boolean): Run => ({
     embedder: embedder.name as Run["embedder"], matcher: `meaning only, no database; floor ${floor.toFixed(2)}, at most ${limit} wake; guard ${guard ? "on" : "off"}`,
     rows: cases.map(c => {
-      const ranked = matched[c.brain].map(m => ({ ...m, sim: Math.max(...m.cues.map(t => cos(c.message, t))) })).sort((a, b) => b.sim - a.sim);
-      const guarded = guard && embedder.englishOnly && notEnglish(c.message);
-      const woke = ranked.filter(m => m.sim >= floor && (!guarded || sharesWord(c.message, m.given))).slice(0, limit);
+      const rank = (guarded: boolean) => matched[c.brain].map(m => ({ id: m.id, sim: Math.max(-1, ...(guarded ? counts(c.message, m) : m.cues).map(t => cos(c.message, t))) })).sort((a, b) => b.sim - a.sim);
+      const ranked = rank(false), woke = rank(guard).filter(m => m.sim >= floor).slice(0, limit);
       // A search has a floor too: Brain.search takes the sweep's, less 0.15.
       const found = ranked.filter(m => m.sim >= Math.max(0.2, floor - 0.15)).slice(0, 10);
       const place = (list: typeof ranked) => { const k = list.findIndex(m => m.id === c.want); return k < 0 ? null : k + 1; };

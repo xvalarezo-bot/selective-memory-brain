@@ -1,145 +1,11 @@
-// Temporary: texts whose MiniLM vectors CI prints once, to work out the guard. Made up.
-const L = (s: string) => s.trim().split("\n").map(x => x.trim()).filter(Boolean);
-export const PROBES: Record<string, string[]> = {
-es: L(`hola cómo estás
-buenos días a todos
-muchas gracias por todo
-no sé qué hacer hoy
-quiero comer algo rico
-dónde está la estación
-mañana hablamos con calma
-me gusta mucho esta canción
-cuánto cuesta este coche
-explícame cómo funciona esto
-qué tiempo hace hoy
-necesito ayuda con una carta
-cuéntame un chiste
-la casa es grande y bonita
-vamos al cine esta noche
-por qué el cielo es azul
-escribe un poema sobre el mar
-tengo mucha hambre
-el perro duerme en el jardín
-nos vemos pronto`),
-pt: L(`oi tudo bem com você
-bom dia a todos
-muito obrigado por tudo
-não sei o que fazer hoje
-quero comer alguma coisa boa
-onde fica a estação
-amanhã a gente conversa
-gosto muito dessa música
-quanto custa este carro
-me explica como isso funciona
-como está o tempo hoje
-preciso de ajuda com uma carta
-me conta uma piada
-a casa é grande e bonita
-vamos ao cinema esta noite`),
-fr: L(`salut comment vas-tu
-bonjour à tous
-merci beaucoup pour tout
-je ne sais pas quoi faire aujourd'hui
-je veux manger quelque chose de bon
-où est la gare
-on en parle demain
-j'aime beaucoup cette chanson
-combien coûte cette voiture
-explique-moi comment ça marche
-quel temps fait-il aujourd'hui
-j'ai besoin d'aide pour une lettre
-raconte-moi une blague
-la maison est grande et belle
-on va au cinéma ce soir`),
-it: L(`ciao come stai
-buongiorno a tutti
-grazie mille di tutto
-non so cosa fare oggi
-voglio mangiare qualcosa di buono
-dov'è la stazione
-ne parliamo domani
-mi piace molto questa canzone
-quanto costa questa macchina
-spiegami come funziona
-che tempo fa oggi
-ho bisogno di aiuto con una lettera
-raccontami una barzelletta
-la casa è grande e bella
-andiamo al cinema stasera`),
-de: L(`hallo wie geht es dir
-guten Morgen zusammen
-vielen Dank für alles
-ich weiß nicht was ich heute machen soll
-ich möchte etwas Gutes essen
-wo ist der Bahnhof
-wir reden morgen darüber
-ich mag dieses Lied sehr
-wie viel kostet dieses Auto
-erklär mir wie das funktioniert
-wie ist das Wetter heute
-ich brauche Hilfe bei einem Brief
-erzähl mir einen Witz
-das Haus ist groß und schön
-wir gehen heute Abend ins Kino`),
-ja: L(`こんにちは、元気ですか
-おはようございます
-どうもありがとうございます
-今日は何をしようかな
-おいしいものが食べたい
-駅はどこですか
-明日ゆっくり話しましょう
-この歌がとても好きです
-この車はいくらですか
-これはどうやって動くのか教えて
-今日の天気はどうですか
-手紙を書くのを手伝って
-冗談を言って
-家は大きくてきれいです
-今夜映画に行こう`),
-zh: L(`你好，你最近怎么样
-大家早上好
-非常感谢你
-今天不知道做什么
-我想吃点好吃的
-车站在哪里
-明天再聊吧
-我很喜欢这首歌
-这辆车多少钱
-告诉我这是怎么工作的`),
-ko: L(`안녕하세요 잘 지내세요
-좋은 아침입니다
-정말 감사합니다
-오늘 뭐 할지 모르겠어요
-맛있는 거 먹고 싶어요
-역이 어디예요
-내일 이야기해요
-이 노래 정말 좋아해요
-이 차 얼마예요
-이거 어떻게 작동하는지 알려줘`),
-ru: L(`привет как дела
-всем доброе утро
-большое спасибо за всё
-не знаю что делать сегодня
-хочу съесть что-нибудь вкусное
-где находится вокзал
-поговорим завтра
-мне очень нравится эта песня
-сколько стоит эта машина
-объясни как это работает`),
-ar: L(`مرحبا كيف حالك
-صباح الخير للجميع
-شكرا جزيلا على كل شيء
-لا أعرف ماذا أفعل اليوم
-أريد أن آكل شيئا لذيذا
-أين المحطة
-نتحدث غدا
-أحب هذه الأغنية كثيرا
-كم سعر هذه السيارة
-اشرح لي كيف يعمل هذا`),
-};
-/** Off topic for every memory here. */
-export const QUIET2: Record<string, string[]> = {
-"es greetings": L(`buenos dias
+// Made-up messages that the guard on the built-in model (src/meaning-guard.ts)
+// was worked out on. held-out.ts has the ones written after it was finished.
+
+const lines = (s: string) => s.trim().split("\n").map(x => x.trim()).filter(Boolean);
+
+/** About nothing any memory here is about. */
+export const OFF_TOPIC_MORE: Record<string, string[]> = {
+"es greetings": lines(`buenos dias
 buenas noches
 buenas tardes
 hasta pronto
@@ -209,7 +75,7 @@ un abrazo
 besos
 saludos
 igualmente`),
-"es no accents": L(`recomiendame una pelicula
+"es no accents": lines(`recomiendame una pelicula
 que hora es
 cuentame algo interesante
 quien gano el partido
@@ -259,7 +125,7 @@ fondo de pantalla
 tarea de matematicas
 examen de quimica
 clima en bogota`),
-"es sentences": L(`¿Me ayudas a escribir un discurso de graduación?
+"es sentences": lines(`¿Me ayudas a escribir un discurso de graduación?
 ¿Cuál es la diferencia entre un virus y una bacteria?
 Hazme un resumen de la Revolución francesa
 ¿Qué puedo cocinar con papas y huevo?
@@ -279,7 +145,7 @@ Mi equipo perdió otra vez
 Ponme un ejemplo de metáfora
 La película de anoche fue muy larga
 ¿Cómo quito una mancha de vino?`),
-spanglish: L(`hey que tal
+spanglish: lines(`hey que tal
 bro que onda
 ok pues vamos
 dame un quick summary
@@ -309,7 +175,7 @@ ya estoy ready
 ay dios mio
 no mames bro
 happy birthday primo`),
-pt: L(`bom dia
+pt: lines(`bom dia
 boa noite
 boa tarde
 obrigado
@@ -329,7 +195,7 @@ saudade
 boa viagem
 qual a capital do chile
 traduz isso`),
-fr: L(`bonjour
+fr: lines(`bonjour
 bonsoir
 bonne nuit
 merci
@@ -349,7 +215,7 @@ recette de crepes
 traduis ce texte
 quelle est la capitale du perou
 bonne chance`),
-"it de": L(`buongiorno
+"it de": lines(`buongiorno
 buonanotte
 grazie
 arrivederci
@@ -369,7 +235,7 @@ ich bin müde
 Rezept für Apfelkuchen
 gute Reise
 alles Gute zum Geburtstag`),
-"ja zh ko ru ar": L(`おはよう
+"ja zh ko ru ar": lines(`おはよう
 おやすみなさい
 ありがとう
 今何時ですか
@@ -393,7 +259,7 @@ alles Gute zum Geburtstag`),
 شكرا
 تصبح على خير
 كم الساعة الآن`),
-"en small talk": L(`good morning
+"en small talk": lines(`good morning
 good night
 good evening
 hello
@@ -464,8 +330,10 @@ schadenfreude meaning
 what does déjà vu mean
 bon jovi songs`),
 };
-/** Short English messages and an English cue each should reach by meaning. */
-export const EN_PAIRS: [string, string][] = L(`he started jogging | running routine
+
+/** A short English message, and an English cue it should reach by meaning. The
+ *  words that other languages share (he, me, no, son, die, come) come first. */
+export const EN_PAIRS: [string, string][] = lines(`he started jogging | running routine
 he left town | moved away
 résumé help | CV advice
 he passed away | death in the family
@@ -609,173 +477,3 @@ MRI results | medical scan
 NBA finals | basketball championship
 HOA fees | neighborhood dues
 VPN issue | remote access problem`).map(l => l.split("|").map(x => x.trim()) as [string, string]);
-/** Cues in other languages, short and without accents where that is hard. */
-export const FOREIGN_CUES: string[] = L(`cita dentista
-llanta ponchada
-corte de pelo
-renta del mes
-clase de natacion
-pastillas de mama
-boda de Ana
-perro enfermo
-jefe enojado
-llaves perdidas
-recibo de luz
-vuelo a Lima
-carro nuevo
-el gym
-mi suegra
-tarea de Leo
-turno de noche
-junta del lunes
-cumple de papa
-mudanza
-alergia al polen
-fuga en la cocina
-contrato del depa
-pasaporte vencido
-seguro del auto
-entrevista de trabajo
-examen de manejo
-banco
-hospital
-hotel
-animal
-doctor
-final
-total
-taxi
-Mama Rosa
-Tio Beto
-Casa Olmo
-La Perla
-lo del dentista
-esa cosa de la muela
-rentar un carro
-bajar de peso
-dejar de fumar
-correr en la manana
-se fue de la ciudad
-murio mi abuelo
-consulta com medico
-aluguel do mes
-aula de natacao
-rendez-vous dentiste
-pneu creve
-cours de natation
-appuntamento dal dentista
-Zahnarzttermin
-kaputter Reifen
-歯医者の予約
-家賃の支払い
-水泳教室
-牙医预约
-치과 예약
-приём у стоматолога
-موعد طبيب الأسنان
-lo que dijo el doctor
-nieve en las llantas
-proyecto de ciencias
-ensayo del coro
-plomero del bano`);
-/** English cues that may look foreign to a list or to the model. */
-export const HARD_ENGLISH_CUES: string[] = L(`résumé
-résumé rewrite
-café on Main
-Pokémon cards
-the Garcia wedding
-Gutierrez invoice
-Lopez & Sons
-Dr. Nakamura
-Señor Frog's
-San Diego office
-Los Alamos trip
-El Paso warehouse
-Las Vegas trip
-Santa Cruz surf shop
-Buenos Aires flight
-São Paulo client
-Rio carnival
-Paris in spring
-Berlin marathon
-Tokyo layover
-Spanish lessons
-learn Spanish
-Spanish homework
-French class
-Duolingo streak
-Portuguese tutor
-German exam
-Japanese dinner
-taco Tuesday
-burrito place
-quesadilla recipe
-sangria night
-paella pan
-siesta
-fiesta decorations
-flamenco class
-salsa class
-tango lessons
-mariachi band
-guacamole
-empanadas
-tortilla press
-churros
-tapas bar
-chorizo
-croissant recipe
-baguette
-sauerkraut
-kimchi
-ramen shop
-sushi class
-karate belt
-origami
-tiramisu
-gnocchi
-pho place
-KX-41
-QX-20 filter
-VPN
-HOA dues
-IRS audit
-DMV
-PTA meeting
-Q3 OKRs
-AWS bill
-iPhone 15
-IKEA shelf
-Honda Civic
-Toyota recall
-Chipotle order
-Verizon bill
-Kowalski contract
-Nguyen's nails
-Priya's visa
-Xiomara
-Joaquin
-Mateo's recital
-Abuela
-abuela's recipe
-quinceañera
-tía's house
-mi casa
-feng shui
-haiku
-pro bono work
-ad hoc meeting
-per diem
-quid pro quo
-status quo
-alma mater
-déjà vu
-carpe diem
-faux pas
-hors d'oeuvres
-à la mode
-cul-de-sac
-zeitgeist
-kindergarten
-poltergeist
-doppelgänger`);

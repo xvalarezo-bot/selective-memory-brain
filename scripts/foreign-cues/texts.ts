@@ -2,7 +2,149 @@
 // (scripts/foreign-cues/train.ts). They are short, as cues are, and on every
 // subject. The English ones hold what looks foreign and isn't: names, places,
 // food, loanwords, lessons in another language. None of them is used to score
-// the guard on held-out messages (scripts/foreign-cues/held-out.ts).
+// the guard on the held-out set (scripts/foreign-cues/held-out.ts).
+
+import { EN_PAIRS } from "./cases.js";
+
+const lines = (s: string) => s.trim().split("\n").map(x => x.trim()).filter(Boolean);
+/** What people say in ten languages, on nothing in particular. */
+const SENTENCES: Record<string, string[]> = {
+es: lines(`hola cómo estás
+buenos días a todos
+muchas gracias por todo
+no sé qué hacer hoy
+quiero comer algo rico
+dónde está la estación
+mañana hablamos con calma
+me gusta mucho esta canción
+cuánto cuesta este coche
+explícame cómo funciona esto
+qué tiempo hace hoy
+necesito ayuda con una carta
+cuéntame un chiste
+la casa es grande y bonita
+vamos al cine esta noche
+por qué el cielo es azul
+escribe un poema sobre el mar
+tengo mucha hambre
+el perro duerme en el jardín
+nos vemos pronto`),
+pt: lines(`oi tudo bem com você
+bom dia a todos
+muito obrigado por tudo
+não sei o que fazer hoje
+quero comer alguma coisa boa
+onde fica a estação
+amanhã a gente conversa
+gosto muito dessa música
+quanto custa este carro
+me explica como isso funciona
+como está o tempo hoje
+preciso de ajuda com uma carta
+me conta uma piada
+a casa é grande e bonita
+vamos ao cinema esta noite`),
+fr: lines(`salut comment vas-tu
+bonjour à tous
+merci beaucoup pour tout
+je ne sais pas quoi faire aujourd'hui
+je veux manger quelque chose de bon
+où est la gare
+on en parle demain
+j'aime beaucoup cette chanson
+combien coûte cette voiture
+explique-moi comment ça marche
+quel temps fait-il aujourd'hui
+j'ai besoin d'aide pour une lettre
+raconte-moi une blague
+la maison est grande et belle
+on va au cinéma ce soir`),
+it: lines(`ciao come stai
+buongiorno a tutti
+grazie mille di tutto
+non so cosa fare oggi
+voglio mangiare qualcosa di buono
+dov'è la stazione
+ne parliamo domani
+mi piace molto questa canzone
+quanto costa questa macchina
+spiegami come funziona
+che tempo fa oggi
+ho bisogno di aiuto con una lettera
+raccontami una barzelletta
+la casa è grande e bella
+andiamo al cinema stasera`),
+de: lines(`hallo wie geht es dir
+guten Morgen zusammen
+vielen Dank für alles
+ich weiß nicht was ich heute machen soll
+ich möchte etwas Gutes essen
+wo ist der Bahnhof
+wir reden morgen darüber
+ich mag dieses Lied sehr
+wie viel kostet dieses Auto
+erklär mir wie das funktioniert
+wie ist das Wetter heute
+ich brauche Hilfe bei einem Brief
+erzähl mir einen Witz
+das Haus ist groß und schön
+wir gehen heute Abend ins Kino`),
+ja: lines(`こんにちは、元気ですか
+おはようございます
+どうもありがとうございます
+今日は何をしようかな
+おいしいものが食べたい
+駅はどこですか
+明日ゆっくり話しましょう
+この歌がとても好きです
+この車はいくらですか
+これはどうやって動くのか教えて
+今日の天気はどうですか
+手紙を書くのを手伝って
+冗談を言って
+家は大きくてきれいです
+今夜映画に行こう`),
+zh: lines(`你好，你最近怎么样
+大家早上好
+非常感谢你
+今天不知道做什么
+我想吃点好吃的
+车站在哪里
+明天再聊吧
+我很喜欢这首歌
+这辆车多少钱
+告诉我这是怎么工作的`),
+ko: lines(`안녕하세요 잘 지내세요
+좋은 아침입니다
+정말 감사합니다
+오늘 뭐 할지 모르겠어요
+맛있는 거 먹고 싶어요
+역이 어디예요
+내일 이야기해요
+이 노래 정말 좋아해요
+이 차 얼마예요
+이거 어떻게 작동하는지 알려줘`),
+ru: lines(`привет как дела
+всем доброе утро
+большое спасибо за всё
+не знаю что делать сегодня
+хочу съесть что-нибудь вкусное
+где находится вокзал
+поговорим завтра
+мне очень нравится эта песня
+сколько стоит эта машина
+объясни как это работает`),
+ar: lines(`مرحبا كيف حالك
+صباح الخير للجميع
+شكرا جزيلا على كل شيء
+لا أعرف ماذا أفعل اليوم
+أريد أن آكل شيئا لذيذا
+أين المحطة
+نتحدث غدا
+أحب هذه الأغنية كثيرا
+كم سعر هذه السيارة
+اشرح لي كيف يعمل هذا`),
+};
 
 const list = (s: string) => s.trim().split(/\n|;/).map(x => x.trim()).filter(Boolean);
 /** Each item in a few of the frames, in turn, so none goes with only one item. */
@@ -14,7 +156,170 @@ const PLACES = list(`Los Angeles;San Diego;El Paso;Las Vegas;Santa Fe;San Antoni
 const FOOD = list(`tacos;burritos;quesadillas;churros;empanadas;guacamole;salsa;chorizo;paella;tapas;sangria;margaritas;croissants;baguettes;crêpes;quiche;ratatouille;gnocchi;tiramisu;lasagna;risotto;espresso;cappuccino;sauerkraut;schnitzel;pretzels;sushi;ramen;tofu;miso soup;kimchi;pho;dim sum;curry;naan;hummus;falafel;baklava;pierogi;goulash;açaí;pancakes;meatloaf;chili;apple pie;oatmeal`);
 const TONGUES = list(`Spanish;French;Italian;German;Portuguese;Japanese;Korean;Mandarin;Russian;Arabic;Latin;Greek`);
 
+/** Cues of the kind that is hardest to tell. */
+const HARD_ENGLISH = lines(`résumé
+résumé rewrite
+café on Main
+Pokémon cards
+the Garcia wedding
+Gutierrez invoice
+Lopez & Sons
+Dr. Nakamura
+Señor Frog's
+San Diego office
+Los Alamos trip
+El Paso warehouse
+Las Vegas trip
+Santa Cruz surf shop
+Buenos Aires flight
+São Paulo client
+Rio carnival
+Paris in spring
+Berlin marathon
+Tokyo layover
+Spanish lessons
+learn Spanish
+Spanish homework
+French class
+Duolingo streak
+Portuguese tutor
+German exam
+Japanese dinner
+taco Tuesday
+burrito place
+quesadilla recipe
+sangria night
+paella pan
+siesta
+fiesta decorations
+flamenco class
+salsa class
+tango lessons
+mariachi band
+guacamole
+empanadas
+tortilla press
+churros
+tapas bar
+chorizo
+croissant recipe
+baguette
+sauerkraut
+kimchi
+ramen shop
+sushi class
+karate belt
+origami
+tiramisu
+gnocchi
+pho place
+KX-41
+QX-20 filter
+VPN
+HOA dues
+IRS audit
+DMV
+PTA meeting
+Q3 OKRs
+AWS bill
+iPhone 15
+IKEA shelf
+Honda Civic
+Toyota recall
+Chipotle order
+Verizon bill
+Kowalski contract
+Nguyen's nails
+Priya's visa
+Xiomara
+Joaquin
+Mateo's recital
+Abuela
+abuela's recipe
+quinceañera
+tía's house
+mi casa
+feng shui
+haiku
+pro bono work
+ad hoc meeting
+per diem
+quid pro quo
+status quo
+alma mater
+déjà vu
+carpe diem
+faux pas
+hors d'oeuvres
+à la mode
+cul-de-sac
+zeitgeist
+kindergarten
+poltergeist
+doppelgänger`);
+const HARD_FOREIGN = lines(`cita dentista
+llanta ponchada
+corte de pelo
+renta del mes
+clase de natacion
+pastillas de mama
+boda de Ana
+perro enfermo
+jefe enojado
+llaves perdidas
+recibo de luz
+vuelo a Lima
+carro nuevo
+el gym
+mi suegra
+tarea de Leo
+turno de noche
+junta del lunes
+cumple de papa
+mudanza
+alergia al polen
+fuga en la cocina
+contrato del depa
+pasaporte vencido
+seguro del auto
+entrevista de trabajo
+examen de manejo
+Mama Rosa
+Tio Beto
+Casa Olmo
+La Perla
+lo del dentista
+esa cosa de la muela
+rentar un carro
+bajar de peso
+dejar de fumar
+correr en la manana
+se fue de la ciudad
+murio mi abuelo
+consulta com medico
+aluguel do mes
+aula de natacao
+rendez-vous dentiste
+pneu creve
+cours de natation
+appuntamento dal dentista
+Zahnarzttermin
+kaputter Reifen
+歯医者の予約
+家賃の支払い
+水泳教室
+牙医预约
+치과 예약
+приём у стоматолога
+موعد طبيب الأسنان
+lo que dijo el doctor
+nieve en las llantas
+proyecto de ciencias
+ensayo del coro
+plomero del bano`);
+
 export const ENGLISH = [
+  ...HARD_ENGLISH, ...EN_PAIRS.map(([, cue]) => cue),
   ...spread(NAMES, ["_'s recital", "lunch with _", "call _ back", "_'s birthday", "_ the electrician", "the _ contract", "Dr. _", "meeting _ on Friday", "_'s new job", "email from _", "dinner at _'s house", "_ is moving out", "gift for _", "the _ wedding", "_'s school play", "ask _ about the car"], 4),
   ...spread(PLACES, ["_ trip", "flight to _", "the _ office", "moving to _", "weather in _", "hotel in _", "the _ warehouse", "vacation in _", "our week in _", "train from _", "the _ client", "conference in _"], 3),
   ...spread(FOOD, ["_ recipe", "_ place downtown", "best _ in town", "making _ on Sunday", "_ for the party", "_", "allergic to _", "that _ truck", "leftover _"], 3),
@@ -25,6 +330,7 @@ export const ENGLISH = [
 ];
 
 export const FOREIGN = [
+  ...Object.values(SENTENCES).flat(), ...HARD_FOREIGN,
   ...spread(NAMES.slice(0, 40), ["cumpleaños de _", "boda de _", "cita con _", "la casa de _", "el regalo de _", "llamar a _", "clase con _", "lo que dijo _", "aniversaire de _", "aniversário de _", "Geburtstag von _", "compleanno di _", "la tía _", "mi primo _"], 3),
   ...spread(PLACES.slice(0, 40), ["viaje a _", "vuelo a _", "la oficina de _", "vacaciones en _", "me mudo a _", "voyage à _", "viagem para _", "Reise nach _", "viaggio a _", "el hotel en _"], 2),
   ...spread(FOOD.slice(0, 30), ["receta de _", "los mejores _", "_ para la fiesta", "alérgico a _", "recette de _", "receita de _", "Rezept für _", "ricetta di _"], 1),

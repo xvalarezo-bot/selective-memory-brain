@@ -16,6 +16,7 @@
 // and turning the larger space off returns recall to them at once.
 
 import { createHash } from "node:crypto";
+import { seenAsForeign } from "./meaning-guard.js";
 import { normalizeText } from "./text.js";
 import type { EmbeddingLane, EmbeddingUsage } from "./admin-counters.js";
 
@@ -29,9 +30,9 @@ export const LARGE_PRICE_PER_M = 0.13;
 
 export interface Embedder {
   readonly name: string;
-  /** Says little about texts in other languages, so a sweep asks for more than
-   *  closeness there (meaning-guard.ts). */
-  readonly englishOnly?: boolean;
+  /** Only on a model that finds any two texts in other languages alike: whether
+   *  it sees a cue, by its vector, as one of those (meaning-guard.ts). */
+  readonly foreign?: (vec: number[]) => boolean;
   embedMany(texts: string[]): Promise<number[][]>;
 }
 
@@ -107,7 +108,7 @@ export function createEmbedder(provider: "local" | "openai" | "hash"): Embedder 
 
 class LocalEmbedder implements Embedder {
   readonly name = "local:all-MiniLM-L6-v2";
-  readonly englishOnly = true;
+  readonly foreign = seenAsForeign;
   private pipe: Promise<any> | null = null;
 
   private load(): Promise<any> {
