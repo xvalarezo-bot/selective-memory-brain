@@ -6,6 +6,9 @@
 //   EMBED_PROVIDER=openai npm run calibrate:recall
 //   npm run calibrate:recall -- --check      # exit 1 if the default threshold scores poorly
 //
+// It also prints how much two-language cues help with this embedder (made-up
+// cases, by meaning only, no pass or fail; see eval/bilingual.ts).
+//
 // It then checks the dream thresholds on the pairs in dream-cases.ts with the
 // same embedder (see calibrate-dreams.ts), so the recall check in CI covers both.
 //
@@ -15,6 +18,7 @@
 import { createEmbedder } from "../src/embeddings.js";
 import { defaultThreshold } from "../src/config.js";
 import { RECALL_CASES } from "./recall-cases.js";
+import { byMeaning } from "./eval/bilingual.js";
 import { DREAM_BARS, calibrateDreams } from "./calibrate-dreams.js";
 
 const provider = (process.env.EMBED_PROVIDER ?? "local") as "local" | "openai" | "hash";
@@ -70,6 +74,8 @@ async function main() {
       if (should !== did) console.log(`${did ? "WRONG" : "MISS "} ${s.toFixed(3)}  "${m.text}"  ->  ${memories[k].summary}`);
     }));
   }
+  const bilingual = await byMeaning(embedder, current, 5);
+  console.log(["", "cues in one language against cues in two", ...bilingual].join("\n"));
   const dreams = await calibrateDreams(embedder, provider);
   console.log(dreams.lines.join("\n"));
 
@@ -81,6 +87,7 @@ async function main() {
       `Best threshold **${top.t}**: precision ${top.precision.toFixed(2)}, recall ${top.recall.toFixed(2)}, F1 ${top.f1.toFixed(3)}.`, "",
       "| threshold | precision | recall | F1 | wrong fires | missed |", "|---|---|---|---|---|---|",
       ...rows.map(r => `| ${r.t.toFixed(3)} | ${r.precision.toFixed(2)} | ${r.recall.toFixed(2)} | ${r.f1.toFixed(3)} | ${r.fp} | ${r.fn} |`), "",
+      "### Cues in one language against cues in two", "", "```", ...bilingual, "```", "",
       ...dreams.summary,
     ].join("\n"));
   }
