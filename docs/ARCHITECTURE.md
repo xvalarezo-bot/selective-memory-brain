@@ -22,16 +22,17 @@ When a message arrives (`brain_sweep`), the server:
    **The guard:** the built-in model was trained on English and finds nearly any two texts in another
    language alike, so no threshold tells the right memory from the rest. On that model each cue is
    judged (`src/meaning-guard.ts`): one in English counts as always, whatever the message is; one in
-   another language counts by meaning only if the message has a telling word of it, accents aside. A cue
+   another language counts by meaning only if the message has a telling word of it, accents aside, and a
+   summary in another language doesn't when the memory was given cues. A cue
    is judged by its own vector, not by a word list: texts in other languages lie on one side of a
    direction in that model's space, learned from about 2,100 short texts (`scripts/foreign-cues`). A
-   memory is then ranked on the closest cue that counts. The guard only lowers scores, and never that of
-   a memory with a cue spelled as typed, so another spelling stays behind it (see "Accents" below). The
-   database function returns at most 50 memories, so when it returns that many it is asked twice more:
-   with the message turned away from that side, which brings up the English cues behind, and without a
-   vector, which brings up the cues said word for word. A cue said word for word always wakes its
-   memory. `brain_recall` and the larger model are not guarded; the larger model's fallback to the
-   built-in one is.
+   match by a cue that is in the message stays as it is, so the one as typed stays ahead of another
+   spelling (see "Accents" below). One by meaning is scored on the closest cue that counts, or dropped
+   when that is under the threshold. The guard judges the 50 best matches, the most the database function
+   returns; it adds none and raises no score. **The price:** with 50 or more memories ahead of it, all on
+   foreign cues that don't count, the right one is missed. Without the guard it is missed sooner, behind
+   15 (`SWEEP_LIMIT` x 3). `brain_recall` and the larger model are not guarded; the larger model's
+   fallback to the built-in one is.
 3. Ranks the memories those cues belong to by one activation per memory, then by importance, how strong the memory is
    and how recently it was used (strength fades with a 90-day half-life and grows a little each time
    it's recalled). Activation is the best meaning similarity of any of its cues; an exact hit

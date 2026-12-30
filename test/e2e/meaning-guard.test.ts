@@ -83,27 +83,26 @@ test("a cue said word for word wakes its memory whatever its language", async ()
   assert.deepEqual(hits.map(x => [x.summary, x.match]), [["The wedding song", "exact"]]);
 });
 
-test("the right memory is found behind any number of foreign cues that are closer, and no more than five wake", async () => {
-  const u = await signUp(), near = ["nieve en las llantas", "proyecto de ciencias", "se fue de la ciudad"];
+test("one question to the database, for 50 matches: the right memory is found among them, and can be missed behind them", async () => {
+  const near = ["nieve en las llantas", "proyecto de ciencias", "se fue de la ciudad"];
   // "buenas noches" is 0.43 to 0.47 from these, and the English cue here is made to be 0.41 from it.
   const q = vectorOf("buenas noches"), far = vectorOf("snow tires"), d = far.reduce((s, x, i) => s + x * q[i], 0), off = far.map((x, i) => x - d * q[i]), n = Math.hypot(...off);
-  await remember(u, Array.from({ length: 180 }, (_, k): Item => ({ summary: `Note ${k}`, cues: [`nota ${k}`], as: { [`Note ${k}`]: "snow tires", [`nota ${k}`]: near[k % 3] } })));
-  const [id] = (await remember(u, [{ summary: "The right one", cues: ["said in English"], as: { "The right one": "snow tires", "said in English": "snow tires" } }])).values();
-  const { error } = await admin().from("memory_cues").update({ embedding: toPgVector(q.map((x, i) => 0.41 * x + Math.sqrt(1 - 0.41 ** 2) * off[i] / n)) }).eq("memory_id", id).eq("cue_text", "said in English");
-  assert.equal(error, null, error?.message);
-  assert.deepEqual((await sweep(brain(u), "buenas noches")).map(x => [x.id, x.similarity]), [[id, 0.41]]);
-  assert.equal((await sweep(brain(u, false), "buenas noches")).some(x => x.id === id), false);
-  // The same crowd, and a cue word for word far from the message.
-  await remember(u, [{ summary: "The phrase", cues: ["ni modo pues"], as: { "The phrase": "snow tires", "ni modo pues": "snow tires" } }]);
-  assert.deepEqual((await sweep(brain(u), "ni modo pues / buenas noches")).map(x => x.summary).sort(), ["The phrase", "The right one"]);
-  assert.equal((await sweep(brain(u), "nota de voz / buenas noches")).length, 5);
-  // Asked twice more, turned and without a vector: both leave out what this chat has seen and weigh words, as the first does.
-  const db = admin(), asked: Record<string, unknown>[] = [], rpc = db.rpc.bind(db);
-  db.rpc = ((name: string, args: Record<string, unknown>) => { if (name === "brain_match_cues") asked.push(args); return rpc(name, args); }) as typeof db.rpc;
-  const { session_id } = await brain(u).wake("test");
-  await new Brain(db, u.id, model(true), { semanticThreshold: 0.4, sweepLimit: 5, maxMemories: 0 }).sweep("hola / buenas noches", session_id, new Date(), { dryRun: true });
-  assert.deepEqual(asked.map(x => [x.p_session, x.p_message, x.p_limit]), Array(3).fill([session_id, "hola / buenas noches", 50]));
-  assert.deepEqual([asked.filter(x => x.p_embedding === null).length, new Set(asked.map(x => x.p_embedding)).size], [1, 3]);
+  for (const crowd of [49, 50]) {
+    const u = await signUp();
+    await remember(u, Array.from({ length: crowd }, (_, k): Item => ({ summary: `Note ${k}`, cues: [`nota ${k}`], as: { [`Note ${k}`]: "snow tires", [`nota ${k}`]: near[k % 3] } })));
+    const [id] = (await remember(u, [{ summary: "The right one", cues: ["said in English"], as: { "The right one": "snow tires", "said in English": "snow tires" } }])).values();
+    const { error } = await admin().from("memory_cues").update({ embedding: toPgVector(q.map((x, i) => 0.41 * x + Math.sqrt(1 - 0.41 ** 2) * off[i] / n)) }).eq("memory_id", id).eq("cue_text", "said in English");
+    assert.equal(error, null, error?.message);
+    assert.deepEqual((await sweep(brain(u), "buenas noches")).map(x => [x.id, x.similarity]), crowd < 50 ? [[id, 0.41]] : []);
+    // Without the guard it isn't found in either: only the closest ones are read.
+    assert.equal((await sweep(brain(u, false), "buenas noches")).some(x => x.id === id), false);
+    assert.equal((await sweep(brain(u), "nota de voz / buenas noches")).length, 5);
+    const db = admin(), asked: Record<string, unknown>[] = [], rpc = db.rpc.bind(db);
+    db.rpc = ((name: string, args: Record<string, unknown>) => { if (name === "brain_match_cues") asked.push(args); return rpc(name, args); }) as typeof db.rpc;
+    const { session_id } = await brain(u).wake("test");
+    await new Brain(db, u.id, model(true), { semanticThreshold: 0.4, sweepLimit: 5, maxMemories: 0 }).sweep("hola / buenas noches", session_id, new Date(), { dryRun: true });
+    assert.deepEqual(asked.map(x => [x.p_session, x.p_message, x.p_limit, x.p_threshold]), [[session_id, "hola / buenas noches", 50, 0.4]]);
+  }
 });
 
 test("archived, already seen or another account's: none of them wake", async () => {

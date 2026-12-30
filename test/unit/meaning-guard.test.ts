@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { counted, seenAsForeign, sharesWord, turned, type Cue, type Match } from "../../src/meaning-guard.js";
+import { counted, seenAsForeign, sharesWord, type Cue, type Match } from "../../src/meaning-guard.js";
 import { createEmbedder } from "../../src/embeddings.js";
 import { checkRules, type RuleSet } from "../../scripts/foreign-cues/check.js";
 import * as heldOut from "../../scripts/foreign-cues/held-out.js";
@@ -59,12 +59,13 @@ const run = (message: string, rows: Match[], cues: Cue[]) => counted(message, at
 
 test("a memory is scored on the closest cue that counts, and left out when none reaches the floor", () => {
   assert.deepEqual(run("hola", [row("a", 0.6), row("b", 0.55), row("c", 0.5), row("d", 0.45)], [
-    cue("a", "llantas", 0.6, true), cue("a", "tires", 0.42, false), // moves down to its English cue
+    cue("a", "llantas", 0.6, true), cue("a", "tires", 0.42, false), cue("a", "garage", 0.41, false), // moves down to its closest English cue
     cue("b", "coro", 0.55, true), cue("b", "choir", 0.39, false), // its English cue is under the floor
     cue("c", "roof", 0.5, false), cue("c", "techo", 0.3, true), // as it was
     cue("d", "boda", 0.45, true),
   ]), [["c", "?", 0.5, 0.5], ["a", "tires", 0.42, 0.42]]);
   assert.deepEqual(run("hola", [row("a", 0.5)], [cue("a", "tires", 0.52, false)]), [["a", "?", 0.5, 0.5]]); // never raised
+  assert.deepEqual(run("hola", [row("a", 0.5)], [{ ...cue("a", "x", 0, false), vec: null }, cue("a", "tires", 0.45, false)]), [["a", "tires", 0.45, 0.45]]); // a cue without a vector yet
 });
 
 test("a word in common lets that one cue count, and a foreign summary only where there is no other cue", () => {
@@ -76,55 +77,15 @@ test("a word in common lets that one cue count, and a foreign summary only where
   ]), [["c", "?", 0.6, 0.6], ["a", "llantas nuevas", 0.5, 0.5]]);
 });
 
-test("a cue as typed keeps the matcher's row; in another spelling it is scored without what a foreign cue added; rare words and identifiers still weigh", () => {
-  const typed = row("a", 0.6, { exact: true, cue_text: "ok", similarity: 0.1, lexical: 0.5, activation: 0.777 });
-  assert.deepEqual(run("ok", [typed], [cue("a", "ok", 0.1, false), cue("a", "llantas", 0.6, true)]), [["a", "ok", 0.1, 0.777]]);
-  // 0.5 for a cue that is the whole message, then 0.8 for another identifier.
-  const other = row("a", 0.6, { exact: true, cue_text: "papá", similarity: 0.1, lexical: 0.5, activation: 0.8 * (1 - 0.5 * 0.4 * 0.75) });
-  assert.deepEqual(run("papa", [other], [cue("a", "papá", 0.1, false), cue("a", "llantas", 0.6, true)]), [["a", "papá", 0.1, Number((0.8 * (1 - 0.5 * 0.9 * 0.75)).toFixed(3))]]);
-  // Still shown on that cue, also when another one is what counts.
-  assert.deepEqual(run("papa", [other], [cue("a", "papá", 0.1, false), cue("a", "llantas", 0.6, true), cue("a", "tires", 0.45, false)]).map(r => r.slice(0, 3)), [["a", "papá", 0.1]]);
+test("a match by a cue in the message stays as it is, in another spelling too; rare words and identifiers still weigh in one by meaning", () => {
+  const cues = [cue("a", "papá", 0.45, false), cue("a", "llantas", 0.6, true)];
+  for (const m of ["papá", "papa"]) assert.deepEqual(run(m, [row("a", 0.6, { exact: true, cue_text: "papá", similarity: 0.45, activation: 0.777 })], cues), [["a", "papá", 0.45, 0.777]]);
+  // Its closest cue brings another spelling here by meaning: that one is held behind the cue as typed, and falls.
+  assert.deepEqual(run("papa", [row("a", 0.6, { activation: 0.3 }), row("b", 0.6, { exact: true, cue_text: "papa", similarity: 0.1, activation: 0.5 })], [...cues, cue("b", "papa", 0.1, false), cue("b", "llantas", 0.6, true)]),
+    [["b", "papa", 0.1, 0.5], ["a", "papá", 0.45, 0.225]]);
+  // 0.8 for another identifier.
   const rare = row("a", 0.6, { lexical: 0.5, activation: 0.8 * (1 - 0.4 * 0.75) });
   assert.deepEqual(run("hola", [rare], [cue("a", "llantas", 0.6, true), cue("a", "tires", 0.45, false)]), [["a", "tires", 0.45, Number((0.8 * (1 - 0.55 * 0.75)).toFixed(3))]]);
-  assert.deepEqual(run("ok", [row("a", 0.6, { exact: true, cue_text: "ok", similarity: 0, best_similarity: null, activation: 0.5 })], [{ ...cue("a", "ok", 0, false), vec: null }]), [["a", "ok", 0, 0.5]]);
-});
-
-test("asked again with foreign cues further away: none of the English cues at the floor can fall out, and they come first", () => {
-  for (const m of [...FOREIGN, ...ENGLISH]) {
-    const q = vectorOf(m), t = turned(q, 0.4), close = enCues.filter(c => dot(q, vectorOf(c)) >= 0.4);
-    assert.ok(Math.abs(Math.hypot(...t.vec) - 1) < 1e-9);
-    assert.deepEqual(close.filter(c => dot(t.vec, vectorOf(c)) < t.floor), [], m);
-  }
-  const gap = (q: number[]) => Math.min(...enCues.slice(0, 1).map(c => dot(q, vectorOf(c)))) - Math.max(...esCues.map(c => dot(q, vectorOf(c))));
-  assert.ok(gap(turned(at, 0.4).vec) > gap(at) + 0.1);
-});
-
-test("a row from asking again is scored as the first answer would have, and behind the cue as typed", () => {
-  const again = (r: Match): Match => ({ ...r, again: true });
-  // Typed: on its closest cue, a foreign one too, with 0.8 for another identifier.
-  const typed = again(row("a", 0.2, { exact: true, cue_text: "papa", activation: 0.8 * (1 - 0.5 * 0.8) }));
-  assert.deepEqual(run("papa", [typed], [cue("a", "papa", 0.1, true), cue("a", "llantas", 0.6, true)]), [["a", "papa", 0.1, 0.64]]);
-  // Spelled another way: word for word only when that cue reaches the real floor.
-  const other = (sim: number) => again(row("b", 0.3, { exact: true, cue_text: "papá", similarity: sim, activation: 1 - 0.5 * 0.7 }));
-  assert.deepEqual(run("papa", [other(0.3)], [cue("b", "papá", 0.3, false)]), []);
-  assert.deepEqual(run("papa", [other(0.3)], [cue("b", "papá", 0.3, false), cue("b", "tires", 0.5, false)]), [["b", "tires", 0.5, 0.5]]);
-  assert.deepEqual(run("papa", [other(0.5)], [cue("b", "papá", 0.5, false)]), [["b", "papá", 0.5, 0.75]]);
-  // And never ahead of the one as typed, by brain_stay_behind's distance.
-  const both = run("papa", [other(0.9), typed], [cue("a", "papa", 0.1, true), cue("b", "papá", 0.9, false)]);
-  assert.deepEqual(both.map(r => r[0]), ["a", "b"]);
-  assert.ok((both[1][3] as number) <= 0.85 * (both[0][3] as number) - 0.06);
-  // A cue about something else is not held behind, nor what its rare words add.
-  assert.deepEqual(run("papa", [again(row("c", 0.9, { activation: 0.9 })), typed], [cue("a", "papa", 0.1, true), cue("c", "tires", 0.9, false)]).map(r => r[0]), ["c", "a"]);
-  assert.deepEqual(run("papa", [again(row("c", 0.5, { lexical: 0.5, activation: 0.625 })), typed], [cue("a", "papa", 0.1, true), cue("c", "tires", 0.5, false)])[0], ["c", "tires", 0.5, 0.625]);
-  // One that has the word in another spelling only gets nothing from it ahead of the one as typed.
-  assert.deepEqual(run("papa", [again(row("c", 0.5, { lexical: 0.5, activation: 0.625 })), typed], [cue("a", "papa", 0.1, true), cue("c", "papá del norte", 0.5, false)])[0], ["c", "papá del norte", 0.5, 0.5]);
-  // Held behind by the matcher, its score no longer says whether 0.8 was taken off; with a number in the message, it is.
-  const near2 = again(row("a", 0.95, { exact: true, cue_text: "papa", activation: 1 - 0.625 * 0.05 })), held = again(row("b", 0.5, { exact: true, cue_text: "papá", activation: 0.3 }));
-  assert.deepEqual(run("papa 4", [near2, held], [cue("a", "papa", 0.95, false), cue("b", "papá", 0.5, false)]).map(r => [r[0], r[3]]), [["a", 0.969], ["b", 0.55]]);
-  assert.deepEqual(run("papa ya", [near2, held], [cue("a", "papa", 0.95, false), cue("b", "papá", 0.5, false)]).map(r => [r[0], r[3]]), [["a", 0.969], ["b", 0.688]]);
-  // Behind the memory that has the respelled word as typed, not one that shares the words around it.
-  const mi = again(row("a", 0.1, { exact: true, cue_text: "mi", activation: 1 - 0.625 * 0.9 }));
-  assert.deepEqual(run("mi papa", [mi, again(row("b", 0.9, { exact: true, cue_text: "mi papá", activation: 1 - 0.5 * 0.1 }))], [cue("a", "mi", 0.1, false), cue("b", "mi papá", 0.9, false)]).map(r => [r[0], r[3]]), [["b", 0.9], ["a", 0.438]]);
 });
 
 test("a shared word: a telling one, with or without accents, a typed n for a saved ñ and never the reverse", () => {
