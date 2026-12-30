@@ -5,6 +5,13 @@
 A memory is a summary, optional details, and 4 to 6 **cues**: short phrases that should bring it
 back. Its summary is added as one more cue automatically. Each cue is stored with an embedding.
 
+Apps are told to write them in two languages: at least one cue in the memory's own language and
+one in English, or in the user's other language when the memory is in English. Matching across
+languages by meaning alone scores lower, so a question in the other language can stay under the sweep's
+floor. Someone who only uses English gets English cues. The server doesn't check any of this.
+`scripts/eval/bilingual.sh` measures what it gains. On the built-in model a cue in
+another language only helps when the message has a word of it (see "The guard" below).
+
 When a message arrives (`brain_sweep`), the server:
 
 1. Normalizes the message (lower case, punctuation removed) and embeds it once.
@@ -12,6 +19,20 @@ When a message arrives (`brain_sweep`), the server:
    meaning** (cosine similarity at or above `SEMANTIC_THRESHOLD`, default 0.4 for the local model, set from `npm run calibrate:recall`), using a pgvector
    HNSW index inside the `brain_match_cues` database function.
    Exact matches ignore accents (see "Accents" below).
+   **The guard:** the built-in model was trained on English and finds nearly any two texts in another
+   language alike, so no threshold tells the right memory from the rest. On that model each cue is
+   judged (`src/meaning-guard.ts`): one in English counts as always, whatever the message is; one in
+   another language counts by meaning only if the message has a telling word of it, accents aside, and a
+   summary in another language doesn't when the memory was given cues. A cue
+   is judged by its own vector, not by a word list: texts in other languages lie on one side of a
+   direction in that model's space, learned from about 2,100 short texts (`scripts/foreign-cues`). A
+   match by a cue that is in the message stays as it is, so the one as typed stays ahead of another
+   spelling (see "Accents" below). One by meaning is scored on the closest cue that counts, or dropped
+   when that is under the threshold. The guard judges the 50 best matches, the most the database function
+   returns; it adds none and raises no score. **The price:** with 50 or more memories ahead of it, all on
+   foreign cues that don't count, the right one is missed. Without the guard it is missed sooner, behind
+   15 (`SWEEP_LIMIT` x 3). `brain_recall` and the larger model are not guarded; the larger model's
+   fallback to the built-in one is.
 3. Ranks the memories those cues belong to by one activation per memory, then by importance, how strong the memory is
    and how recently it was used (strength fades with a 90-day half-life and grows a little each time
    it's recalled). Activation is the best meaning similarity of any of its cues; an exact hit

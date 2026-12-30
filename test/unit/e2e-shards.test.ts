@@ -175,7 +175,7 @@ test("a file no runner is given is named, wherever it lies under test/", () => {
     "test/integration/run.sh", "test/unit/fixtures/hidden.test.ts", "test/fixtures.json", "test/unit/data.json", "test/linked", "Test/unit/a.test.ts", "test/Unit/a.test.ts", "test/unit/sub/helpers.ts"]) assert.deepEqual(check(f), [stray(f)], f);
   assert.deepEqual(unmatched([...fine, ...more, "test/unit/a[1].test.ts"], [...fine, "test/unit/a[1].test.ts"], helpers), ["test/unit/a[1].test.ts has characters in its name that the test runner reads as a pattern"], "given, but Node finds nothing by it");
   assert.deepEqual(unmatched(fine, fine, helpers), ["test/unit/helpers.ts is listed as a helper, but isn't there"]);
-  assert.deepEqual(OTHER_HELPERS, ["test/unit/helpers.ts", "test/unit/migration-fixture.ts"]);
+  assert.deepEqual(OTHER_HELPERS, ["test/unit/helpers.ts", "test/unit/migration-fixture.ts", "test/unit/minilm.ts"]);
 });
 
 test("a link, or another repository, is named before anyone is asked whether a runner is given it", () => inTemp(dir => {

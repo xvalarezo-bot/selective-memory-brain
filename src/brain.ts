@@ -17,6 +17,7 @@ import {
 } from "./maintenance.js";
 import { capNeighbors, formatNeighbors, linkedNeighbors, type LinkedNeighbor } from "./neighbors.js";
 import { wakeOrder } from "./todo-order.js";
+import { counted, type Cue, type Match } from "./meaning-guard.js";
 import { openTodoIndex, openTodosById, savedTodoOrder } from "./todo-index.js";
 import {
   BrainError, CUE_COLUMNS, MAX_CUES, MEMORY_COLUMNS, MemoryChanged, ReauthRequired, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, checkSeen, cleanCues, fail, isUuid, pageAll, pausedError,
@@ -86,6 +87,10 @@ export interface FillResult { saved: number; remaining: boolean }
 export const BACKFILL_PER_SWEEP = 50;
 /** Due reminders shown at once; more wait for the next message. */
 const REMINDERS_SHOWN = 20;
+/** Matches read on the built-in model, before those are dropped that only a cue
+ *  in another language brings (meaning-guard.ts): the most that brain_match_cues
+ *  returns. One behind so many can be missed, as it is behind fewer without. */
+const GUARDED_MATCHES = 50;
 
 /** A query vector and the space it belongs to. */
 interface QueryVector { vec: number[] | null; large: boolean; error: string | null }
@@ -379,6 +384,15 @@ export class Brain {
     }
   }
 
+  /** The cues of these memories, with the built-in model's vectors. */
+  private async cuesOf(ids: string[]): Promise<Cue[]> {
+    if (!ids.length) return [];
+    const { data, error } = await this.db.from("memory_cues").select("memory_id, cue_text, auto, embedding")
+      .eq("owner_id", this.ownerId).eq("kind", "semantic").in("memory_id", ids);
+    fail("read cues", error);
+    return (data ?? []).map(c => ({ memory_id: c.memory_id, cue_text: c.cue_text, auto: c.auto, vec: c.embedding ? JSON.parse(c.embedding) as number[] : null }));
+  }
+
   private matchLarge(vec: number[], text: string, floor: number, limit: number, session: string | null, top: number) {
     return this.db.rpc("brain_match_cues_large", {
       p_owner: this.ownerId, p_embedding: toPgVector(vec), p_message_norm: normalizeText(text),
@@ -432,12 +446,15 @@ export class Brain {
     // The matcher leaves out what this chat has already seen before its limit,
     // so a long chat keeps finding later matches once the top ones were shown.
     // The matcher also weighs the rare words the message shares with a memory.
+    // On the built-in model some of the cues don't count for this message, so
+    // more matches are read and judged below.
+    const foreign = this.embedder.foreign, guarded = () => !!foreign && !q.large && q.vec !== null;
     const match = (session: string | null, words: boolean) => this.db.rpc("brain_match_cues", {
       p_owner: this.ownerId,
       p_embedding: q.vec ? toPgVector(q.vec) : null,
       p_message_norm: normalizeText(text),
       p_threshold: this.opts.semanticThreshold,
-      p_limit: this.opts.sweepLimit * 3,
+      p_limit: guarded() ? GUARDED_MATCHES : this.opts.sweepLimit * 3,
       ...(session ? { p_session: session } : {}),
       ...(words ? { p_message: text } : {}),
     });
@@ -457,6 +474,10 @@ export class Brain {
     if (error && (error as { code?: string }).code === "PGRST202") ({ data, error } = await match(validSession, false));
     if (error && validSession && (error as { code?: string }).code === "PGRST202") ({ data, error } = await match(null, false));
     fail("match cues", error);
+    if (guarded()) {
+      const rows = (data ?? []) as Match[];
+      data = counted(text, q.vec!, this.opts.semanticThreshold, rows, await this.cuesOf(rows.map(r => r.memory_id)), foreign!).slice(0, this.opts.sweepLimit * 3);
+    }
 
     let hits: RecallHit[] = (data ?? []).map((r: any) => {
       const activation = Number(r.activation);
