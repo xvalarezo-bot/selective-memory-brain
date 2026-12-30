@@ -1,6 +1,6 @@
 # Terms
 
-Last updated: 2026-12-26
+Last updated: 2026-12-30
 
 These terms are the agreement between you and the people who run this Selective Memory service
 ("we"). You accept them by ticking their box when you create an account; the
@@ -24,9 +24,10 @@ you rely on it. Selective Memory doesn't check that what an app saves is true.
 
 ## Who can use it
 
-You must be at least 13 years old to use Selective Memory. If the law where you live sets a higher
-age for using a service like this on your own, you must be at least that age. One account is for
-one person; keep your sign-in to yourself.
+You must be at least 18 years old to create an account. If you accepted an earlier version of these
+terms, when the minimum age was lower, you can keep your account, and you don't have to tick the new
+box. In either case, if the law where you live sets a higher age for using a service like this on
+your own, you must be at least that age. One account is for one person; keep your sign-in to yourself.
 
 ## Your content
 

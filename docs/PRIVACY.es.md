@@ -1,6 +1,6 @@
 # Política de privacidad
 
-Última actualización: 2026-12-28
+Última actualización: 2026-12-30
 
 Selective Memory es un servicio de memoria para tus apps de IA, ahora en beta. Esta política
 explica qué guardamos, para qué, quién más lo trata, cuánto tiempo lo conservamos y qué puedes
@@ -35,7 +35,7 @@ no coincidieran, escríbenos y lo corregimos.
   El índice de búsqueda puede conservar por un tiempo algunos números hechos con él (mira "Cuánto tiempo lo
   conservamos"). Hacemos una copia de seguridad de la base de datos cada noche y guardamos cada una 35 días, así que puede
   quedar una copia en ellas hasta entonces.
-- Debes tener al menos 13 años para usar Selective Memory.
+- Debes tener al menos 18 años para crear una cuenta. Las cuentas de antes de esta regla pueden conservarse (mira "Menores").
 
 ## Qué se guarda
 
@@ -49,7 +49,7 @@ no coincidieran, escríbenos y lo corregimos.
 | Tu nombre de usuario, tus amigos, los apodos que les pusiste, a quién bloqueaste, solicitudes y códigos | Tu correo, que nadie ve: tus amigos te encuentran por tu nombre de usuario; una solicitud por correo nunca dice si tienes cuenta |
 | Recuerdos compartidos: una copia del texto tal como se envió y, en los tuyos, quién lo compartió y cuándo | Códigos QR y enlaces para compartir legibles. Solo se guarda un hash de cada uno |
 | Cada vez que aceptaste el aviso de beta: qué versión, cuándo, en qué pantalla y en qué idioma | |
-| Tu aceptación de los Términos y de esta política: qué versiones, cuándo, que dijiste tener 13 años o más, en qué pantalla, en qué idioma y la dirección desde la que te conectaste | Tu fecha de nacimiento, que nunca pedimos |
+| Tu aceptación de los Términos y de esta política: qué versiones, cuándo, que dijiste cumplir la edad mínima que piden (18 años o más en las actuales), en qué pantalla, en qué idioma y la dirección desde la que te conectaste | Tu fecha de nacimiento, que nunca pedimos |
 | Cada respuesta que diste sobre OpenAI: sí o no, a qué texto, cuándo y en qué idioma | |
 | Registros del servidor: la dirección desde la que te conectas, la hora y la página o herramienta pedida | |
 | Límites de uso: cuántas solicitudes hizo tu cuenta en el minuto o la hora actual, y cuánto texto envió a OpenAI en un día, en números. Los últimos se quedan hasta que otros los reemplazan. Nunca qué decía el texto | |
@@ -202,9 +202,11 @@ donde vives o trabajas o, en Estados Unidos, la fiscalía general de tu estado.
 
 ## Menores
 
-Debes tener al menos 13 años para usar Selective Memory. Si la ley de donde vives fija una edad
-mayor para usar por tu cuenta un servicio como este, debes tener al menos esa edad. No guardamos a
-sabiendas datos de nadie más joven; si crees que lo hacemos, escríbenos y los borraremos.
+Debes tener al menos 18 años para crear una cuenta. Si aceptaste una versión anterior de los
+[Términos](TERMS.es.md), cuando la edad mínima era menor, puedes conservar tu cuenta. En cualquiera
+de los dos casos, si la ley de donde vives fija una edad mayor para usar por tu cuenta un servicio
+como este, debes tener al menos esa edad. No conservamos a sabiendas una cuenta cuyo dueño no tenía
+la edad mínima al crearla; si crees que lo hacemos, escríbenos y la borraremos.
 
 ## Cambios en esta política
 

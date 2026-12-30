@@ -45,7 +45,7 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
   }, []);
 
   // A tick is about the address and the form it was made on (the Terms box says
-  // "I'm 13 or older"): with another address, or another form, every box starts empty.
+  // "I'm 18 or older"): with another address, or another form, every box starts empty.
   const emptyBoxes = () => { setAccepted(false); setTicks(NO_TICKS); };
   const changeEmail = (to: string) => {
     if (!sameEmail(to, email)) {

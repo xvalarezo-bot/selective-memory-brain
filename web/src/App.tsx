@@ -598,7 +598,7 @@ function AcceptGate({ me, beta, onAccepted }: { me: Me; beta: boolean; onAccepte
             try {
               if (!saved) {
                 // Sending either again is safe: the first one saved stays.
-                if (legal) { await acceptLegal(me.id, "gate", lang, p.api, me.legal!.terms, me.legal!.privacy); forgetSignupLegal(me.email); }
+                if (legal) { await acceptLegal(me.id, "gate", lang, p.api); forgetSignupLegal(me.email); }
                 if (beta) await acceptOnMain(lang, me.disclaimer!.version, p.api);
                 if (p.live()) setSaved(true);
               }

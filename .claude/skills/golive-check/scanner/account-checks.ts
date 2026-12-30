@@ -4,6 +4,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Page } from "playwright-core";
+import { MIN_AGE } from "../../../../src/legal-versions.js";
 import { Repo } from "./files.js";
 import type { Result } from "./types.js";
 
@@ -205,7 +206,7 @@ export class SyntheticAccount {
       const early = await api(c, "/tokens", { body: { name: "golive", scope: "read" } });
       ev.push(`make a token before accepting the Terms: ${early.status}`);
       if (early.status < 400) problems.push("a new account could make a token before accepting the Terms and the Privacy Policy");
-      const took = await api(c, "/legal/accept", { body: { account: c.uid, terms: legal.terms, privacy: legal.privacy, age_ok: true, screen: "gate", lang: "en" } });
+      const took = await api(c, "/legal/accept", { body: { account: c.uid, terms: legal.terms, privacy: legal.privacy, min_age: MIN_AGE, screen: "gate", lang: "en" } });
       ev.push(`accept the Terms ${legal.terms} and the Privacy Policy ${legal.privacy}: ${took.status}`);
       if (took.status !== 201) problems.push("accepting the Terms and the Privacy Policy wasn't recorded");
     }

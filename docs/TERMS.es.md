@@ -1,6 +1,6 @@
 # Términos
 
-Última actualización: 2026-12-26
+Última actualización: 2026-12-30
 
 Estos términos son el acuerdo entre tú y las personas que operan este servicio de Selective Memory
 ("nosotros"). Los aceptas al marcar su casilla cuando creas una cuenta; la
@@ -26,9 +26,11 @@ una app sea cierto.
 
 ## Quién puede usarlo
 
-Debes tener al menos 13 años para usar Selective Memory. Si la ley de donde vives fija una edad
-mayor para usar por tu cuenta un servicio como este, debes tener al menos esa edad. Cada cuenta es
-para una persona; no compartas tu inicio de sesión.
+Debes tener al menos 18 años para crear una cuenta. Si aceptaste una versión anterior de estos
+términos, cuando la edad mínima era menor, puedes conservar tu cuenta y no tienes que marcar la
+casilla nueva. En cualquiera de los dos casos, si la ley de donde vives fija una edad mayor para usar
+por tu cuenta un servicio como este, debes tener al menos esa edad. Cada cuenta es para una persona;
+no compartas tu inicio de sesión.
 
 ## Tu contenido
 

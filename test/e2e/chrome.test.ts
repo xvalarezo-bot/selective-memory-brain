@@ -18,6 +18,7 @@ import { createClient } from "@supabase/supabase-js";
 import { acceptDisclaimer, acceptTerms, admin, handle, personalToken, signUp, startServer, web, withUsername, type Harness } from "./harness.js";
 import { pkceChallenge } from "../../src/oauth.js";
 import { normalizeText } from "../../src/text.js";
+import { TERMS_VERSION } from "../../src/legal-versions.js";
 
 const CANDIDATES = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
   "/opt/google/chrome/chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
@@ -246,16 +247,46 @@ test("the sign-up form, the accept screen, the tour, the note and every legal pa
     execFileSync("psql", [process.env.LOCAL_DB_URL!, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c",
       `delete from public.legal_acceptances where owner_id = '${u.id}'; update auth.users set created_at = '2026-12-01' where id = '${u.id}'; update public.brain_settings set onboarded = true where owner_id = '${u.id}'`]);
     await p.goto(`${h.base}/connect-apps`);
-    await p.getByTestId("legal-note").waitFor();
+    await p.getByTestId("legal-note").getByText("I'm 18 or older").waitFor();
     await check(p, `${colorScheme} note and Connect apps`);
     await p.getByRole("button", { name: "Not now" }).click();
     await p.getByTestId("legal-note").waitFor({ state: "detached" });
     // The introduction doesn't come back.
     await p.goto(`${h.base}/welcome`);
     await p.waitForURL(/\/memories$/);
+    // The note does, at each opening, until both boxes are accepted.
+    await p.getByTestId("legal-note").waitFor();
     await ctx.close();
   }
   assert.deepEqual(found, []);
+});
+
+test("a page from before the age was 18 is told to reload, in English and Spanish, and the reloaded page is accepted", { skip }, async () => {
+  for (const [lang, says] of [["en", /Reload the page and tick the boxes again/], ["es", /Recarga la página y léelos de nuevo/]] as const) {
+    const u = await signUp({ disclaimer: "none", legal: "none" });
+    const ctx = await browser.newContext({ locale: lang === "es" ? "es-MX" : "en-US" }), p = await ctx.newPage(); watch(p);
+    p.setDefaultTimeout(10_000);
+    const had = async () => (await admin().from("legal_acceptances").select("terms_version, lang").eq("owner_id", u.id)).data;
+    // What such a page sends: a yes with no age, and the versions the server gave it.
+    await p.route("**/api/legal/accept", r => { const { min_age: _, ...b } = r.request().postDataJSON(); return r.continue({ postData: JSON.stringify({ ...b, age_ok: true }) }); });
+    await p.goto(h.base);
+    await p.getByLabel(lang === "es" ? "Correo" : "Email").first().fill(u.email);
+    await p.locator('input[type="password"]').first().fill(u.password!);
+    await p.getByTestId("beta-accept").check();
+    await p.locator('form button[type="submit"]').first().click();
+    const accept = async () => { for (const id of ["accept-terms", "accept-privacy"]) await p.getByTestId(id).check(); await p.getByTestId("beta-accept").click(); };
+    await p.getByTestId("accept-terms").waitFor(); await accept();
+    await p.getByRole("alert").filter({ hasText: says }).waitFor();
+    assert.deepEqual(await had(), [], `${lang}: nothing recorded`);
+    // Nobody is stuck: the page that is live now goes on.
+    await p.unroute("**/api/legal/accept"); await p.reload();
+    await p.getByTestId("accept-terms").waitFor(); assert.equal(await p.getByTestId("accept-terms").isChecked(), false);
+    await accept(); await p.getByTestId("tour").waitFor();
+    assert.deepEqual(await had(), [{ terms_version: TERMS_VERSION, lang }]);
+    await ctx.close();
+  }
+  // The browser itself logs a refused request; that one is what this test is about.
+  for (let i = problems.length; i--;) if (/status of 400/.test(problems[i])) problems.splice(i, 1);
 });
 
 test("deep links survive a reload and the session survives a new tab", { skip }, async () => {

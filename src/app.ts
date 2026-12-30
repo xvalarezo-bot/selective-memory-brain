@@ -12,7 +12,7 @@ import { connect } from "./db.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { LEGAL_DOCS, legalLang, legalPage, legalTheme, sitemapXml, type LegalDoc } from "./legal.js";
 import { AcceptCache, DISCLAIMER_REQUIRED, DISCLAIMER_VERSION, acceptProblem, acceptStatus, recordAccept, type DisclaimerLang, type DisclaimerScreen } from "./disclaimer.js";
-import { LEGAL_REQUIRED, LegalCache, PRIVACY_VERSION, TERMS_VERSION, legalProblem, legalStatus, recordLegal, type LegalScreen } from "./legal-consent.js";
+import { LEGAL_REQUIRED, LegalCache, legalProblem, legalStatus, recordLegal, type LegalScreen } from "./legal-consent.js";
 import { OPENAI_CONSENT_VERSION, answerProblem, checkAnswers, clearOpenAIVectors, consentReadable, consentStatus, lookAtAnswers, recordNo, recordYes } from "./openai-consent.js";
 import { DEFAULT_RATE_LIMITS, type AppConfig } from "./config.js";
 import { createEmbedder, createRecallEmbedder, type Embedder, type RecallEmbedder } from "./embeddings.js";
@@ -193,7 +193,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   // Runtime settings for the browser: only public values.
   app.get("/config.js", (_req, res) => {
     res.type("application/javascript").set("Cache-Control", "no-store").send(
-      `window.__BRAIN_CONFIG__ = ${JSON.stringify({ supabaseUrl: cfg.supabaseUrl, supabaseAnonKey: cfg.supabaseAnonKey, publicUrl: cfg.publicUrl, disclaimerVersion: DISCLAIMER_VERSION, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION, ...(cfg.recall ? { openaiConsentVersion: OPENAI_CONSENT_VERSION } : {}) })};`);
+      `window.__BRAIN_CONFIG__ = ${JSON.stringify({ supabaseUrl: cfg.supabaseUrl, supabaseAnonKey: cfg.supabaseAnonKey, publicUrl: cfg.publicUrl, disclaimerVersion: DISCLAIMER_VERSION, ...(cfg.recall ? { openaiConsentVersion: OPENAI_CONSENT_VERSION } : {}) })};`);
   });
 
   // The privacy policy, terms and accessibility statement: public, signed in

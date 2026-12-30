@@ -2,7 +2,8 @@
 // its link, on the sign-up form, on the screen a new account sees when nothing
 // was recorded yet, and in the note an older account sees.
 import { useState } from "react";
-import { api, press, privacyVersion, termsVersion, type Api } from "./api";
+import { MIN_AGE, PRIVACY_VERSION, TERMS_VERSION } from "../../src/legal-versions";
+import { api, press, type Api } from "./api";
 import { PRIVACY_PATH, TERMS_PATH, legalHref } from "./disclaimer";
 import { useT, type Lang } from "./i18n";
 import { useTheme } from "./theme";
@@ -30,8 +31,10 @@ export function LegalBoxes({ ticks, onChange }: { ticks: Ticks; onChange: (t: Ti
   </fieldset>;
 }
 
-export function acceptLegal(account: string, screen: "signup" | "gate" | "notice", lang: Lang, send: Api, terms = termsVersion, privacy = privacyVersion) {
-  return send("/legal/accept", { body: { account, terms, privacy, age_ok: true, screen, lang } });
+/** What the boxes above say, built in with their words: never what the server says now, which can be newer than this page. */
+const SHOWN = { terms: TERMS_VERSION, privacy: PRIVACY_VERSION, min_age: MIN_AGE };
+export function acceptLegal(account: string, screen: "signup" | "gate" | "notice", lang: Lang, send: Api) {
+  return send("/legal/accept", { body: { account, ...SHOWN, screen, lang } });
 }
 
 // The boxes are ticked before the account has a session, so what was ticked
@@ -41,7 +44,7 @@ export function acceptLegal(account: string, screen: "signup" | "gate" | "notice
 // open, or as soon as the app opens again, signed in or not.
 const PENDING = "pending-legal-accept";
 const KEEP_MS = 24 * 3600_000;
-interface Waiting { email?: unknown; terms?: unknown; privacy?: unknown; lang?: unknown; at: number }
+interface Waiting { email?: unknown; terms?: unknown; privacy?: unknown; min_age?: unknown; lang?: unknown; at: number }
 let over: ReturnType<typeof setTimeout> | undefined;
 
 /** What waits in this browser, erased first if its day is over or it can't be read. */
@@ -65,7 +68,7 @@ export function expireSignupLegal(now = Date.now()) {
   (over as { unref?: () => void }).unref?.();   // a test's process doesn't wait for it
 }
 export function rememberSignupLegal(email: string, lang: Lang, now = Date.now()) {
-  try { localStorage.setItem(PENDING, JSON.stringify({ email: email.trim(), terms: termsVersion, privacy: privacyVersion, lang, at: now })); }
+  try { localStorage.setItem(PENDING, JSON.stringify({ email: email.trim(), ...SHOWN, lang, at: now })); }
   catch { /* no storage: the first screen asks */ }
   expireSignupLegal();
 }
@@ -82,8 +85,8 @@ export function forgetSignupLegal(email?: string | null) {
 export async function sendSignupLegal(account: string, email: string | null | undefined, now = Date.now(), stays = async () => true): Promise<boolean> {
   const p = waiting(now);
   if (!p || typeof p.email !== "string" || !sameEmail(p.email, email)) return false;   // ticked for another address: not this account's
-  // Older wording was on the form: it counts for nothing now.
-  if (p.terms !== termsVersion || p.privacy !== privacyVersion) { forgetSignupLegal(); return false; }
+  // Other wording was on the form, or a page that didn't say which age it showed: it counts for nothing now.
+  if (p.terms !== SHOWN.terms || p.privacy !== SHOWN.privacy || p.min_age !== SHOWN.min_age) { forgetSignupLegal(); return false; }
   if (!await stays()) return false;
   try { await acceptLegal(account, "signup", p.lang === "es" ? "es" : "en", api); forgetSignupLegal(email); return true; } catch { return false; /* the first screen asks */ }
 }

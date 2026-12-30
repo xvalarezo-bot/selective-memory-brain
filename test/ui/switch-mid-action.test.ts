@@ -7,6 +7,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { act } from "react";
 import { fake, fakeMe, fakeSession, json, mount, unmount, sleep, startApp, stopApp, until, click, button, byTest, whoSent, INVITE_CODE, leaveInvite, EMAIL, OTHER_EMAIL, OTHER_USER_ID as B, STORAGE_KEY, SUPABASE, USER_ID as A } from "../e2e/fake-app.js";
+import { MIN_AGE, PRIVACY_VERSION, TERMS_VERSION } from "../../src/legal-versions.js";
 
 const NOW = "2026-12-01T12:00:00Z", ID = "00000000-0000-4000-8000-000000000001", OTHER = "00000000-0000-4000-8000-000000000002";
 const LEGAL = { blocked: true, ask: true, terms: "t", privacy: "p" }, BETA = { version: "test", accepted: false, accepted_at: null };
@@ -168,7 +169,7 @@ test(`${way}, while the first step's answer${fails ? ", a failure," : ""} is on 
     await change(); await settle(90);
     // Something of their own that the next account left in this browser meanwhile.
     if (!p.noInvite) localStorage.setItem("pending-invite", JSON.stringify({ code: "B".repeat(43), until: Date.now() + 3_600_000 }));
-    localStorage.setItem("pending-legal-accept", JSON.stringify({ email: OTHER_EMAIL, terms: "t", privacy: "p", lang: "en", at: Date.now() })); localStorage.setItem("password-recovery", `${B}:another-link`);
+    localStorage.setItem("pending-legal-accept", JSON.stringify({ email: OTHER_EMAIL, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, min_age: MIN_AGE, lang: "en", at: Date.now() })); localStorage.setItem("password-recovery", `${B}:another-link`);
     const then = world(); held!.go(); await settle(90); const now = world();
     for (const k of Object.keys(then) as (keyof typeof then)[]) if (JSON.stringify(then[k]) !== JSON.stringify(now[k]))
       bad.push(`${what}: ${k} ${k === "page" ? `now says: ${document.body.textContent!.slice(0, 120)}` : `${JSON.stringify(then[k])} -> ${JSON.stringify(now[k])}`}`);
@@ -183,7 +184,7 @@ test("a sign-up answered after another window's form was ticked leaves those tic
   await type(main().querySelector('input[type="email"]')!, "new@example.com"); await fill("a-long-password-1");
   holdNext(/POST \/signup/, true); await submit("Create account"); await until("the sign-up", () => held!.hit);
   assert.match(localStorage.getItem("pending-legal-accept")!, /new@example.com/);
-  const theirs = JSON.stringify({ email: OTHER_EMAIL, terms: "t", privacy: "p", lang: "en", at: Date.now() }); localStorage.setItem("pending-legal-accept", theirs);
+  const theirs = JSON.stringify({ email: OTHER_EMAIL, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, min_age: MIN_AGE, lang: "en", at: Date.now() }); localStorage.setItem("pending-legal-accept", theirs);
   held!.go(); await settle(90); assert.equal(localStorage.getItem("pending-legal-accept"), theirs);
 });
 

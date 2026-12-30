@@ -2,12 +2,8 @@
 // the record of who accepted them, and the check that a new account did.
 import { isIP } from "node:net";
 import type { SupabaseClient } from "@supabase/supabase-js";
-
-/** The "Last updated" dates in docs/TERMS.md and docs/PRIVACY.md (a test holds
- *  them equal). Changing one asks everyone again, with a note nobody has to
- *  answer; it blocks no account that accepted an earlier version. */
-export const TERMS_VERSION = "2026-12-26";
-export const PRIVACY_VERSION = "2026-12-28";
+import { MIN_AGE, PRIVACY_VERSION, TERMS_VERSION } from "./legal-versions.js";
+export { MIN_AGE, PRIVACY_VERSION, TERMS_VERSION };
 
 export const LEGAL_SCREENS = ["signup", "gate", "notice"] as const;
 export type LegalScreen = typeof LEGAL_SCREENS[number];
@@ -24,13 +20,18 @@ export async function legalStatus(db: SupabaseClient, ownerId: string): Promise<
   return { blocked: row.blocked, ask: row.ask !== false, terms: TERMS_VERSION, privacy: PRIVACY_VERSION };
 }
 
-type Sent = { account?: unknown; terms?: unknown; privacy?: unknown; age_ok?: unknown; screen?: unknown; lang?: unknown };
-/** Why an acceptance can't be recorded, or null when it can. */
+/** For a page opened before the wording changed: its boxes said something else.
+ *  It keeps the start "Accept the current Terms", which pages already out there
+ *  put into Spanish (web/src/server-errors.ts). */
+export const PAGE_OUTDATED = "Accept the current Terms and Privacy Policy: they changed since this page was opened. Reload the page and tick the boxes again.";
+
+type Sent = { account?: unknown; terms?: unknown; privacy?: unknown; min_age?: unknown; screen?: unknown; lang?: unknown };
+/** Why an acceptance can't be recorded, or null when it can. The page says what
+ *  its own boxes showed: both versions and the minimum age. Pages from before
+ *  the age was 18 never name one. */
 export function legalProblem(b: Sent): string | null {
   if (typeof b.account !== "string" || !b.account) return "send account: the id of the account that accepts";
-  if (b.terms !== TERMS_VERSION) return `accept the current Terms, version ${TERMS_VERSION}`;
-  if (b.privacy !== PRIVACY_VERSION) return `accept the current Privacy Policy, version ${PRIVACY_VERSION}`;
-  if (b.age_ok !== true) return "send age_ok: true, only if the person is 13 or older";
+  if (b.terms !== TERMS_VERSION || b.privacy !== PRIVACY_VERSION || b.min_age !== MIN_AGE) return PAGE_OUTDATED;
   if (typeof b.screen !== "string" || !(LEGAL_SCREENS as readonly string[]).includes(b.screen)) return `screen must be one of ${LEGAL_SCREENS.join(", ")}`;
   if (b.lang !== "en" && b.lang !== "es") return "lang must be en or es";
   return null;
