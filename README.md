@@ -77,8 +77,8 @@ Free to self-host under the MIT license.
 no account can read another's data, even with a stolen browser key. Friendship and sharing run
 only in database functions that check, in one step, that both people are still friends and nobody
 blocked anyone. Connections can be read-only.
-You can pause memory, see every app that's connected and disconnect it, export everything as JSON,
-and delete your account with all its data.
+You can pause memory, see every app that's connected and disconnect it, export your data as JSON,
+and delete your account with its data (its @username is held for 90 days, so nobody else can take it).
 
 How it compares with Obsidian, Basic Memory, Basemode, Mem0 and others:
 [docs/COMPARISON.md](docs/COMPARISON.md).
