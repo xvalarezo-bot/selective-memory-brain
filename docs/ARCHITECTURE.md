@@ -307,10 +307,15 @@ calls a tool or you press a button.
   its details replace the old ones, which Review shows beside them, unless it came with none (empty or
   only spaces); its cues and evidence are added, and the summary, kind and importance stay. A
   correction also takes the waiting memory it names out of Review, with everything that one waited to
-  replace or update, so approving in any order leaves the same memories active (`staged_supersedes`,
-  worked out as it is saved; the last word counts when an app goes back on one). Replaced while it
-  waited, a memory goes to the archive with its `staged_reason` kept, and apps still can't read it;
-  restoring it makes it an ordinary memory (`20270128000000_approve_keeps_update`). While
+  replace or update, and so on to the end. What is left active follows the order things were saved in,
+  not the order you decide in: the last word counts when an app goes back on a correction, and a name
+  added late counts for the ones already waiting. `staged_names` holds what a memory names itself and
+  `staged_supersedes` all that follows, worked out again whenever a save or a decision changes it. It
+  covers saves made while review is on; one saved after you turn it off replaces what it names at
+  once, and leaves what waits in Review. If you write a summary yourself after an app's correction of
+  a waiting one with that summary, yours stays, and approving the waiting one first puts its details
+  in. Replaced while it waited, a memory goes to the archive with its `staged_reason` kept, and apps
+  still can't read it; restoring it makes it an ordinary memory (`20270130000000_approve_keeps_update`). While
   review is on, consolidation refuses contradictions, so no AI decision archives a memory without
   you. The changes Review can't hold are refused, not staged: `brain_forget`,
   `brain_memory_archive`, `brain_memory_cues_commit`, `brain_link_remove` and `brain_todo_complete`
@@ -722,7 +727,7 @@ file from the old brain (phase 2) and the cutover are not part of it.
   ids with no foreign key, so the trigger `memories_staged_targets` does a foreign key's work on every
   write path (insert, a merge into a staged memory, any update): it locks the memories it names
   `FOR KEY SHARE` and keeps only ids that are memories of the same account and exist, once each, then
-  adds what a waiting one among them would itself replace or update, up to 20 in all. A
+  a new one that waits also gets all that follows from them (see Staged review), however many. A
   staged write that names a run memory while a cleanup holds it waits, then drops the removed id; one
   that commits first is counted as a blocker.
 - **Lock order.** The account's advisory locks (migration, memories, memory_links, todos) always

@@ -37,7 +37,7 @@
 # The copy keeps the live ids, so expected ids resolve as "same id" and no
 # bridge file is needed. Cue embeddings are copied as they are; questions are
 # embedded with EMBED_PROVIDER=local (MiniLM, the live embedder). lex_terms is
-# generated again on insert; staged_supersedes (import staging) is left empty.
+# generated again on insert; staged_supersedes and staged_names (import staging) are left empty.
 # Remove the copy afterwards with: npx --yes supabase stop --no-backup
 
 set -euo pipefail
@@ -113,7 +113,7 @@ echo "live: memories $L_MEM, active $L_ACT, cues $L_CUES; expected ids found $L_
 # Columns to copy: the local table's own (not generated) columns that live has too.
 copy_cols() {
   local t=$1 lc rc out=() c
-  lc=$(lsql -c "select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = '$t' and is_generated = 'NEVER' and column_name <> 'staged_supersedes'")
+  lc=$(lsql -c "select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = '$t' and is_generated = 'NEVER' and column_name not in ('staged_supersedes', 'staged_names')")
   rc=$(rsql -c "select string_agg(column_name, ',') from information_schema.columns where table_schema = 'public' and table_name = '$t'")
   for c in ${lc//,/ }; do [[ ",$rc," == *",$c,"* ]] && out+=("$c"); done
   (IFS=,; echo "${out[*]}")

@@ -14,7 +14,7 @@ import { LEGAL_DOCS, legalLang, legalPage, legalTheme, sitemapXml, type LegalDoc
 import { AcceptCache, DISCLAIMER_REQUIRED, DISCLAIMER_VERSION, acceptProblem, acceptStatus, recordAccept, type DisclaimerLang, type DisclaimerScreen } from "./disclaimer.js";
 import { LEGAL_REQUIRED, LegalCache, legalProblem, legalStatus, recordLegal, type LegalScreen } from "./legal-consent.js";
 import { OPENAI_CONSENT_VERSION, answerProblem, checkAnswers, clearOpenAIVectors, consentReadable, consentStatus, lookAtAnswers, recordNo, recordYes } from "./openai-consent.js";
-import { DEFAULT_RATE_LIMITS, type AppConfig } from "./config.js";
+import { DEFAULT_MAX_MEMORIES, DEFAULT_RATE_LIMITS, type AppConfig } from "./config.js";
 import { createEmbedder, createRecallEmbedder, type Embedder, type RecallEmbedder } from "./embeddings.js";
 import { Brain, BrainError } from "./brain.js";
 import { MemoryChanged, ReauthRequired, isUuid, type Seen } from "./brain-core.js";
@@ -385,11 +385,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     confirmed(req).then(ok => next(ok ? undefined : new ReauthRequired()), next);
   };
   /** The versions the page had on screen when the person decided, if it said:
-   *  [{id, version, status}], or just the one the request is about. */
+   *  [{id, version, status}], or just the one the request is about. A long line of
+   *  corrections touches as many as waited in it, up to all an account can hold. */
   const seenList = (body: any): Seen[] | undefined => {
     if (body?.seen === undefined || body.seen === null) return undefined;
     const list: any[] = Array.isArray(body.seen) ? body.seen : [body.seen];
-    if (list.length > 100 || !list.every(s => isUuid(s?.id) && Number.isInteger(s.version) && ["active", "archived", "staged"].includes(s.status)))
+    if (list.length > DEFAULT_MAX_MEMORIES || !list.every(s => isUuid(s?.id) && Number.isInteger(s.version) && ["active", "archived", "staged"].includes(s.status)))
       throw new BrainError("seen takes the id, version and status of each memory");
     return list.map(s => ({ id: s.id.toLowerCase(), version: s.version, status: s.status }));
   };

@@ -797,15 +797,14 @@ export class Brain {
 
   /** Deletes a memory for good, only as it was seen when that is said: the
    *  version and the status, which the version doesn't count. One restored or
-   *  archived meanwhile stays. One statement, so nothing fits in between. */
+   *  archived meanwhile stays. One step (memory_erase), so nothing fits in between. */
   private async erase(id: string, what: string, seen?: Seen, staged = false): Promise<boolean> {
     if (!isUuid(id)) return false;
-    let q = this.db.from("memories").delete().eq("owner_id", this.ownerId).eq("id", id);
-    if (staged) q = q.eq("status", "staged");
-    if (seen) q = q.eq("version", seen.version).eq("status", seen.status);
-    const { data, error } = await q.select("id");
+    const { data, error } = await this.db.rpc("memory_erase", {
+      p_owner: this.ownerId, p_id: id, p_version: seen?.version ?? null, p_status: seen?.status ?? null, p_waiting: staged,
+    });
     fail(what, error);
-    if (data?.length) return true;
+    if (data === true) return true;
     const now = seen ? await this.get(id) : null;
     if (now && (!staged || now.status === "staged")) throw new MemoryChanged(id);
     return false;
@@ -814,8 +813,8 @@ export class Brain {
   // ------------------------------------------------------------- review
   /** The owner lets a staged memory into recall. If an active memory already
    *  says the same thing, the staged one is folded into it: its details, when
-   *  it has any, take the place of the old ones. Then the memories it was
-   *  written to replace are archived, those still waiting too. Returns the
+   *  it has any, take the place of the old ones. Then the memories it replaces
+   *  (staged_supersedes) are archived, those still waiting too. Returns the
    *  memory now active.
    *  The database does all of it in one step (memory_approve), and only if
    *  every memory it touches is as it was seen: the version on the person's
@@ -828,10 +827,14 @@ export class Brain {
     const others = () => this.db.from("memories").select("id, version, status, type, owner_approved").eq("owner_id", this.ownerId).neq("id", id);
     const { data: same, error: dErr } = await others().eq("status", "active").eq("summary_norm", norm).limit(1);
     fail("look for duplicate", dErr);
-    const { data: old, error: oErr } = m.staged_supersedes.length ? await others().in("id", m.staged_supersedes) : { data: [], error: null };
-    fail("read replaced memories", oErr);
+    const old: Seen[] = [];
+    for (let i = 0; i < m.staged_supersedes.length; i += 100) {
+      const { data, error } = await others().in("id", m.staged_supersedes.slice(i, i + 100));
+      fail("read replaced memories", error);
+      old.push(...(data ?? []) as Seen[]);
+    }
     const dup = same?.[0];
-    const now: Seen[] = [m, ...(dup ? [dup] : []), ...(old ?? []).filter(o => o.id !== dup?.id)]
+    const now: Seen[] = [m, ...(dup ? [dup] : []), ...old.filter(o => o.id !== dup?.id)]
       .map(o => ({ id: o.id as string, version: o.version as number, status: o.status as string }));
     if (opts.seen) checkSeen(opts.seen, now);
     // Approving a procedural memory makes it a standing rule, and folding one

@@ -91,7 +91,7 @@ export type ReviewUpdate = ReviewDuplicate;
 export type ReviewTouches = Record<string, Seen[]>;
 
 /** Whether the owner never let this memory in: it waits for review, or it was
- *  replaced while it still waited (20270128000000). Apps can't read it. */
+ *  replaced while it still waited (20270130000000). Apps can't read it. */
 export const neverApproved = (m: { status: string; staged_reason: string | null }) =>
   m.status === "staged" || (m.status === "archived" && m.staged_reason !== null);
 

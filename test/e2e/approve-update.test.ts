@@ -7,7 +7,6 @@
 import { before, after, test } from "node:test";
 import assert from "node:assert/strict";
 import { admin, idsIn, mcp, personalToken, signUp, startServer, web, type Harness, type User } from "./harness.js";
-import { normalizeText } from "../../src/text.js";
 
 let h: Harness;
 before(async () => { h = await startServer(); });
@@ -146,6 +145,28 @@ const STORIES: Record<string, Story> = {
     save: async a => { const A = await says(a, "Synthetic gym costs $40"), B = await says(a, "Synthetic gym costs $55", { supersedes: [A] }); assert.equal(await says(a, "Synthetic gym costs $40", { supersedes: [B] }), A); return { A, B }; },
     orders: { "A B": { active: ["$40"], refused: ["B"] }, "B A": { active: ["$40"] }, "A": { active: ["$40"] } },
   },
+  // Codex on c8f7336, medium 1: saved $20, $30 for $20, $40 for $30, then $20 again for $40. The last word is $20.
+  "going back to the first after two corrections": {
+    save: async a => {
+      const A = await says(a, "Synthetic gym costs $20"), B = await says(a, "Synthetic gym costs $30", { supersedes: [A] }), C = await says(a, "Synthetic gym costs $40", { supersedes: [B] });
+      assert.equal(await says(a, "Synthetic gym costs $20", { supersedes: [C] }), A);
+      return { A, B, C };
+    },
+    orders: {
+      "A B C": { active: ["$20"], refused: ["B", "C"] }, "A C B": { active: ["$20"], refused: ["C", "B"] }, "B A C": { active: ["$20"], refused: ["C"] },
+      "B C A": { active: ["$20"] }, "C A B": { active: ["$20"], refused: ["B"] }, "C B A": { active: ["$20"], refused: ["B"] },
+      "-A B C": { active: ["$40"] }, "-A C B": { active: ["$40"], refused: ["B"] }, "-C A B": { active: ["$20"], refused: ["B"] }, "-C B A": { active: ["$20"] }, "-B C A": { active: ["$20"] },
+    },
+  },
+  // Codex on c8f7336, medium 2: a live $10, $20 waits, $30 for $20, then $20 again, now for the $10.
+  "what a waiting one replaces is said after its correction": {
+    save: async a => {
+      const L = await own(a, "Synthetic gym costs $10", "live"), A = await says(a, "Synthetic gym costs $20"), B = await says(a, "Synthetic gym costs $30", { supersedes: [A] });
+      assert.equal(await says(a, "Synthetic gym costs $20", { supersedes: [L] }), A);
+      return { A, B };
+    },
+    orders: { "A B": { active: ["$30"] }, "B A": { active: ["$30"], refused: ["A"] }, "B": { active: ["$30"] }, "A": { active: ["$20"] }, "-A B": { active: ["$30"] }, "-B A": { active: ["$20"] } },
+  },
   "a correction of a merge that waits": {
     save: async a => {
       const one = await own(a, "Synthetic gym costs $40", "one"), two = await own(a, "Synthetic gym is forty dollars", "two"), A = await says(a, "Synthetic gym costs $40 a month", { supersedes: [one, two] });
@@ -173,7 +194,7 @@ test("a correction ends the same in every order it is approved", async () => {
     }
   }));
   assert.deepEqual(wrong.sort(), []);
-  assert.equal(ran, 37);
+  assert.equal(ran, 54);
 });
 
 test("what a correction took out of Review is in the archive, linked to it, and restoring it makes it an ordinary memory", async () => {
@@ -296,6 +317,28 @@ test("a live memory edited after Review was opened isn't written over", async ()
   await close(a);
 });
 
+test("saved again, approved and rejected in the same instant: each is done whole or refused, and nothing waits on another for ever", async () => {
+  await Promise.all(Array.from({ length: 8 }, async (_, i) => {
+    const a = await account(), L = await own(a, "Synthetic gym costs $10", "live");
+    const A = await says(a, "Synthetic gym costs $20", { supersedes: [L] }), B = await says(a, "Synthetic gym costs $30", { supersedes: [A] }), C = await says(a, "Synthetic gym costs $40", { supersedes: [B] });
+    const p = await page(a.u);
+    const both = [approve(a.u, p, C), reject(a.u, p, B), approve(a.u, p, A), web(h, a.u, `/memories/${A}/reject`, { body: { seen: { id: A, version: p.waiting.find(w => w.id === A).version, status: "staged" } } })];
+    const again = a.other.call("brain_write", { memories: [{ summary: "Synthetic gym costs $30", cues: ["gym"], supersedes: i % 2 ? [C] : [A] }] });
+    const done = await Promise.all(both);
+    assert.match((await again).text, /^staged for review/);
+    for (const r of done) assert.ok([200, 204, 404, 409].includes(r.status), `${r.status}: ${JSON.stringify(r.body)}`);
+    // Whatever came first, no two that wait replace each other, and deciding the rest leaves the one said last or what it replaces, never both.
+    for (;;) {
+      const now = await page(a.u), next = now.waiting[0];
+      for (const w of now.waiting) for (const o of now.waiting) assert.ok(!(w.staged_supersedes.includes(o.id) && o.staged_supersedes.includes(w.id)), "a circle");
+      if (!next) break;
+      assert.equal((await approve(a.u, now, next.id)).status, 200);
+    }
+    assert.ok(!(await live(a.u)).some(m => m.summary.endsWith("$10")) , "one that replaces it was approved");
+    await close(a);
+  }));
+});
+
 // ---------------------------------------------------------------- what Review shows
 test("Review gives the details an approval would replace, and counts every memory it takes with it", async () => {
   const a = await account();
@@ -311,15 +354,37 @@ test("Review gives the details an approval would replace, and counts every memor
   await close(a);
 });
 
-test("a list never passes 20, and those the app named come first", async () => {
+test("a long line of corrections is decided as one, and none of it stays behind", async () => {
+  const a = await account(), N = 120, oak = await own(a, "Synthetic gym costs $1", "live");
+  let last = oak;
+  const line: string[] = [];
+  for (let i = 0; i < N; i++) line.push(last = await says(a, `Synthetic gym costs $${i + 2}`, { supersedes: [last] }));
+  // What the first one replaces is only said now, once it is at the end of the line.
+  const late = await own(a, "Synthetic gym is a dollar", "live");
+  assert.equal(await says(a, "Synthetic gym costs $2", { supersedes: [late] }), line[0]);
+  const p = await page(a.u);
+  assert.deepEqual([p.touches[last].length, p.touches[line[0]].length], [N + 1, 2]);
+  const done = await approve(a.u, p, last);
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.deepEqual((await live(a.u)).map(m => m.summary), [`Synthetic gym costs $${N + 1}`]);
+  assert.deepEqual((await page(a.u)).waiting, []);
+  await close(a);
+});
+
+test("all an app can name at once is replaced, with what those replace", async () => {
   const a = await account(), many = async (n: number, what: string) => {
     const r = await web(h, a.u, "/import", { body: { memories: Array.from({ length: n }, (_, i) => ({ summary: `Synthetic ${what} ${i}`, cues: [`${what} ${i}`] })) } });
     assert.equal(r.status, 200);
     return ((await admin().from("memories").select("id").eq("owner_id", a.u.id).like("summary", `Synthetic ${what} %`)).data ?? []).map(m => m.id as string);
   };
-  const A = await says(a, "Synthetic first", { supersedes: await many(20, "oak") }), named = [A, ...await many(15, "elm")];
-  const list = (await row(await says(a, "Synthetic second", { supersedes: named }))).staged_supersedes as string[];
-  assert.deepEqual([list.length, list.slice(0, 16)], [20, named]);
-  assert.equal(normalizeText("Synthetic first"), "synthetic first");
+  const oak = await many(20, "oak"), A = await says(a, "Synthetic first", { supersedes: oak }), named = [A, ...await many(15, "elm")];
+  const B = await says(a, "Synthetic second", { supersedes: named });
+  // And as many more when it is saved again.
+  const ash = await many(20, "ash");
+  assert.equal(await says(a, "Synthetic second", { supersedes: ash }), B);
+  const list = (await row(B)).staged_supersedes as string[];
+  assert.deepEqual([list.length, list.slice(0, 36), list.slice(36).sort()], [56, [...named, ...ash], [...oak].sort()], "those it named come first");
+  assert.equal((await approve(a.u, await page(a.u), B)).status, 200);
+  assert.deepEqual((await live(a.u)).map(m => m.summary), ["Synthetic second"]);
   await close(a);
 });
