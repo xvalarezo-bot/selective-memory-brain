@@ -1,6 +1,6 @@
 # Política de privacidad
 
-Última actualización: 2026-12-30
+Última actualización: 2026-12-31
 
 Selective Memory es un servicio de memoria para tus apps de IA, ahora en beta. Esta política
 explica qué guardamos, para qué, quién más lo trata, cuánto tiempo lo conservamos y qué puedes
@@ -32,6 +32,7 @@ no coincidieran, escríbenos y lo corregimos.
 - Pedimos solo lo que el servicio necesita: un correo y una contraseña. Ni nombre, ni fecha de
   nacimiento, ni teléfono, ni datos de pago.
 - Si borras un recuerdo o toda tu cuenta en la app, su texto desaparece del servicio en ese mismo momento.
+  El @usuario de una cuenta queda reservado 90 días después, para que nadie más pueda tomarlo.
   El índice de búsqueda puede conservar por un tiempo algunos números hechos con él (mira "Cuánto tiempo lo
   conservamos"). Hacemos una copia de seguridad de la base de datos cada noche y guardamos cada una 35 días, así que puede
   quedar una copia en ellas hasta entonces.
@@ -41,12 +42,13 @@ no coincidieran, escríbenos y lo corregimos.
 
 | Se guarda | No se guarda |
 |---|---|
-| Tu correo y tu inicio de sesión (Supabase Auth) | Tus mensajes de chat. `brain_sweep` lee un mensaje para buscar pistas y guarda solo qué recuerdos despertó, para no repetirlos en el mismo chat |
+| Tu correo y tu inicio de sesión (Supabase Auth), con la dirección y el navegador de cada sesión que sigue abierta | Tus mensajes de chat. `brain_sweep` lee un mensaje para buscar pistas y guarda solo qué recuerdos despertó, para no repetirlos en el mismo chat |
 | Recuerdos: resumen, detalles, tipo, importancia, quién los escribió, cuándo se recordaron | Contraseñas (las gestiona Supabase) |
 | Pistas y sus embeddings (384 números cada una, y 3.072 más para recordar, para buscar por significado) | Tokens legibles. Solo se guarda un hash SHA-256 de cada token |
 | Turnos de las salas de reunión, hasta que la sala se cierra | Nada de otras cuentas |
+| Tus pendientes, tableros de proyecto, enlaces entre recuerdos, sueños y ajustes | |
 | Apps conectadas y tokens personales (nombre, nivel de acceso, último uso) | |
-| Tu nombre de usuario, tus amigos, los apodos que les pusiste, a quién bloqueaste, solicitudes y códigos | Tu correo, que nadie ve: tus amigos te encuentran por tu nombre de usuario; una solicitud por correo nunca dice si tienes cuenta |
+| Tu nombre de usuario, tus amigos, los apodos que les pusiste, a quién bloqueaste, solicitudes y códigos. Tus amigos te encuentran por tu nombre de usuario y nunca ven tu correo; una solicitud por correo nunca dice si tienes cuenta | |
 | Recuerdos compartidos: una copia del texto tal como se envió y, en los tuyos, quién lo compartió y cuándo | Códigos QR y enlaces para compartir legibles. Solo se guarda un hash de cada uno |
 | Cada vez que aceptaste el aviso de beta: qué versión, cuándo, en qué pantalla y en qué idioma | |
 | Tu aceptación de los Términos y de esta política: qué versiones, cuándo, que dijiste cumplir la edad mínima que piden (18 años o más en las actuales), en qué pantalla, en qué idioma y la dirección desde la que te conectaste | Tu fecha de nacimiento, que nunca pedimos |
@@ -56,7 +58,7 @@ no coincidieran, escríbenos y lo corregimos.
 
 ## Quién puede verlo
 
-- **Solo tú.** Cada registro privado tiene un dueño. La seguridad a nivel de fila de Postgres deja que una
+- **Tú.** Cada registro privado tiene un dueño. La seguridad a nivel de fila de Postgres deja que una
   persona con sesión iniciada lea solo sus propias filas, y nadie, ni siquiera el dueño, puede
   cambiar filas directamente con una clave del navegador: todo cambio pasa por el servidor, que
   aplica la pausa, los límites y las reglas de pistas. Las pruebas de extremo a extremo comprueban
@@ -67,10 +69,10 @@ no coincidieran, escríbenos y lo corregimos.
   despertados, resultados de búsqueda, turnos de las salas, tu lista de pendientes y tus tableros
   de proyecto. Una conexión de solo lectura no puede guardar ni archivar nada, agregar ni completar
   un pendiente, ni abrir, cambiar o cerrar un proyecto.
-- **Tus amigos** ven tu @usuario (y el apodo que ellos te pusieron), nunca tu correo. Antes de
-  aceptar algo que compartiste, solo ven que es tuyo, de qué tipo es y cuándo caduca. Ven el texto
-  de un recuerdo solo si se lo envías, y cuando lo aceptan, la copia es suya: no puedes
-  recuperarla. Nadie ve cuántos recuerdos tienes ni qué has estado haciendo. Sus apps nunca pueden
+- **Tus amigos** ven tu @usuario (y el apodo que ellos te pusieron), nunca tu correo. Cuando les
+  envías un recuerdo, el aviso solo dice que es tuyo, de qué tipo es y cuándo caduca; pueden abrirlo y
+  leer su texto antes de aceptarlo. Nunca ven un recuerdo que no les enviaste. Cuando aceptan uno, la copia es suya: no puedes
+  recuperarla. No ven cuántos recuerdos tienes ni qué has estado haciendo. Sus apps nunca pueden
   leer tu cerebro: la búsqueda, el recuerdo, el barrido, la bandeja de revisión y la exportación
   solo llegan a la cuenta a la que pertenecen, y las pruebas de extremo a extremo intentan cada una
   desde la cuenta de un amigo y desde una tercera sin relación.
@@ -137,7 +139,12 @@ condiciones y tu configuración en ellas.
 - **Tu cuenta y tus recuerdos**: hasta que los borres, o borres tu cuenta. Los recuerdos que
   archivas se conservan hasta que los borres.
 - **Borrado**: cuando borras un recuerdo o tu cuenta en la app, su texto desaparece del servicio en ese mismo momento.
-  Pueden quedar por un tiempo algunos números en el índice de búsqueda, y una copia en las copias de seguridad, como dicen las líneas siguientes.
+  El @usuario de una cuenta queda reservado 90 días, pueden quedar por un tiempo algunos números en el índice de búsqueda, y queda una copia en las copias de seguridad, como dicen las líneas siguientes.
+- **Tu nombre de usuario, después de cambiarlo o de borrar tu cuenta**: el @usuario anterior queda reservado 90 días,
+  para que nadie más pueda tomarlo y hacerse pasar por ti. Después de borrar tu cuenta se guarda sin el identificador de tu cuenta
+  ni tu correo, y tú tampoco puedes recuperarlo durante esos 90 días. Pasado ese plazo cualquiera puede tomarlo, y el registro
+  (el nombre y sus fechas) se queda hasta que alguien lo haga. Una solicitud de amistad que alguien te envió por tu nombre de
+  usuario se queda en su cuenta con el nombre que escribió.
 - **Índice de búsqueda**: para encontrar recuerdos por su significado, la base de datos convierte cada pista en una
   lista de números, una especie de huella numérica, y la guarda en un índice. Cuando borras un recuerdo o tu cuenta,
   o detienes el envío a OpenAI, esos números pueden quedar dentro del índice por un tiempo, hasta que se limpie o se
@@ -165,13 +172,16 @@ para que la app funcione; ninguno te rastrea y ninguno se comparte con nadie.
 | Nombre | Dónde | Para qué sirve | Cuánto dura |
 |---|---|---|---|
 | `lang` | Almacenamiento local | El idioma que elegiste | Hasta que lo borres |
-| `memoriesView` | Almacenamiento local | Si Recuerdos muestra una lista o un grafo | Hasta que lo borres |
+| `memoriesView` | Almacenamiento local | Si Recuerdos muestra una lista, un grafo o una línea de tiempo | Hasta que lo borres |
 | `memoriesGraphSize` | Almacenamiento local | Cuántos recuerdos muestra el grafo (200, 500 o todos) | Hasta que lo borres |
+| `memorySkyMotion` | Almacenamiento local | Si el grafo se mueve, una vez que pulsaste su botón Movimiento: sí o no | Hasta que lo borres |
+| `memorySkyLines` | Almacenamiento local | Si el grafo muestra todas las líneas de enlace, una vez que pulsaste su botón Líneas: sí o no | Hasta que lo borres |
 | `theme` | Almacenamiento local | Aspecto claro u oscuro, si elegiste uno en vez del ajuste de tu dispositivo | Hasta que lo borres, o elijas Como el dispositivo |
 | `pending-invite` | Almacenamiento local | El código de un amigo abierto antes de iniciar sesión | Hasta que se usa, o 24 horas. Después ya no cuenta, y la app lo borra la próxima vez que la abras o vuelvas a ella |
 | `sb-<project>-auth-token` | Almacenamiento local | Mantiene tu sesión iniciada (Supabase Auth; `<project>` es el id del proyecto) | Hasta que cierres sesión |
-| `sb-<project>-auth-token-code-verifier` | Almacenamiento local | Una comprobación de un solo uso mientras se usa un enlace de inicio de sesión | Hasta que termina ese inicio de sesión |
-| `sb-<project>-auth-token-flow-<id>-code-verifier` | Almacenamiento local | La misma comprobación, para un inicio de sesión concreto | Hasta que termina ese inicio de sesión |
+| `sb-<project>-auth-token-code-verifier` | Almacenamiento local | Un código de un solo uso que se guarda cuando pides un correo de confirmación, de inicio de sesión o de contraseña. Hace que un enlace de inicio de sesión funcione solo en el navegador que lo pidió | Hasta que un enlace de inicio de sesión lo usa, o cierras sesión. Un enlace de confirmación o de contraseña no lo necesita, así que se queda después de uno de esos |
+| `sb-<project>-auth-token-flow-<id>-code-verifier` | Almacenamiento local | El mismo código, para un correo concreto | Hasta que un enlace de inicio de sesión lo usa, cierras sesión o pides cinco correos más nuevos |
+| `sb-<project>-auth-token-flows-code-verifier` | Almacenamiento local | Una lista de los identificadores de esos correos, hasta cinco | Hasta que no queda ninguno de sus códigos, o cierras sesión |
 | `pending-disclaimer-accept` | Almacenamiento de sesión | El aviso de beta que aceptaste en el formulario de inicio de sesión y el correo que escribiste allí, hasta que se registra | Hasta que se envía, o se cierra la pestaña |
 | `password-recovery` | Almacenamiento local | Que abriste un enlace para restablecer la contraseña: el identificador de tu cuenta y el de ese inicio de sesión, para que todas las ventanas pidan la contraseña nueva antes que nada | Hasta que se guarda la contraseña nueva, o cierras sesión |
 | `pending-legal-accept` | Almacenamiento local | Las casillas que marcaste al crear la cuenta: el correo que escribiste, las versiones, el idioma y la hora, hasta que se registran con tu cuenta | Hasta que tu primer inicio de sesión con ese correo las registra, o 24 horas. Después ya no cuentan, y la app las borra mientras está abierta o la próxima vez que la abras |
@@ -182,8 +192,8 @@ para que la app funcione; ninguno te rastrea y ninguno se comparte con nadie.
 
 Vivas donde vivas, puedes:
 
-- **acceder** a tus datos y **exportarlos** (derecho a la portabilidad): Exportar en la app te los
-  da todos en un archivo (en "Tus controles" ves qué incluye);
+- **acceder** a tus datos y **exportarlos** (derecho a la portabilidad): Exportar en la app te da
+  un archivo (en "Tus controles" ves qué incluye y qué deja fuera);
 - **corregirlos** (derecho de rectificación): edita cualquier recuerdo en la app;
 - **borrarlos** (derecho de supresión): borra cualquier recuerdo, o toda tu cuenta, en la app;
 - **oponerte** a cómo los usamos o **limitarlo**, y **retirar** una elección que hiciste;
@@ -222,11 +232,13 @@ decimos en la app antes de que se aplique.
   registra ninguna sesión. En la app web puedes seguir viendo y editando todo.
 - **Conexiones**: ve cada app conectada y cada token personal, cuándo se usó por última vez, y
   desconéctalo. Desconectar termina sus tokens de acceso y de renovación al instante.
-- **Revisión** viene activada en una cuenta nueva: lo que guarda una app te espera hasta que lo
-  apruebes, edites o rechaces. Puedes desactivarla en la pantalla Revisión. Las apps no pueden
+- **Revisión**: mientras está activada, lo que guarda una app te espera hasta que lo apruebes, edites
+  o rechaces. Mientras está desactivada, entra directo a tu memoria. La pantalla Revisar muestra cómo
+  está, y ahí la cambias. En los dos casos te esperan los sueños, y las solicitudes de amistad y lo que
+  comparte una app, y una regla que guarda una app no es una regla permanente hasta que la apruebas. Las apps no pueden
   cerrar una sala de reunión mientras la revisión está activada; la cierras tú en la pantalla de
   la sala. Cuando guardas, o apruebas, un recuerdo con el mismo resumen que uno que guardó una app
-  y que nunca aprobaste, el recuerdo de la app no se aprueba con él: Revisión muestra los dos, y tú
+  y que nunca aprobaste, el recuerdo de la app no se aprueba con él: Revisar muestra los dos, y tú
   eliges si el tuyo lo reemplaza.
 - **Las reglas permanentes** vuelven en cada despertar solo cuando las apruebas. Una regla que
   guarda una app sigue siendo un recuerdo normal, que se recuerda por sus pistas, hasta que la
@@ -240,13 +252,14 @@ decimos en la app antes de que se aplique.
   puede aceptar uno después de que digas que sí; la próxima vez que una app despierte dirá qué app
   lo agregó, aunque lo haya quitado después, para que puedas deshacerlo en 7 días, mientras no lo
   hayas cambiado, aprobado, archivado o enlazado. Cuando lo cambias, pistas incluidas, ya no dice
-  que lo compartió tu amigo, solo que empezó a partir de lo que compartió. Con la revisión
-  activada, lo que compartes te espera, mostrándolo completo, y lo que acepta una app también;
-  las apps no pueden rechazar, deshacer ni enviar solicitudes de amistad por ti. Cuando rechazas
+  que lo compartió tu amigo, solo que empezó a partir de lo que compartió. Una
+  solicitud de amistad o un recuerdo que envía una app siempre espera a que lo apruebes una vez, mostrándolo
+  completo, sea cual sea tu ajuste de revisión; no existe un "permitir siempre". Con la revisión
+  activada, lo que acepta una app también espera, y las apps no pueden rechazar ni deshacer por ti. Cuando rechazas
   algo, a quien lo envió nunca se le avisa: para esa persona sigue pareciendo pendiente, hasta que
   caduca.
 - **Archivar, restaurar y borrar** cualquier recuerdo.
-- **Exportar** todo como JSON, e **importarlo** en otro servidor. La exportación incluye tus
+- **Exportar** tus datos como JSON, e **importarlos** en otro servidor. La exportación incluye tus
   recuerdos y sus pistas, pendientes, tableros de proyecto, enlaces entre recuerdos, sueños, salas
   de reunión y sus turnos, tus ajustes, tu nombre de usuario, cada vez que aceptaste el aviso de
   beta, los Términos y esta política, y cada respuesta sobre OpenAI. Deja fuera lo técnico del inicio de sesión y del mantenimiento (los hashes de tus tokens
@@ -261,7 +274,8 @@ decimos en la app antes de que se aplique.
 - **Borrar la cuenta**: elimina tu cuenta y, mediante borrados en cascada de la base de datos,
   cada recuerdo, pista, sesión, sala, token, ajuste, aceptación y respuesta sobre OpenAI, y tus
   amistades, solicitudes y lo que compartiste. Las copias que un amigo ya aceptó siguen siendo
-  suyas, marcadas como de una cuenta eliminada.
+  suyas, marcadas como de una cuenta eliminada. Tu @usuario queda reservado 90 días, como dice
+  "Cuánto tiempo lo conservamos".
 
 ## Detalles de seguridad
 
