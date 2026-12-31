@@ -13,7 +13,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { chromium, type Browser, type Page } from "playwright-core";
+import { chromium, type Browser, type Locator, type Page } from "playwright-core";
 import { createClient } from "@supabase/supabase-js";
 import { acceptDisclaimer, acceptTerms, admin, handle, personalToken, signUp, startServer, web, withUsername, type Harness } from "./harness.js";
 import { pkceChallenge } from "../../src/oauth.js";
@@ -466,6 +466,114 @@ test("Profile, Friends and Privacy fit phones 320 to 390px wide in English and S
   await page.waitForFunction(() => document.documentElement.lang === "en");
   await page.setViewportSize({ width: 375, height: 740 });
   assert.deepEqual(tooWide, []);
+  assert.deepEqual(problems, []);
+});
+
+// Whether the page scrolls sideways, and what reaches past its edges. A box that scrolls by itself (the address) may hold more.
+const pastTheEdge = (p: Page) => p.evaluate(() => {
+  const client = document.documentElement.clientWidth, scroll = document.documentElement.scrollWidth;
+  const out = [...document.querySelectorAll("body *")].filter(el => {
+    const b = el.getBoundingClientRect();
+    return b.width > 0 && !el.closest(".sr-only") && (b.right > client + 1 || b.left < -1);
+  }).slice(0, 4).map(el => `${el.tagName.toLowerCase()} "${(el.textContent ?? "").trim().slice(0, 24)}" ${Math.round(el.getBoundingClientRect().left)}-${Math.round(el.getBoundingClientRect().right)}`);
+  return scroll > client || out.length ? `${scroll}px on ${client}px: ${out.join(", ")}` : null;
+});
+
+test("on a phone: every step of the welcome fits 320 to 390px in English and Spanish, with the live site's address, a long link and the OpenAI question", { skip, timeout: 120_000 }, async () => {
+  // With a recall provider set, the welcome asks about OpenAI under every step, as the live site does. Nothing is sent: the vectors are made here.
+  const live = await startServer({ recall: { provider: "hash-large", floor: 0.4, top: 2, startsAt: 0 } });
+  const address = "https://selectivememorybrain.com/mcp";
+  const misses: string[] = [];
+  try {
+    for (const lang of ["en", "es"]) {
+      const u = await signUp();
+      const ctx = await browser.newContext({ viewport: { width: 320, height: 760 }, isMobile: true, hasTouch: true });
+      await ctx.addInitScript({ content: `localStorage.setItem("lang", "${lang}")` });
+      const p = await ctx.newPage();
+      watch(p);
+      await p.route("**/api/me", async r => { const res = await r.fetch(); await r.fulfill({ response: res, json: { ...await res.json(), mcp_url: address } }); });
+      // Pressed from the page: on a step that is too wide a finger's tap misses, and the test should go on and name every one.
+      const press = (l: Locator) => l.dispatchEvent("click");
+      const check = async (step: string) => {
+        assert.equal(await p.evaluate(() => document.documentElement.lang), lang);
+        assert.ok(await p.getByTestId("openai-question").isVisible(), `${step}: the question is there`);
+        for (const width of [320, 360, 390]) {
+          await p.setViewportSize({ width, height: 760 });
+          const wide = await pastTheEdge(p);
+          if (wide) misses.push(`${lang} ${width}px ${step}: ${wide}`);
+        }
+        await p.setViewportSize({ width: 320, height: 760 });
+      };
+      try {
+        await p.goto(`${live.base}/`);
+        await p.locator('input[type="email"]').first().fill(u.email);
+        await p.locator('input[type="password"]').first().fill(u.password!);
+        await p.getByTestId("beta-accept").check();
+        await p.locator('form button[type="submit"]').first().click();
+        await p.getByTestId("openai-question").waitFor();
+        for (let card = 1; card <= 4; card++) { await check(`tour card ${card}`); await press(p.getByTestId("tour").locator(".btn.primary")); }
+        const form = p.locator("main form").first();
+        await form.locator("input").first().waitFor();
+        await check("first memory");
+        // A made-up link with nowhere to break, which the answer repeats.
+        await form.locator("input").first().fill(`Made-up taffy recipe https://example.com/${"saltwatertaffy".repeat(8)}`);
+        await p.locator(".cues-editor input").fill("taffy recipe"); await p.locator(".cues-editor input").press("Enter");
+        await press(form.locator('button[type="submit"]'));
+        await p.locator("p.ok").waitFor();
+        await check("memory saved");
+        await press(form.locator('button[type="submit"]'));
+        await p.getByTestId("onboarding-hit").waitFor();
+        await check("memory woke");
+        await press(form.locator(".btn.primary"));
+        await p.getByTestId("mcp-url").waitFor();
+        await check("connect an app");
+        // The address is all there, scrolls in its own box, and Copy stays in view beside it.
+        const line = await p.getByTestId("mcp-url").evaluate(el => {
+          el.scrollLeft = 9999;
+          const box = el.parentElement!.getBoundingClientRect(), copy = el.parentElement!.querySelector("button")!.getBoundingClientRect();
+          return { text: el.textContent, end: el.scrollLeft + el.clientWidth >= el.scrollWidth - 1, scrolls: el.scrollLeft > 0, inBox: copy.left > box.left && copy.right <= box.right };
+        });
+        assert.equal(line.text, address);
+        if (!line.end || !line.scrolls || !line.inBox) misses.push(`${lang} the address: ${JSON.stringify(line)}`);
+        await press(p.getByTestId("onboarding-finish"));
+        await p.waitForURL(/\/memories$/);
+        await p.unrouteAll({ behavior: "ignoreErrors" });
+      } finally { await ctx.close(); }
+    }
+  } finally { await live.stop(); }
+  assert.deepEqual(misses, []);
+  assert.deepEqual(problems, []);
+});
+
+test("on a phone: Review's on/off button stays inside its card, at 320 to 390px in English and Spanish", { skip, timeout: 60_000 }, async () => {
+  const u = await signUp({ review: "default" });
+  const { error } = await admin().from("brain_settings").upsert({ owner_id: u.id, onboarded: true, review_writes: true });
+  if (error) throw new Error(`settings: ${error.message}`);
+  const misses: string[] = [];
+  for (const lang of ["en", "es"]) {
+    const ctx = await browser.newContext({ viewport: { width: 320, height: 760 }, isMobile: true, hasTouch: true });
+    await ctx.addInitScript({ content: `localStorage.setItem("lang", "${lang}")` });
+    const p = await ctx.newPage();
+    watch(p);
+    try {
+      await p.goto(`${h.base}/`);
+      await p.locator('input[type="email"]').first().fill(u.email);
+      await p.locator('input[type="password"]').first().fill(u.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      await p.goto(`${h.base}/review`);
+      await p.getByTestId("review-toggle").waitFor();
+      for (const width of [320, 360, 390]) {
+        await p.setViewportSize({ width, height: 760 });
+        const wide = await pastTheEdge(p);
+        if (wide) misses.push(`${lang} ${width}px: ${wide}`);
+        const over = await p.getByTestId("review-toggle").evaluate(b => Math.round(b.getBoundingClientRect().right - b.closest(".card")!.getBoundingClientRect().right));
+        if (over > 0) misses.push(`${lang} ${width}px: the button is ${over}px past its card`);
+      }
+    } finally { await ctx.close(); }
+  }
+  assert.deepEqual(misses, []);
   assert.deepEqual(problems, []);
 });
 
