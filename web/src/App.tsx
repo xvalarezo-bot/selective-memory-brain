@@ -534,7 +534,7 @@ function Shell() {
           {path !== "/admin" && question()}
           {path !== "/admin" && problem && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
           {path === "/add" && <AddFriendPage />}
-          {under(path, "/memories") && <MemoriesPage onChange={changed} sharing={!!me.sharing}
+          {under(path, "/memories") && <MemoriesPage onChange={changed} review={{ on: me.settings.review_writes, waiting: me.staged_count }} sharing={!!me.sharing}
             count={liveCount} onCountRead={countRead} onCountReadDone={countReadDone} />}
           {under(path, "/friends") && <FriendsPage me={me} onChange={changed} />}
           {under(path, "/shared") && <SharedPage me={me} onChange={changed} />}

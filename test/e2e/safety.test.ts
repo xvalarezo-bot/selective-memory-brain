@@ -1,7 +1,7 @@
 // Output safety (security audit M1): stored memory text can't forge server
 // headings, recalled text is fenced as data, common-word cues are refused, an
-// app's rule is not a standing rule until the owner approves it, and new
-// accounts start with review on. Synthetic data only.
+// app's rule is not a standing rule until the owner approves it, and what apps
+// write waits while review is on. Synthetic data only.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { admin, idsIn, mcp, personalToken, signUp, startServer, web, type Harness, type User } from "./harness.js";
@@ -175,15 +175,16 @@ test("actor names print on one line, without hidden marks", async () => {
   await c.close();
 });
 
-test("a new account starts with review on; an account with a saved setting keeps it", async () => {
-  const fresh = await signUp({ review: "default" });
+// How a new account starts, and what accounts made before keep: review-default.test.ts.
+test("an account with review on stages an app's save; one with a saved setting keeps it", async () => {
+  const fresh = await signUp({ review: "on" });
   assert.equal((await web(h, fresh, "/me")).body.settings.review_writes, true);
   const c = await mcp(h, (await personalToken(h, fresh)).token);
   const w = await c.call("brain_write", { actor: "Claude", memories: [{ summary: "Synthetic: the boat is blue", cues: ["boat colour"] }] });
   assert.match(w.text, /staged for review/);
   await c.close();
 
-  // signUp() saves review off for the other test accounts, like an account that existed before.
+  // signUp() saves review off for the other test accounts.
   assert.equal((await web(h, u, "/me")).body.settings.review_writes, false);
 });
 

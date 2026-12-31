@@ -103,7 +103,11 @@ chat, so the server treats memory text as data:
 - A cue (and the summary, which is always a cue) whose words are all common English or Spanish words
   is refused on write, add-cues and import, with an error naming it. An import with one is refused
   before anything is saved.
-- Review is on for new accounts. Accounts that existed before keep their setting.
+- Review is off for new accounts, and the owner can turn it on. The default is a stored answer: a
+  trigger on `auth.users` (`20270129000000_review_off_at_sign_up`) gives every account a settings row
+  that says so, in the same transaction as its sign-up. An account without a row was made before
+  that, and its Review is on: the column's default, the server and the SQL functions all say so, and
+  must go on agreeing. Accounts that existed before keep what they had.
 
 This is the difference from keyword triggers: you don't have to list every wording, because
 meaning counts; and from "load everything": a large memory costs nothing until something cues it.
@@ -300,7 +304,7 @@ calls a tool or you press a button.
   so a lost answer or two apps sending the same plan never count evidence twice.
 - **Checkpoints.** `brain_checkpoint` saves memories that may name older ones they correct
   (`supersedes`); those are archived and linked, and `brain_recall_deep` shows the chain.
-- **Staged review.** Review is on for new accounts. With review on, what an AI app writes (including a merge or a room's summary)
+- **Staged review.** Review is off for new accounts. With review on, what an AI app writes (including a merge or a room's summary)
   is saved as `staged`: it can't wake, be recalled or replace anything until you approve it in the
   web app. Approving applies what it replaces; rejecting deletes it, since it never woke. An update,
   saved under the summary of a memory the owner approved, is folded into that one as it is approved:

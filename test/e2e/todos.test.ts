@@ -464,7 +464,7 @@ test("web priority persists per account and is the order apps read", async () =>
   const foreign = await add(other, "Synthetic: private");
   const another = await add(other, "Synthetic: other");
   assert.equal((await put(other, [another, foreign])).status, 204);
-  assert.equal((await web(h, other, "/me")).body.settings.review_writes, true);
+  assert.equal((await web(h, other, "/me")).body.settings.review_writes, false, "the order alone changes no other setting");
   assert.equal((await put(null, priority)).status, 401);
   const pat = await personalToken(h, u, "write");
   assert.equal((await put({ ...u, jwt: pat.token }, priority)).status, 401);

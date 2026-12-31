@@ -165,8 +165,9 @@ export class Brain {
     const { data, error } = await this.db.from("brain_settings").select("paused, onboarded, review_writes")
       .eq("owner_id", this.ownerId).maybeSingle();
     fail("read settings", error);
-    // A new account has no settings row yet: review starts on. Every account
-    // that existed before this default got a row that keeps its old setting.
+    // A new account is made with a row that says review is off (20270129000000).
+    // One without a row was made before that, and its review is on: the same
+    // answer the column's default and the database's own functions give.
     return { paused: !!data?.paused, onboarded: !!data?.onboarded, review_writes: data ? !!data.review_writes : true };
   }
 
@@ -192,7 +193,7 @@ export class Brain {
     return !!data?.tour_done;
   }
 
-  /** Only this is written: a first row made by it starts with Review on, like any other. */
+  /** Only this is written: an account that had no row yet keeps Review on with its first one. */
   async finishTour(): Promise<void> {
     const { error } = await this.db.from("brain_settings").upsert(
       { owner_id: this.ownerId, tour_done: true, updated_at: new Date().toISOString() }, { onConflict: "owner_id" });

@@ -44,8 +44,10 @@ const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width:
 /** A read of the active count, numbered in the order the reads began. */
 export type CountTicket = { turn: number; uid: string | null };
 
-export function MemoriesPage({ onChange, sharing = false, count = null, onCountRead, onCountReadDone }: {
+export function MemoriesPage({ onChange, review, sharing = false, count = null, onCountRead, onCountReadDone }: {
   onChange: () => void; sharing?: boolean;
+  /** Whether Review is on, and how many of the apps' memories wait there: an empty screen says where they are. */
+  review: { on: boolean; waiting: number };
   /** The newest active count the app has read (from /me or from this screen), and when that read began. */
   count?: { n: number; turn: number } | null;
   /** Numbers a read of the active count as it begins; the answer goes back with onCountReadDone. */
@@ -411,7 +413,10 @@ export function MemoriesPage({ onChange, sharing = false, count = null, onCountR
           {progress && <p className="muted small" role="status" data-testid="graph-progress">{t.memories.loadingSome(progress[0], progress[1])}</p>}
           {shown && !loading && !loadFailed && shown.length === 0 && (
             status === "active"
-              ? <Empty title={t.memories.noneTitle}>{t.memories.noneBody}</Empty>
+              ? <Empty title={t.memories.noneTitle}>
+                  <p>{t.memories.noneBody}</p>
+                  <p data-testid="memories-review">{review.waiting ? t.memories.noneWaiting(review.waiting) : review.on ? t.memories.noneOn : t.memories.noneOff} <Link to="/review">{t.memories.toReview}</Link></p>
+                </Empty>
               : <Empty title={t.memories.nothingArchived} />
           )}
           {shown && shown.length > 0 && view === "graph" && (

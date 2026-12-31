@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { authorizationServerMetadata, grantForCode, pkceChallenge, protectedResourceMetadata, validRedirectUri } from "../../src/oauth.js";
+import { authorizationServerMetadata, grantForCode, keptRedirects, pkceChallenge, protectedResourceMetadata, validRedirectUri } from "../../src/oauth.js";
 import { bearerFrom, hashToken, newToken, safeEqual, actorFromLabel, urlTokenAllowed } from "../../src/auth.js";
 import { testConfig } from "./helpers.js";
 
@@ -13,6 +13,19 @@ test("redirect URIs must be https or loopback http, with no fragment", () => {
   assert.ok(!validRedirectUri("https://x.example.com/cb#frag"));
   assert.ok(!validRedirectUri("javascript:alert(1)"));
   assert.ok(!validRedirectUri("not a url"));
+});
+
+test("registration keeps supported addresses, leaves out unsupported kinds, and refuses anything malformed", () => {
+  // The whole table, through the real server and database, is in test/e2e/oauth-redirects.test.ts.
+  const a = "https://app.example.com/cb", b = "http://localhost:8787/callback", cursor = "cursor://anysphere.cursor-mcp/oauth/callback";
+  const refused = (asked: unknown) => { const r = keptRedirects(asked); return "error" in r ? r.error : assert.fail(JSON.stringify(r)); };
+  assert.deepEqual(keptRedirects([a, b]), { kept: [a, b] });
+  assert.deepEqual(keptRedirects([cursor, a, "javascript:alert(1)", b]), { kept: [a, b] });
+  assert.match(refused([cursor, "data:text/html,x"]), /^none of these redirect_uris can be used here/);
+  for (const bad of [undefined, a, [], [a, null], [a, "not a url"], [a, "http://app.example.com/cb"], [a, `${a}#x`], [a, ...Array(10).fill(cursor)], [a, `cursor://${"x".repeat(2000)}`]])
+    assert.match(refused(bad), /^redirect_uris must be a list of 1 to 10 addresses/, JSON.stringify(bad)?.slice(0, 80));
+  // A kept address is always one validRedirectUri accepts: leaving some out never lets another in.
+  assert.ok(!validRedirectUri(cursor));
 });
 
 test("PKCE S256 matches RFC 7636's example", () => {

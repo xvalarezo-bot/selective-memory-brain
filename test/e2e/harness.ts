@@ -53,21 +53,21 @@ async function freePort(): Promise<number> {
 export interface User { id: string; email: string; jwt: string; password?: string }
 
 /**
- * A fresh account. New accounts start with review on; most tests want what
- * apps save to land straight in memory, so this turns review off unless the
- * test asks for the account exactly as sign-up leaves it. The server refuses
+ * A fresh account. Most tests want what apps save to land straight in memory,
+ * so this writes that review is off. A test about review asks for "on", and
+ * one about new accounts for "default": exactly as sign-up leaves it. The server refuses
  * the API and MCP until the current beta notice is accepted, so this records
  * that accept too, unless the test asks for none.
  */
-export async function signUp(opts: { review?: "default"; disclaimer?: "none"; legal?: "none" } = {}): Promise<User> {
+export async function signUp(opts: { review?: "default" | "on"; disclaimer?: "none"; legal?: "none" } = {}): Promise<User> {
   const sb = createClient(env("SUPABASE_URL"), env("SUPABASE_ANON_KEY"), { auth: { persistSession: false } });
   const email = `e2e-${randomUUID()}@example.com`;
   const password = `pw-${randomUUID()}`;
   const { data, error } = await sb.auth.signUp({ email, password });
   if (error || !data.session) throw new Error(`sign up failed: ${error?.message ?? "no session (are email confirmations off?)"}`);
   if (opts.review !== "default") {
-    const { error: e } = await admin().from("brain_settings").upsert({ owner_id: data.user!.id, review_writes: false }, { onConflict: "owner_id" });
-    if (e) throw new Error(`review off: ${e.message}`);
+    const { error: e } = await admin().from("brain_settings").upsert({ owner_id: data.user!.id, review_writes: opts.review === "on" }, { onConflict: "owner_id" });
+    if (e) throw new Error(`review setting: ${e.message}`);
   }
   if (opts.legal !== "none") await acceptTerms(data.user!.id);
   if (opts.disclaimer !== "none") await acceptDisclaimer(data.user!.id);

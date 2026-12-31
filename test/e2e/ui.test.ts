@@ -421,6 +421,35 @@ test("an app asking to connect gets a clear consent screen", async () => {
   assert.deepEqual(codes, [{ scope: "read" }]);
 });
 
+test("an app that also asked for an unsupported return address: the consent screen names where it really goes, and the left-out one gets no buttons", async () => {
+  const left = "cursor://anysphere.cursor-mcp/oauth/callback", kept = "http://localhost:8787/callback";
+  const reg = await (await nodeFetch(`${h.base}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_name: "Mixed editor", redirect_uris: [left, kept] }) })).json();
+  assert.deepEqual(reg.redirect_uris, [kept]);
+  const q = (redirect: string) => new URLSearchParams({ client_id: reg.client_id, redirect_uri: redirect,
+    code_challenge: pkceChallenge(randomBytes(32).toString("base64url")), code_challenge_method: "S256", state: "abc" });
+  await go("/memories"); // leave the earlier consent page, so this one starts fresh
+  await go(`/connect?${q(kept)}`);
+  await see("Connect the app at localhost:8787?");
+  await see(`It calls itself "Mixed editor". Apps pick their own names, so the name isn't checked.`);
+  assert.equal(document.querySelector('[data-testid="consent-name-warning"]'), null);
+  assert.ok(!text().includes("cursor://"));
+  await tick();
+  await click("Allow read only");
+  const admin = (await import("@supabase/supabase-js")).createClient(h.cfg.supabaseUrl, h.cfg.supabaseServiceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const codes = async () => (await admin.from("oauth_codes").select("redirect_uri, scope").eq("client_id", reg.client_id)).data ?? [];
+  for (let i = 0; i < 50 && !(await codes()).length; i++) await act(async () => { await sleep(100); });
+  assert.deepEqual(await codes(), [{ redirect_uri: kept, scope: "read" }]);
+
+  // The address that was left out: no buttons to press, and the reason.
+  await go("/memories");
+  await go(`/connect?${q(left)}`);
+  await see("This link can't be used");
+  await see("this app asked to be sent back to a kind of address this server doesn't support");
+  for (const label of ["Allow read and write", "Allow read only", "Deny"]) assert.equal(button(label), null, label);
+  await go("/memories");
+});
+
 test("the consent screen hands a long Gemini state back exactly, on deny and on allow", async () => {
   const redirect = "https://gemini.google.com/oauth/test-callback"; // a made-up path on Gemini's host
   const reg = await (await nodeFetch(`${h.base}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" },
@@ -523,7 +552,9 @@ async function setValue(el: HTMLInputElement | HTMLSelectElement, value: string,
 test("staged review: an app's memories wait until the owner edits, approves or rejects them", async () => {
   await go("/review");
   await see("Review new memories");
-  // A new account starts with review on.
+  // A new account starts with review off. Turning it on asks for nothing.
+  await see("Review is off, so what your AI apps save can wake right away.");
+  await click("Turn review on");
   await see("Turn review off");
   await see("Nothing waiting");
   const saved = await tool(token, "brain_write", { actor: "Claude", memories: [

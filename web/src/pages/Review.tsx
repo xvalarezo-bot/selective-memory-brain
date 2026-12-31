@@ -229,7 +229,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
     <section className={bulk ? "batch-mode" : ""} inert={busy === "bulk"} aria-busy={busy === "bulk"}>
       <header className="page-head"><div>
         <h1>{t.review.title}</h1>
-        <p className="muted">{t.review.lead}</p>
+        <p className="muted" data-testid="review-lead">{on ? t.review.lead : t.review.leadOff}</p>
       </div></header>
 
       <ErrorNote error={error} onRetry={loadFailed ? () => { setError(null); setLoading(true); void load(); } : undefined} />
