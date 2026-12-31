@@ -8,7 +8,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Brain } from "./brain.js";
-import { fail, pageAll } from "./brain-core.js";
+import { fail, neverApproved, pageAll } from "./brain-core.js";
 import { cueHistogram, gradeDecay, type CueAudit, type DeepMemory, type StatusReport } from "./maintenance.js";
 
 /** What the reports need from the brain they report on. */
@@ -103,10 +103,11 @@ export class BrainReports {
   }
 
   /** One memory with everything about it: its first version, what replaced it
-   *  and what it replaced. Reading it does not strengthen it. */
-  async deep(id: string): Promise<DeepMemory | null> {
+   *  and what it replaced. Reading it does not strengthen it. An app is given
+   *  no word the owner never approved (neverApproved). */
+  async deep(id: string, opts: { forApp?: boolean } = {}): Promise<DeepMemory | null> {
     const m = await this.get(id);
-    if (!m) return null;
+    if (!m || (opts.forApp && neverApproved(m))) return null;
     const { data: extra, error } = await this.db.from("memories").select("origin_body")
       .eq("owner_id", this.ownerId).eq("id", id).single();
     fail("read first version", error);
@@ -116,7 +117,7 @@ export class BrainReports {
         .eq("owner_id", this.ownerId).eq("id", m.superseded_by).maybeSingle();
       if (s) supersededBy = { id: s.id, summary: s.summary };
     }
-    const { data: replaces, error: rErr } = await this.db.from("memories").select("id, summary, archive_reason")
+    const { data: replaces, error: rErr } = await this.db.from("memories").select("id, summary, archive_reason, status, staged_reason")
       .eq("owner_id", this.ownerId).eq("superseded_by", id).order("created_at").limit(50);
     fail("read replaced memories", rErr);
     return {
@@ -127,7 +128,7 @@ export class BrainReports {
       created_at: m.created_at, last_fired_at: m.last_fired_at,
       cues: (m.cues ?? []).filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text),
       superseded_by: supersededBy,
-      replaces: (replaces ?? []).map(r => ({ id: r.id, summary: r.summary, reason: r.archive_reason })),
+      replaces: (replaces ?? []).filter(r => !opts.forApp || !neverApproved(r)).map(r => ({ id: r.id, summary: r.summary, reason: r.archive_reason })),
     };
   }
 

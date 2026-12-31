@@ -21,7 +21,7 @@ import { counted, type Cue, type Match } from "./meaning-guard.js";
 import { openTodoIndex, openTodosById, savedTodoOrder } from "./todo-index.js";
 import {
   BrainError, CUE_COLUMNS, MAX_CUES, MEMORY_COLUMNS, MemoryChanged, ReauthRequired, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, checkSeen, cleanCues, fail, isUuid, pageAll, pausedError,
-  type BrainSettings, type Memory, type MemoryType, type RecallHit, type Reminder, type ReviewDuplicate, type ReviewTouches, type Seen,
+  type BrainSettings, type Memory, type MemoryType, type RecallHit, type Reminder, type ReviewDuplicate, type ReviewTouches, type ReviewUpdate, type Seen,
   type WakeProject, type WakeResult, type WakeTodo,
 } from "./brain-core.js";
 import { BrainRestore } from "./brain-restore.js";
@@ -813,8 +813,10 @@ export class Brain {
 
   // ------------------------------------------------------------- review
   /** The owner lets a staged memory into recall. If an active memory already
-   *  says the same thing, the staged one is folded into it. Then the memories
-   *  it was written to replace are archived. Returns the memory now active.
+   *  says the same thing, the staged one is folded into it: its details, when
+   *  it has any, take the place of the old ones. Then the memories it was
+   *  written to replace are archived, those still waiting too. Returns the
+   *  memory now active.
    *  The database does all of it in one step (memory_approve), and only if
    *  every memory it touches is as it was seen: the version on the person's
    *  page when it says (`seen`), and in any case the one read here. If one
@@ -848,16 +850,18 @@ export class Brain {
     return (await this.get(done.id!))!;
   }
 
-  /** Only an unapproved active match needs the replace comparison. All
+  /** An unapproved active match needs the replace comparison (duplicates); an
+   * approved one's details are shown, since approving replaces them (updates). All
    * active or staged matches require individual decisions, even off-page. */
   async reviewDuplicates() {
     const staged = await pageAll<{ id: string; summary_norm: string; staged_supersedes: string[] }>((from, to) =>
       this.db.from("memories").select("id, summary_norm, staged_supersedes").eq("owner_id", this.ownerId)
         .eq("status", "staged").order("id").range(from, to), "read staged memories");
     const duplicates: ReviewDuplicate[] = [];
+    const updates: ReviewUpdate[] = [];
     const individual: string[] = [];
     const touches: ReviewTouches = {};
-    if (!staged.length) return { duplicates, individual, touches };
+    if (!staged.length) return { duplicates, updates, individual, touches };
     const byNorm = new Map<string, string[]>();
     for (const row of staged) {
       const ids = byNorm.get(row.summary_norm) ?? [];
@@ -874,7 +878,7 @@ export class Brain {
     for (const [norm, ids] of byNorm) {
       const match = matches.get(norm);
       if (ids.length > 1 || match) individual.push(...ids);
-      if (match && !match.owner_approved) comparisons.push(match.id);
+      if (match) comparisons.push(match.id);
     }
     // The versions a decision made on this page is about (approve's `seen`).
     const replaced = new Map<string, Seen>();
@@ -891,19 +895,20 @@ export class Brain {
     }
     for (let i = 0; i < comparisons.length; i += 100) {
       const { data, error } = await this.db.from("memories")
-        .select("id, version, status, actor, type, summary, summary_norm, body, salience, created_at")
-        .eq("owner_id", this.ownerId).eq("status", "active").eq("owner_approved", false)
+        .select("id, version, status, actor, type, summary, summary_norm, body, salience, created_at, owner_approved")
+        .eq("owner_id", this.ownerId).eq("status", "active")
         .in("id", comparisons.slice(i, i + 100));
       fail("read duplicates", error);
-      for (const { summary_norm, version, status, ...memory } of data ?? []) {
+      for (const { summary_norm, version, status, owner_approved, ...memory } of data ?? []) {
+        if (owner_approved && memory.body === null) continue;
         for (const staged_id of byNorm.get(summary_norm) ?? []) {
-          duplicates.push({ staged_id, memory });
+          (owner_approved ? updates : duplicates).push({ staged_id, memory });
           // Shown word for word, so it is this very version that was seen.
           touches[staged_id] = [{ id: memory.id, version, status }, ...(touches[staged_id] ?? []).filter(o => o.id !== memory.id)];
         }
       }
     }
-    return { duplicates, individual, touches };
+    return { duplicates, updates, individual, touches };
   }
 
   /** The owner turns a staged memory down. It never woke, so it is deleted. */

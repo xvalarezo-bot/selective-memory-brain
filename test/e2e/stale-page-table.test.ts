@@ -267,7 +267,7 @@ const approving = (replace: boolean): Rule => ({ page, first, at: { s, moved }, 
   if (dup?.approved) {
     to = dup.id;
     const carried = m.cues.filter(c => !dup.cues.includes(c));
-    next[to] = moves(dup, { ...dup, body: dup.body ?? m.body, strength: stronger(dup), evidence: dup.evidence + m.evidence, cues: [...dup.cues, ...carried].sort() }, ...carried.map(() => true));
+    next[to] = moves(dup, { ...dup, body: m.body ?? dup.body, strength: stronger(dup), evidence: dup.evidence + m.evidence, cues: [...dup.cues, ...carried].sort() }, ...carried.map(() => true));
     next = without(next, x);
   } else {
     if (dup) next[dup.id] = { ...dup, ...toArchive, reason: "SUPERSEDED", successor: x };

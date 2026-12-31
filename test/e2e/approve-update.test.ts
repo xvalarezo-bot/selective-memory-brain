@@ -1,0 +1,325 @@
+// Approving an update keeps the update, and approving a correction takes what it
+// corrects out of Review too, in whatever order the owner decides. Saved as an
+// app does it (MCP) and decided as the Review page does it (the versions it was
+// given), on the real database. Every account and memory is made up.
+//
+// BODIES and STORIES are the tables: each row says exactly what must be left.
+import { before, after, test } from "node:test";
+import assert from "node:assert/strict";
+import { admin, idsIn, mcp, personalToken, signUp, startServer, web, type Harness, type User } from "./harness.js";
+import { normalizeText } from "../../src/text.js";
+
+let h: Harness;
+before(async () => { h = await startServer(); });
+after(async () => { await h.stop(); });
+
+type App = Awaited<ReturnType<typeof mcp>>;
+interface Account { u: User; app: App; other: App }
+/** An account with Review on, said here and not left to what a new account starts with. */
+async function account(): Promise<Account> {
+  const u = await signUp();
+  assert.equal((await web(h, u, "/settings", { method: "PATCH", body: { review_writes: true } })).status, 200);
+  return { u, app: await mcp(h, (await personalToken(h, u, "write", "Synthetic one")).token), other: await mcp(h, (await personalToken(h, u, "write", "Synthetic two")).token) };
+}
+const close = async (a: Account) => { await a.app.close(); await a.other.close(); };
+/** Saved by an app: it waits. Returns its id. */
+async function says(a: Account, summary: string, over: Record<string, unknown> = {}): Promise<string> {
+  const r = await a.app.call("brain_write", { memories: [{ summary, cues: [`cue for ${summary}`], ...over }] });
+  assert.match(r.text, /^staged for review/, r.text);
+  return idsIn(r.text)[0];
+}
+const row = async (id: string) => (await admin().from("memories").select("*, memory_cues(cue_text, auto, embedding)").eq("id", id).maybeSingle()).data as any;
+const live = async (u: User) => ((await admin().from("memories").select("summary, body").eq("owner_id", u.id).eq("status", "active").order("summary")).data ?? []) as { summary: string; body: string | null }[];
+
+/** What Review has on screen: the memories that wait, and what deciding each one also touches. */
+async function page(u: User) {
+  const [list, more] = await Promise.all([web(h, u, "/memories?status=staged&limit=200"), web(h, u, "/memories/review-duplicates")]);
+  return { waiting: list.body.memories as any[], ...more.body as { duplicates: any[]; updates?: any[]; individual: string[]; touches: Record<string, any[]> } };
+}
+type Page = Awaited<ReturnType<typeof page>>;
+/** The button Review shows for it, pressed on that page. */
+function approve(u: User, p: Page, id: string) {
+  const m = p.waiting.find(w => w.id === id), replace = p.duplicates.some(d => d.staged_id === id);
+  return web(h, u, `/memories/${id}/approve`, { body: { replace, seen: [{ id, version: m?.version ?? 1, status: "staged" }, ...(p.touches[id] ?? [])] } });
+}
+const reject = (u: User, p: Page, id: string) => {
+  const m = p.waiting.find(w => w.id === id);
+  return web(h, u, `/memories/${id}/reject`, { body: { seen: { id, version: m?.version ?? 1, status: "staged" } } });
+};
+
+// ---------------------------------------------------------------- the details an approval leaves
+const JAN5 = "Tuesday Jan 5 at 3 PM", JAN11 = "MOVED: Monday Jan 11 at 4 PM";
+const BODIES: [name: string, had: string | null, update: string | null, left: string | null][] = [
+  ["new details take the place of the old ones", JAN5, JAN11, JAN11],
+  ["details for a memory that had none", null, JAN11, JAN11],
+  ["the same details again", JAN5, JAN5, JAN5],
+  ["no details: the old ones stay", JAN5, null, JAN5],
+  ["empty details: the old ones stay", JAN5, "", JAN5],
+  ["spaces: the old ones stay", JAN5, "   ", JAN5],
+  ["line breaks and tabs: the old ones stay", JAN5, "\n\t \r\n", JAN5],
+  ["none on either side", null, null, null],
+  ["one character is a detail", JAN5, "?", "?"],
+];
+test("approving an update leaves these details, whether an app saved it or it is already in the database so", async () => {
+  const a = await account();
+  const wrong: string[] = [];
+  for (const [how, plant] of [["saved", false], ["planted", true]] as const) for (const [name, had, update, left] of BODIES) {
+    const summary = `Synthetic dentist visit, ${how}, ${name}`;
+    const first = await says(a, summary, { body: had ?? undefined, salience: 0.7, cues: ["synthetic dentist"] });
+    assert.equal((await approve(a.u, await page(a.u), first)).status, 200);
+    const was = await row(first);
+    const next = await says(a, summary, { body: update ?? undefined, salience: 0.2, cues: ["synthetic moved visit"] });
+    // What the server would tidy away as it is saved, put in the table as it is.
+    if (plant) assert.ifError((await admin().from("memories").update({ body: update }).eq("id", next)).error);
+    const done = await approve(a.u, await page(a.u), next), now = await row(first);
+    const got = { status: done.status, id: done.body.id, said: done.body.body, body: now.body, gone: await row(next) };
+    const want = { status: 200, id: first, said: left, body: left, gone: null };
+    if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${how}, ${name}: ${JSON.stringify(got)}`);
+    // All else is as it was: its words, its kind and its importance, with the evidence and the cues of both.
+    assert.deepEqual([now.summary, now.type, now.salience, now.owner_approved, now.status, now.origin_body, now.evidence_count],
+      [was.summary, was.type, was.salience, true, "active", had, 2], name);
+    assert.deepEqual(now.memory_cues.filter((c: any) => !c.auto).map((c: any) => c.cue_text).sort(), ["synthetic dentist", "synthetic moved visit"], name);
+    assert.equal(now.memory_cues.filter((c: any) => c.auto && c.embedding).length, 1, "the summary's own cue, once, with its vector");
+    // Its version counts the new details, and the cue that came with them.
+    assert.equal(now.version - was.version, (left === had ? 0 : 1) + 1, name);
+  }
+  assert.deepEqual(wrong, []);
+  await close(a);
+});
+
+test("the new details are what every app reads, what export holds and what import brings back", async () => {
+  const a = await account(), b = await signUp();
+  const first = await says(a, "Synthetic: dentist appointment with Dr. Vega", { body: JAN5, cues: ["synthetic dentist"] });
+  await approve(a.u, await page(a.u), first);
+  // The same summary in other letters is the same memory: its own spelling stays.
+  const next = await says(a, "synthetic: DENTIST appointment with Dr. Vega", { body: JAN11, cues: ["synthetic dentist"] });
+  assert.equal((await approve(a.u, await page(a.u), next)).status, 200);
+  const read = (await a.other.call("brain_recall", { id: first })).text, deep = (await a.other.call("brain_recall_deep", { id: first })).text;
+  assert.match(read, /Dr\. Vega/); assert.ok(read.includes(JAN11)); assert.ok(!read.includes(JAN5));
+  assert.ok(deep.indexOf(JAN11) >= 0 && deep.indexOf(JAN11) < deep.indexOf("first version"), "the new details are the memory");
+  assert.ok(deep.indexOf(JAN5) > deep.indexOf("first version"), "the first ones are still there as its first version");
+  const file = (await web(h, a.u, "/export")).body;
+  assert.deepEqual(file.memories.map((m: any) => [m.summary, m.body, m.status]), [["Synthetic: dentist appointment with Dr. Vega", JAN11, "active"]]);
+  assert.equal((await web(h, b, "/import", { body: { memories: file.memories } })).status, 200);
+  assert.deepEqual(await live(b), [{ summary: "Synthetic: dentist appointment with Dr. Vega", body: JAN11 }]);
+  await close(a);
+});
+
+// ---------------------------------------------------------------- corrections, in every order
+/** `save` makes the memories and returns the ids that wait, by a letter; whatever is done with them, `end` is what is active. */
+interface Story { save: (a: Account) => Promise<Record<string, string>>; orders: Record<string, { active: string[]; refused?: string[] }> }
+const own = async (a: Account, summary: string, body: string) => (await web(h, a.u, "/memories", { body: { summary, body, cues: [`cue for ${summary}`] } })).body.id as string;
+const STORIES: Record<string, Story> = {
+  "a correction of one that waits": {
+    save: async a => { const A = await says(a, "Synthetic gym costs $40"); return { A, B: await says(a, "Synthetic gym costs $55", { supersedes: [A] }) }; },
+    orders: { "A B": { active: ["$55"] }, "B A": { active: ["$55"], refused: ["A"] }, "B": { active: ["$55"] }, "A": { active: ["$40"] }, "-A B": { active: ["$55"] }, "-B A": { active: ["$40"] }, "B -A": { active: ["$55"], refused: ["A"] } },
+  },
+  "a chain of three": {
+    save: async a => { const A = await says(a, "Synthetic gym costs $40"), B = await says(a, "Synthetic gym costs $55", { supersedes: [A] }); return { A, B, C: await says(a, "Synthetic gym costs $60", { supersedes: [B] }) }; },
+    orders: {
+      "A B C": { active: ["$60"] }, "A C B": { active: ["$60"], refused: ["B"] }, "B A C": { active: ["$60"], refused: ["A"] }, "B C A": { active: ["$60"], refused: ["A"] },
+      "C A B": { active: ["$60"], refused: ["A", "B"] }, "C B A": { active: ["$60"], refused: ["B", "A"] }, "C": { active: ["$60"] }, "A C": { active: ["$60"] }, "A -B C": { active: ["$60"] }, "-B C A": { active: ["$60"], refused: ["A"] }, "-C B": { active: ["$55"] },
+    },
+  },
+  "a correction of one that corrects a live one": {
+    save: async a => { const L = await own(a, "Synthetic gym costs $30", "old"), A = await says(a, "Synthetic gym costs $40", { supersedes: [L] }); return { A, B: await says(a, "Synthetic gym costs $55", { supersedes: [A] }) }; },
+    orders: { "A B": { active: ["$55"] }, "B A": { active: ["$55"], refused: ["A"] }, "B": { active: ["$55"] }, "-A B": { active: ["$55"] }, "-B A": { active: ["$40"] } },
+  },
+  "a correction of an update to a live one": {
+    save: async a => { await own(a, "Synthetic gym costs $40", "since May"); const A = await says(a, "Synthetic gym costs $40", { body: "since June" }); return { A, B: await says(a, "Synthetic gym costs $55", { supersedes: [A] }) }; },
+    orders: { "A B": { active: ["$55"] }, "B A": { active: ["$55"], refused: ["A"] }, "B": { active: ["$55"] }, "A": { active: ["$40"] }, "-B A": { active: ["$40"] } },
+  },
+  "the owner writes the old one by hand after the correction: their own word stays, beside it": {
+    save: async a => { const A = await says(a, "Synthetic gym costs $40"), B = await says(a, "Synthetic gym costs $55", { supersedes: [A] }); await own(a, "Synthetic gym costs $40", "I know"); return { A, B }; },
+    orders: { "A B": { active: ["$40", "$55"] }, "B A": { active: ["$40", "$55"], refused: ["A"] } },
+  },
+  "a correction of one in the archive, whose summary a live one has now: the live one isn't what it corrects": {
+    save: async a => {
+      const old = await own(a, "Synthetic gym costs $40", "old");
+      assert.equal((await web(h, a.u, `/memories/${old}`, { method: "PATCH", body: { status: "archived" } })).status, 200);
+      await own(a, "Synthetic gym costs $40", "I know");
+      return { B: await says(a, "Synthetic gym costs $55", { supersedes: [old] }) };
+    },
+    orders: { "B": { active: ["$40", "$55"] } },
+  },
+  "going back to the first": {
+    save: async a => { const A = await says(a, "Synthetic gym costs $40"), B = await says(a, "Synthetic gym costs $55", { supersedes: [A] }); assert.equal(await says(a, "Synthetic gym costs $40", { supersedes: [B] }), A); return { A, B }; },
+    orders: { "A B": { active: ["$40"], refused: ["B"] }, "B A": { active: ["$40"] }, "A": { active: ["$40"] } },
+  },
+  "a correction of a merge that waits": {
+    save: async a => {
+      const one = await own(a, "Synthetic gym costs $40", "one"), two = await own(a, "Synthetic gym is forty dollars", "two"), A = await says(a, "Synthetic gym costs $40 a month", { supersedes: [one, two] });
+      assert.ifError((await admin().from("memories").update({ staged_reason: "MERGED" }).eq("id", A)).error);
+      return { A, B: await says(a, "Synthetic gym costs $55", { supersedes: [A] }) };
+    },
+    orders: { "A B": { active: ["$55"] }, "B A": { active: ["$55"], refused: ["A"] }, "B": { active: ["$55"] } },
+  },
+};
+test("a correction ends the same in every order it is approved", async () => {
+  const wrong: string[] = [];
+  let ran = 0;
+  await Promise.all(Object.entries(STORIES).map(async ([name, story]) => {
+    for (const [order, want] of Object.entries(story.orders)) {
+      const a = await account(), ids = await story.save(a), refused: string[] = [];
+      for (const step of order.split(" ")) {
+        const letter = step.replace("-", ""), p = await page(a.u);
+        const r = await (step.startsWith("-") ? reject : approve)(a.u, p, ids[letter]);
+        if (r.status >= 300) { assert.equal(r.status, 404, `${name}, ${order}: ${JSON.stringify(r.body)}`); assert.ok(!p.waiting.some(w => w.id === ids[letter]), "and Review doesn't show it any more"); refused.push(letter); }
+      }
+      const got = { active: (await live(a.u)).map(m => /\$\d+/.exec(m.summary)?.[0] ?? m.summary), refused };
+      if (JSON.stringify(got) !== JSON.stringify({ active: want.active, refused: want.refused ?? [] })) wrong.push(`${name}, ${order}: ${JSON.stringify(got)}`);
+      ran++;
+      await close(a);
+    }
+  }));
+  assert.deepEqual(wrong.sort(), []);
+  assert.equal(ran, 37);
+});
+
+test("what a correction took out of Review is in the archive, linked to it, and restoring it makes it an ordinary memory", async () => {
+  const a = await account(), text = "Synthetic details nobody approved";
+  const L = await own(a, "Synthetic gym costs $30", "old"), A = await says(a, "Synthetic gym costs $40", { body: text, supersedes: [L] }), B = await says(a, "Synthetic gym costs $55", { supersedes: [A] });
+  assert.equal((await approve(a.u, await page(a.u), B)).status, 200);
+  const old = await row(A);
+  assert.deepEqual([old.status, old.archive_reason, old.superseded_by, old.owner_approved, !!old.archived_at, old.staged_supersedes, old.body], ["archived", "SUPERSEDED", B, false, true, [], text]);
+  // The owner never approved a word of it, so no app reads one, as while it waited.
+  const reads = async () => Promise.all([["brain_recall", { id: A }], ["brain_recall_deep", { id: A }], ["brain_link_list", { id: A }], ["brain_recall_deep", { id: B }], ["brain_recall", { query: "gym costs $40" }], ["brain_wake", {}]]
+    .map(async ([tool, args]) => (await a.other.call(tool as string, args as Record<string, unknown>)).text));
+  for (const said of await reads()) assert.doesNotMatch(said, /\$40|nobody approved/);
+  assert.deepEqual((await reads()).slice(0, 3).map(t => /no memory with that id/.test(t)), [true, true, true]);
+  // The owner sees all of it.
+  assert.ok(((await web(h, a.u, "/memories?status=archived")).body.memories as any[]).some(m => m.id === A && m.body === text));
+  assert.deepEqual((await web(h, a.u, `/memories/${B}/deep`)).body.replaces.map((r: any) => r.id), [L, A]);
+  assert.equal((await web(h, a.u, `/memories/${A}`, { method: "PATCH", body: { status: "active" } })).status, 200);
+  const back = await row(A);
+  assert.deepEqual([back.status, back.staged_reason, back.staged_supersedes, back.superseded_by], ["active", null, [], null]);
+  assert.match((await a.other.call("brain_recall", { id: A })).text, /nobody approved/);
+  assert.equal((await web(h, a.u, `/memories/${A}`, { method: "PATCH", body: { status: "archived" } })).status, 200);
+  assert.match((await a.other.call("brain_recall", { id: A })).text, /nobody approved/, "archived again, it is read by its id like any other");
+  // Export has them all, and importing brings back only what was active.
+  const file = (await web(h, a.u, "/export")).body, b = await signUp();
+  assert.deepEqual(file.memories.map((m: any) => [m.id, m.status]).sort(), [[A, "archived"], [B, "active"], [L, "archived"]].sort());
+  assert.equal((await web(h, b, "/import", { body: { memories: file.memories } })).status, 200);
+  assert.deepEqual((await live(b)).map(m => m.summary), ["Synthetic gym costs $55"]);
+  await close(a);
+});
+
+test("approving a merge folds a source that waits like the others, and carries its evidence", async () => {
+  const a = await account();
+  const one = await own(a, "Synthetic gym costs $40", "one"), two = await says(a, "Synthetic gym is forty dollars");
+  const M = await says(a, "Synthetic gym costs $40 a month", { supersedes: [one, two] });
+  assert.ifError((await admin().from("memories").update({ staged_reason: "MERGED" }).eq("id", M)).error);
+  assert.equal((await approve(a.u, await page(a.u), M)).status, 200);
+  for (const id of [one, two]) assert.deepEqual([(await row(id)).status, (await row(id)).archive_reason, (await row(id)).superseded_by], ["archived", "MERGED", M]);
+  assert.equal((await row(M)).evidence_count, 3);
+  await close(a);
+});
+
+// ---------------------------------------------------------------- what happens to the other one meanwhile
+test("the one a correction replaces was edited, approved, rejected, archived or paused meanwhile", async () => {
+  const start = async () => {
+    const a = await account(), A = await says(a, "Synthetic gym costs $40", { body: "as shown" }), B = await says(a, "Synthetic gym costs $55", { supersedes: [A] });
+    return { a, A, B, p: await page(a.u) };
+  };
+  const status = async (...ids: string[]) => Promise.all(ids.map(async id => (await row(id))?.status ?? "deleted"));
+  // Edited in Review from another tab: refused, naming it, and nothing is done until it was seen.
+  {
+    const { a, A, B, p } = await start();
+    assert.equal((await web(h, a.u, `/memories/${A}`, { method: "PATCH", body: { body: "edited" } })).status, 200);
+    const r = await approve(a.u, p, B);
+    assert.deepEqual([r.status, r.body.code, r.body.memory_id, ...await status(A, B)], [409, "memory_changed", A, "staged", "staged"]);
+    assert.equal((await approve(a.u, await page(a.u), B)).status, 200);
+    assert.deepEqual([...await status(A, B), (await row(A)).body], ["archived", "active", "edited"]);
+    await close(a);
+  }
+  // Approved in another tab: it isn't as the page showed it either.
+  {
+    const { a, A, B, p } = await start();
+    assert.equal((await approve(a.u, p, A)).status, 200);
+    const r = await approve(a.u, p, B);
+    assert.deepEqual([r.status, r.body.memory_id, ...await status(A, B)], [409, A, "active", "staged"]);
+    assert.equal((await approve(a.u, await page(a.u), B)).status, 200);
+    assert.deepEqual(await status(A, B), ["archived", "active"]);
+    // Approved once, apps could read it, and still can by its id.
+    assert.equal((await row(A)).staged_reason, null);
+    assert.match((await a.other.call("brain_recall", { id: A })).text, /as shown/);
+    await close(a);
+  }
+  // Rejected: gone, and there is nothing left to replace.
+  {
+    const { a, A, B, p } = await start();
+    assert.equal((await reject(a.u, p, A)).status, 204);
+    const r = await approve(a.u, p, B);
+    assert.deepEqual([r.status, r.body.memory_id, ...await status(A, B)], [409, A, "deleted", "staged"]);
+    assert.equal((await approve(a.u, await page(a.u), B)).status, 200);
+    assert.deepEqual(await status(A, B), ["deleted", "active"]);
+    await close(a);
+  }
+  // Approved and then archived by hand: it keeps when and why.
+  {
+    const { a, A, B, p } = await start();
+    await approve(a.u, p, A);
+    assert.equal((await web(h, a.u, `/memories/${A}`, { method: "PATCH", body: { status: "archived" } })).status, 200);
+    assert.equal((await approve(a.u, await page(a.u), B)).status, 200);
+    assert.deepEqual([...await status(A, B), (await row(A)).archive_reason, (await row(A)).superseded_by], ["archived", "active", "FORGOTTEN", null]);
+    await close(a);
+  }
+  // Memory paused: the owner still decides, and it ends the same.
+  {
+    const { a, A, B } = await start();
+    assert.equal((await web(h, a.u, "/settings", { method: "PATCH", body: { paused: true } })).status, 200);
+    assert.equal((await approve(a.u, await page(a.u), B)).status, 200);
+    assert.deepEqual(await status(A, B), ["archived", "active"]);
+    await close(a);
+  }
+  // Approved in a selection: the correction itself is always decided on its own.
+  {
+    const { a, A, B, p } = await start();
+    const bulk = (...ids: string[]) => web(h, a.u, "/review/bulk", { body: { action: "approve", items: ids.map(id => ({ kind: "memory", id, seen: p.waiting.find(w => w.id === id).version })) } });
+    assert.equal((await bulk(A, B)).status, 409);
+    assert.deepEqual(await status(A, B), ["staged", "staged"]);
+    assert.equal((await bulk(A)).status, 200);
+    assert.equal((await approve(a.u, await page(a.u), B)).status, 200);
+    assert.deepEqual(await status(A, B), ["archived", "active"]);
+    await close(a);
+  }
+});
+
+test("a live memory edited after Review was opened isn't written over", async () => {
+  const a = await account(), L = await own(a, "Synthetic gym costs $40", "old"), A = await says(a, "Synthetic gym costs $40", { body: "new" }), p = await page(a.u);
+  assert.equal((await web(h, a.u, `/memories/${L}`, { method: "PATCH", body: { body: "mine, just now" } })).status, 200);
+  const r = await approve(a.u, p, A);
+  assert.deepEqual([r.status, r.body.code, r.body.memory_id, (await row(L)).body, (await row(A)).status], [409, "memory_changed", L, "mine, just now", "staged"]);
+  // Looked at again, the owner's yes is about both texts, and the new one wins.
+  assert.equal((await approve(a.u, await page(a.u), A)).status, 200);
+  assert.equal((await row(L)).body, "new");
+  await close(a);
+});
+
+// ---------------------------------------------------------------- what Review shows
+test("Review gives the details an approval would replace, and counts every memory it takes with it", async () => {
+  const a = await account();
+  const L = await own(a, "Synthetic gym costs $40", "since May"), bare = await own(a, "Synthetic pool costs $9", "");
+  const A = await says(a, "Synthetic gym costs $40", { body: "since June" }), P = await says(a, "Synthetic pool costs $9", { body: "since June" }), B = await says(a, "Synthetic gym costs $55", { supersedes: [A] });
+  const p = await page(a.u);
+  assert.deepEqual(p.duplicates, [], "nothing here was saved without the owner");
+  assert.deepEqual(p.updates!.map(u => [u.staged_id, u.memory.id, u.memory.body]), [[A, L, "since May"]], "one without details has none to lose");
+  assert.deepEqual(p.touches[A].map(t => t.id), [L]);
+  assert.deepEqual(p.touches[P].map(t => t.id), [bare]);
+  assert.deepEqual(p.waiting.find(w => w.id === B).staged_supersedes, [A, L], "Replaces 2 memories: the one it names, and the one that updates");
+  assert.deepEqual(p.touches[B].map(t => t.id).sort(), [A, L].sort());
+  await close(a);
+});
+
+test("a list never passes 20, and those the app named come first", async () => {
+  const a = await account(), many = async (n: number, what: string) => {
+    const r = await web(h, a.u, "/import", { body: { memories: Array.from({ length: n }, (_, i) => ({ summary: `Synthetic ${what} ${i}`, cues: [`${what} ${i}`] })) } });
+    assert.equal(r.status, 200);
+    return ((await admin().from("memories").select("id").eq("owner_id", a.u.id).like("summary", `Synthetic ${what} %`)).data ?? []).map(m => m.id as string);
+  };
+  const A = await says(a, "Synthetic first", { supersedes: await many(20, "oak") }), named = [A, ...await many(15, "elm")];
+  const list = (await row(await says(a, "Synthetic second", { supersedes: named }))).staged_supersedes as string[];
+  assert.deepEqual([list.length, list.slice(0, 16)], [20, named]);
+  assert.equal(normalizeText("Synthetic first"), "synthetic first");
+  await close(a);
+});

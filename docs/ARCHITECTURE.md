@@ -98,7 +98,8 @@ chat, so the server treats memory text as data:
   file's own flag is ignored, so an imported rule waits for the owner to approve it again. Only
   approved Standing rules come back at wake. An app saying an approved memory again
   adds evidence only: it can't change its body, importance, feeling or kind, so it can't promote it
-  to a standing rule.
+  to a standing rule. With review on, what it said waits, and approving it is the owner's own word:
+  its details, when it has any, then take the place of the old ones (see Staged review).
 - A cue (and the summary, which is always a cue) whose words are all common English or Spanish words
   is refused on write, add-cues and import, with an error naming it. An import with one is refused
   before anything is saved.
@@ -301,7 +302,15 @@ calls a tool or you press a button.
   (`supersedes`); those are archived and linked, and `brain_recall_deep` shows the chain.
 - **Staged review.** Review is on for new accounts. With review on, what an AI app writes (including a merge or a room's summary)
   is saved as `staged`: it can't wake, be recalled or replace anything until you approve it in the
-  web app. Approving applies what it replaces; rejecting deletes it, since it never woke. While
+  web app. Approving applies what it replaces; rejecting deletes it, since it never woke. An update,
+  saved under the summary of a memory the owner approved, is folded into that one as it is approved:
+  its details replace the old ones, which Review shows beside them, unless it came with none (empty or
+  only spaces); its cues and evidence are added, and the summary, kind and importance stay. A
+  correction also takes the waiting memory it names out of Review, with everything that one waited to
+  replace or update, so approving in any order leaves the same memories active (`staged_supersedes`,
+  worked out as it is saved; the last word counts when an app goes back on one). Replaced while it
+  waited, a memory goes to the archive with its `staged_reason` kept, and apps still can't read it;
+  restoring it makes it an ordinary memory (`20270128000000_approve_keeps_update`). While
   review is on, consolidation refuses contradictions, so no AI decision archives a memory without
   you. The changes Review can't hold are refused, not staged: `brain_forget`,
   `brain_memory_archive`, `brain_memory_cues_commit`, `brain_link_remove` and `brain_todo_complete`
@@ -711,7 +720,8 @@ file from the old brain (phase 2) and the cutover are not part of it.
   result, as do their strength and fire counts. A staged write's `staged_supersedes` is a list of
   ids with no foreign key, so the trigger `memories_staged_targets` does a foreign key's work on every
   write path (insert, a merge into a staged memory, any update): it locks the memories it names
-  `FOR KEY SHARE` and keeps only ids that are memories of the same account and exist, once each. A
+  `FOR KEY SHARE` and keeps only ids that are memories of the same account and exist, once each, then
+  adds what a waiting one among them would itself replace or update, up to 20 in all. A
   staged write that names a run memory while a cleanup holds it waits, then drops the removed id; one
   that commits first is counted as a blocker.
 - **Lock order.** The account's advisory locks (migration, memories, memory_links, todos) always

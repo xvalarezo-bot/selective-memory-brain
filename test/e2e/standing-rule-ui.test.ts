@@ -355,6 +355,47 @@ test("a merge source restored while Review is open isn't merged away again unsee
   assert.deepEqual([(await full(one.id)).archive_reason, (await full(two.id)).archive_reason, (await full(merge.id)).status], ["MERGED", "MERGED", "active"]);
 });
 
+test("an update shows the details it replaces, as they are now, and only when there are any to lose", async () => {
+  const a = await account();
+  const old = await seed(a.id, { ...plain, body: "Synthetic: Tuesday at 3" }), same = await seed(a.id, { ...plain, body: "Synthetic: every May" }), bare = await seed(a.id, { ...plain, body: "Synthetic: on the left" });
+  const waits = (m: { summary: string }, body: string | null) => seed(a.id, { type: "semantic", summary: m.summary, summary_norm: normalizeText(m.summary), body });
+  const update = await waits(old, "Synthetic: moved to Monday at 4"), again = await waits(same, "Synthetic: every May"), without = await waits(bare, null);
+  await signInApp(a);
+  await go("/review");
+  await until("the updates", () => picks() === 3);
+  const note = () => document.querySelector('[data-testid="review-update"]')?.textContent ?? "";
+  const pick = async (m: { summary: string }) => {
+    const b = await until("its row", () => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="review-pick"]')].find(x => x.textContent?.includes(m.summary)));
+    await act(async () => { b.click(); });
+  };
+  for (const m of [again, without]) { await pick(m); await until("the memory", () => document.querySelector("#proposed-title")?.textContent === m.summary); assert.equal(note(), ""); }
+  await pick(update);
+  await until("the old details", () => note() === "You already have this memory. Approving replaces these details with the ones above:Synthetic: Tuesday at 3");
+  // Edited elsewhere meanwhile: refused, and the details shown are the new ones.
+  await setMemory(old.id, { body: "Synthetic: Wednesday at 5" });
+  await click("Approve");
+  await until("the edit", () => changedNote().includes("Wednesday at 5") && note().includes("Wednesday at 5"));
+  assert.equal((await full(old.id)).body, "Synthetic: Wednesday at 5");
+  await click("Approve");
+  await until("two left", () => picks() === 2);
+  assert.deepEqual([(await full(old.id)).body, await full(update.id)], ["Synthetic: moved to Monday at 4", null]);
+});
+
+test("approving a correction takes the one it corrects out of Review, and says how many it replaces", async () => {
+  const a = await account();
+  const first = await seed(a.id, { type: "semantic" }), fix = await seed(a.id, { type: "semantic", staged_supersedes: [first.id], staged_reason: "SUPERSEDED" });
+  await signInApp(a);
+  await go("/review");
+  await until("both", () => picks() === 2);
+  const row = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="review-pick"]')].find(x => x.textContent?.includes(fix.summary))!;
+  assert.match(row.textContent!, /Replaces 1 memory once approved/);
+  await act(async () => { row.click(); });
+  await until("the correction", () => document.querySelector("#proposed-title")?.textContent === fix.summary);
+  await click("Approve");
+  await until("nothing waiting", () => picks() === 0);
+  assert.deepEqual([(await full(first.id)).status, (await full(first.id)).superseded_by, (await full(fix.id)).status], ["archived", fix.id, "active"]);
+});
+
 test("a merge whose source was deleted meanwhile says so once, and can then be approved", async () => {
   const a = await account();
   const one = await seed(a.id, plain), two = await seed(a.id, plain);

@@ -82,9 +82,18 @@ export interface ReviewDuplicate {
   staged_id: string;
   memory: { id: string; actor: string; type: MemoryType; summary: string; body: string | null; salience: number; created_at: string };
 }
+/** An active memory the owner approved, with the same summary as a memory
+ *  waiting in Review and with details of its own. Approving the waiting one
+ *  puts its details, when it has any, in the place of these. */
+export type ReviewUpdate = ReviewDuplicate;
 /** What approving a waiting memory touches besides itself: the active one that
  *  says the same thing and the ones it replaces, as they are now. */
 export type ReviewTouches = Record<string, Seen[]>;
+
+/** Whether the owner never let this memory in: it waits for review, or it was
+ *  replaced while it still waited (20270128000000). Apps can't read it. */
+export const neverApproved = (m: { status: string; staged_reason: string | null }) =>
+  m.status === "staged" || (m.status === "archived" && m.staged_reason !== null);
 
 export interface WakeResult {
   /** null while memory is paused: no session is recorded. */

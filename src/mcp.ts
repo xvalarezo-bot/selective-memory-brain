@@ -4,6 +4,7 @@ import { outcomeFor, type Operation, type Outcome } from "./admin.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { Brain, BrainError } from "./brain.js";
+import { neverApproved } from "./brain-core.js";
 import { Dreams } from "./dreams.js";
 import { USERNAME_RULE } from "./social.js";
 import { UNDO_DAYS, type SharePerson } from "./shares.js";
@@ -118,8 +119,8 @@ export function createMcpServer(ctx: Ctx): McpServer {
       : formatNeighbors(await ctx.links.neighbors(ids, perMemory, LINKED_TOTAL));
     if (id) {
       const m = await ctx.brain.get(id);
-      // A memory waiting for the owner's review has not entered recall yet.
-      if (!m || m.status === "staged") throw new BrainError("no memory with that id");
+      // One waiting for the owner's review has not entered recall yet, and one replaced while it waited never did.
+      if (!m || neverApproved(m)) throw new BrainError("no memory with that id");
       return [Brain.formatMemory(m), ...fence(m.status === "active" ? await neighbors([m.id], LINKED_TOTAL) : [])].join("\n");
     }
     if (!query?.trim()) throw new BrainError("give an id or a query");
@@ -153,8 +154,8 @@ export function createMcpServer(ctx: Ctx): McpServer {
     inputSchema: { id: z.string().describe("A memory id."), actor: actorField },
   }, guard(async ({ id }) => {
     await awake();
-    const m = await ctx.brain.deep(id);
-    if (!m || m.status === "staged") throw new BrainError("no memory with that id");
+    const m = await ctx.brain.deep(id, { forApp: true });
+    if (!m) throw new BrainError("no memory with that id");
     return formatDeep(m);
   }, "recall"));
 

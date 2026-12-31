@@ -20,6 +20,8 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [allChanges, setChanges] = useState<(LogEntry & { project_title: string })[]>([]);
   const [allLinks, setLinks] = useState<StagedLink[]>([]);
   const [dups, setDups] = useState<Map<string, ReviewDuplicate["memory"]>>(new Map());
+  /** The approved memory each one updates, when it has details that approving would replace. */
+  const [updates, setUpdates] = useState<Map<string, ReviewDuplicate["memory"]>>(new Map());
   /** The memories approving each one also touches (the one it matches, the ones it replaces), as they were when the page loaded. */
   const [touches, setTouches] = useState<Record<string, Seen[]>>({});
   const [loading, setLoading] = useState(true);
@@ -87,11 +89,12 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
         api<{ todos: Todo[] }>("/todos/staged"),
         api<{ projects: Project[]; changes: (LogEntry & { project_title: string })[] }>("/projects/staged"),
         api<{ links: StagedLink[] }>("/links/staged"),
-        api<{ duplicates: ReviewDuplicate[]; individual: string[]; touches?: Record<string, Seen[]> }>("/memories/review-duplicates"),
+        api<{ duplicates: ReviewDuplicate[]; updates?: ReviewDuplicate[]; individual: string[]; touches?: Record<string, Seen[]> }>("/memories/review-duplicates"),
       ]);
       clearSelection();
       setIndividual(new Set(dp.individual)); setTouches(dp.touches ?? {});
       setDups(new Map(dp.duplicates.map(d => [d.staged_id, d.memory])));
+      setUpdates(new Map((dp.updates ?? []).map(d => [d.staged_id, d.memory])));
       setItems(r.memories); setTodos(td.todos); setProjects(pj.projects); setChanges(pj.changes); setLinks(ln.links); setError(null); setLoadFailed(false);
     } catch (e: any) { setError(e.message); setLoadFailed(true); }
     finally { setLoading(false); }
@@ -282,7 +285,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
               </div>
             ))}
           </div>
-          {current && <Proposed key={current.id} m={current} dup={dups.get(current.id)} edit={edit?.id === current.id ? edit : null} busy={busy === current.id}
+          {current && <Proposed key={current.id} m={current} dup={dups.get(current.id)} updates={updates.get(current.id)} edit={edit?.id === current.id ? edit : null} busy={busy === current.id}
             onEdit={setEdit} onSaveEdit={saveEdit} onAct={what => act(current, what)} />}
         </div>
       )}
@@ -383,8 +386,8 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
 
 /** The memory picked: what it says, which app suggested it, and that it stays
  *  out of recall until approved. Its wording can change before approval. */
-function Proposed({ m, dup, edit, busy, onEdit, onSaveEdit, onAct }: {
-  m: Memory; dup?: ReviewDuplicate["memory"]; edit: Edit | null; busy: boolean;
+function Proposed({ m, dup, updates, edit, busy, onEdit, onSaveEdit, onAct }: {
+  m: Memory; dup?: ReviewDuplicate["memory"]; updates?: ReviewDuplicate["memory"]; edit: Edit | null; busy: boolean;
   onEdit: (e: Edit | null) => void; onSaveEdit: (e: FormEvent) => void; onAct: (what: "approve" | "reject" | "replace") => void;
 }) {
   const { t } = useT();
@@ -428,6 +431,12 @@ function Proposed({ m, dup, edit, busy, onEdit, onSaveEdit, onAct }: {
                 <span className="row-title">{dup.summary}</span>
                 <span className="row-meta">{t.types[dup.type]} · {t.review.duplicateBy(dup.actor, t.ago(dup.created_at), Math.round(dup.salience * 100))}</span>
                 {dup.body && <p className="review-body">{dup.body}</p>}
+              </div>
+            )}
+            {updates?.body && m.body && m.body !== updates.body && (
+              <div className="review-dup" data-testid="review-update">
+                <p className="hint">{t.review.updateNote}</p>
+                <p className="review-body">{updates.body}</p>
               </div>
             )}
             <div className="actions">
