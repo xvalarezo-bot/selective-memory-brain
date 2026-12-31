@@ -390,6 +390,15 @@ an error, changing nothing, if something holds it longer: run it again. The back
 after it into a database that has it. To undo, run `supabase/rollback/20270127000000_accent_folding_down.sql`, whatever server
 is running.
 
+`20270129000000_review_off_at_sign_up` goes in before the server. From then on a new account starts with Review off, on the
+server already running too; every account made before it keeps what it has, and none changes between the two. The new
+server only brings the texts that say so. In the other order new accounts start with Review on until it is there, and the
+screens say that. It waits at most 5 seconds for sign-ups and sign-ins under way and stops with an error, changing nothing, if
+that is too short: run it again. The backup job stays as it is, and a restore gives each account the setting the backup holds;
+one without a settings row has Review on. To undo, run
+`supabase/rollback/20270129000000_review_off_at_sign_up_down.sql`, whatever server is running: new accounts start with Review on
+again, and no account that exists changes.
+
 ## Limits for a shared server
 
 `MAX_MEMORIES_PER_ACCOUNT` caps active memories per account. It defaults to 10000; only an explicit

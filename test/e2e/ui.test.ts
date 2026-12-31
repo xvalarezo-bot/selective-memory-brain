@@ -552,7 +552,9 @@ async function setValue(el: HTMLInputElement | HTMLSelectElement, value: string,
 test("staged review: an app's memories wait until the owner edits, approves or rejects them", async () => {
   await go("/review");
   await see("Review new memories");
-  // A new account starts with review on.
+  // A new account starts with review off. Turning it on asks for nothing.
+  await see("Review is off, so what your AI apps save can wake right away.");
+  await click("Turn review on");
   await see("Turn review off");
   await see("Nothing waiting");
   const saved = await tool(token, "brain_write", { actor: "Claude", memories: [

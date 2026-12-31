@@ -13,14 +13,14 @@ before(async () => { h = await startServer({ sharing: true }); });
 after(async () => { await h.stop(); });
 
 type Who = { u: User; name: string };
-const named = async (opts: { review?: "default" } = {}): Promise<Who> => { const u = await signUp(opts); return { u, name: await withUsername(h, u) }; };
+const named = async (opts: { review?: "on" } = {}): Promise<Who> => { const u = await signUp(opts); return { u, name: await withUsername(h, u) }; };
 const app = async (u: User, name = "ChatGPT") => mcp(h, (await personalToken(h, u, "write", name)).token);
 const heldOf = async (w: Who) => (await web(h, w.u, "/friends")).body.held as { id: string; to: { username: string }; asked_by: string }[];
 const incomingOf = async (w: Who) => (await web(h, w.u, "/friends")).body.incoming as { id: string; from: { username: string } }[];
 
 for (const review of [false, true]) {
   test(`an app's friend request waits for the owner with review ${review ? "on" : "off"}; approving sends it once`, async () => {
-    const ana = await named(review ? { review: "default" } : {});
+    const ana = await named(review ? { review: "on" } : {});
     const ben = await named();
     const c = await app(ana.u);
     const asked = await c.call("brain_friend_request", { username: `@${ben.name}`, user_confirmed: true });

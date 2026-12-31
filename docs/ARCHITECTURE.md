@@ -102,7 +102,11 @@ chat, so the server treats memory text as data:
 - A cue (and the summary, which is always a cue) whose words are all common English or Spanish words
   is refused on write, add-cues and import, with an error naming it. An import with one is refused
   before anything is saved.
-- Review is on for new accounts. Accounts that existed before keep their setting.
+- Review is off for new accounts, and the owner can turn it on. The default is a stored answer: a
+  trigger on `auth.users` (`20270129000000_review_off_at_sign_up`) gives every account a settings row
+  that says so, in the same transaction as its sign-up. An account without a row was made before
+  that, and its Review is on: the column's default, the server and the SQL functions all say so, and
+  must go on agreeing. Accounts that existed before keep what they had.
 
 This is the difference from keyword triggers: you don't have to list every wording, because
 meaning counts; and from "load everything": a large memory costs nothing until something cues it.
@@ -299,7 +303,7 @@ calls a tool or you press a button.
   so a lost answer or two apps sending the same plan never count evidence twice.
 - **Checkpoints.** `brain_checkpoint` saves memories that may name older ones they correct
   (`supersedes`); those are archived and linked, and `brain_recall_deep` shows the chain.
-- **Staged review.** Review is on for new accounts. With review on, what an AI app writes (including a merge or a room's summary)
+- **Staged review.** Review is off for new accounts. With review on, what an AI app writes (including a merge or a room's summary)
   is saved as `staged`: it can't wake, be recalled or replace anything until you approve it in the
   web app. Approving applies what it replaces; rejecting deletes it, since it never woke. While
   review is on, consolidation refuses contradictions, so no AI decision archives a memory without
@@ -514,7 +518,8 @@ this app or a well-known AI app (`admin`, `system`, `support`, `omega`, `brain`,
 `chatgpt`, `gemini`, `grok`, `muse`, `xv` and vendor lookalikes) or a word that reads as an
 instruction to an AI (`ignore`, `approve`, `accept`, `instruction`, `prompt`, `override`,
 `assistant`, `tool`, `wake`, `share_all`). A name can change once every 30 days; the old one is held
-for 90 days and friends see "formerly @old" meanwhile. Friendships point at account ids, never at
+for 90 days and friends see "formerly @old" meanwhile. A deleted account's name is held for 90 days
+too, with no account id; a hold that ran out stays in `username_holds` until someone takes the name. Friendships point at account ids, never at
 handles, so a rename never moves a friendship. There are no display names: each person types their
 own nickname for a friend ("Dad"), at most 24 characters on one line, and the @handle always shows
 beside it.

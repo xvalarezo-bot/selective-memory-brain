@@ -546,7 +546,7 @@ test("on a phone: every step of the welcome fits 320 to 390px in English and Spa
 });
 
 test("on a phone: Review's on/off button stays inside its card, at 320 to 390px in English and Spanish", { skip, timeout: 60_000 }, async () => {
-  const u = await signUp({ review: "default" });
+  const u = await signUp({ review: "on" });
   const { error } = await admin().from("brain_settings").upsert({ owner_id: u.id, onboarded: true, review_writes: true });
   if (error) throw new Error(`settings: ${error.message}`);
   const misses: string[] = [];

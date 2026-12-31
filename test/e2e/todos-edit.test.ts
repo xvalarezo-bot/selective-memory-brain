@@ -116,7 +116,7 @@ test("another account's to-do, a made-up id, and one waiting for review can't be
   assert.equal(r.text, "Synthetic: not yours");
 
   // With review on, an app's to-do waits; it is changed in Review, not here.
-  const reviewed = await signUp({ review: "default" });
+  const reviewed = await signUp({ review: "on" });
   const app = await mcp(h, (await personalToken(h, reviewed, "write", "ChatGPT")).token);
   const [staged] = idsIn((await app.call("brain_todo_add", { text: "Synthetic: book the vet" })).text);
   assert.equal((await row(staged)).status, "staged");
