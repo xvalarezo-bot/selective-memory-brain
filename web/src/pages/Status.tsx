@@ -153,7 +153,7 @@ function AuditRow({ id, summary, label, onSaved, onError }: {
     <form className="row static" data-testid="audit-row" onSubmit={save}>
       <span className="row-title">{summary}</span>
       <span className="row-meta">{label}</span>
-      <CueEditor cues={cues} onChange={setCues} onPending={setTyping} max={AUDIT_CUES} />
+      <CueEditor cues={cues} onChange={setCues} onPending={setTyping} max={AUDIT_CUES} saving={busy} />
       <div><button className="btn small" type="submit" disabled={busy || !(cues.length || typing.trim())}>{t.status.save}</button></div>
     </form>
   );

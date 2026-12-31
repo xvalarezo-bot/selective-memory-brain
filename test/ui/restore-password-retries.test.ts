@@ -26,6 +26,7 @@ const PASSWORD: Record<string, [() => Response | Promise<Response>, number]> = {
   "unreadable, 504": [() => html(504), 1],
   "unreadable, 520": [() => html(520), 1],
   "JSON, 400": [() => json({ error_code: "validation_failed", msg: "Unable to validate email address: invalid format" }, 400), 1],
+  "JSON, 400, busy": [() => json({ error_code: "busy", msg: "Busy" }, 400), 3],
   "JSON, 403 with no reason": [() => json({ code: 403, details: { reason: "temporarily_unavailable" } }, 403), 1],
   "JSON, 422": [() => json({ error_code: "email_provider_disabled", msg: "Email logins are disabled" }, 422), 1],
   "JSON, 429": [() => json({ error_code: "over_request_rate_limit", msg: "Request rate limit reached" }, 429), 1],

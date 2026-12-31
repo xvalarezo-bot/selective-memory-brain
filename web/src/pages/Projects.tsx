@@ -445,7 +445,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
               <label>{t.projects.outcomeLabel}
                 <textarea rows={3} value={outcome} maxLength={2000} required onChange={e => setOutcome(e.target.value)}
                   placeholder={t.projects.outcomePlaceholder} disabled={off} /></label>
-              <label>{t.projects.cuesLabel}<CueEditor cues={cues} onChange={setCues} onPending={setTypingCue} /></label>
+              <label>{t.projects.cuesLabel}<CueEditor cues={cues} onChange={setCues} onPending={setTypingCue} saving={busy} /></label>
               <div className="actions">
                 <button className="btn danger" type="submit" disabled={off || !outcome.trim() || !(cues.length || typingCue.trim())}>{t.projects.close}</button>
               </div>

@@ -14,9 +14,11 @@ interface ClientInfo {
   callback_pinned?: boolean;
 }
 
-/** A failure that says nothing about the link itself: no answer, one with no reason in it (a proxy's
- *  error page), too many requests, the server's own trouble, or something this account has to accept first. Trying again can work, so the link is never called unusable for it. */
-const passing = (e: unknown): e is ApiError => e instanceof ApiError && (e.kind !== "http" || !e.reason || e.status === 429 || e.status >= 500 || e.code === "legal_required");
+/** What this app's server says, with a 400, when the request in the link is no good (checkAuthorize in src/oauth.ts).
+ *  Only these call the link unusable. Whatever else goes wrong, here, on the way or at the password check, says
+ *  nothing about the link, so the buttons stay or there is a Try again. */
+const BAD_LINK = /^(unknown client_id|this app asked to be sent back to|redirect_uri does not match|invalid_request:|(unsupported_response_type|invalid_target)$)/;
+const badLink = (e: unknown): e is ApiError => e instanceof ApiError && e.status === 400 && BAD_LINK.test(e.said ?? "");
 
 const PARAMS = ["client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope", "response_type"];
 
@@ -34,16 +36,18 @@ export function ConsentPage({ session, note }: { session: Session | null; note?:
   // An answer that got lost or was refused for now: the request itself is fine, so the buttons stay.
   const [retry, setRetry] = useState<string | null>(null);
   const [asked, setAsked] = useState(0);
-  /** The app's own server says some of these in a bare code only ("too_many_requests"). */
-  const inWords = (e: ApiError) => e.kind !== "http" ? e.message : e.status === 429 ? t.auth.rate : e.status >= 500 || !e.reason ? t.errors.server : e.message;
-  /** Why the link can't be used, if the server says it in words: a bare code ("invalid_target") would tell nobody anything. */
-  const why = (e: any): string => readable(e?.message) ? e.message : "";
+  /** A reason is shown only if the server's own words hold one a person can read, whatever they are put into after. */
+  function failed(e: any) {
+    const reason = !(e instanceof ApiError) || e.kind !== "http" || readable(e.said) ? e.message as string : null;
+    if (badLink(e)) setError(reason ?? "");
+    else setRetry(e.status === 429 ? t.auth.rate : e.status >= 500 ? t.errors.server : reason ?? t.errors.server);
+  }
   const reauth = useReauth();
 
   useEffect(() => {
     if (!session) return;
     api<ClientInfo>(`/oauth/client?${new URLSearchParams(params)}`)
-      .then(setClient).catch(e => { if (passing(e)) setRetry(inWords(e)); else setError(why(e)); });
+      .then(setClient).catch(failed);
   }, [session, params, asked]);
 
   if (!session) return <AuthPage intro note={note} />;
@@ -66,7 +70,7 @@ export function ConsentPage({ session, note }: { session: Session | null; note?:
       if (r && !showing(as.userId)) return;
       if (r) window.location.assign(r.redirect_to); else setBusy(false);
     } catch (e: any) {
-      if (passing(e)) setRetry(inWords(e)); else setError(why(e));
+      failed(e);
       setBusy(false);
     }
   }

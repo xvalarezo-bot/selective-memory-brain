@@ -33,6 +33,8 @@ async function signedIn(u: User, device: "finger" | "mouse"): Promise<{ ctx: Bro
   const ctx = await browser.newContext(device === "finger" ? { viewport: { width: 390, height: 780 }, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 900 } });
   const p = await ctx.newPage();
   p.on("dialog", d => void d.accept());   // "Close this project?"
+  // The sign-in's own writes may land while a test is under way: with a finger they always do.
+  if (device === "finger") await p.route("**/api/disclaimer/accept", async r => { await new Promise(go => setTimeout(go, 1_200)); await r.continue().catch(() => {}); });
   await p.goto(`${h.base}/`);
   await p.getByLabel("Email").first().fill(u.email);
   await p.getByLabel("Password").first().fill(u.password!);
@@ -57,27 +59,28 @@ async function waiting(u: User, summary: string, cue: string) {
   if (added.error) throw new Error(added.error.message);
 }
 
-/** Each screen: gets to its cue box, with everything but the last cue filled in, and says what must be saved after one press. */
-interface Screen { name: string; onboarded?: false; max?: number; open: (p: Page, u: User) => Promise<{ save: string; summary: string; had: string[] }> }
+/** Each screen: the request that saves (`sends`), and `open`, which gets to its cue box, with everything but the last cue filled in, and says what must be saved after one press. */
+const isSave = (s: Screen, q: { method(): string; url(): string }) => s.sends.test(`${q.method()} ${new URL(q.url()).pathname}`);
+interface Screen { name: string; onboarded?: false; max?: number; sends: RegExp; open: (p: Page, u: User) => Promise<{ save: string; summary: string; had: string[] }> }
 const SCREENS: Screen[] = [
-  { name: "a new memory", open: async p => {
+  { name: "a new memory", sends: /^POST \/api\/memories$/, open: async p => {
     await p.getByRole("button", { name: "New memory" }).first().click();
     await p.getByLabel("Summary", { exact: true }).fill("Synthetic: the kite is in the attic");
     return { save: "Save", summary: "Synthetic: the kite is in the attic", had: [] };
   } },
-  { name: "a new memory whose chips already fill the row", open: async p => {
+  { name: "a new memory whose chips already fill the row", sends: /^POST \/api\/memories$/, open: async p => {
     await p.getByRole("button", { name: "New memory" }).first().click();
     await p.getByLabel("Summary", { exact: true }).fill("Synthetic: the canoe is at the lake house");
     const had = ["canoe paddle and vest", "lake house garage door", "where the boats are kept", "summer things in storage"];
     for (const c of had) { await p.getByLabel("New cue").fill(c); await p.getByLabel("New cue").press("Enter"); }
     return { save: "Save", summary: "Synthetic: the canoe is at the lake house", had };
   } },
-  { name: "the first memory of the welcome", onboarded: false, open: async p => {
+  { name: "the first memory of the welcome", sends: /^POST \/api\/memories$/, onboarded: false, open: async p => {
     await p.getByTestId("tour-skip").click();
     await p.locator("form input[required]").first().fill("Synthetic: the tent has a blue bag");
     return { save: "Save it", summary: "Synthetic: the tent has a blue bag", had: [] };
   } },
-  { name: "an edit in Review", open: async (p, u) => {
+  { name: "an edit in Review", sends: /^PATCH \/api\/memories\/[^/]+$/, open: async (p, u) => {
     await waiting(u, "Synthetic: the ladder is lent out", "ladder");
     await p.goto(`${h.base}/review`);
     await p.getByRole("button", { name: "Edit", exact: true }).first().click();
@@ -85,19 +88,19 @@ const SCREENS: Screen[] = [
     await p.getByRole("button", { name: "Remove cue ladder" }).click();
     return { save: "Save", summary: "Synthetic: the ladder is lent out", had: [] };
   } },
-  { name: "a memory with too few cues in Brain status", max: 6, open: async (p, u) => {
+  { name: "a memory with too few cues in Brain status", sends: /^POST \/api\/memories\/[^/]+\/cues$/, max: 6, open: async (p, u) => {
     ok(await web(h, u, "/memories", { body: { summary: "Synthetic: the drill needs a new bit", cues: ["power drill"], type: "semantic" } }));
     await p.goto(`${h.base}/status`);
     await p.getByTestId("audit-row").first().waitFor({ timeout: 10_000 });
     return { save: "Save cues", summary: "Synthetic: the drill needs a new bit", had: ["power drill"] };
   } },
-  { name: "closing a project", open: async (p, u) => {
+  { name: "closing a project", sends: /^POST \/api\/projects\/[^/]+\/close$/, open: async (p, u) => {
     const id = ok(await web<any>(h, u, "/projects", { body: { title: "Synthetic: paint the shed", goal: "Synthetic: a green shed" } })).id;
     await p.goto(`${h.base}/projects/${id}`);
     await p.getByLabel(/outcome/i).first().fill("Synthetic: the shed is green now");
     return { save: "Close project", summary: "Synthetic: the shed is green now", had: [] };
   } },
-  { name: "closing a meeting", open: async (p, u) => {
+  { name: "closing a meeting", sends: /^POST \/api\/rooms\/[^/]+\/close$/, open: async (p, u) => {
     ok(await web(h, u, "/rooms", { body: { topic: "Synthetic: plan a picnic" } }));
     await p.goto(`${h.base}/rooms`);
     await p.getByRole("button", { name: /^Close and save/ }).first().click();
@@ -164,7 +167,7 @@ for (const s of LIMITED) for (const way of ["a mouse", "a finger", "Enter", "Tab
       const at = await s.open(p, u);
       const box = p.getByLabel("New cue").first(), save = p.getByRole("button", { name: at.save, exact: true }).first();
       let writes = 0;
-      p.on("request", q => { if (q.method() !== "GET" && q.url().startsWith(`${h.base}/api/`)) writes++; });
+      p.on("request", q => { if (isSave(s, q)) writes++; });
       const press = async (l: ReturnType<Page["locator"]>) => {
         await l.scrollIntoViewIfNeeded();
         const b = (await l.boundingBox())!, x = b.x + b.width / 2, y = b.y + b.height / 2;
@@ -216,6 +219,47 @@ for (const s of LIMITED) for (const way of ["a mouse", "a finger", "Enter", "Tab
     } finally { await ctx.close(); }
   });
 }
+
+// What is saved was read when the button was pressed, and then the box goes away.
+// So while a save is under way the box takes nothing that would go with it.
+for (const s of LIMITED) test(`${s.name}: while it is being saved the cues can't be changed, and after a failed save they can`, { skip, timeout: 60_000 }, async () => {
+  const u = await signUp();
+  await settings(u, s.onboarded ?? true);
+  const { ctx, p } = await signedIn(u, "mouse");
+  try {
+    const { save, summary, had } = await s.open(p, u);
+    const start = await chipsOf(p), others = had.filter(c => !start.includes(c));
+    const box = p.getByLabel("New cue").first(), button = p.getByRole("button", { name: save, exact: true }).first();
+    const remove = (c: string) => p.getByRole("button", { name: `Remove cue ${c}`, exact: true });
+    for (const c of ["first cue here", "second cue here"]) { await box.fill(c); await box.press("Enter"); }
+    let arrived!: () => void, go!: () => void, fails = true, sent = 0;
+    let here = new Promise<void>(r => { arrived = r; }), on = new Promise<void>(r => { go = r; });
+    await p.route("**/api/**", async route => {
+      if (!isSave(s, route.request())) return route.fallback();
+      sent++; arrived(); await on;
+      if (fails) await route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"internal error"}' }); else await route.continue();
+    });
+    const locked = async (cues: string[]) => {
+      await here;
+      assert.equal(await remove(cues[0]).isDisabled(), true, "a chip stays");
+      await box.focus(); await p.keyboard.type("typed too late"); await p.keyboard.press("Enter");
+      assert.deepEqual([await chipsOf(p), await box.inputValue()], [cues, ""], "nothing goes in");
+    };
+    await button.click();
+    await locked([...start, "first cue here", "second cue here"]);
+    go();
+    await p.locator(".error").first().waitFor();
+    // It failed: everything is still there, and can be changed again.
+    [here, on] = [new Promise<void>(r => { arrived = r; }), new Promise<void>(r => { go = r; })]; fails = false;
+    await remove("first cue here").click();
+    await box.fill("third cue here");
+    await button.click();
+    await locked([...start, "second cue here", "third cue here"]);
+    go();
+    await savedCues(u, summary, [...others, ...start, "second cue here", "third cue here"].sort());
+    assert.equal(sent, 2);
+  } finally { await ctx.close(); }
+});
 
 test("the limit in Spanish, a cue already there, and a box emptied by hand", { skip, timeout: 60_000 }, async () => {
   for (const s of LIMITED.filter(s => s.max || s.name === "closing a project")) {

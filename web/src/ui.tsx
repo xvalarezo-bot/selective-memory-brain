@@ -174,8 +174,10 @@ export function Brand({ big }: { big?: boolean }) {
  *
  *  A typed cue is never dropped without a word. Past `max` it stays in the box,
  *  the limit is said, and the form around the box isn't sent until the cue fits
- *  or is taken out: sent without it, the cue would be gone with the editor. */
-export function CueEditor({ cues, onChange, onPending, max = 12 }: { cues: string[]; onChange: (c: string[]) => void; onPending?: (text: string) => void; max?: number }) {
+ *  or is taken out: sent without it, the cue would be gone with the editor.
+ *  For the same reason nothing in the box changes while it is `saving`: what is
+ *  being saved was read when the button was pressed. */
+export function CueEditor({ cues, onChange, onPending, max = 12, saving = false }: { cues: string[]; onChange: (c: string[]) => void; onPending?: (text: string) => void; max?: number; saving?: boolean }) {
   const { t } = useT();
   const [draft, setDraftState] = useState("");
   const setDraft = (v: string) => { setDraftState(v); onPending?.(v); };
@@ -230,7 +232,7 @@ export function CueEditor({ cues, onChange, onPending, max = 12 }: { cues: strin
       <div className="chips">
         {cues.map(c => (
           <span className="chip" key={c}>{c}
-            <button type="button" aria-label={t.ui.removeCue(c)} onClick={() => onChange(cues.filter(x => x !== c))}>
+            <button type="button" disabled={saving} aria-label={t.ui.removeCue(c)} onClick={() => onChange(cues.filter(x => x !== c))}>
               <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true" focusable="false"><path d="M2 2 L10 10 M10 2 L2 10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
             </button>
           </span>
@@ -241,6 +243,7 @@ export function CueEditor({ cues, onChange, onPending, max = 12 }: { cues: strin
         placeholder={t.ui.cuePlaceholder}
         value={draft}
         aria-label={t.ui.newCue}
+        readOnly={saving}
         aria-invalid={full || undefined} aria-describedby={full ? limitId : undefined}
         onChange={e => setDraft(e.target.value)}
         onKeyDown={e => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); add(); } }}

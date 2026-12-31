@@ -402,7 +402,7 @@ function Proposed({ m, dup, edit, busy, onEdit, onSaveEdit, onAct }: {
             <h3 className="proposed-title" id="proposed-title">{t.review.edit}</h3>
             <p className="hint">{t.review.editing}</p>
             <label>{t.editor.summary}<input required maxLength={500} value={edit.summary} onChange={e => onEdit({ ...edit, summary: e.target.value })} /></label>
-            <label>{t.editor.cues}<CueEditor cues={edit.cues} onChange={c => onEdit({ ...edit, cues: c })} onPending={setTypingCue} /></label>
+            <label>{t.editor.cues}<CueEditor cues={edit.cues} onChange={c => onEdit({ ...edit, cues: c })} onPending={setTypingCue} saving={busy} /></label>
             <label>{t.editor.details}<textarea rows={4} value={edit.body} onChange={e => onEdit({ ...edit, body: e.target.value })} placeholder={t.editor.optional} /></label>
             <div className="actions">
               <button className="btn primary" type="submit" disabled={busy || !(edit.cues.length || typingCue.trim())}>{t.editor.save}</button>

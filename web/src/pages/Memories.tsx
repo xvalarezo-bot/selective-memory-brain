@@ -691,7 +691,7 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange, reaut
           placeholder={t.editor.summaryPlaceholder} /></label>
         <label>{t.editor.cues}
           <span className="hint">{t.editor.cuesHint}</span>
-          <CueEditor cues={d.cues} onChange={cues => setD({ ...d, cues })} onPending={setPendingCue} />
+          <CueEditor cues={d.cues} onChange={cues => setD({ ...d, cues })} onPending={setPendingCue} saving={busy} />
         </label>
         <label>{t.editor.details}<textarea rows={5} value={d.body} onChange={e => setD({ ...d, body: e.target.value })} placeholder={t.editor.optional} /></label>
         <div className="grid2">

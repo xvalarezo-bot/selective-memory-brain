@@ -204,6 +204,7 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 .chip button::before { content: ""; position: absolute; inset: -.75rem; }
 .chip button:hover { background: color-mix(in srgb, var(--chip-ink) 14%, transparent); }
 .cues-editor { display: flex; flex-direction: column; gap: .5rem; }
+.cues-editor input:read-only { opacity: .6; }
 .empty { padding: 2rem 1.5rem; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); }
 .empty h3 { color: var(--ink); margin-bottom: .35rem; }
 .empty p { max-width: 56ch; }
