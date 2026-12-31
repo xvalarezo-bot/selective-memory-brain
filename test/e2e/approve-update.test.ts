@@ -225,6 +225,21 @@ test("what a correction took out of Review is in the archive, linked to it, and 
   await close(a);
 });
 
+test("one restored after its correction was approved is still replaced by the next correction, saved again or not", async () => {
+  for (const again of [false, true]) {
+    const a = await account(), A = await says(a, "Synthetic gym costs $20"), B = await says(a, "Synthetic gym costs $30", { supersedes: [A] }), C = await says(a, "Synthetic gym costs $40", { supersedes: [B] });
+    const other = await says(a, "Synthetic gym is forty dollars");
+    assert.equal((await approve(a.u, await page(a.u), B)).status, 200);
+    assert.equal((await web(h, a.u, `/memories/${A}`, { method: "PATCH", body: { status: "active" } })).status, 200);
+    if (again) assert.equal(await says(a, "Synthetic gym costs $40", { supersedes: [other] }), C);
+    const p = await page(a.u);
+    assert.deepEqual(p.touches[C].map(t => [t.id, t.status]).sort(), [[A, "active"], [B, "active"], ...(again ? [[other, "staged"]] : [])].sort(), "Review says so before it is approved");
+    assert.equal((await approve(a.u, p, C)).status, 200);
+    assert.deepEqual((await live(a.u)).map(m => m.summary), ["Synthetic gym costs $40"]);
+    await close(a);
+  }
+});
+
 test("approving a merge folds a source that waits like the others, and carries its evidence", async () => {
   const a = await account();
   const one = await own(a, "Synthetic gym costs $40", "one"), two = await says(a, "Synthetic gym is forty dollars");

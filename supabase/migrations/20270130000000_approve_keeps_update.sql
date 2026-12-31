@@ -91,7 +91,6 @@ language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
   v_names uuid[];
   v_all uuid[];
-  v_changed uuid[];
 begin
   v_names := public.memory_staged_twins(p_owner, p_id, p_names);
   if cardinality(v_names) = 0 then return; end if;
@@ -100,13 +99,11 @@ begin
     into v_names from public.memories where owner_id = p_owner and id = p_id and status = 'staged';
   if not found then return; end if;
   v_all := public.memory_staged_all(p_owner, p_id, v_names);
-  with silenced as (
-    update public.memories set staged_names = array_remove(coalesce(staged_names, staged_supersedes), p_id)
-     where owner_id = p_owner and status = 'staged' and id = any (v_all) and p_id = any (coalesce(staged_names, staged_supersedes))
-    returning id)
-  select coalesce(array_agg(id), '{}') into v_changed from silenced;
+  update public.memories set staged_names = array_remove(coalesce(staged_names, staged_supersedes), p_id)
+   where owner_id = p_owner and status = 'staged' and id = any (v_all) and p_id = any (coalesce(staged_names, staged_supersedes));
   update public.memories set staged_names = v_names where owner_id = p_owner and id = p_id;
-  perform public.memory_staged_again(p_owner, v_changed || p_id);
+  -- All that changes for reached this one until now, the silenced ones too.
+  perform public.memory_staged_again(p_owner, array[p_id]);
 end;
 $$;
 

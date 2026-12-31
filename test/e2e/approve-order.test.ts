@@ -199,17 +199,20 @@ const check = (t: { diagnostic: (s: string) => void }, r: Awaited<ReturnType<typ
   assert.deepEqual(r.wrong.slice(0, 10), [], `${r.wrong.length} of ${r.decisions}`);
 };
 
-/** Every sequence of up to `length` saves over three summaries, each naming nothing or one memory there is, with and without one active from before. */
-function every(length: number): Step[][] {
+/** Every sequence of up to `length` saves over three summaries, each naming nothing or one memory there is, with and without one active from
+ *  before. With `decided`, one that waits was approved or rejected before the last save. */
+function every(length: number, decided = false): Step[][] {
   const out: Step[][] = [];
   const more = (story: Step[], left: number) => {
     const m = new Model();
     for (const s of story) m.step(s);
-    if (m.rows.filter(r => r.state === "waiting").length > 1) out.push(story);
+    const waits = m.rows.filter(r => r.state === "waiting"), done = story.some(s => !("body" in s));
+    if (waits.length > 1 && (!decided || done && "body" in story.at(-1)!)) out.push(story);
     if (!left) return;
+    if (decided && !done && left === 1) { for (const { at } of waits) for (const say of ["yes", "no"] as const) more([...story, { do: say, at }], 1); return; }
     const there = new Set(m.rows.map(r => r.at)), next = [0, 1, 2].filter(at => there.has(at) || at === there.size);
     for (const at of next) {
-      const names: [Which, number][][] = [[], ...m.rows.filter(r => r.at !== at).map(r => [[r.state as Which, r.at]] as [Which, number][])];
+      const names: [Which, number][][] = [[], ...m.rows.filter(r => r.at !== at && (r.state === "live" || r.state === "waiting")).map(r => [[r.state as Which, r.at]] as [Which, number][])];
       for (const n of names) if (n.length || !m.find("waiting", at)) more([...story, { do: "says", at, body: `d${story.length}`, names: n }], left - 1);
     }
   };
@@ -217,8 +220,23 @@ function every(length: number): Step[][] {
   more([{ do: "own", at: 0, body: "mine" }], length);
   return out;
 }
+const says = (at: number, body: string | null, ...names: [Which, number][]): Step => ({ do: "says", at, body, names });
+test("sequences picked by hand: Codex's two, and what deliberate breakages got past the others", async t => {
+  check(t, await compare([
+    [says(0, "20"), says(1, "30", ["waiting", 0]), says(2, "40", ["waiting", 1]), says(0, null, ["waiting", 2])],
+    [{ do: "own", at: 3, body: "10" }, says(0, "20"), says(1, "30", ["waiting", 0]), says(0, null, ["live", 3])],
+    // An update without details went back on a correction. It keeps the details the owner approved, and not ones they never did.
+    [{ do: "own", at: 0, body: "mine" }, says(1, "30", ["live", 0]), says(0, null, ["waiting", 1])],
+    [{ do: "unseen", at: 0, body: "unseen" }, says(1, "30", ["live", 0]), says(0, null, ["waiting", 1])],
+    // Rejected, and then the one that replaced it is worked out again.
+    [{ do: "own", at: 3, body: "10" }, says(0, "20", ["live", 3]), says(1, "30", ["waiting", 0]), { do: "no", at: 0 }, says(2, "40"), says(1, null, ["waiting", 2])],
+  ], 3));
+});
 test("every sequence of up to four saves ends as saved, in every order of approving and rejecting", async t => {
   check(t, await compare(every(4), 3));
+});
+test("every sequence of up to three saves, one decided and one more save, too", async t => {
+  check(t, await compare(every(4, true), 3));
 });
 
 /** Longer ones: re-saves, circles, branches, targets that are active, waiting or in the archive, a name added late, details or none, and decisions in between. */
