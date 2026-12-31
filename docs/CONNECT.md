@@ -155,12 +155,30 @@ Most take a JSON entry like this:
 { "mcpServers": { "brain": { "url": "https://your-server/mcp" } } }
 ```
 
+Cursor's team says it registers three return addresses, one of them `cursor://`. This server keeps
+the other two, `https://www.cursor.com/…` and `http://localhost:8787/callback`, and the desktop app is
+said to use the last one. If Cursor sends you to a page that says "Cannot connect: this app asked to
+be sent back to a kind of address this server doesn't support", that part of Cursor still uses
+`cursor://`: use a personal token instead.
+
 If the client doesn't do OAuth, add a header with a personal token:
 
 ```json
 { "mcpServers": { "brain": { "url": "https://your-server/mcp",
   "headers": { "Authorization": "Bearer smb_pat_…" } } } }
 ```
+
+### Return addresses, for app makers
+
+An app registers at `POST /oauth/register` with 1 to 10 return addresses in `redirect_uris`:
+
+- `https://` addresses work, and so does `http://` on `localhost`, `127.0.0.1` or `[::1]`. No `#` part.
+- Addresses of any other kind (`cursor://…`, `com.example.app:/…`) are left out and the rest are
+  kept. The answer's `redirect_uris` lists exactly the ones the app can use, so read it.
+- If none is left, or the request is wrong in another way (`http://` on another host, a `#` part,
+  something that isn't an address), nothing is registered and the answer is `invalid_redirect_uri`.
+
+People are only ever sent back to an address on that list, written exactly the same way.
 
 ## Writing good cues
 

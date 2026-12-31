@@ -17,6 +17,7 @@ import { hashToken, newToken, requestedScope, safeEqual, storedScope } from "./a
 
 const CODE_TTL_MS = 10 * 60 * 1000;
 const MAX_REDIRECTS = 10;
+const MAX_REDIRECT_LENGTH = 2000;
 
 export function protectedResourceMetadata(cfg: AppConfig) {
   return {
@@ -51,6 +52,32 @@ export function validRedirectUri(uri: string): boolean {
   if (u.protocol === "https:") return true;
   if (u.protocol === "http:") return ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
   return false;
+}
+
+/** A well-formed address of a kind sign-in codes are never sent to: a private
+ *  scheme such as cursor://, or javascript:. Any program can claim a private
+ *  scheme, so there is no telling who would get the code. */
+function unsupportedKind(uri: string): boolean {
+  try { return !["https:", "http:"].includes(new URL(uri).protocol); } catch { return false; }
+}
+
+const LOOPBACK_OR_HTTPS = "an https URL (or http on localhost)";
+
+/** The return addresses an app gets out of those it asks for. Some apps list a
+ *  private scheme beside addresses that work here (Cursor sends cursor://,
+ *  https and http on localhost together), so addresses of an unsupported kind
+ *  are left out and the rest are kept as written, in order. RFC 7591 lets a
+ *  server do that when its answer lists what was registered (3.2.1). Anything
+ *  else that is wrong refuses the whole request: a broken list, or a web
+ *  address that can't be used, is a mistake the app should hear about. The
+ *  limit counts what was sent, not what is left. */
+export function keptRedirects(asked: unknown): { kept: string[] } | { error: string } {
+  if (!Array.isArray(asked) || !asked.length || asked.length > MAX_REDIRECTS
+    || !asked.every(u => typeof u === "string" && u.length <= MAX_REDIRECT_LENGTH && (validRedirectUri(u) || unsupportedKind(u))))
+    return { error: `redirect_uris must be a list of 1 to ${MAX_REDIRECTS} addresses, each ${LOOPBACK_OR_HTTPS} with no # part` };
+  const kept = (asked as string[]).filter(validRedirectUri);
+  if (!kept.length) return { error: `none of these redirect_uris can be used here; at least one must be ${LOOPBACK_OR_HTTPS}` };
+  return { kept };
 }
 
 export function pkceChallenge(verifier: string): string {
@@ -104,8 +131,11 @@ export async function checkAuthorize(db: SupabaseClient, cfg: AppConfig, p: Reco
   Promise<{ error: string; redirectable: boolean } | { client: ClientRow; params: AuthorizeParams }> {
   const client = await getClient(db, p.client_id);
   if (!client) return { error: "unknown client_id; the app must register first", redirectable: false };
+  // Said on our own page, never sent to the address: it isn't one of the app's.
   if (typeof p.redirect_uri !== "string" || !client.redirect_uris.includes(p.redirect_uri))
-    return { error: "redirect_uri does not match what this app registered", redirectable: false };
+    return { redirectable: false, error: typeof p.redirect_uri === "string" && unsupportedKind(p.redirect_uri)
+      ? `this app asked to be sent back to a kind of address this server doesn't support; it must be ${LOOPBACK_OR_HTTPS} that the app registered`
+      : "redirect_uri does not match what this app registered" };
   if (p.response_type !== undefined && p.response_type !== "code")
     return { error: "unsupported_response_type", redirectable: true };
   if (!validChallenge(p.code_challenge) || (p.code_challenge_method ?? "S256") !== "S256")
@@ -235,15 +265,15 @@ export function oauthRouter(db: SupabaseClient, cfg: AppConfig): Router {
 
   r.post("/oauth/register", limiter(30, 60 * 60 * 1000), ...form, async (req, res) => {
     const b = req.body ?? {};
-    const uris = b.redirect_uris;
-    if (!Array.isArray(uris) || !uris.length || uris.length > MAX_REDIRECTS || !uris.every(u => typeof u === "string" && u.length <= 2000 && validRedirectUri(u)))
-      return void res.status(400).json({ error: "invalid_redirect_uri", error_description: "redirect_uris must be https URLs (or http on localhost)" });
+    const redirects = keptRedirects(b.redirect_uris);
+    if ("error" in redirects) return void res.status(400).json({ error: "invalid_redirect_uri", error_description: redirects.error });
     const name = (typeof b.client_name === "string" && b.client_name.trim() ? b.client_name.trim() : "MCP client").slice(0, 80);
     const clientId = `smb_client_${randomUUID()}`;
-    const { error } = await db.from("oauth_clients").insert({ client_id: clientId, client_name: name, redirect_uris: uris });
+    const { error } = await db.from("oauth_clients").insert({ client_id: clientId, client_name: name, redirect_uris: redirects.kept });
     if (error) return void res.status(500).json({ error: "server_error" });
+    // What was registered, not what was asked for: the app reads here which addresses it may use.
     res.status(201).json({
-      client_id: clientId, client_name: name, redirect_uris: uris, client_id_issued_at: Math.floor(Date.now() / 1000),
+      client_id: clientId, client_name: name, redirect_uris: redirects.kept, client_id_issued_at: Math.floor(Date.now() / 1000),
       token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"],
     });
   });
