@@ -202,6 +202,7 @@ const en = {
   errors: {
     timeout: "The server took too long to answer. Check your connection and try again.",
     network: "Couldn't reach the server. Check your connection and try again.",
+    server: "The server had a problem. Try again in a moment.",
     session: "Couldn't check your sign-in. Check your connection and try again.",
     signedOut: "Your sign-in ended. Sign in again to carry on.",
     sessionEnded: "Your sign-in ended, so you were signed out. Sign in again to carry on.",
@@ -1395,6 +1396,7 @@ const es: Strings = {
   errors: {
     timeout: "El servidor tardó demasiado en responder. Revisa tu conexión e inténtalo de nuevo.",
     network: "No se pudo conectar con el servidor. Revisa tu conexión e inténtalo de nuevo.",
+    server: "El servidor tuvo un problema. Inténtalo de nuevo en un momento.",
     session: "No se pudo comprobar tu sesión. Revisa tu conexión e inténtalo de nuevo.",
     signedOut: "Tu sesión terminó. Vuelve a iniciar sesión para continuar.",
     sessionEnded: "Tu sesión terminó, así que se cerró. Vuelve a iniciar sesión para continuar.",

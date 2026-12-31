@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { checkPassword, press, savePassword, signOut, supabase, useApi, type Api, type Press } from "../api";
-import { NEW_PASSWORD_MIN, authKind, returnUrl } from "../account";
+import { AuthSessionMissingError } from "@supabase/supabase-js";
+import { ApiError, checkPassword, press, savePassword, signOut, supabase, useApi, type Api, type Press } from "../api";
+import { NEW_PASSWORD_MIN, returnUrl } from "../account";
+import { authMessage } from "../auth-errors";
 import { useT } from "../i18n";
 import type { LinkProblem } from "../auth-url";
 import { Brand, ErrorNote, LangToggle, PasswordField } from "../ui";
@@ -12,15 +14,8 @@ function newPasswordProblem(t: ReturnType<typeof useT>["t"], next: string, again
   return null;
 }
 
-function serverProblem(t: ReturnType<typeof useT>["t"], err: unknown): string {
-  switch (authKind(err)) {
-    case "weak": return t.auth.weak(NEW_PASSWORD_MIN);
-    case "same": return t.auth.same;
-    case "rate": return t.auth.rate;
-    case "reauth": return t.auth.reauth;
-    default: return (err as { message?: string } | null)?.message || t.failed;
-  }
-}
+/** What this app says itself is in words already; the rest is the auth server's. */
+const serverProblem = (err: unknown): string => err instanceof ApiError ? err.message : authMessage(err);
 
 /** What a new password disconnects: the account's connected AI apps and personal tokens. */
 interface Connected { apps: number; tokens: number }
@@ -78,7 +73,7 @@ function SavedNote({ saved, done, testId }: { saved: Saved; done: string; testId
  *  `p`: every step is for the account the button was pressed on, or isn't taken. */
 async function saveNewPassword(p: Press, password: string, currentPassword?: string, onSaved?: () => void): Promise<Saved> {
   const mine = await p.session();   // never another account's password
-  if (!mine) throw new Error("Auth session missing!");
+  if (!mine) throw new AuthSessionMissingError();
   await savePassword(mine, password, currentPassword);
   onSaved?.();
   // The password is already changed, so a failure from here on is said, not thrown.
@@ -108,7 +103,7 @@ export function NewPasswordPage({ email, onSaved, onDone }: { email: string; onS
     // The mark that asks for a new password goes the moment it is saved, before the
     // message: a reload, or another tab, must not ask again.
     try { setSaved(await saveNewPassword(p, next, undefined, onSaved)); }
-    catch (err) { setError(serverProblem(t, err)); }
+    catch (err) { setError(serverProblem(err)); }
     finally { setBusy(false); }
   }
 
@@ -157,7 +152,7 @@ export function LinkProblemNote({ problem, email, onDismiss }: { problem: LinkPr
     setBusy(true); setError(null);
     const { error } = await sendResetToMe(email);
     setBusy(false);
-    if (error) setError(serverProblem(t, error)); else setSent(true);
+    if (error) setError(serverProblem(error)); else setSent(true);
   }
   return (
     <div className="notice warn stack" role="alert" data-testid="link-problem-signed-in">
@@ -196,7 +191,7 @@ export function PasswordCard({ email }: { email: string }) {
       const after = await saveNewPassword(p, next, current);
       setCurrent(""); setNext(""); setAgain("");
       setSaved(after);
-    } catch (err) { setError(serverProblem(t, err)); }
+    } catch (err) { setError(serverProblem(err)); }
     finally { setBusy(false); }
   }
 
@@ -204,7 +199,7 @@ export function PasswordCard({ email }: { email: string }) {
     setBusy(true); setError(null); setNote(null); setSaved(null);
     const { error } = await sendResetToMe(email);
     setBusy(false);
-    if (error) setError(serverProblem(t, error)); else setNote(t.auth.resetSentMe(email));
+    if (error) setError(serverProblem(error)); else setNote(t.auth.resetSentMe(email));
   }
 
   return (

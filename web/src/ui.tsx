@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { LANGS, useT } from "./i18n";
 import { Icon } from "./icons";
 import { THEMES, useTheme } from "./theme";
@@ -163,16 +164,47 @@ export function Brand({ big }: { big?: boolean }) {
 }
 
 /** `onPending` hears the cue still being typed (not yet added with Enter),
- *  so an editor can count it as an unsaved change. */
+ *  so an editor can count it as an unsaved change, and as a cue to save.
+ *
+ *  Leaving the box adds what was typed. A new chip moves everything below it, so
+ *  when a press is what leaves the box, the chip waits until the press has landed:
+ *  added sooner, it took Save away from under the finger and the press did nothing.
+ *  It is added just before the button hears the press, so that press saves it too,
+ *  also in a browser that keeps the box focused when a button is pressed. */
 export function CueEditor({ cues, onChange, onPending }: { cues: string[]; onChange: (c: string[]) => void; onPending?: (text: string) => void }) {
   const { t } = useT();
   const [draft, setDraftState] = useState("");
   const setDraft = (v: string) => { setDraftState(v); onPending?.(v); };
+  const box = useRef<HTMLInputElement>(null);
+  /** Where the press under way began. */
+  const press = useRef<"box" | "elsewhere" | null>(null);
   const add = () => {
     const v = draft.trim();
     if (v && !cues.some(c => c.toLowerCase() === v.toLowerCase()) && cues.length < 12) onChange([...cues, v]);
     setDraft("");
   };
+  const now = useRef({ add, onPending });
+  now.current = { add, onPending };
+  const typing = !!draft.trim();
+  useEffect(() => {
+    if (!typing) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const down = (e: MouseEvent) => { press.current = e.target === box.current ? "box" : "elsewhere"; };
+    const click = (e: MouseEvent) => { if (e.target !== box.current && press.current !== "box") flushSync(() => now.current.add()); };
+    // A press that ends with no click, such as one that slid off the button.
+    const up = () => { timer = setTimeout(() => { press.current = null; if (document.activeElement !== box.current) now.current.add(); }); };
+    window.addEventListener("mousedown", down, true);
+    window.addEventListener("click", click, true);
+    window.addEventListener("mouseup", up, true);
+    return () => {
+      clearTimeout(timer); press.current = null;
+      window.removeEventListener("mousedown", down, true);
+      window.removeEventListener("click", click, true);
+      window.removeEventListener("mouseup", up, true);
+    };
+  }, [typing]);
+  // The box goes away with a cue still in it: nothing is being typed any more.
+  useEffect(() => () => now.current.onPending?.(""), []);
   return (
     <div className="cues-editor">
       <div className="chips">
@@ -185,12 +217,13 @@ export function CueEditor({ cues, onChange, onPending }: { cues: string[]; onCha
         ))}
       </div>
       <input
+        ref={box}
         placeholder={t.ui.cuePlaceholder}
         value={draft}
         aria-label={t.ui.newCue}
         onChange={e => setDraft(e.target.value)}
         onKeyDown={e => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); add(); } }}
-        onBlur={add}
+        onBlur={() => { if (press.current !== "elsewhere") add(); }}
       />
     </div>
   );

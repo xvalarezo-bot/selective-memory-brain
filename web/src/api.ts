@@ -1,4 +1,5 @@
 import { createClient, isAuthApiError, isAuthRetryableFetchError, type Session } from "@supabase/supabase-js";
+import { authMessage, authTrouble } from "./auth-errors";
 import { startAuth, type LinkProblem } from "./auth-url";
 import { STRINGS, currentLang } from "./i18n";
 import { clearInvite } from "./invite";
@@ -189,7 +190,8 @@ export async function reauthSignIn(password: string, as: SignInId): Promise<Reau
     return { token: data.session.access_token, end };
   }
   if (error && (error.code === "invalid_credentials" || /^Invalid login credentials$/i.test(error.message))) return null;
-  throw error ?? new Error("no answer");
+  // The screen that asked shows this as it is, so it goes out in words, and says whether trying again can help.
+  throw new ApiError(authMessage(error), error?.status ?? 0, authTrouble(error) === "network" ? "network" : authTrouble(error) ? "service" : "http");
 }
 
 /** The header that carries a fresh sign-in for a step that asks for one. */

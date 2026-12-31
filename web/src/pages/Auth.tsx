@@ -3,6 +3,7 @@ import { linkProblem, supabase } from "../api";
 import { isSignedInElsewhere, type LinkProblem } from "../auth-url";
 import { Brand, ErrorNote, LangToggle, PasswordField } from "../ui";
 import { NEW_PASSWORD_MIN, authKind, hidesAccount, noAnswer, returnUrl, sameEmail, signUpOutcome, suggestEmail } from "../account";
+import { authMessage } from "../auth-errors";
 import { MemoryGraph } from "../MemoryGraph";
 import { useT } from "../i18n";
 import { DisclaimerText, LegalLinks, rememberSigninAccept } from "../disclaimer";
@@ -60,15 +61,7 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
   };
   const typed = email.trim();
   const suggestion = mode === "signup" && keptAsTyped !== typed ? suggestEmail(typed) : null;
-  /** The words for an auth error, from its code; the server's own words only when nothing fits. */
-  const say = (err: unknown) => {
-    switch (authKind(err)) {
-      case "rate": return t.auth.rate;
-      case "weak": return t.auth.weak(NEW_PASSWORD_MIN);
-      case "same": return t.auth.same;
-      default: return (err as { message?: string } | null)?.message || t.failed;
-    }
-  };
+  const say = (err: unknown) => authMessage(err, lang);
 
   async function submit(e: FormEvent) {
     e.preventDefault();

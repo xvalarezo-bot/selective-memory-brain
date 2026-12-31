@@ -193,6 +193,10 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 .row.static:hover { border-color: var(--line); }
 .row-title { font-weight: 650; }
 .row-meta { font-size: .8125rem; color: var(--muted); }
+/* What a person or an app wrote, and an app's name, can hold a long link with nowhere to break. It breaks here,
+   so it never widens the page, which on a phone put the tabs at the bottom out of reach (test/e2e/long-links.test.ts). */
+.row-title, .row-meta, .chip, .linklike, .hint, .review-body, .project-board p, .token > div, .turn-head, .readiness,
+.notice, .ok, .error { overflow-wrap: anywhere; }
 .chips { display: flex; flex-wrap: wrap; gap: .35rem; }
 .chip { display: inline-flex; align-items: center; gap: .3rem; font-size: .8125rem; font-weight: 500; background: var(--chip); color: var(--chip-ink); border-radius: 99px; padding: .15rem .6rem; }
 /* The remove button is small to look at; its hit area reaches the 44px floor. */
@@ -666,7 +670,7 @@ html { scroll-padding-top: calc(4.5rem + env(safe-area-inset-top)); }
 .profile-grid > .card { margin-bottom: 0; }
 
 /* App names: a small coloured dot, then the name in words. */
-.app { display: inline-flex; align-items: center; gap: .35rem; font-weight: 600; color: var(--ink); }
+.app { display: inline-flex; align-items: center; gap: .35rem; font-weight: 600; color: var(--ink); max-width: 100%; overflow-wrap: anywhere; }
 .app::before { content: ""; width: .55rem; height: .55rem; border-radius: 50%; background: var(--app-other); flex: none; }
 .app[data-app="claude"]::before { background: var(--app-claude); }
 .app[data-app="chatgpt"]::before { background: var(--app-chatgpt); }

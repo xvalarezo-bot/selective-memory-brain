@@ -421,8 +421,9 @@ function Shell() {
     onSaved={() => { if (signInKey(signedInNow.current) === signedInAs) setSavedFor(signedInAs); resetSaved(signedInAs); }} onDone={() => setSavedFor(null)} />;
 
   // The OAuth consent screen works signed in or out.
-  // A new account that hasn't accepted the Terms and the Privacy Policy does that first.
-  if (path === "/connect") return session && me?.legal?.blocked
+  // A new account that hasn't accepted the Terms and the Privacy Policy does that first. Until /me says whether it
+  // has (what was ticked on the sign-up form is still on its way), nothing here can be allowed: the server would refuse.
+  if (path === "/connect" && (!session || me)) return session && me?.legal?.blocked
     ? <AcceptGate key={signedInAs} me={me} beta={false} onAccepted={() => changed({ rethrow: true })} /> : <ConsentPage key={signedInAs ?? "signed out"} session={session} note={showDeleted ? t.privacy.accountDeleted : undefined} />;
 
   if (!session) {

@@ -13,6 +13,10 @@ interface ClientInfo {
   callback_pinned?: boolean;
 }
 
+/** A failure that says nothing about the link itself: no answer, too many requests, the server's own trouble, or
+ *  something this account has to accept first. Trying again can work, so the link is never called unusable for it. */
+const passing = (e: unknown) => e instanceof ApiError && (e.kind !== "http" || e.status === 429 || e.status >= 500 || e.code === "legal_required");
+
 const PARAMS = ["client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope", "response_type"];
 
 export function ConsentPage({ session, note }: { session: Session | null; note?: string }) {
@@ -28,13 +32,14 @@ export function ConsentPage({ session, note }: { session: Session | null; note?:
   const [needAccept, setNeedAccept] = useState(false);
   // An answer that got lost or was refused for now: the request itself is fine, so the buttons stay.
   const [retry, setRetry] = useState<string | null>(null);
+  const [asked, setAsked] = useState(0);
   const reauth = useReauth();
 
   useEffect(() => {
     if (!session) return;
     api<ClientInfo>(`/oauth/client?${new URLSearchParams(params)}`)
-      .then(setClient).catch(e => setError(e.message));
-  }, [session, params]);
+      .then(setClient).catch(e => { if (passing(e)) setRetry(e.message); else setError(e.message); });
+  }, [session, params, asked]);
 
   if (!session) return <AuthPage intro note={note} />;
 
@@ -56,7 +61,7 @@ export function ConsentPage({ session, note }: { session: Session | null; note?:
       if (r && !showing(as.userId)) return;
       if (r) window.location.assign(r.redirect_to); else setBusy(false);
     } catch (e: any) {
-      if (e instanceof ApiError && (e.kind !== "http" || e.status === 429 || e.status >= 500)) setRetry(e.message); else setError(e.message);
+      if (passing(e)) setRetry(e.message); else setError(e.message);
       setBusy(false);
     }
   }
@@ -68,7 +73,9 @@ export function ConsentPage({ session, note }: { session: Session | null; note?:
         {/* Approving connects an app to this account: say which one it is. */}
         <SignedInAs email={session.user.email} onSignOut={() => { void signOut("local"); }} />
         {error && <><h1>{t.consent.bad}</h1><ErrorNote error={error} /></>}
-        {!error && !client && <p className="muted">{t.consent.checking}</p>}
+        {!error && !client && (retry
+          ? <ErrorNote error={retry} onRetry={() => { setRetry(null); setAsked(n => n + 1); }} />
+          : <p className="muted">{t.consent.checking}</p>)}
         {!error && client && <>
           {/* Lead with where the app really is; its name is its own choice. */}
           <h1>{t.consent.title(client.redirect_host)}</h1>

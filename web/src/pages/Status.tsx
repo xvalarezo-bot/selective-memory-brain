@@ -136,6 +136,7 @@ function AuditRow({ id, summary, label, onSaved, onError }: {
   const api = useApi();
   const { t } = useT();
   const [cues, setCues] = useState<string[]>([]);
+  const [typing, setTyping] = useState("");
   const [busy, setBusy] = useState(false);
   async function save() {
     setBusy(true);
@@ -149,8 +150,8 @@ function AuditRow({ id, summary, label, onSaved, onError }: {
     <div className="row static" data-testid="audit-row">
       <span className="row-title">{summary}</span>
       <span className="row-meta">{label}</span>
-      <CueEditor cues={cues} onChange={c => setCues(c.slice(0, 6))} />
-      <div><button className="btn small" disabled={busy || !cues.length} onClick={save}>{t.status.save}</button></div>
+      <CueEditor cues={cues} onChange={c => setCues(c.slice(0, 6))} onPending={setTyping} />
+      <div><button className="btn small" disabled={busy || !(cues.length || typing.trim())} onClick={save}>{t.status.save}</button></div>
     </div>
   );
 }
