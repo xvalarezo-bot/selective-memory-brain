@@ -10,7 +10,7 @@ import { UNDO_DAYS, type SharePerson } from "./shares.js";
 import { LINKED_PER_MEMORY, LINKED_TOTAL, formatNeighbors } from "./neighbors.js";
 import { fence, safeLine } from "./text.js";
 import { INSTRUCTIONS, SERVER_NAME, SERVER_VERSION } from "./mcp-catalog.js";
-import { actorField, boundActor, includeLinkedField, memoryShape, text, type Ctx, type ToolKit } from "./mcp-fields.js";
+import { KEEP_OUT, actorField, boundActor, includeLinkedField, memoryShape, text, type Ctx, type ToolKit } from "./mcp-fields.js";
 import { registerRoomTools } from "./mcp-tools-rooms.js";
 import { registerTodoTools } from "./mcp-tools-todos.js";
 import { registerProjectTools } from "./mcp-tools-projects.js";
@@ -133,7 +133,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_write", {
     title: "Save memories",
-    description: "Save one or more durable memories, one per fact, each with its own cues. Call it in the same reply in which the user shares something lasting, without being asked; if unsure, save. A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.",
+    description: `Save one or more durable memories, one per fact, each with its own cues. Call it in the same reply in which the user shares something lasting, without being asked; if unsure, save. ${KEEP_OUT} A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.`,
     inputSchema: { memories: z.array(memoryShape).min(1).max(25), actor: actorField },
   }, guard(async ({ memories, actor }) => {
     return formatSaved(await ctx.brain.write(who(actor), memories, { fromApp: true }));
@@ -141,7 +141,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_checkpoint", {
     title: "Checkpoint mid-chat",
-    description: "Save where a long chat stands. You choose the moment, such as when a topic ends or a decision lands, and ask the user once, in plain words, first. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
+    description: `Save where a long chat stands. You choose the moment, such as when a topic ends or a decision lands, and ask the user once, in plain words, first. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. ${KEEP_OUT} Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).`,
     inputSchema: { memories: z.array(memoryShape).min(1).max(25), actor: actorField },
   }, guard(async ({ memories, actor }) => {
     return formatSaved(await ctx.brain.write(who(actor), memories, { fromApp: true }), "checkpointed");
@@ -192,7 +192,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_consolidate_commit", {
     title: "Send consolidation for a sleep cycle",
-    description: "Finish a sleep cycle. merges fold 2 to 12 memories that say the same thing into one new semantic memory with 2 to 6 cues (the old ones are archived as merged). contradictions archive drop_id in favour of keep_id. The plan is checked before anything changes and each cycle is consolidated once; if a call fails part-way, send the same plan again and it finishes the steps that are left without repeating any. A step whose memories were archived or deleted meanwhile is not applied, and the receipt says so. While the owner has review on, merged memories wait for their approval and contradictions are refused. Send empty lists when nothing needs doing.",
+    description: `Finish a sleep cycle. merges fold 2 to 12 memories that say the same thing into one new semantic memory with 2 to 6 cues (the old ones are archived as merged). ${KEEP_OUT} contradictions archive drop_id in favour of keep_id. The plan is checked before anything changes and each cycle is consolidated once; if a call fails part-way, send the same plan again and it finishes the steps that are left without repeating any. A step whose memories were archived or deleted meanwhile is not applied, and the receipt says so. While the owner has review on, merged memories wait for their approval and contradictions are refused. Send empty lists when nothing needs doing.`,
     inputSchema: {
       cycle_id: z.string().describe("The id brain_sleep returned."),
       merges: z.array(z.object({
@@ -223,7 +223,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_memory_cues_commit", {
     title: "Add cues to memories",
-    description: "Add 1 to 6 distinctive cues to each of up to 25 active memories. Cues a memory already has are skipped, so sending the same list twice adds nothing." +
+    description: `Add 1 to 6 distinctive cues to each of up to 25 active memories. ${KEEP_OUT} Cues a memory already has are skipped, so sending the same list twice adds nothing.` +
       REVIEW_REFUSES("add cues"),
     inputSchema: {
       updates: z.array(z.object({

@@ -5,13 +5,13 @@
 import { z } from "zod";
 import { Rooms } from "./rooms.js";
 import { quoted, safeLine } from "./text.js";
-import { actorField, type ToolKit } from "./mcp-fields.js";
+import { KEEP_OUT, actorField, type ToolKit } from "./mcp-fields.js";
 
 export function registerRoomTools(kit: ToolKit): void {
   const { server, ctx, guard, who, canWrite, readOnly, awake, REVIEW_REFUSES } = kit;
   if (canWrite) server.registerTool("brain_room_open", {
     title: "Open or join the meeting room",
-    description: "Open a meeting room on a topic so several AI apps can talk it through with the user as chair. Only one room is live at a time: if one is already open, this joins it and returns its id.",
+    description: "Open a meeting room on a topic so several AI apps can talk it through with the user as chair. " + KEEP_OUT + " Only one room is live at a time: if one is already open, this joins it and returns its id.",
     inputSchema: { topic: z.string().min(1).max(200), actor: actorField },
   }, guard(async ({ topic, actor }) => {
     await awake();
@@ -53,7 +53,7 @@ export function registerRoomTools(kit: ToolKit): void {
 
   if (canWrite) server.registerTool("brain_room_close", {
     title: "Close the meeting room",
-    description: "Close the room with a summary that is saved as a memory; the turns are then deleted. Allowed only when the chair approved closing in the web app and every participant's latest TURN says \"Ready: yes\". You must have read every turn first." + REVIEW_REFUSES("close the meeting room"),
+    description: "Close the room with a summary that is saved as a memory; the turns are then deleted. " + KEEP_OUT + " Allowed only when the chair approved closing in the web app and every participant's latest TURN says \"Ready: yes\". You must have read every turn first." + REVIEW_REFUSES("close the meeting room"),
     inputSchema: {
       room_id: z.string(),
       summary: z.string().min(1).max(400).describe("One line: what was decided."),

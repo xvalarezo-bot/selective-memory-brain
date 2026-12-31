@@ -40,6 +40,11 @@ export function ConnectSteps({ me }: { me: Me }) {
       <h3>{t.connect.shortTitle} <span className="muted small" data-testid="instruction-short-count">{t.connect.characters(t.connect.instructionShort.length)}</span></h3>
       <pre className="block" role="region" tabIndex={0} aria-label={t.connect.shortTitle}>{t.connect.instructionShort}</pre>
       <div><CopyButton text={t.connect.instructionShort} label={t.connect.copyShort} /></div>
+      <h3>{t.connect.geminiTitle} <span className="muted small" data-testid="instruction-gemini-count">{t.connect.characters(t.connect.instructionGemini.length)}</span></h3>
+      <p>{t.connect.geminiHow}</p>
+      <pre className="block" role="region" tabIndex={0} aria-label={t.connect.geminiTitle}>{t.connect.instructionGemini}</pre>
+      <div><CopyButton text={t.connect.instructionGemini} label={t.connect.copyGemini} /></div>
+      <p>{t.connect.geminiTag}</p>
     </div>
   );
 }

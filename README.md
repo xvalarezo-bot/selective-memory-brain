@@ -15,7 +15,7 @@ without pasting anything between them.
    [docs/CONNECT.md](docs/CONNECT.md). Approve **read and write** for both.
 2. **Add the standing instructions** from [docs/CONNECT.md](docs/CONNECT.md#standing-instructions)
    to each app, so it wakes and sweeps the brain on its own. Without this step the tools sit
-   unused.
+   unused. Gemini has its own version, and in a Gemini chat you also type `@` and pick your brain.
 3. **In the first app**, say:
 
    > Remember this in my brain: my test word is "purple umbrella", and it means the handoff worked.

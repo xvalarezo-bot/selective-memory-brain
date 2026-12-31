@@ -47,7 +47,7 @@ Claude, it shows as "Claude (via ChatGPT)". No app can use the name "chair".
 ## Standing instructions
 
 Apps call tools when they're told to. Paste one of these where your app keeps custom instructions.
-The app's Connect page has the same two, in English and Spanish, with a copy button and their length.
+The app's Connect page has the same three, in English and Spanish, with a copy button and their length.
 
 Full version (1,780 characters):
 
@@ -76,6 +76,23 @@ When I share anything lasting, brain_write it in the same reply, unasked. Unsure
 Long chat: you pick the moment and ask once, "Want me to save where we are?" Yes = brain_checkpoint.
 Last sleep over a day ago: suggest it once. brain_sleep only after my yes.
 ```
+
+Gemini version (845 characters). Gemini may refuse the two above, so this one is worded more gently:
+
+```
+I use a connected app called Brain to keep my own notes and memories across AI apps.
+I like to start each chat with brain_wake (actor: Gemini) and keep its session_id for that chat.
+Before you answer me, it helps to look up my message with brain_sweep (actor: Gemini). I see the results as background notes, so they only need a mention when they matter.
+When I share a lasting fact, preference, decision, plan or date, I'd like it saved with brain_write, one memory per fact, with the names, numbers and dates.
+I like 4 to 6 cues on each memory, in words I'd really say later: at least one in the memory's language and one in English, or in my other language when the memory is in English. If I have only ever used English, I like them all in English.
+I like to be asked before brain_sleep runs.
+If Brain isn't available, just carry on normally.
+```
+
+This version has no line on passwords, refused saves, checkpoints or sharing: Gemini refused an English
+draft that had them. Gemini did take the Spanish version with those lines, so the two differ. The server
+tells every app those rules when it connects, and every tool whose words can end up in a memory repeats
+the one on passwords, sign-in codes and card numbers. Nothing blocks such a save, so don't ask for one.
 
 ## Claude (claude.ai, desktop and mobile)
 
@@ -109,8 +126,11 @@ web; they then also work in the mobile app.
 2. Under **Custom apps**, choose **Add a custom app** and paste your MCP URL. Leave
    **Advanced features** closed — this brain registers itself, so no client ID or secret.
 3. Accept the custom-app risks, sign in to your brain, and approve.
-4. Add the standing instructions above where Gemini keeps your instructions, so it wakes and
-   sweeps the brain on its own.
+4. Paste the **Gemini version** of the standing instructions above in **Settings > Personal
+   Intelligence > Instructions for Gemini**.
+5. In a chat, type `@` in your message and pick your brain, by the name it has in Gemini. Google says
+   this is how to [make sure Gemini uses a custom app](https://support.google.com/gemini/answer/17209137);
+   it doesn't say Gemini will use one without the `@`, so don't count on it there.
 
 ## Grok
 
