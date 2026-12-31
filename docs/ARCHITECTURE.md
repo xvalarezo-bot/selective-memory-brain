@@ -313,8 +313,10 @@ calls a tool or you press a button.
   correction also takes the waiting memory it names out of Review, with everything that one waited to
   replace or update, and so on to the end. What is left active follows the order things were saved in,
   not the order you decide in: the last word counts when an app goes back on a correction, and a name
-  added late counts for the ones already waiting. `staged_names` holds what a memory names itself and
-  `staged_supersedes` all that follows, worked out again whenever a save or a decision changes it. It
+  added late counts for the ones already waiting. `staged_supersedes` holds all of it, worked out as
+  memories are saved (`memory_staged_said`); a decision works nothing out again, so approving changes
+  only what the page listed, and Review counts the ones in the list that are still there. An update
+  without details has none of its own if the memory it updates left before it was approved. This
   covers saves made while review is on; one saved after you turn it off replaces what it names at
   once, and leaves what waits in Review. If you write a summary yourself after an app's correction of
   a waiting one with that summary, yours stays, and approving the waiting one first puts its details

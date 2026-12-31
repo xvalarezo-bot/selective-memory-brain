@@ -1,12 +1,19 @@
-// Whatever apps say, and whatever the owner has decided meanwhile, the order the
+// Whatever apps say, and whatever the owner has done meanwhile, the order the
 // rest is decided in doesn't change what is left: the order of the saves does.
 //
-// Instead of stories picked by hand, sequences of saves are made up: every short
-// one, and longer ones at random (from a fixed seed). Each is saved with the
-// database's own functions, and then everything that waits is approved or
-// rejected in every order. After every single decision the memories left active,
-// their details and what still waits must be what the model below expects. The
-// model is a plain replay of the saves: it knows nothing of the database's lists.
+// Instead of stories picked by hand, sequences are made up: every short one, and
+// longer ones at random (from a fixed seed), with saves, decisions, restores,
+// edits and deletes mixed. Each is done with the database's own functions, and
+// then everything that waits is approved or rejected in every order. After every
+// single decision the memories left active, their details and what still waits
+// must be what the model below expects. And after every single step (in SQL, see
+// `whole` and `decide`):
+//   * each list is whole: it holds all that the waiting ones in it hold, and no
+//     two that wait replace each other;
+//   * approving archives exactly what the page counted;
+//   * a decision changed nothing in a memory it didn't list, but for ids taken
+//     from the list of one that waits; and no save, restore, edit or delete
+//     changed what another memory says.
 //
 // APPROVE_ORDER_TIMES=20 makes 20 times as many of the longer ones, APPROVE_ORDER_SEED=1 others.
 import { after, before, test } from "node:test";
@@ -25,67 +32,71 @@ type Step =
   | { do: "says"; at: number; body: string | null; names: [Which, number][] }  // an app, with Review on
   | { do: "own"; at: number; body: string | null }                             // the owner types it
   | { do: "unseen"; at: number; body: string | null }                          // an app, while Review was off: active, never approved
-  | { do: "yes" | "no"; at: number };                                          // decided before the rest is saved
+  | { do: "edit"; at: number; body: string | null }                            // the owner edits the one that waits, or clears its details
+  | { do: "yes" | "no"; at: number }                                           // decided before the rest is saved
+  | { do: "back" | "away" | "drop"; at: number };                              // the owner restores the last one archived; archives or deletes the active one
 
 // ---------------------------------------------------------------- the model
-interface Row { at: number; state: "live" | "waiting" | "archived" | "deleted"; body: string | null; approved: boolean; to: Set<Row> }
+interface Row { at: number; state: "live" | "waiting" | "archived" | "deleted"; body: string | null; approved: boolean; over: Set<Row>; by?: Row }
 const has = (s: string | null) => !!s && /\S/.test(s);
 class Model {
   rows: Row[] = [];
   find(which: Which, at: number) { return which === "gone" ? this.rows.filter(r => r.at === at && r.state === "archived").at(-1) : this.rows.find(r => r.at === at && r.state === which); }
-  /** All it replaces: by its own word, or because one of those would. */
-  reach(from: Row, seen = new Set<Row>()) { for (const r of from.to) if (!seen.has(r)) { seen.add(r); this.reach(r, seen); } return seen; }
   add(at: number, state: "live" | "waiting", body: string | null, approved: boolean) {
-    const row: Row = { at, state, body, approved, to: new Set<Row>() };
+    const row: Row = { at, state, body, approved, over: new Set<Row>() };
     // An update that waits is replaced by whatever replaces the memory it updates.
-    if (state === "waiting") { const other = this.find("live", at); if (other) for (const r of this.rows) if (r.to.has(other)) r.to.add(row); }
+    if (state === "waiting") { const other = this.find("live", at); if (other) for (const r of this.rows) if (r.over.has(other)) r.over.add(row); }
     this.rows.push(row);
     return row;
   }
+  /** One that replaces another replaces all that one does. */
+  settle() { for (let more = true; more;) { more = false; for (const a of this.rows) for (const b of [...a.over]) for (const c of b.over) if (c !== a && !a.over.has(c)) { a.over.add(c); more = true; } } }
+  leaves(row: Row, state: "live" | "archived" | "deleted", by?: Row) {
+    row.state = state; row.over = new Set(); row.by = by;
+    if (state === "deleted") for (const r of this.rows) if (r.by === row) r.by = undefined;
+  }
   step(s: Step) {
-    if (!("body" in s)) { const row = this.find("waiting", s.at); if (row) this.decide(row, s.do === "yes"); return; }
-    if (s.do !== "says") {
-      const row = this.find("live", s.at);
-      if (row) row.body = s.body ?? row.body; else this.add(s.at, "live", s.body, s.do === "own");
+    const live = this.find("live", s.at), waits = this.find("waiting", s.at);
+    if (!("body" in s)) {
+      if (s.do === "yes" || s.do === "no") { if (waits) this.decide(waits, s.do === "yes"); }
+      else if (s.do === "back") { const row = this.find("gone", s.at); if (row && !live) { this.leaves(row, "live"); if (waits) for (const r of this.rows) if (r.over.has(waits)) r.over.add(row); } }
+      else if (live) this.leaves(live, s.do === "away" ? "archived" : "deleted");
       return;
     }
+    if (s.do === "edit") { if (waits) waits.body = s.body; return; }
+    if (s.do !== "says") { if (live) live.body = s.body ?? live.body; else this.add(s.at, "live", s.body, s.do === "own"); return; }
     const named = s.names.map(([which, at]) => this.find(which, at)).filter(r => !!r);
-    let row = this.find("waiting", s.at);
-    if (row) row.body = s.body ?? row.body; else row = this.add(s.at, "waiting", s.body, false);
-    for (const r of named) for (const t of [r, ...(r.state === "archived" ? [] : [this.find("live", r.at), this.find("waiting", r.at)])]) if (t && t !== row) row.to.add(t);
-    // The last word: nothing it replaces now replaces it.
-    for (const r of this.reach(row)) r.to.delete(row);
+    const row = waits ?? this.add(s.at, "waiting", s.body, false);
+    row.body = s.body ?? row.body;
+    // What it names, with the other one of the same summary. It has the last word over them, and over all they replace.
+    for (const r of named) for (const t of [r, ...(r.state === "archived" ? [] : [this.find("live", r.at), this.find("waiting", r.at)])]) if (t && t !== row) row.over.add(t);
+    for (const r of [...row.over]) for (const t of [r, ...r.over]) t.over.delete(row);
+    this.settle();
   }
   decide(row: Row, yes: boolean) {
-    if (!yes) { row.state = "deleted"; return; }
+    if (!yes) { this.leaves(row, "deleted"); return; }
     const live = this.find("live", row.at);
-    for (const r of this.reach(row)) if (r !== live && (r.state === "live" || r.state === "waiting")) {
-      const update = r.state === "live" && r.approved && has(r.body) ? this.find("waiting", r.at) : undefined;
-      if (update && !this.reach(row).has(update) && !has(update.body)) update.body = r.body;
-      r.state = "archived";
-    }
     // The memory and its update are one from here on: what replaces the one, but not the other, doesn't replace it.
-    if (live) {
-      const kept = live.approved ? live : row, both = this.rows.filter(r => r !== row && this.reach(r).has(live) && this.reach(r).has(row));
-      for (const r of this.rows) if (!both.includes(r)) r.to.delete(kept);
-      for (const r of both.filter(r => !this.reach(r).has(kept))) r.to.add(kept);
-    }
-    if (live?.approved) { live.body = has(row.body) ? row.body : live.body; row.state = "deleted"; }
-    else { if (live) live.state = "archived"; row.state = "live"; row.approved = true; }
+    const kept = live?.approved ? live : row;
+    if (live) { for (const r of this.rows) if (r !== row && !(r.over.has(live) && r.over.has(row))) r.over.delete(kept); }
+    for (const r of [...row.over]) if (r !== live && (r.state === "live" || r.state === "waiting")) this.leaves(r, "archived", kept);
+    if (live?.approved) { live.body = has(row.body) ? row.body : live.body; this.leaves(row, "deleted"); }
+    else { if (live) this.leaves(live, "archived", row); this.leaves(row, "live"); row.approved = true; }
   }
   /** What must be left once these were approved and those rejected, whichever came first: worked out from the two sets alone.
-   *  Per summary, the details it may have. Two only where the same summary was made active after a
-   *  correction of the one that waits: it stays, and approving the one that waits first puts its details in. */
+   *  Per summary, the details it may have. Two in two cases, and never another memory:
+   *  - an update without details keeps those of the memory it updates, if that one is still there when it is approved;
+   *  - a summary made active after an app's correction of the one that waits stays, and approving that one first puts its details in. */
   left(yes: Row[], no: Row[]) {
-    const replaced = new Set(yes.flatMap(r => [...this.reach(r)]));
+    const by = (r: Row, but?: Row) => yes.some(y => y !== but && y.over.has(r));
     const active: Record<string, (string | null)[]> = {};
     for (const at of new Set(this.rows.map(r => r.at))) {
-      const live = this.find("live", at), row = this.find("waiting", at);
-      const old = live?.approved ? live.body : null;
-      if (row && yes.includes(row) && !replaced.has(row)) active[at] = [has(row.body) ? row.body : old];
-      else if (live && !replaced.has(live)) active[at] = row && yes.includes(row) && (has(row.body) || !live.approved) ? [live.body, row.body] : [live.body];
+      const live = this.find("live", at), row = this.find("waiting", at), said = !!row && yes.includes(row);
+      const into = live?.approved && row && !has(row.body) ? live.body : row?.body ?? null;
+      if (said && !by(row)) active[at] = live && by(live, row) ? [into, row.body] : [into];
+      else if (live && !by(live)) active[at] = said ? [live.body, into] : [live.body];
     }
-    const waiting = this.rows.filter(r => r.state === "waiting" && !yes.includes(r) && !no.includes(r) && !replaced.has(r)).map(r => r.at).sort();
+    const waiting = this.rows.filter(r => r.state === "waiting" && !yes.includes(r) && !no.includes(r) && !by(r)).map(r => r.at).sort();
     return { active, waiting };
   }
 }
@@ -103,20 +114,56 @@ begin
     'supersedes', names, 'staged_reason', case when status = 'staged' and cardinality(names) > 0 then 'SUPERSEDED' end, 'cues', '[]'::jsonb)));
   if r->>'outcome' <> 'saved' then raise exception 'save: %', r; end if;
 end $$;
-create function pg_temp.decide(o uuid, n int, yes boolean) returns void language plpgsql as $$
-declare m public.memories; r jsonb;
+-- What is wrong with the lists as they stand, if anything.
+create function pg_temp.whole(o uuid, path text) returns void language plpgsql as $$
+declare bad text;
+begin
+  with w as (select id, summary_norm as s, staged_supersedes as l from public.memories where owner_id = o and status = 'staged')
+  select string_agg(b, '; ') into bad from (
+    select v.s || ' replaces itself' as b from w v where v.id = any (v.l)
+    union all select v.s || ' and ' || n.s || ' replace each other' from w v join w n on n.id = any (v.l) and v.id = any (n.l) and v.s <= n.s
+    union all select v.s || ' lacks some of what ' || n.s || ' replaces' from w v join w n on n.id = any (v.l)
+      where exists (select 1 from unnest(n.l) x join public.memories m on m.id = x where x <> v.id and x <> all (v.l))) x;
+  if bad is not null then raise exception 'after %: %', path, bad; end if;
+end $$;
+create function pg_temp.seen(o uuid, w uuid) returns jsonb language sql as $$
+  -- As the server gives it: every memory it lists, as it is now, and the active one with its summary.
+  select jsonb_agg(jsonb_build_object('id', x.id, 'version', x.version, 'status', x.status)) from public.memories x, public.memories m
+   where m.id = w and x.owner_id = o and (x.id = m.id or x.id = any (m.staged_supersedes) or (x.status = 'active' and x.summary_norm = m.summary_norm)) $$;
+create function pg_temp.yes(o uuid, w uuid, page jsonb, path text) returns text language plpgsql as $$
+declare r jsonb; m public.memories; was jsonb; counted int; took int; bad text;
+begin
+  select * into m from public.memories where id = w;
+  select jsonb_object_agg(id, to_jsonb(x)) into was from public.memories x where x.owner_id = o;
+  select count(*) into counted from public.memories x where x.id = any (m.staged_supersedes) and x.status <> 'archived' and not (x.status = 'active' and x.summary_norm = m.summary_norm);
+  r := public.memory_approve(o, w, page, (select summary_norm from public.memories where id = w),
+    exists (select 1 from public.memories x where x.owner_id = o and x.status = 'active' and x.summary_norm = m.summary_norm and not x.owner_approved), 12);
+  select count(*) filter (where x.status = 'archived' and was->x.id::text->>'status' <> 'archived' and x.summary_norm <> m.summary_norm),
+         string_agg(x.summary_norm || ' (' || x.status || ')', ', ') filter (where case
+           when r->>'outcome' <> 'approved' then to_jsonb(x) <> was->x.id::text
+           when page @> jsonb_build_array(jsonb_build_object('id', x.id)) then false
+           -- Another that waits may lose an id from its list, and gets a new version for that alone.
+           else to_jsonb(x) - '{staged_supersedes,version,updated_at}'::text[] <> (was->x.id::text) - '{staged_supersedes,version,updated_at}'::text[]
+             or not (was->x.id::text->'staged_supersedes' @> to_jsonb(x.staged_supersedes))
+             or ((was->x.id::text->>'version')::int <> x.version) <> (was->x.id::text->'staged_supersedes' <> to_jsonb(x.staged_supersedes)) end)
+    into took, bad from public.memories x where x.owner_id = o;
+  if bad is not null then raise exception 'after % (%): not on the page, and changed: %', path, r->>'outcome', bad; end if;
+  if r->>'outcome' = 'approved' and took <> counted then raise exception 'after %: % counted, % archived', path, counted, took; end if;
+  perform pg_temp.whole(o, path);
+  return r->>'outcome';
+end $$;
+create function pg_temp.decide(o uuid, n int, yes boolean, path text) returns void language plpgsql as $$
+declare m public.memories; r text;
 begin
   select * into m from public.memories w where w.owner_id = o and w.status = 'staged' and w.summary_norm = 'synthetic order ' || n;
   if not found then return; end if;
-  if not yes then
-    if not public.memory_erase(o, m.id, m.version, 'staged', true) then raise exception 'not rejected'; end if;
-    return;
+  if yes then
+    r := pg_temp.yes(o, m.id, pg_temp.seen(o, m.id), path);
+    if r <> 'approved' then raise exception 'approve, after %: %', path, r; end if;
+  else
+    delete from public.memories where owner_id = o and id = m.id and status = 'staged' and version = m.version;
+    perform pg_temp.whole(o, path);
   end if;
-  -- As the server does: every memory it lists, as it is now, and the active one with its summary.
-  r := public.memory_approve(o, m.id, (select jsonb_agg(jsonb_build_object('id', x.id, 'version', x.version, 'status', x.status)) from public.memories x
-      where x.owner_id = o and (x.id = m.id or x.id = any (m.staged_supersedes) or (x.status = 'active' and x.summary_norm = m.summary_norm))),
-    m.summary_norm, exists (select 1 from public.memories x where x.owner_id = o and x.status = 'active' and x.summary_norm = m.summary_norm and not x.owner_approved), 12);
-  if r->>'outcome' <> 'approved' then raise exception 'approve: %', r; end if;
 end $$;
 create function pg_temp.tree(o uuid, path text, todo int[], rejects boolean) returns text[] language plpgsql as $$
 declare n int; yes boolean; sub text[]; out text[];
@@ -125,7 +172,7 @@ begin
     || coalesce(string_agg(right(summary_norm, 1), ',' order by summary_norm) filter (where status = 'staged'), '')] into out from public.memories where owner_id = o;
   foreach n in array todo loop foreach yes in array case when rejects then array[true, false] else array[true] end loop
     begin
-      perform pg_temp.decide(o, n, yes);
+      perform pg_temp.decide(o, n, yes, path || case when yes then ' +' else ' -' end || n);
       sub := pg_temp.tree(o, path || case when yes then ' +' else ' -' end || n, array_remove(todo, n), rejects);
       raise exception using errcode = 'ZZ999';
     exception when sqlstate 'ZZ999' then out := out || sub;
@@ -133,36 +180,85 @@ begin
   end loop; end loop;
   return out;
 end $$;
-create function pg_temp.story(o uuid, steps jsonb, most int) returns text[] language plpgsql as $$
-declare s jsonb; out text[]; w int[]; made uuid[] := '{}';
-begin begin
+create function pg_temp.steps(o uuid, steps jsonb, made uuid[] default '{}') returns uuid[] language plpgsql as $$
+declare s jsonb; path text := ''; k int; live uuid; w uuid; x uuid; was jsonb; bad text;
+begin
   for s in select value from jsonb_array_elements(steps) loop
+    k := (s->>'at')::int; path := path || ' ' || (s->>'do') || ' ' || k;
+    live := null; w := null; x := null;
+    select id into live from public.memories m where m.owner_id = o and m.status = 'active' and m.summary_norm = 'synthetic order ' || k;
+    select id into w from public.memories m where m.owner_id = o and m.status = 'staged' and m.summary_norm = 'synthetic order ' || k;
+    select coalesce(jsonb_object_agg(id, to_jsonb(m)), '{}') into was from public.memories m where m.owner_id = o;
     case s->>'do'
-    when 'says' then perform pg_temp.save(o, 'staged', (s->>'at')::int, s->>'body', false, coalesce((select array_agg(x.id order by e.ord) from jsonb_array_elements(s->'names') with ordinality e(v, ord)
+    when 'says' then perform pg_temp.save(o, 'staged', k, s->>'body', false, coalesce((select array_agg(x.id order by e.ord) from jsonb_array_elements(s->'names') with ordinality e(v, ord)
       cross join lateral (select id from public.memories m where m.owner_id = o and m.summary_norm = 'synthetic order ' || (e.v->>1)
         and m.status = case e.v->>0 when 'live' then 'active' when 'waiting' then 'staged' else 'archived' end order by array_position(made, m.id) desc limit 1) x), '{}'));
-    when 'own' then perform pg_temp.save(o, 'active', (s->>'at')::int, s->>'body', true, '{}');
-    when 'unseen' then perform pg_temp.save(o, 'active', (s->>'at')::int, s->>'body', false, '{}');
-    else perform pg_temp.decide(o, (s->>'at')::int, s->>'do' = 'yes');
+    when 'own' then perform pg_temp.save(o, 'active', k, s->>'body', true, '{}');
+    when 'unseen' then perform pg_temp.save(o, 'active', k, s->>'body', false, '{}');
+    when 'edit' then if w is not null then perform public.memory_edit(o, w, null, null, jsonb_build_object('body', s->'body'), null, null); end if;
+    when 'away' then if live is not null then perform public.memory_edit(o, live, null, null, jsonb_build_object('status', 'archived', 'archive_reason', 'FORGOTTEN', 'archived_at', now()), null, null); end if;
+    when 'drop' then delete from public.memories where id = live;
+    when 'back' then
+      select id into x from public.memories m where m.owner_id = o and m.status = 'archived' and m.summary_norm = 'synthetic order ' || k order by array_position(made, m.id) desc limit 1;
+      if x is not null and live is null and public.memory_restore_capped(o, x, 0, null) <> 'restored' then raise exception 'not restored'; end if;
+    else perform pg_temp.decide(o, k, s->>'do' = 'yes', path);
     end case;
     made := made || array(select id from public.memories where owner_id = o and id <> all (made));
+    perform pg_temp.whole(o, path);
+    -- What the others say stays as it was. The lists of those that wait can change, and nothing else of them does.
+    -- One in the archive no longer names a memory that was deleted.
+    if s->>'do' not in ('yes', 'no') then
+      select string_agg(m.summary_norm || ' (' || m.status || ')', ', ') into bad from public.memories m where m.owner_id = o and was ? m.id::text
+        and m.id is distinct from (case when s->>'do' in ('says', 'edit') then w when s->>'do' = 'back' then x else live end)
+        and to_jsonb(m) - '{staged_supersedes,version,updated_at,superseded_by}'::text[] <> (was->m.id::text) - '{staged_supersedes,version,updated_at,superseded_by}'::text[];
+      if bad is not null then raise exception 'after %: changed another: %', path, bad; end if;
+      -- And a page that shows one of them stays good unless its list really changed.
+      select string_agg(m.summary_norm, ', ') into bad from public.memories m where m.owner_id = o and was ? m.id::text and m.status = 'staged'
+        and m.id is distinct from w and m.version <> (was->m.id::text->>'version')::int
+        and to_jsonb(m.staged_supersedes) @> (was->m.id::text->'staged_supersedes') and to_jsonb(m.staged_supersedes) <@ (was->m.id::text->'staged_supersedes');
+      if bad is not null then raise exception 'after %: a new version for nothing: %', path, bad; end if;
+    end if;
   end loop;
+  return made;
+end $$;
+create function pg_temp.story(o uuid, steps jsonb, most int) returns text[] language plpgsql as $$
+declare out text[]; w int[];
+begin begin
+  perform pg_temp.steps(o, steps);
   select coalesce(array_agg(right(summary_norm, 1)::int order by summary_norm), '{}') into w from public.memories where owner_id = o and status = 'staged';
   out := pg_temp.tree(o, '', w, cardinality(w) <= most);
+  raise exception using errcode = 'ZZ999';
+exception when sqlstate 'ZZ999' then return out;
+end; end $$;
+-- Each one that waits approved from the page as it was before the last step.
+create function pg_temp.stale(o uuid, steps jsonb) returns text[] language plpgsql as $$
+declare out text[] := '{}'; pages jsonb; p jsonb; r text; made uuid[];
+begin begin
+  made := pg_temp.steps(o, steps - -1);
+  select coalesce(jsonb_agg(jsonb_build_object('id', id, 'n', right(summary_norm, 1), 'seen', pg_temp.seen(o, id)) order by summary_norm), '[]') into pages from public.memories where owner_id = o and status = 'staged';
+  perform pg_temp.steps(o, jsonb_build_array(steps->-1), made);
+  for p in select value from jsonb_array_elements(pages) loop
+    begin
+      r := pg_temp.yes(o, (p->>'id')::uuid, p->'seen', 'a stale page for ' || (p->>'n'));
+      out := out || (r || '|' || (pg_temp.tree(o, ' +' || (p->>'n'), '{}', false))[1]);
+      raise exception using errcode = 'ZZ998';
+    exception when sqlstate 'ZZ998' then null;
+    end;
+  end loop;
   raise exception using errcode = 'ZZ999';
 exception when sqlstate 'ZZ999' then return out;
 end; end $$;
 `;
 
 /** Runs each story on its own account, a few at a time, and returns for each the state after every decision in every order. */
-async function inDatabase(stories: Step[][], rejectsUpTo: number): Promise<string[][]> {
+async function inDatabase(stories: Step[][], rejectsUpTo: number | "stale"): Promise<string[][]> {
   const out: string[][] = new Array(stories.length), hands = 4;
   await Promise.all(Array.from({ length: hands }, async (_, hand) => {
     const u = await signUp(), mine = stories.map((s, i) => [i, s] as const).filter(([i]) => i % hands === hand);
     const p = spawn("psql", [dbUrl, "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1"]);
     let said = "", wrong = "";
     p.stdout.setEncoding("utf8").on("data", d => said += d); p.stderr.setEncoding("utf8").on("data", d => wrong += d);
-    p.stdin.end(`begin;\n${DRIVER}\n${mine.map(([, s]) => `select to_jsonb(pg_temp.story('${u.id}', '${JSON.stringify(s)}', ${rejectsUpTo}));`).join("\n")}\nrollback;\n`);
+    p.stdin.end(`begin;\n${DRIVER}\n${mine.map(([, s]) => `select to_jsonb(pg_temp.${rejectsUpTo === "stale" ? `stale('${u.id}', '${JSON.stringify(s)}')` : `story('${u.id}', '${JSON.stringify(s)}', ${rejectsUpTo})`});`).join("\n")}\nrollback;\n`);
     const code = await new Promise(done => p.on("close", done));
     assert.equal(code, 0, wrong);
     const lines = said.trim().split("\n");
@@ -230,6 +326,10 @@ test("sequences picked by hand: Codex's two, and what deliberate breakages got p
     [{ do: "unseen", at: 0, body: "unseen" }, says(1, "30", ["live", 0]), says(0, null, ["waiting", 1])],
     // 2 replaces the update and, only by way of 1, the memory it updates. Once the two are one, 1 no longer replaces it and 2 still does.
     [says(0, "20"), says(2, "40", ["waiting", 0]), { do: "own", at: 0, body: "mine" }, says(1, "30", ["live", 0]), says(0, null, ["waiting", 1]), says(2, null, ["waiting", 1])],
+    // Codex on c8da78f: a line of six, the fifth approved, the first restored, and the sixth saved again.
+    [...[0, 1, 2, 3, 4, 5].map(at => says(at, `${at + 1}0`, ...(at ? [["waiting", at - 1] as [Which, number]] : []))), says(6, "70"), { do: "yes", at: 4 }, { do: "back", at: 0 }, says(5, null, ["waiting", 6])],
+    // One correction replaces the restored memory, another the update to it that waits.
+    [says(0, "20"), says(1, "30", ["waiting", 0]), says(2, "40", ["waiting", 1]), { do: "yes", at: 1 }, says(0, "20 again"), says(3, "50", ["waiting", 0]), { do: "back", at: 0 }],
     // Rejected, and then the one that replaced it is worked out again.
     [{ do: "own", at: 3, body: "10" }, says(0, "20", ["live", 3]), says(1, "30", ["waiting", 0]), { do: "no", at: 0 }, says(2, "40"), says(1, null, ["waiting", 2])],
   ], 3));
@@ -241,44 +341,78 @@ test("every sequence of up to three saves, one decided and one more save, too", 
   check(t, await compare(every(4, true), 3));
 });
 
-/** Longer ones: re-saves, circles, branches, targets that are active, waiting or in the archive, a name added late, details or none, and decisions in between. */
-function atRandom(n: number, seed: number, waits: number): Step[][] {
+/** Longer ones: re-saves, circles, branches, targets that are active, waiting or in the archive, a name added late, details or none, decisions in
+ *  between, and what else the owner does. With `line`, they begin with a line of that many, each correcting the one before. */
+function atRandom(n: number, seed: number, waits: number, line = 0): Step[][] {
   let x = seed;
   const dice = (k: number) => { x = (Math.imul(x ^ (x >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0; return ((x ^ (x >>> 13)) >>> 0) % k; };
-  const out: Step[][] = [];
+  const out: Step[][] = [], all = Math.max(4, line + 1);
   while (out.length < n) {
-    const m = new Model(), story: Step[] = [], length = 4 + dice(5);
+    const m = new Model(), story: Step[] = [], length = line + 4 + dice(5);
+    const put = (s: Step) => { m.step(s); story.push(s); };
+    for (let at = 0; at < line; at++) put({ do: "says", at, body: dice(4) ? `d${at}` : null, names: at ? [["waiting", at - 1]] : [] });
     while (story.length < length) {
-      const at = dice(4), roll = dice(20), body = dice(5) < 2 ? null : `d${story.length}`, live = m.find("live", at);
-      let s: Step;
-      if (roll < 2) { if (live && !live.approved) continue; s = { do: "own", at, body }; }
-      else if (roll < 3) { if (live) continue; s = { do: "unseen", at, body }; }
-      else if (roll < 6) { if (!m.find("waiting", at)) continue; s = { do: roll < 5 ? "yes" : "no", at }; }
+      const at = dice(all), roll = dice(26), body = dice(5) < 2 ? null : `d${story.length}`, live = m.find("live", at), waiting = m.find("waiting", at);
+      if (roll < 2) { if (!live || live.approved) put({ do: "own", at, body }); }
+      else if (roll < 3) { if (!live) put({ do: "unseen", at, body }); }
+      else if (roll < (line ? 10 : 6)) { if (waiting) put({ do: dice(3) ? "yes" : "no", at }); }
+      else if (roll < 13) { if (!live && m.find("gone", at)) put({ do: "back", at }); }
+      else if (roll < 14) { if (live) put({ do: dice(2) ? "away" : "drop", at }); }
+      else if (roll < 15) { if (waiting) put({ do: "edit", at, body }); }
       else {
-        const can = m.rows.filter(r => r.state !== "deleted" && r !== m.find("waiting", at)), names: [Which, number][] = [];
+        const can = m.rows.filter(r => r.state !== "deleted" && r !== waiting), names: [Which, number][] = [];
         for (let k = can.length ? [0, 1, 1, 1, 2, 3][dice(6)] : 0; k > 0; k--) {
           const r = can[dice(can.length)], name: [Which, number] = [r.state === "archived" ? "gone" : r.state as Which, r.at];
           if (!names.some(o => o.join() === name.join())) names.push(name);
         }
-        s = { do: "says", at, body, names };
+        put({ do: "says", at, body, names });
       }
-      m.step(s); story.push(s);
     }
     const w = m.rows.filter(r => r.state === "waiting").length;
-    if (w >= 2 && w <= waits && m.rows.some(r => r.state === "waiting" && r.to.size)) out.push(story);
+    if (w >= 2 && w <= waits && m.rows.some(r => r.state === "waiting" && r.over.size)) out.push(story);
   }
   return out;
 }
-const times = Number(process.env.APPROVE_ORDER_TIMES ?? 1);
+const times = Number(process.env.APPROVE_ORDER_TIMES ?? 1), seed = Number(process.env.APPROVE_ORDER_SEED ?? 20270130);
 test("longer sequences at random, with everything mixed, end as saved in every order", async t => {
-  check(t, await compare(atRandom(1500 * times, Number(process.env.APPROVE_ORDER_SEED ?? 20270130), 4), 3));
+  check(t, await compare(atRandom(1500 * times, seed, 4), 3));
 });
 
+test("lines of six and more, with some decided, restored, edited, deleted and saved again, end as saved in every order", async t => {
+  check(t, await compare(atRandom(500 * times, seed + 1, 4, 6), 3));
+});
+
+test("a page from before the last step decides only what it showed", async t => {
+  const stories = [...every(4), ...atRandom(1200 * times, seed + 2, 4), ...atRandom(600 * times, seed + 3, 9, 6)].filter(s => s.length > 1);
+  const got = await inDatabase(stories, "stale"), wrong: string[] = [];
+  let through = 0, refused = 0;
+  stories.forEach((story, i) => {
+    const count = (m: Model) => m.rows.filter(r => r.state === "waiting").sort((a, b) => a.at - b.at);
+    /** What the page has on screen for one that waits: it, all it replaces and the active one with its summary. */
+    const page = (m: Model, r: Row) => JSON.stringify([r, ...m.rows.filter(o => o !== r && o.state !== "deleted" && (r.over.has(o) || (o.state === "live" && o.at === r.at)))]
+      .map(o => [m.rows.indexOf(o), o.state, o.body, o.approved, o.by && m.rows.indexOf(o.by), [...o.over].filter(x => x.state !== "deleted").map(x => m.rows.indexOf(x)).sort()]));
+    const was = new Model(), now = new Model();
+    for (const s of story.slice(0, -1)) was.step(s);
+    for (const s of story) now.step(s);
+    count(was).forEach((r, k) => {
+      const mine = now.rows[was.rows.indexOf(r)], [outcome, , active, waiting] = got[i][k].split("|");
+      const want = mine.state !== "waiting" ? "gone" : page(was, r) === page(now, mine) ? "approved" : "changed";
+      const left = now.left(want === "approved" ? [mine] : [], []), is = JSON.parse(active) as Record<string, string | null>;
+      const same = Object.keys(is).sort().join() === Object.keys(left.active).sort().join() && Object.entries(is).every(([at, body]) => left.active[at].includes(body)) && waiting === left.waiting.join();
+      if (outcome !== want || !same) wrong.push(`${story.map(tell).join(" / ")} => a stale page for ${r.at}: ${outcome}, active ${active} waiting [${waiting}], not ${want}, ${JSON.stringify(left.active)} [${left.waiting}]`);
+      if (outcome === "approved") through++; else refused++;
+    });
+  });
+  t.diagnostic(`${stories.length} sequences, ${through} decisions gone through, ${refused} refused, ${wrong.length} wrong`);
+  assert.deepEqual(wrong.slice(0, 10), [], `${wrong.length}`);
+});
+
+const LETTERS = "zyxwvut";
 test("and the same through an app and the Review page", async t => {
-  const stories = atRandom(60 * times, 5, 4), wrong: string[] = [];
+  const stories = [...atRandom(45 * times, 5, 4), ...atRandom(25 * times, 6, 4, 6)], wrong: string[] = [];
   let decisions = 0;
   const run = async (story: Step[], i: number) => {
-    const u = await signUp(), m = new Model(), ids = new Map<Row, string>(), name = (at: number) => `Synthetic order ${"zyxw"[at]}`;
+    const u = await signUp(), m = new Model(), ids = new Map<Row, string>(), name = (at: number) => `Synthetic order ${LETTERS[at]}`;
     const app = await mcp(h, (await personalToken(h, u, "write", "Synthetic")).token);
     const review = async (on: boolean) => assert.equal((await web(h, u, "/settings", { method: "PATCH", body: { review_writes: on } })).status, 200);
     /** Pressed on the page as it is now. One that no longer waits isn't on it. */
@@ -292,14 +426,22 @@ test("and the same through an app and the Review page", async t => {
     };
     const differs = async (path: string, yes: Row[], no: Row[]) => {
       const { data } = await admin().from("memories").select("summary, body, status").eq("owner_id", u.id).in("status", ["active", "staged"]).order("summary");
-      const at = (r: any) => "zyxw".indexOf(r.summary.at(-1)), rows = data ?? [], want = m.left(yes, no);
+      const at = (r: any) => LETTERS.indexOf(r.summary.at(-1)), rows = data ?? [], want = m.left(yes, no);
       const active = Object.fromEntries(rows.filter(r => r.status === "active").map(r => [at(r), r.body])), waiting = rows.filter(r => r.status === "staged").map(at).sort();
       if (Object.keys(active).sort().join() !== Object.keys(want.active).sort().join() || Object.entries(active).some(([k, body]) => !want.active[k].includes(body)) || waiting.join() !== want.waiting.join())
         wrong.push(`${story.map(tell).join(" / ")} =>${path}: ${JSON.stringify(active)} [${waiting}], not ${JSON.stringify(want.active)} [${want.waiting}]`);
     };
     await review(true);
     for (const s of story) {
-      if (!("body" in s)) await decide(m.find("waiting", s.at)!, s.do === "yes");
+      const live = ids.get(m.find("live", s.at)!), waiting = ids.get(m.find("waiting", s.at)!), gone = ids.get(m.find("gone", s.at)!);
+      const patch = async (id: string, body: object) => { const r = await web(h, u, `/memories/${id}`, { method: "PATCH", body }); assert.equal(r.status, 200, `${story.map(tell).join(" / ")}: ${JSON.stringify(r.body)}`); };
+      if (!("body" in s)) {
+        if (s.do === "back") await patch(gone!, { status: "active" });
+        else if (s.do === "away") await patch(live!, { status: "archived" });
+        else if (s.do === "drop") assert.equal((await web(h, u, `/memories/${live}`, { method: "DELETE" })).status, 204);
+        else await decide(m.find("waiting", s.at)!, s.do === "yes");
+      }
+      else if (s.do === "edit") await patch(waiting!, { body: s.body });
       else if (s.do === "own") {
         const r = await web(h, u, "/memories", { body: { summary: name(s.at), body: s.body ?? undefined, cues: [`cue ${s.at}`], seen: m.find("live", s.at) ? await seen(u.id, name(s.at)) : undefined } });
         assert.ok(r.status < 300, JSON.stringify(r.body));

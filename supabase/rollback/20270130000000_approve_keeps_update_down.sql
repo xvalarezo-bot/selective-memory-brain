@@ -1,19 +1,17 @@
 -- Undoes supabase/migrations/20270130000000_approve_keeps_update.sql: approving
 -- an update keeps the old details again, and a correction leaves the waiting
--- memory it replaces in Review. Put the server before it back first: the new one
--- rejects through memory_erase. That server also works without this, so run it
--- only to undo the database too.
+-- memory it replaces in Review. Put the server before it back first. That server
+-- also works without this, so run it only to undo the database too.
 --
--- Nothing already decided comes back. What waits keeps what its app named, 20 at
--- most as before, and no longer what follows from it. A memory that was replaced
+-- Nothing already decided comes back. What waits keeps the first 20 of what it
+-- replaces, the most a list could hold before: what its app named comes first,
+-- and some of what follows from it can stay. A memory that was replaced
 -- while it waited stays in the archive, where that server lets an app that has
 -- its id read it.
 --
 -- Not a migration: `supabase db push` never runs this folder. Run it by hand.
 begin;
-drop trigger memories_staged_twin on public.memories;
-drop trigger memories_staged_leaves_update on public.memories;
-drop trigger memories_staged_leaves_delete on public.memories;
+drop trigger memories_staged_new on public.memories;
 create or replace function public.memories_staged_targets() returns trigger
 language plpgsql security invoker set search_path = public, pg_temp as $$
 begin
@@ -30,8 +28,8 @@ begin
 end;
 $$;
 
-update public.memories set staged_supersedes = (coalesce(staged_names, staged_supersedes))[1:20]
- where status = 'staged' and cardinality(staged_supersedes) > 0;
+update public.memories set staged_supersedes = staged_supersedes[1:20]
+ where cardinality(staged_supersedes) > 20;
 alter table public.memories add constraint memories_staged_supersedes_check check (cardinality(staged_supersedes) <= 20);
 
 create or replace function public.memory_write_batch(
@@ -276,9 +274,6 @@ begin
   return 'restored';
 end $$;
 
-drop function public.memories_staged_twin(), public.memories_staged_leaves(), public.memory_erase(uuid, uuid, integer, text, boolean),
-  public.memory_staged_one(uuid, uuid, uuid, uuid), public.memory_staged_names(uuid, uuid, uuid[]), public.memory_staged_again(uuid, uuid[]),
-  public.memory_staged_all(uuid, uuid, uuid[]), public.memory_staged_twins(uuid, uuid, uuid[]);
-alter table public.memories drop column staged_names;
+drop function public.memories_staged_new(), public.memory_staged_said(uuid, uuid, uuid[], uuid[]);
 delete from supabase_migrations.schema_migrations where version = '20270130000000';
 commit;

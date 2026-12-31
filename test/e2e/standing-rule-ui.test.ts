@@ -396,6 +396,23 @@ test("approving a correction takes the one it corrects out of Review, and says h
   assert.deepEqual([(await full(first.id)).status, (await full(first.id)).superseded_by, (await full(fix.id)).status], ["archived", fix.id, "active"]);
 });
 
+test("Review counts only what approving replaces, once one in the line was rejected", async () => {
+  const a = await account();
+  const one = await seed(a.id, plain), two = await seed(a.id, { type: "semantic", staged_supersedes: [one.id], staged_reason: "SUPERSEDED" });
+  const three = await seed(a.id, { type: "semantic", staged_supersedes: [two.id], staged_reason: "SUPERSEDED" });
+  await signInApp(a);
+  await go("/review");
+  const row = (m: { summary: string }) => until("its row", () => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="review-pick"]')].find(x => x.textContent?.includes(m.summary)));
+  assert.match((await row(three)).textContent!, /Replaces 2 memories once approved/);
+  await act(async () => { (await row(two)).click(); });
+  await until("the one between", () => document.querySelector("#proposed-title")?.textContent === two.summary);
+  await click("Reject");
+  await until("one waiting", () => picks() === 1 && /Replaces 1 memory once approved/.test(document.querySelector('[data-testid="review-pick"]')!.textContent!));
+  await click("Approve");
+  await until("nothing waiting", () => picks() === 0);
+  assert.deepEqual([(await full(one.id)).status, (await full(three.id)).status], ["archived", "active"]);
+});
+
 test("a merge whose source was deleted meanwhile says so once, and can then be approved", async () => {
   const a = await account();
   const one = await seed(a.id, plain), two = await seed(a.id, plain);

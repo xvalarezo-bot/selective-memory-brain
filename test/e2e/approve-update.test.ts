@@ -33,7 +33,7 @@ const live = async (u: User) => ((await admin().from("memories").select("summary
 /** What Review has on screen: the memories that wait, and what deciding each one also touches. */
 async function page(u: User) {
   const [list, more] = await Promise.all([web(h, u, "/memories?status=staged&limit=200"), web(h, u, "/memories/review-duplicates")]);
-  return { waiting: list.body.memories as any[], ...more.body as { duplicates: any[]; updates?: any[]; individual: string[]; touches: Record<string, any[]> } };
+  return { waiting: list.body.memories as any[], ...more.body as { duplicates: any[]; updates?: any[]; individual: string[]; touches: Record<string, any[]>; replaces: Record<string, number> } };
 }
 type Page = Awaited<ReturnType<typeof page>>;
 /** The button Review shows for it, pressed on that page. */
@@ -240,6 +240,55 @@ test("one restored after its correction was approved is still replaced by the ne
   }
 });
 
+// ---------------------------------------------------------------- Codex on c8da78f
+test("a long line, decided from the middle, then one restored and one saved again: the last correction still replaces all of it", async () => {
+  // Medium 1: with E approved first and F saved again, $10 stayed beside $60.
+  for (const first of [["A", "B", "C", "D", "E"], ["E"], ["C", "E"], ["-C", "E"], ["-E", "D"]]) for (const again of [true, false]) {
+    const a = await account(), ids: Record<string, string> = {}, line = ["A", "B", "C", "D", "E", "F"], name = `${first.join(" ")}${again ? ", saved again" : ""}`;
+    for (const [i, l] of line.entries()) ids[l] = await says(a, `Synthetic gym costs $${i + 1}0`, { supersedes: i ? [ids[line[i - 1]]] : [] });
+    const G = await says(a, "Synthetic gym costs $70");
+    for (const step of first) assert.ok((await (step.startsWith("-") ? reject : approve)(a.u, await page(a.u), ids[step.replace("-", "")])).status < 300, name);
+    assert.equal((await web(h, a.u, `/memories/${ids.A}`, { method: "PATCH", body: { status: "active" } })).status, 200, name);
+    if (again) assert.equal(await says(a, "Synthetic gym costs $60", { supersedes: [G] }), ids.F);
+    const p = await page(a.u);
+    assert.ok(p.touches[ids.F].some(t => t.id === ids.A && t.status === "active"), `${name}: Review says it takes the restored one`);
+    assert.equal((await approve(a.u, p, ids.F)).status, 200, name);
+    assert.deepEqual((await live(a.u)).map(m => m.summary), ["Synthetic gym costs $60"], name);
+    assert.deepEqual((await page(a.u)).waiting.map(w => w.summary), again ? [] : ["Synthetic gym costs $70"], name);
+    await close(a);
+  }
+});
+
+test("a decision writes nothing in a memory the page didn't list, whatever another tab did to it meanwhile", async () => {
+  // Medium 2: the update's cleared details came back as the ones of the memory the correction replaced.
+  for (const [what, body] of [["cleared", null], ["emptied", " "], ["edited", "typed in another tab"], ["left alone", undefined]] as const) {
+    const a = await account(), L = await own(a, "Synthetic gym costs $10", "original");
+    const C = await says(a, "Synthetic gym costs $20", { supersedes: [L] }), U = await says(a, "Synthetic gym costs $10", { body: "new", supersedes: [C] });
+    const p = await page(a.u);
+    if (body !== undefined) assert.equal((await web(h, a.u, `/memories/${U}`, { method: "PATCH", body: { body } })).status, 200);
+    const was = await row(U);
+    assert.ok(!p.touches[C].some(t => t.id === U));
+    assert.equal((await approve(a.u, p, C)).status, 200, what);
+    assert.deepEqual(await row(U), was, what);
+    await close(a);
+  }
+});
+
+test("Review counts what approving takes: not one that is gone, or in the archive already", async () => {
+  // Low: C still counted two after B was rejected.
+  for (const how of ["reject", "approve", "deleted", "archived"] as const) {
+    const a = await account(), A = await says(a, "Synthetic gym costs $10"), B = await says(a, "Synthetic gym costs $20", { supersedes: [A] }), C = await says(a, "Synthetic gym costs $30", { supersedes: [B] });
+    assert.equal((await page(a.u)).replaces[C], 2);
+    if (how === "reject" || how === "deleted") assert.equal((await reject(a.u, await page(a.u), B)).status, 204);
+    if (how === "approve" || how === "archived") assert.equal((await approve(a.u, await page(a.u), B)).status, 200);
+    if (how === "archived") assert.equal((await web(h, a.u, `/memories/${B}`, { method: "PATCH", body: { status: "archived" } })).status, 200);
+    if (how === "deleted") assert.equal((await reject(a.u, await page(a.u), A)).status, 204);
+    const p = await page(a.u), takes = p.touches[C]?.filter(t => t.status !== "archived") ?? [];
+    assert.deepEqual([p.replaces[C] ?? 0, takes.length], how === "deleted" || how === "archived" ? [0, 0] : [1, 1], how);
+    await close(a);
+  }
+});
+
 test("approving a merge folds a source that waits like the others, and carries its evidence", async () => {
   const a = await account();
   const one = await own(a, "Synthetic gym costs $40", "one"), two = await says(a, "Synthetic gym is forty dollars");
@@ -421,7 +470,7 @@ test("all an app can name at once is replaced, with what those replace", async (
   const ash = await many(20, "ash");
   assert.equal(await says(a, "Synthetic second", { supersedes: ash }), B);
   const list = (await row(B)).staged_supersedes as string[];
-  assert.deepEqual([list.length, list.slice(0, 36), list.slice(36).sort()], [56, [...named, ...ash], [...oak].sort()], "those it named come first");
+  assert.deepEqual([list.slice(0, 16), [...list].sort()], [named, [...named, ...oak, ...ash].sort()], "those it named first come first");
   assert.equal((await approve(a.u, await page(a.u), B)).status, 200);
   assert.deepEqual((await live(a.u)).map(m => m.summary), ["Synthetic second"]);
   await close(a);

@@ -798,14 +798,15 @@ export class Brain {
 
   /** Deletes a memory for good, only as it was seen when that is said: the
    *  version and the status, which the version doesn't count. One restored or
-   *  archived meanwhile stays. One step (memory_erase), so nothing fits in between. */
+   *  archived meanwhile stays. One statement, so nothing fits in between. */
   private async erase(id: string, what: string, seen?: Seen, staged = false): Promise<boolean> {
     if (!isUuid(id)) return false;
-    const { data, error } = await this.db.rpc("memory_erase", {
-      p_owner: this.ownerId, p_id: id, p_version: seen?.version ?? null, p_status: seen?.status ?? null, p_waiting: staged,
-    });
+    let q = this.db.from("memories").delete().eq("owner_id", this.ownerId).eq("id", id);
+    if (staged) q = q.eq("status", "staged");
+    if (seen) q = q.eq("version", seen.version).eq("status", seen.status);
+    const { data, error } = await q.select("id");
     fail(what, error);
-    if (data === true) return true;
+    if (data?.length) return true;
     const now = seen ? await this.get(id) : null;
     if (now && (!staged || now.status === "staged")) throw new MemoryChanged(id);
     return false;
@@ -865,7 +866,9 @@ export class Brain {
     const updates: ReviewUpdate[] = [];
     const individual: string[] = [];
     const touches: ReviewTouches = {};
-    if (!staged.length) return { duplicates, updates, individual, touches };
+    /** How many approving each one takes out of use: the ones it replaces that are there, and not in the archive already. */
+    const replaces: Record<string, number> = {};
+    if (!staged.length) return { duplicates, updates, individual, touches, replaces };
     const byNorm = new Map<string, string[]>();
     for (const row of staged) {
       const ids = byNorm.get(row.summary_norm) ?? [];
@@ -896,6 +899,7 @@ export class Brain {
       const match = matches.get(m.summary_norm);
       const all = new Map([...(match ? [match] : []), ...m.staged_supersedes.map(v => replaced.get(v)).filter(o => !!o)].map(o => [o.id, o]));
       if (all.size) touches[m.id] = [...all.values()].map(({ id, version, status }) => ({ id, version, status }));
+      replaces[m.id] = [...all.values()].filter(o => o.id !== match?.id && o.status !== "archived").length;
     }
     for (let i = 0; i < comparisons.length; i += 100) {
       const { data, error } = await this.db.from("memories")
@@ -912,7 +916,7 @@ export class Brain {
         }
       }
     }
-    return { duplicates, updates, individual, touches };
+    return { duplicates, updates, individual, touches, replaces };
   }
 
   /** The owner turns a staged memory down. It never woke, so it is deleted. */

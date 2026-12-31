@@ -24,6 +24,8 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [updates, setUpdates] = useState<Map<string, ReviewDuplicate["memory"]>>(new Map());
   /** The memories approving each one also touches (the one it matches, the ones it replaces), as they were when the page loaded. */
   const [touches, setTouches] = useState<Record<string, Seen[]>>({});
+  /** How many memories approving each one takes out of use. */
+  const [replaces, setReplaces] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // The waiting items didn't load: never shown as "nothing to review".
@@ -48,6 +50,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
     ...allItems.map(m => m.actor), ...allTodos.map(d => d.added_by), ...allProjects.map(p => p.opened_by),
     ...allChanges.map(c => c.actor), ...allLinks.map(l => l.created_by), ...dreams.map(d => d.created_by),
   ];
+  const takes = (m: Memory) => replaces[m.id] ?? m.staged_supersedes.length;
   const memoryKind = (m: Memory) => m.staged_reason === "MERGED" ? "merge"
     : m.staged_reason || m.staged_supersedes.length || dups.has(m.id) ? "replace" : m.type;
   const matches = (actor: string, category: keyof typeof kinds) => (!app || app === sourceKey(actor)) && (!kind || kind === category);
@@ -89,10 +92,10 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
         api<{ todos: Todo[] }>("/todos/staged"),
         api<{ projects: Project[]; changes: (LogEntry & { project_title: string })[] }>("/projects/staged"),
         api<{ links: StagedLink[] }>("/links/staged"),
-        api<{ duplicates: ReviewDuplicate[]; updates?: ReviewDuplicate[]; individual: string[]; touches?: Record<string, Seen[]> }>("/memories/review-duplicates"),
+        api<{ duplicates: ReviewDuplicate[]; updates?: ReviewDuplicate[]; individual: string[]; touches?: Record<string, Seen[]>; replaces?: Record<string, number> }>("/memories/review-duplicates"),
       ]);
       clearSelection();
-      setIndividual(new Set(dp.individual)); setTouches(dp.touches ?? {});
+      setIndividual(new Set(dp.individual)); setTouches(dp.touches ?? {}); setReplaces(dp.replaces ?? {});
       setDups(new Map(dp.duplicates.map(d => [d.staged_id, d.memory])));
       setUpdates(new Map((dp.updates ?? []).map(d => [d.staged_id, d.memory])));
       setItems(r.memories); setTodos(td.todos); setProjects(pj.projects); setChanges(pj.changes); setLinks(ln.links); setError(null); setLoadFailed(false);
@@ -278,14 +281,14 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
                     <span className="when">{t.ago(m.created_at)}</span>
                   </span>
                   <span className="row-title">{m.summary}</span>
-                  {(m.staged_supersedes.length > 0 || dups.get(m.id)) && <span className="pill warn">
-                    {dups.get(m.id) ? t.review.replace : m.staged_reason === "MERGED" ? t.review.merges(m.staged_supersedes.length) : t.review.replaces(m.staged_supersedes.length)}
+                  {(takes(m) > 0 || dups.get(m.id)) && <span className="pill warn">
+                    {dups.get(m.id) ? t.review.replace : m.staged_reason === "MERGED" ? t.review.merges(takes(m)) : t.review.replaces(takes(m))}
                   </span>}
                 </button>
               </div>
             ))}
           </div>
-          {current && <Proposed key={current.id} m={current} dup={dups.get(current.id)} updates={updates.get(current.id)} edit={edit?.id === current.id ? edit : null} busy={busy === current.id}
+          {current && <Proposed key={current.id} m={current} takes={takes(current)} dup={dups.get(current.id)} updates={updates.get(current.id)} edit={edit?.id === current.id ? edit : null} busy={busy === current.id}
             onEdit={setEdit} onSaveEdit={saveEdit} onAct={what => act(current, what)} />}
         </div>
       )}
@@ -386,8 +389,8 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
 
 /** The memory picked: what it says, which app suggested it, and that it stays
  *  out of recall until approved. Its wording can change before approval. */
-function Proposed({ m, dup, updates, edit, busy, onEdit, onSaveEdit, onAct }: {
-  m: Memory; dup?: ReviewDuplicate["memory"]; updates?: ReviewDuplicate["memory"]; edit: Edit | null; busy: boolean;
+function Proposed({ m, takes, dup, updates, edit, busy, onEdit, onSaveEdit, onAct }: {
+  m: Memory; takes: number; dup?: ReviewDuplicate["memory"]; updates?: ReviewDuplicate["memory"]; edit: Edit | null; busy: boolean;
   onEdit: (e: Edit | null) => void; onSaveEdit: (e: FormEvent) => void; onAct: (what: "approve" | "reject" | "replace") => void;
 }) {
   const { t } = useT();
@@ -422,8 +425,8 @@ function Proposed({ m, dup, updates, edit, busy, onEdit, onSaveEdit, onAct }: {
             </p>
             <p className="lock-note"><Icon name="lock" className="" /> {t.review.outOfRecall}</p>
             {m.type === "procedural" && <span className="hint" data-testid="review-rule-note">{t.review.ruleNote}</span>}
-            {m.staged_supersedes.length > 0 && (
-              <span className="pill warn">{m.staged_reason === "MERGED" ? t.review.merges(m.staged_supersedes.length) : t.review.replaces(m.staged_supersedes.length)}</span>
+            {takes > 0 && (
+              <span className="pill warn">{m.staged_reason === "MERGED" ? t.review.merges(takes) : t.review.replaces(takes)}</span>
             )}
             {dup && (
               <div className="review-dup" data-testid="review-duplicate">

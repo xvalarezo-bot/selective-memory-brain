@@ -5,224 +5,128 @@
 -- lost its new details as it was approved, and a memory that replaced one
 -- still waiting left that one in Review: approved later, both were active.
 --
--- The order things were said in is only known as they are saved, so that is
--- when what replaces what is worked out, and never while deciding:
+-- staged_supersedes now holds everything approving a waiting memory replaces,
+-- to the end of the line: what its app named, and all that the waiting ones
+-- among those replace. The order things were said in is only known as they are
+-- saved, so a list is worked out then, and only then. Approving, rejecting
+-- and archiving never work one out again: each list is already whole, so
+-- nothing has to be handed on when a memory leaves Review. Review counts what
+-- is in the list and checks each version, and memory_approve archives exactly
+-- that.
 --
---   staged_names       what a waiting memory replaces itself: the ones its app
---                      named, each with the other memory of the same summary
---                      (an active one and the update to it that waits).
---   staged_supersedes  all that approving it replaces: those, what the waiting
---                      ones among them replace, and so on to the end. Review
---                      counts them and checks each one's version, and
---                      memory_approve archives exactly them.
---
--- Five things keep both true, each under the account's 'memories:' lock:
---   * A memory that says it replaces others has the last word: none that it now
---     replaces, however far along, still replaces it. So there is never a circle.
---   * Whatever that changes is worked out again for all who reach it.
---   * An update to an active memory is replaced by whatever replaces that one,
---     unless the update says otherwise.
---   * Once an update is approved, it and the memory it updates are one, which
---     only those that replaced both still replace.
---   * One that stops waiting (approved, replaced or rejected) leaves what it
---     replaced to those that name it, so nothing is lost with it.
+-- After a save (memory_staged_said):
+--   * It replaces what it names, the other memory with the same summary as one
+--     of those (an active one, or the update to it that waits), and all that
+--     the waiting ones among them replace.
+--   * It has the last word: none of those replaces it any more. So two that
+--     wait never replace each other, however many are between them.
+--   * Whatever still replaces it also replaces all it does.
+--   * A new update to an active memory is replaced by whatever replaces that
+--     one, unless the update says otherwise. The other way round too: a memory
+--     restored while an update to it waits (memory_restore_capped).
+-- One decision takes from lists: an update that was approved and the memory it
+-- updates are one from then on, which only those that replaced both still
+-- replace (memory_approve). An id that was deleted since can stay in a list, as
+-- before, and means nothing: approving passes over it, and Review doesn't count
+-- it (src/brain.ts).
 --
 -- staged_reason on an archived memory: it was replaced while it still waited,
 -- so the owner never approved it. Apps can't read it, as before (src/mcp.ts).
 -- Restoring it makes it an ordinary memory.
 --
--- No signature changes, so the server that runs before this one keeps working.
--- It goes before or after 20270129000000 (Review off at sign-up): neither
--- touches what the other does.
+-- No signature changes and no column is added, so the server that runs before
+-- this one keeps working. It goes before or after 20270129000000 (Review off at
+-- sign-up): neither touches what the other does.
 
--- Null: worked out before this, or put back from an older backup. Then
--- staged_supersedes holds the names. No version counts it: what a decision
--- does is in staged_supersedes, which one does.
-alter table public.memories add column staged_names uuid[];
 -- A list was 20 at most, as many as an app can name. All that follows from
 -- them can be more, and one left out would stay active beside its correction.
 alter table public.memories drop constraint memories_staged_supersedes_check;
 
--- The memories an app named, in its order, each with the others under the same
--- summary, active or waiting. Gone ones, another account's and itself are left out.
-create function public.memory_staged_twins(p_owner uuid, p_id uuid, p_names uuid[]) returns uuid[]
-language sql stable security invoker set search_path = public, pg_temp as $$
-  with named as (
-    select m.id, m.status, m.summary_norm, min(u.ord) as ord
-      from unnest(p_names) with ordinality u(id, ord) join public.memories m on m.owner_id = p_owner and m.id = u.id
-     where m.id <> p_id group by m.id, m.status, m.summary_norm),
-  twins as (
-    select t.id, min(n.ord) as ord from named n join public.memories t
-        on t.owner_id = p_owner and t.summary_norm = n.summary_norm and t.status in ('active', 'staged')
-     where n.status in ('active', 'staged') and t.id <> p_id and t.id not in (select id from named)
-     group by t.id)
-  select coalesce(array_agg(id order by twin, ord, id), '{}')
-    from (select id, ord, false as twin from named union all select id, ord, true from twins) a
-$$;
-
--- Everything that follows from these names, them included and first. Only a
--- memory that waits replaces anything.
-create function public.memory_staged_all(p_owner uuid, p_id uuid, p_names uuid[]) returns uuid[]
-language sql stable security invoker set search_path = public, pg_temp as $$
-  with recursive r(id) as (
-    select unnest(p_names)
-    union
-    select n.id from r join public.memories m on m.owner_id = p_owner and m.id = r.id and m.status = 'staged'
-     cross join lateral unnest(coalesce(m.staged_names, m.staged_supersedes)) n(id))
-  select coalesce(array_agg(r.id order by array_position(p_names, r.id), r.id), '{}')
-    from r join public.memories m on m.owner_id = p_owner and m.id = r.id where r.id <> p_id
-$$;
-
--- Works staged_supersedes out again for these waiting memories and all that reach them.
-create function public.memory_staged_again(p_owner uuid, p_ids uuid[]) returns void
-language sql security invoker set search_path = public, pg_temp as $$
-  update public.memories m set staged_names = n.names, staged_supersedes = n.everything
-    from (select w.id, coalesce(w.staged_names, w.staged_supersedes) as names,
-                 public.memory_staged_all(p_owner, w.id, coalesce(w.staged_names, w.staged_supersedes)) as everything
-            from public.memories w
-           where w.owner_id = p_owner and w.status = 'staged' and (w.id = any (p_ids) or w.staged_supersedes && p_ids)) n
-   where m.id = n.id and m.staged_supersedes is distinct from n.everything
-$$;
-
--- A waiting memory was saved again and names these: they are added to what it
--- replaces, and it has the last word over each one it now reaches.
-create function public.memory_staged_names(p_owner uuid, p_id uuid, p_names uuid[]) returns void
-language plpgsql security invoker set search_path = public, pg_temp as $$
-declare
-  v_names uuid[];
-  v_all uuid[];
-begin
-  v_names := public.memory_staged_twins(p_owner, p_id, p_names);
-  if cardinality(v_names) = 0 then return; end if;
-  perform 1 from public.memories where owner_id = p_owner and id = any (v_names) order by id for key share;
-  select array(select x from unnest(coalesce(staged_names, staged_supersedes) || v_names) with ordinality u(x, o) group by x order by min(o))
-    into v_names from public.memories where owner_id = p_owner and id = p_id and status = 'staged';
-  if not found then return; end if;
-  v_all := public.memory_staged_all(p_owner, p_id, v_names);
-  update public.memories set staged_names = array_remove(coalesce(staged_names, staged_supersedes), p_id)
-   where owner_id = p_owner and status = 'staged' and id = any (v_all) and p_id = any (coalesce(staged_names, staged_supersedes));
-  update public.memories set staged_names = v_names where owner_id = p_owner and id = p_id;
-  -- All that changes for reached this one until now, the silenced ones too.
-  perform public.memory_staged_again(p_owner, array[p_id]);
-end;
-$$;
-
--- An active memory and the update that waits for it become one, p_kept. Only
--- those that replaced both replace that one: an update said after a correction
--- isn't undone by it because it was folded into the memory that was.
-create function public.memory_staged_one(p_owner uuid, p_live uuid, p_waiting uuid, p_kept uuid) returns void
-language plpgsql security invoker set search_path = public, pg_temp as $$
-declare
-  v_both uuid[];
-  v_some uuid[];
-begin
-  select coalesce(array_agg(id) filter (where staged_supersedes @> array[p_live, p_waiting]), '{}'), coalesce(array_agg(id), '{}') into v_both, v_some
-    from public.memories where owner_id = p_owner and status = 'staged' and id <> p_waiting and staged_supersedes && array[p_live, p_waiting];
-  update public.memories set staged_names = array_remove(coalesce(staged_names, staged_supersedes), p_kept)
-   where id = any (v_some) and id <> all (v_both) and p_kept = any (coalesce(staged_names, staged_supersedes));
-  -- Those that reached it only through one that no longer does. The rest stay as they are, version and all.
-  update public.memories set staged_names = coalesce(staged_names, staged_supersedes) || p_kept
-   where id = any (v_both) and p_kept <> all (public.memory_staged_all(p_owner, id, coalesce(staged_names, staged_supersedes)));
-  perform public.memory_staged_again(p_owner, v_some);
-end;
-$$;
-
--- As before, a list holds only this account's memories that exist, locked as a
--- foreign key would lock them. A new one that waits also gets all that follows.
+-- As before, a list only ever takes in this account's memories that exist, each
+-- locked as a foreign key would lock it. Now an update checks only the ids that
+-- are new to the list: checking all of them each time took seconds where
+-- hundreds wait in a line.
 create or replace function public.memories_staged_targets() returns trigger
 language plpgsql security invoker set search_path = public, pg_temp as $$
+declare
+  v_had uuid[] := case when tg_op = 'UPDATE' then old.staged_supersedes else '{}' end;
+  v_new uuid[] := array(select unnest(new.staged_supersedes) except select unnest(v_had) except select new.id);
+  v_there uuid[];
 begin
-  perform 1 from public.memories
-    where owner_id = new.owner_id and id = any (new.staged_supersedes) and id <> new.id
-    order by id for key share;
-  select coalesce(array_agg(k.id order by k.ord), '{}') into new.staged_supersedes
-    from (select distinct on (u.id) u.id, u.ord
-            from unnest(new.staged_supersedes) with ordinality as u(id, ord)
-           where u.id <> new.id
-             and exists (select 1 from public.memories m where m.owner_id = new.owner_id and m.id = u.id)
-           order by u.id, u.ord) k;
-  if tg_op = 'INSERT' and new.status = 'staged' then
-    new.staged_names := public.memory_staged_twins(new.owner_id, new.id, new.staged_supersedes);
-    new.staged_supersedes := public.memory_staged_all(new.owner_id, new.id, new.staged_names);
-  end if;
+  perform 1 from public.memories where owner_id = new.owner_id and id = any (v_new) order by id for key share;
+  v_there := array(select id from public.memories where owner_id = new.owner_id and id = any (v_new));
+  new.staged_supersedes := array(select id from unnest(new.staged_supersedes) with ordinality u(id, ord)
+    where id = any (v_there) or (id = any (v_had) and id <> new.id) group by id order by min(ord));
   return new;
 end;
 $$;
 
--- A new one that waits under the summary of a memory others already replace:
--- they replace it too, but for those it replaces itself.
-create function public.memories_staged_twin() returns trigger
+-- p_id, which waits, was just saved and names p_names. p_as: the other memories
+-- with its summary, given when it is new. Under the account's 'memories:' lock,
+-- which every save holds.
+create function public.memory_staged_said(p_owner uuid, p_id uuid, p_names uuid[], p_as uuid[] default '{}') returns void
 language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
-  v_twins uuid[];
+  v_all uuid[];
 begin
-  select array_agg(id) into v_twins from public.memories
-   where owner_id = new.owner_id and summary_norm = new.summary_norm and status in ('active', 'staged') and id <> new.id;
-  if v_twins is null then return null; end if;
-  update public.memories set staged_names = coalesce(staged_names, staged_supersedes) || new.id
-   where owner_id = new.owner_id and status = 'staged' and id <> new.id and id <> all (new.staged_supersedes)
-     and coalesce(staged_names, staged_supersedes) && v_twins;
-  if found then
-    perform public.memory_staged_again(new.owner_id, array(select id from public.memories
-      where owner_id = new.owner_id and status = 'staged' and new.id = any (staged_names)));
-  end if;
-  return null;
+  with named as (
+    select m.id, m.status, m.summary_norm, u.ord from unnest(p_names) with ordinality u(id, ord)
+      join public.memories m on m.owner_id = p_owner and m.id = u.id and m.id <> p_id),
+  meant as (
+    select id, status, 1 as part, ord from named
+    union all
+    select t.id, t.status, 2, n.ord from named n join public.memories t on t.owner_id = p_owner and t.summary_norm = n.summary_norm
+     where n.status in ('active', 'staged') and t.status in ('active', 'staged') and t.id <> n.id and t.id <> p_id),
+  every as (
+    select x.id, 0 as part, x.ord, 0::bigint as i from public.memories m cross join unnest(m.staged_supersedes) with ordinality x(id, ord) where m.id = p_id
+    union all select id, part, ord, 0 from meant
+    union all select x.id, 3, b.ord, x.i from meant b join public.memories w on w.id = b.id and w.status = 'staged'
+      cross join unnest(w.staged_supersedes) with ordinality x(id, i))
+  select coalesce(array_agg(id order by part, ord, i), '{}') into v_all
+    from (select distinct on (id) id, part, ord, i from every
+           where id <> p_id and exists (select 1 from public.memories m where m.owner_id = p_owner and m.id = every.id) order by id, part, ord, i) e;
+
+  -- Only what changes is written: a list that says the same gets no new version.
+  update public.memories set staged_supersedes = v_all where id = p_id and not staged_supersedes @> v_all;
+  update public.memories set staged_supersedes = array_remove(staged_supersedes, p_id)
+   where owner_id = p_owner and status = 'staged' and id = any (v_all) and p_id = any (staged_supersedes);
+  update public.memories set staged_supersedes = array(
+      select x from unnest(staged_supersedes || p_id || v_all) with ordinality u(x, o) group by x order by min(o))
+   where owner_id = p_owner and status = 'staged' and id <> p_id and id <> all (v_all)
+     and staged_supersedes && (p_as || p_id) and not staged_supersedes @> (v_all || p_id);
 end;
 $$;
-create trigger memories_staged_twin after insert on public.memories
-  for each row when (new.status = 'staged') execute function public.memories_staged_twin();
 
--- One that no longer waits. What it replaced goes to those that name it. An
--- account's own deletion runs as Supabase's auth role, which has no rights
--- here, so this runs as its owner. It can only run as a trigger.
-create function public.memories_staged_leaves() returns trigger
-language plpgsql security definer set search_path = public, pg_temp as $$
-begin
-  perform pg_advisory_xact_lock(hashtextextended('memories:' || old.owner_id::text, 0));
-  update public.memories m set staged_names = array(
-      select x from unnest(coalesce(m.staged_names, m.staged_supersedes) || coalesce(old.staged_names, old.staged_supersedes)) with ordinality u(x, o)
-       where x <> m.id group by x order by min(o))
-   where m.owner_id = old.owner_id and m.status = 'staged' and old.id = any (coalesce(m.staged_names, m.staged_supersedes));
-  return null;
-end;
-$$;
-create trigger memories_staged_leaves_update after update of status on public.memories
-  for each row when (old.status = 'staged' and new.status <> 'staged' and cardinality(coalesce(old.staged_names, old.staged_supersedes)) > 0)
-  execute function public.memories_staged_leaves();
-create trigger memories_staged_leaves_delete after delete on public.memories
-  for each row when (old.status = 'staged' and cardinality(coalesce(old.staged_names, old.staged_supersedes)) > 0)
-  execute function public.memories_staged_leaves();
-
-revoke execute on function public.memories_staged_twin(), public.memories_staged_leaves(), public.memory_staged_twins(uuid, uuid, uuid[]),
-  public.memory_staged_all(uuid, uuid, uuid[]), public.memory_staged_again(uuid, uuid[]), public.memory_staged_names(uuid, uuid, uuid[]), public.memory_staged_one(uuid, uuid, uuid, uuid)
-  from public, anon, authenticated;
-grant execute on function public.memory_staged_twins(uuid, uuid, uuid[]), public.memory_staged_all(uuid, uuid, uuid[]),
-  public.memory_staged_again(uuid, uuid[]), public.memory_staged_names(uuid, uuid, uuid[]), public.memory_staged_one(uuid, uuid, uuid, uuid) to service_role;
-
--- The ones that already wait. The order they were saved in wasn't kept, so two
--- that name each other still do until one is saved again.
-update public.memories m set staged_names = public.memory_staged_twins(m.owner_id, m.id, m.staged_supersedes)
- where m.status = 'staged' and cardinality(m.staged_supersedes) > 0;
-update public.memories m set staged_supersedes = public.memory_staged_all(m.owner_id, m.id, m.staged_names)
- where m.status = 'staged' and m.staged_names is not null;
-
--- Deletes one memory, only as it was seen when that is said. Under the lock
--- every writer takes, so rejecting one can hand on what it replaced.
-create function public.memory_erase(p_owner uuid, p_id uuid, p_version integer default null, p_status text default null, p_waiting boolean default false)
-returns boolean
+create function public.memories_staged_new() returns trigger
 language plpgsql security invoker set search_path = public, pg_temp as $$
 begin
-  perform pg_advisory_xact_lock(hashtextextended('memories:' || p_owner::text, 0));
-  delete from public.memories
-   where owner_id = p_owner and id = p_id and (not p_waiting or status = 'staged')
-     and (p_version is null or version = p_version) and (p_status is null or status = p_status);
-  return found;
+  perform public.memory_staged_said(new.owner_id, new.id, new.staged_supersedes, array(select id from public.memories
+    where owner_id = new.owner_id and summary_norm = new.summary_norm and status in ('active', 'staged') and id <> new.id));
+  return null;
 end;
 $$;
-revoke execute on function public.memory_erase(uuid, uuid, integer, text, boolean) from public, anon, authenticated;
-grant execute on function public.memory_erase(uuid, uuid, integer, text, boolean) to service_role;
+create trigger memories_staged_new after insert on public.memories
+  for each row when (new.status = 'staged') execute function public.memories_staged_new();
 
--- Unchanged but for the names of a memory that already waits (memory_staged_names).
+revoke execute on function public.memory_staged_said(uuid, uuid, uuid[], uuid[]), public.memories_staged_new() from public, anon, authenticated;
+grant execute on function public.memory_staged_said(uuid, uuid, uuid[], uuid[]) to service_role;
+
+-- The ones that already wait get their whole list. The order they were saved in
+-- wasn't kept, so two that name each other still do until one is saved again.
+with recursive says as (
+  select m.id, m.owner_id, o.id as other, o.status, o.summary_norm from public.memories m
+   cross join unnest(m.staged_supersedes) n(id) join public.memories o on o.id = n.id and o.owner_id = m.owner_id where m.status = 'staged'),
+pairs as (
+  select id, other from says
+  union select s.id, t.id from says s join public.memories t on t.owner_id = s.owner_id and t.summary_norm = s.summary_norm
+   where s.status in ('active', 'staged') and t.status in ('active', 'staged')),
+r as (select id, other from pairs union select r.id, p.other from r join pairs p on p.id = r.other)
+update public.memories m set staged_supersedes = n.list
+  from (select w.id, array_agg(r.other order by array_position(w.staged_supersedes, r.other), r.other) as list
+          from r join public.memories w on w.id = r.id where r.other <> r.id group by w.id) n
+ where m.id = n.id and m.staged_supersedes is distinct from n.list;
+
+-- Unchanged but for the names of a memory that already waits (memory_staged_said).
 create or replace function public.memory_write_batch(
   p_owner uuid, p_max integer, p_actor text, p_ops jsonb, p_app_review boolean default null
 ) returns jsonb
@@ -311,7 +215,7 @@ begin
           staged_reason = case when (v_op->>'staging')::boolean and cardinality(v_super) > 0
             then v_op->>'staged_reason' else v_t.staged_reason end
         where owner_id = p_owner and id = v_id;
-        if (v_op->>'staging')::boolean then perform public.memory_staged_names(p_owner, v_id, v_super); end if;
+        if (v_op->>'staging')::boolean then perform public.memory_staged_said(p_owner, v_id, v_super); end if;
       else
         raise exception 'memory_write_batch: unknown op %', v_op->>'op';
       end if;
@@ -395,12 +299,17 @@ begin
    order by coalesce(a.id, s.id) = p_id desc, 1 limit 1;
   if v_changed is not null then return jsonb_build_object('outcome', 'changed', 'id', v_changed); end if;
 
-  -- From here on only the locked and compared memories (v_ids) are touched, and
-  -- the lists of others that wait. One update can also get details, below.
+  -- From here on only the locked and compared memories (v_ids) are touched. Others
+  -- that wait can lose an id from their lists, and nothing else of any other.
   select * into live from public.memories where id = any(v_ids) and status = 'active' and summary_norm = p_norm;
   if found and not live.owner_approved and p_replace is not true then return jsonb_build_object('outcome', 'unapproved'); end if;
   if live.id is not null then
-    perform public.memory_staged_one(p_owner, live.id, p_id, case when live.owner_approved then live.id else p_id end);
+    -- It and the memory it updates are one from here on. Only those that replaced
+    -- both still replace it: an update said after a correction isn't undone by it.
+    v_id := case when live.owner_approved then live.id else p_id end;
+    update public.memories set staged_supersedes = array_remove(staged_supersedes, v_id)
+     where owner_id = p_owner and status = 'staged' and id <> p_id and v_id = any (staged_supersedes)
+       and not staged_supersedes @> array[live.id, p_id];
   end if;
   if live.id is not null and not live.owner_approved then
     update public.memories set status = 'archived', archive_reason = 'SUPERSEDED', archived_at = now(), superseded_by = p_id
@@ -412,7 +321,6 @@ begin
     -- Folded into the approved memory that already says it. Its summary, kind and
     -- importance stay; details that came with this one take the place of its own,
     -- and one that came without any leaves them.
-    v_id := live.id;
     update public.memories set body = case when m.body ~ '[^[:space:]]' then m.body else live.body end,
            strength = least(1, live.strength + 0.1 * (1 - live.strength)),
            evidence_count = live.evidence_count + m.evidence_count
@@ -425,7 +333,7 @@ begin
        order by c.created_at, c.id limit p_max_cues);
     delete from public.memories where owner_id = p_owner and id = p_id;
   else
-    update public.memories set status = 'active', staged_supersedes = '{}', staged_names = null, staged_reason = null, owner_approved = true
+    update public.memories set status = 'active', staged_supersedes = '{}', staged_reason = null, owner_approved = true
      where owner_id = p_owner and id = p_id;
   end if;
 
@@ -436,13 +344,6 @@ begin
   select coalesce(array_agg(id), '{}') into v_replaced from public.memories
    where id = any(v_ids) and id = any(m.staged_supersedes) and status in ('active', 'staged') and id <> v_id;
   if cardinality(v_replaced) > 0 then
-    -- One of them can have an update that waits and that this doesn't replace,
-    -- because it was saved later. Approved first, an update without details
-    -- would have kept the ones the owner approved, so it keeps them now too.
-    update public.memories w set body = o.body from public.memories o
-     where o.id = any(v_replaced) and o.status = 'active' and o.owner_approved and o.body ~ '[^[:space:]]'
-       and w.owner_id = p_owner and w.status = 'staged' and w.id <> all(v_replaced)
-       and w.summary_norm = o.summary_norm and coalesce(w.body, '') !~ '[^[:space:]]';
     if m.staged_reason = 'MERGED' then
       update public.memories s set strength = greatest(s.strength, o.strength), fire_count = s.fire_count + o.fires,
              evidence_count = s.evidence_count + o.evidence
@@ -452,14 +353,15 @@ begin
     end if;
     update public.memories set status = 'archived', archived_at = now(), superseded_by = v_id,
            archive_reason = case when m.staged_reason = 'MERGED' then 'MERGED' else 'SUPERSEDED' end,
-           staged_supersedes = '{}', staged_names = null, staged_reason = case when status = 'staged' then coalesce(staged_reason, 'SUPERSEDED') end
+           staged_supersedes = '{}', staged_reason = case when status = 'staged' then coalesce(staged_reason, 'SUPERSEDED') end
      where id = any(v_replaced);
   end if;
   return jsonb_build_object('outcome', 'approved', 'id', v_id);
 end;
 $$;
 
--- Unchanged but for staged_reason, above.
+-- Unchanged but for staged_reason, above, and for one that comes back while an
+-- update to it waits: whatever replaces the update replaces it too.
 create or replace function public.memory_restore_capped(p_owner uuid, p_id uuid, p_max int, p_version int default null)
 returns text
 language plpgsql security invoker set search_path = public, pg_temp as $$
@@ -478,5 +380,9 @@ begin
   update public.memories
      set status = 'active', archive_reason = null, archived_at = null, superseded_by = null, staged_reason = null
    where owner_id = p_owner and id = p_id;
+  update public.memories set staged_supersedes = staged_supersedes || p_id
+   where owner_id = p_owner and status = 'staged' and p_id <> all (staged_supersedes)
+     and staged_supersedes && array(select w.id from public.memories w join public.memories m on m.id = p_id
+       where w.owner_id = p_owner and w.status = 'staged' and w.summary_norm = m.summary_norm);
   return 'restored';
 end $$;
