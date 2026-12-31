@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 
 Selective Memory is a memory service for your AI apps, now in beta. This policy says what we keep,
 why, who else handles it, how long we keep it and what you can do about it. "We" means the people
@@ -26,7 +26,8 @@ cued, and easy to take with you or delete.
   update removes totals outside the most recent 30 UTC days.
 - We ask only for what the service needs: an email address and a password. No name, birthdate,
   phone number or payment details.
-- Delete a memory or your whole account in the app and its text is gone from the live service at once. The
+- Delete a memory or your whole account in the app and its text is gone from the live service at once. An
+  account's @username stays held for 90 days after that, so nobody else can take it. The
   search index can keep some numbers made from it for a while (see "How long we keep it"). The database
   is backed up every night and each backup is kept for 35 days, so a copy can stay in one until then.
 - You must be at least 18 years old to create an account. Accounts from before this rule can stay (see "Children").
@@ -35,12 +36,13 @@ cued, and easy to take with you or delete.
 
 | Stored | Not stored |
 |---|---|
-| Your email and sign-in (Supabase Auth) | Your chat messages. `brain_sweep` reads a message to match cues and keeps only which memories it woke, so they aren't repeated in the same chat |
+| Your email and sign-in (Supabase Auth), with the address and browser of each sign-in that is still open | Your chat messages. `brain_sweep` reads a message to match cues and keeps only which memories it woke, so they aren't repeated in the same chat |
 | Memories: summary, details, kind, importance, who wrote them, when they were recalled | Passwords (Supabase handles them) |
 | Cues and their embeddings (384 numbers each, and 3,072 more for recall, for matching by meaning) | Tokens in readable form. Only a SHA-256 hash of each token is kept |
 | Meeting room turns, until the room closes | Anything from other accounts |
+| Your to-dos, project boards, links between memories, dreams and settings | |
 | Connected apps and personal tokens (name, access level, last used) | |
-| Your username, your friends, the nicknames you gave them, who you blocked, requests and codes | Your email shown to anyone: friends find you by username; a request by email never says whether you have an account |
+| Your username, your friends, the nicknames you gave them, who you blocked, requests and codes. Friends find you by username and never see your email; a request by email never says whether you have an account | |
 | Shared memories: a copy of the text from when it was sent, and on yours, who shared it and when | QR codes and share links in readable form. Only a hash of each is kept |
 | Each time you accepted the beta notice: which version, when, on which screen and in which language | |
 | Your acceptance of the Terms and this policy: which versions, when, that you said you met the minimum age in them (18 or older in the current ones), on which screen, in which language, and the address you connected from | Your birthdate, which we never ask |
@@ -50,7 +52,7 @@ cued, and easy to take with you or delete.
 
 ## Who can see it
 
-- **Only you.** Each private account record has an owner. Postgres row-level security lets a signed-in user read only
+- **You.** Each private account record has an owner. Postgres row-level security lets a signed-in user read only
   their own rows, and nobody, owners included, can change rows directly with a browser key: every
   change goes through the server, which applies pause, limits and cue rules. The end-to-end tests
   check both, with a second account's key and with the owner's own key.
@@ -59,10 +61,10 @@ cued, and easy to take with you or delete.
 - **Connected AI apps** see what the tools return for your account: woken memories, recall results,
   room turns, your to-do list and your project boards. A read-only connection can't save or
   archive anything, add or complete a to-do, or open, change or close a project.
-- **Friends** see your @username (and their own nickname for you), never your email. Before they
-  accept something you shared, they see only that it is from you, what kind it is and when it runs
-  out. They see a memory's text only if you send it to them, and once they accept it, the copy is
-  theirs: you can't take it back. Nobody sees how many memories you have or what you've been doing.
+- **Friends** see your @username (and their own nickname for you), never your email. When you
+  send them a memory, the notice says only that it is from you, what kind it is and when it runs out;
+  they can open it and read its text before they accept it. They never see a memory you didn't send. Once they accept one, the copy is
+  theirs: you can't take it back. They don't see how many memories you have or what you've been doing.
   Their apps never get to read your brain: search, recall, sweep, the review inbox and export reach
   only the account they belong to, and the end-to-end tests try each one from a friend's account
   and from an unrelated third one.
@@ -125,7 +127,11 @@ let them read; whether they train on it is set by their own terms and your setti
 - **Your account and memories**: until you delete them, or your account. Memories you archive
   stay until you delete them.
 - **Deleting**: when you delete a memory or your account in the app, its text is gone from the live service at once.
-  Some numbers can stay in the search index for a while, and a copy in the backups, as the next lines say.
+  An account's @username is held for 90 days, some numbers can stay in the search index for a while, and a copy stays in the backups, as the next lines say.
+- **Your username, after you change it or delete your account**: the old @username is held for 90 days, so nobody
+  else can take it and pass for you. After you delete your account it is kept without your account's id or your email, and you
+  can't take it back yourself during those 90 days. After them anyone can, and the record of it (the name and its dates) stays
+  until someone does. A friend request that someone sent you by username stays in their account with the name they typed.
 - **Search index**: to find memories by meaning, the database turns each cue into a list of numbers, a kind of
   numeric fingerprint, and keeps it in an index. When you delete a memory or your account, or stop sending to
   OpenAI, those numbers can stay inside the index for a while, until it is next cleaned up or rebuilt. We can't
@@ -152,13 +158,16 @@ works; none of them tracks you, and none is shared with anyone.
 | Name | Where | What it's for | How long it stays |
 |---|---|---|---|
 | `lang` | Local storage | Your language choice | Until you clear it |
-| `memoriesView` | Local storage | Whether Memories shows a list or a graph | Until you clear it |
+| `memoriesView` | Local storage | Whether Memories shows a list, a graph or a timeline | Until you clear it |
 | `memoriesGraphSize` | Local storage | How many memories the graph shows (200, 500 or all) | Until you clear it |
+| `memorySkyMotion` | Local storage | Whether the graph moves, once you have pressed its Motion button: on or off | Until you clear it |
+| `memorySkyLines` | Local storage | Whether the graph shows every link line, once you have pressed its Lines button: on or off | Until you clear it |
 | `theme` | Local storage | Light or dark look, if you picked one instead of your device's setting | Until you clear it, or pick Match device |
 | `pending-invite` | Local storage | A friend's code opened before you signed in | Until it is used, or 24 hours. After that it counts for nothing, and the app erases it the next time you open it or come back to it |
 | `sb-<project>-auth-token` | Local storage | Keeps you signed in (Supabase Auth; `<project>` is the project's id) | Until you sign out |
-| `sb-<project>-auth-token-code-verifier` | Local storage | A one-time check while a sign-in link is used | Until that sign-in finishes |
-| `sb-<project>-auth-token-flow-<id>-code-verifier` | Local storage | The same check, for one sign-in flow | Until that sign-in finishes |
+| `sb-<project>-auth-token-code-verifier` | Local storage | A one-time code kept when you ask for a confirmation, sign-in or password email. It lets a sign-in link work only in the browser that asked for it | Until a sign-in link uses it, or you sign out. A confirmation or password link doesn't need it, so it stays after one of those |
+| `sb-<project>-auth-token-flow-<id>-code-verifier` | Local storage | The same code, for one email | Until a sign-in link uses it, you sign out, or you ask for five newer emails |
+| `sb-<project>-auth-token-flows-code-verifier` | Local storage | A list of the ids of those emails, up to five | Until none of their codes is left, or you sign out |
 | `pending-disclaimer-accept` | Session storage | The beta notice you accepted on the sign-in form and the email you typed there, until it is recorded | Until it is sent, or the tab closes |
 | `password-recovery` | Local storage | That you opened a password reset link: your account's id and that sign-in's id, so that every window asks for the new password before anything else | Until the new password is saved, or you sign out |
 | `pending-legal-accept` | Local storage | The boxes you ticked on the sign-up form: the email you typed, the versions, the language and the time, until they are recorded with your account | Until your first sign-in with that email records them, or 24 hours. After that they count for nothing, and the app erases them while it is open, or the next time you open it |
@@ -170,7 +179,7 @@ works; none of them tracks you, and none is shared with anyone.
 Wherever you live, you can:
 
 - **access** your data and **export** it (the right to data portability): Export in the app gives
-  you all of it as a file (see "Your controls" for what it holds);
+  you a file (see "Your controls" for what it holds and what it leaves out);
 - **correct** it: edit any memory in the app;
 - **delete** it (the right to erasure): delete any memory, or your whole account, in the app;
 - **object** to or **restrict** how we use it, and **withdraw** a choice you made;
@@ -208,8 +217,10 @@ app before it applies.
   rooms, and it records no session. You can still see and edit everything in the web app.
 - **Connections**: see every connected app and personal token, when it was last used, and
   disconnect it. Disconnecting ends its access and refresh tokens at once.
-- **Review** is on for a new account: what an app saves waits for you until you approve, edit or
-  reject it. You can turn it off on the Review screen. Apps can't close a meeting room while review
+- **Review**: while it is on, what an app saves waits for you until you approve, edit or reject it.
+  While it is off, it goes straight into your memory. The Review screen shows which it is, and you
+  switch it there. Either way, dreams, and friend requests and shares an app sends, wait for you, and a
+  rule an app saves is not a standing rule until you approve it. Apps can't close a meeting room while review
   is on; you close it on the Meeting room screen. When you save, or approve, a memory with the same
   summary as one an app saved and you never approved, the app's memory is never approved along with
   it: Review shows both, and you choose whether yours replaces it.
@@ -228,7 +239,7 @@ app before it applies.
   waits too, and apps can't decline or undo for you. When you decline, the sender is
   never told: it looks to them like it is still waiting, until it runs out.
 - **Archive, restore, delete** any memory.
-- **Export** everything as JSON, and **import** it into another server. Export includes your
+- **Export** your data as JSON, and **import** it into another server. Export includes your
   memories and their cues, to-dos, project boards, links between memories, dreams, meeting rooms
   and their turns, your settings, your username, each time you accepted the beta notice, the Terms and this policy, and each answer about OpenAI.
   It leaves out sign-in and upkeep bookkeeping (hashes of your access tokens, short-lived codes,
@@ -240,7 +251,8 @@ app before it applies.
   until you approve or reject them, and no app can approve one.
 - **Delete account**: removes your account and, through database cascades, every memory, cue,
   session, room, token, setting, accept and answer about OpenAI, and your friendships, requests and shares. Copies a friend
-  already accepted stay theirs, marked as from a deleted account.
+  already accepted stay theirs, marked as from a deleted account. Your @username is held for 90 days, as
+  "How long we keep it" says.
 
 ## Security details
 

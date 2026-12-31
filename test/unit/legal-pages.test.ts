@@ -60,6 +60,40 @@ test("the OpenAI card says the same as the Privacy Policy about the numbers afte
   }
 });
 
+test("privacy lines say who can really see a brain, in the app and on the pages", () => {
+  for (const lang of ["en", "es"] as const) {
+    const lead = STRINGS[lang].privacy.lead, who = /## (?:Who can see it|Quién puede verlo)\n([\s\S]*?)\n## /.exec(doc("privacy", lang))![1].replace(/\s+/g, " ");
+    for (const text of [lead, who]) {
+      assert.doesNotMatch(text, /only you\b|nobody (?:else )?(?:can )?sees?|solo tú|nadie ve/i, lang);
+      assert.match(text, lang === "en" ? /people who run this service\W* can see the database/i : /personas que operan este servicio\W* pueden ver la base de datos/i, lang);
+    }
+    // The account's email is stored: the page can't list it as "Not stored".
+    const right = [...doc("privacy", lang).matchAll(/^\| [^|]+ \| ([^|]*)\|$/gm)].map(m => m[1]).join(" ");
+    assert.doesNotMatch(right, /your email|tu correo/i, lang);
+  }
+});
+
+test("wherever deleting an account is explained, the username it holds is said, for as long as the database holds it", () => {
+  const hold = /function public\.profiles_hold_on_delete[\s\S]*?interval '(\d+) days'/.exec(readFileSync("supabase/migrations/20261220000000_omega_usernames.sql", "utf8"))![1];
+  for (const lang of ["en", "es"] as const) {
+    const held = new RegExp(lang === "en" ? `@username[^.]{0,60} held for ${hold} days` : `@usuario[^.]{0,60} reservado ${hold} días`);
+    const { deleteBody, accountDeleted } = STRINGS[lang].privacy, page = doc("privacy", lang).replace(/\s+/g, " ");
+    const parts = page.split(/ - (?=\*\*|[A-Z])| ## /).filter(p => /^\*\*(?:Delete account|Borrar la cuenta|Deleting|Borrado|Your username|Tu nombre de usuario)|^(?:Delete a memory or your whole account|Si borras un recuerdo o toda tu cuenta)/.test(p));
+    assert.equal(parts.length, 4, lang);
+    for (const text of [deleteBody, accountDeleted, ...parts, doc("terms", lang).replace(/\s+/g, " ")]) assert.match(text, held, `${lang}: ${text.slice(0, 80)}`);
+  }
+});
+
+test("the Privacy Policy says in both languages what waits whatever Review is set to, and not which way Review starts", () => {
+  const en = doc("privacy", "en").replace(/\s+/g, " "), es = doc("privacy", "es").replace(/\s+/g, " ");
+  assert.match(en, /A friend request or share an app sends always waits for you to approve it once, showing all of it, whatever your review setting; there is no always-allow\./);
+  assert.match(es, /Una solicitud de amistad o un recuerdo que envía una app siempre espera a que lo apruebes una vez, mostrándolo completo, sea cual sea tu ajuste de revisión; no existe un "permitir siempre"\./);
+  assert.match(en, /With review on, one an app accepts waits too, and apps can't decline or undo for you\./);
+  assert.match(es, /Con la revisión activada, lo que acepta una app también espera, y las apps no pueden rechazar ni deshacer por ti\./);
+  assert.match(en, /Either way, dreams, and friend requests and shares an app sends, wait for you/); assert.match(es, /En los dos casos te esperan los sueños, y las solicitudes de amistad y lo que comparte una app/);
+  assert.doesNotMatch(en + es, /review\W* is on for a new|revisión\W* viene activada|pantalla Revisión/i);
+});
+
 test("no page denies the nightly backups, and the details only the owner knows are left open", () => {
   for (const d of ALL) for (const lang of ["en", "es"] as const)
     assert.doesNotMatch(doc(d, lang), /no\s+automatic\s+backups|no backups|no hay\s+copias/i, `${d} ${lang}`);

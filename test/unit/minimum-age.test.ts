@@ -87,6 +87,7 @@ test("only an accept that names both versions and 18 counts; any other wording i
     "the same, with its own versions": { ...none, age_ok: true, terms: "2026-12-26", privacy: "2026-12-28" },
     "13": { ...ok, min_age: 13 }, "17": { ...ok, min_age: 17 }, "21": { ...ok, min_age: 21 }, "words": { ...ok, min_age: "18" }, "true": { ...ok, min_age: true }, "a list": { ...ok, min_age: [18] },
     "older Terms": { ...ok, terms: "2026-12-26" }, "older Privacy Policy": { ...ok, privacy: "2026-12-28" }, "newer Terms": { ...ok, terms: "2027-06-01" },
+    "a page from before the username and storage lines": { ...ok, terms: "2026-12-30", privacy: "2026-12-30" },
   })) assert.equal(legalProblem(sent), PAGE_OUTDATED, what);
   // The rule for it is in the pages already deployed: /^accept the current (Terms|Privacy Policy)/i.
   assert.match(PAGE_OUTDATED, /^accept the current (Terms|Privacy Policy)/i); assert.match(PAGE_OUTDATED, /Reload the page/);

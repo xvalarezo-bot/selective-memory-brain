@@ -1,6 +1,6 @@
 # Terms
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 
 These terms are the agreement between you and the people who run this Selective Memory service
 ("we"). You accept them by ticking their box when you create an account; the
@@ -12,7 +12,7 @@ If your account is from before there was a box, using the service accepts them, 
 Selective Memory is in beta. It may change, break, lose data or stop, and it comes with no
 guarantees: it is provided "as is" and "as available", without warranties of any kind, to the
 extent the law allows. You use it at your own risk. Keep your own copy of anything important:
-Export in the app gives you your memories and everything else you keep in it, as a file, at any time. We back up the
+Export in the app gives you your memories, to-dos, projects and meetings as a file, at any time; the [Privacy Policy](PRIVACY.md) says what it leaves out. We back up the
 database every night and keep each backup for 35 days, only to rebuild the service after a failure. We can't bring back a
 single memory from one, and something saved since the last backup can be lost.
 
@@ -70,7 +70,7 @@ price, how often it renews and how to cancel before you pay. See [Refunds and ca
 ## Ending
 
 You can stop at any time: delete your account in the app and your data is gone from the live
-service at once, except for some numbers in the search index, which can stay for a while. Copies stay in the backups made before that until those are deleted, as the
+service at once, except for your @username, which is held for 90 days, and some numbers in the search index, which can stay for a while. Copies stay in the backups made before that until those are deleted, as the
 [Privacy Policy](PRIVACY.md) says.
 
 We may suspend or close an account that breaks these terms, after telling you why when we can. If
