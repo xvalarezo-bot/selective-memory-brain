@@ -1,6 +1,6 @@
 # Términos
 
-Última actualización: 2026-12-30
+Última actualización: 2026-12-31
 
 Estos términos son el acuerdo entre tú y las personas que operan este servicio de Selective Memory
 ("nosotros"). Los aceptas al marcar su casilla cuando creas una cuenta; la
@@ -13,7 +13,7 @@ Si tu cuenta es de antes de que hubiera casilla, usar el servicio los acepta, co
 Selective Memory está en beta. Puede cambiar, fallar, perder datos o dejar de funcionar, y no
 ofrece garantías: se ofrece "tal cual" y "según disponibilidad", sin garantías de ningún tipo, en
 la medida en que la ley lo permita. Lo usas bajo tu propia responsabilidad. Guarda tu propia copia
-de lo importante: Exportar en la app te da tus recuerdos y todo lo demás que guardas en él, en un archivo, cuando quieras. Hacemos una
+de lo importante: Exportar en la app te da tus recuerdos, pendientes, proyectos y reuniones en un archivo, cuando quieras; la [Política de privacidad](PRIVACY.es.md) dice qué deja fuera. Hacemos una
 copia de seguridad de la base de datos cada noche y guardamos cada una 35 días, solo para reconstruir el servicio después de
 una falla. No podemos recuperar de ellas un solo recuerdo, y lo guardado desde la última copia puede perderse.
 
@@ -73,7 +73,7 @@ precio, cada cuánto se renueva y cómo cancelar antes de pagar. Consulta [Reemb
 ## Terminar
 
 Puedes dejarlo cuando quieras: borra tu cuenta en la app y tus datos desaparecen del servicio en
-ese mismo momento, salvo algunos números en el índice de búsqueda, que pueden quedar por un tiempo. Queda una copia en las copias de seguridad hechas antes, hasta que se eliminan, como dice la
+ese mismo momento, salvo tu @usuario, que queda reservado 90 días, y algunos números en el índice de búsqueda, que pueden quedar por un tiempo. Queda una copia en las copias de seguridad hechas antes, hasta que se eliminan, como dice la
 [Política de privacidad](PRIVACY.es.md).
 
 Podemos suspender o cerrar una cuenta que incumpla estos términos, diciéndote por qué cuando

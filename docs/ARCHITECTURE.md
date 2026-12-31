@@ -514,7 +514,8 @@ this app or a well-known AI app (`admin`, `system`, `support`, `omega`, `brain`,
 `chatgpt`, `gemini`, `grok`, `muse`, `xv` and vendor lookalikes) or a word that reads as an
 instruction to an AI (`ignore`, `approve`, `accept`, `instruction`, `prompt`, `override`,
 `assistant`, `tool`, `wake`, `share_all`). A name can change once every 30 days; the old one is held
-for 90 days and friends see "formerly @old" meanwhile. Friendships point at account ids, never at
+for 90 days and friends see "formerly @old" meanwhile. A deleted account's name is held for 90 days
+too, with no account id; a hold that ran out stays in `username_holds` until someone takes the name. Friendships point at account ids, never at
 handles, so a rename never moves a friendship. There are no display names: each person types their
 own nickname for a friend ("Dad"), at most 24 characters on one line, and the @handle always shows
 beside it.
