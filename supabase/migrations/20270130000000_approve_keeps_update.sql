@@ -24,6 +24,9 @@
 --   * A new update to an active memory is replaced by whatever replaces that
 --     one, unless the update says otherwise. The other way round too: a memory
 --     restored while an update to it waits (memory_restore_capped).
+-- All of this goes by the summary, so the owner can't change one into the
+-- summary of another while either of them waits (memory_edit). They write a
+-- different one, or decide the one that waits first.
 -- One decision takes from lists: an update that was approved and the memory it
 -- updates are one from then on, which only those that replaced both still
 -- replace (memory_approve). An id that was deleted since can stay in a list, as
@@ -386,3 +389,68 @@ begin
        where w.owner_id = p_owner and w.status = 'staged' and w.summary_norm = m.summary_norm);
   return 'restored';
 end $$;
+
+-- Unchanged but for a new summary that another memory already has, below.
+create or replace function public.memory_edit(
+  p_owner uuid, p_id uuid, p_version integer, p_status text, p_set jsonb, p_cues jsonb, p_summary_cue jsonb
+) returns jsonb
+language plpgsql security invoker
+set search_path = public, extensions, pg_temp
+as $$
+declare
+  m public.memories;
+  n public.memories;
+  v_by uuid;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('memories:' || p_owner::text, 0));
+  select * into m from public.memories where owner_id = p_owner and id = p_id for no key update;
+  if not found then return jsonb_build_object('outcome', 'missing'); end if;
+  if p_version is not null then
+    if m.status = 'archived' and p_status <> 'archived' and m.archive_reason in ('MERGED', 'SUPERSEDED', 'REFUTED') then
+      -- Follow what replaced it to the one in use now.
+      v_by := p_id;
+      for i in 1..20 loop
+        select r.id into v_by from public.memories o join public.memories r on r.id = o.superseded_by
+         where o.id = v_by and o.owner_id = p_owner and r.owner_id = p_owner and o.status = 'archived';
+        exit when not found;
+        m.superseded_by := v_by;
+      end loop;
+      return jsonb_build_object('outcome', 'replaced', 'id', coalesce(m.superseded_by, p_id));
+    end if;
+    if m.version <> p_version then return jsonb_build_object('outcome', 'changed', 'id', p_id); end if;
+  end if;
+  n := jsonb_populate_record(m, p_set);
+  -- Archived already: it keeps when and why. Only memory_restore_capped makes one active.
+  if m.status = 'archived' then
+    n.status := m.status; n.archive_reason := m.archive_reason; n.archived_at := m.archived_at;
+  end if;
+  -- Two that say the same become one as one of them is approved, and what replaces
+  -- each was worked out while they were two. So an edit never makes such a pair:
+  -- not one of two that wait, nor of one that waits and an active one. (Two active
+  -- ones never have the same summary.) The server before this one gives this error
+  -- the message it has for that.
+  if n.status in ('active', 'staged') and n.summary_norm <> m.summary_norm then
+    select o.id into v_by from public.memories o where o.owner_id = p_owner and o.id <> p_id and o.summary_norm = n.summary_norm
+       and (o.status = 'staged' or (o.status = 'active' and n.status = 'staged')) order by o.status desc, o.id limit 1;
+    if found then
+      raise exception 'memory_edit: another one has this summary, and one of them waits' using errcode = 'unique_violation', detail = v_by;
+    end if;
+  end if;
+  update public.memories set summary = n.summary, summary_norm = n.summary_norm, body = n.body, type = n.type, salience = n.salience,
+         owner_approved = n.owner_approved, status = n.status, archive_reason = n.archive_reason, archived_at = n.archived_at
+   where id = p_id;
+  if p_cues is not null then
+    delete from public.memory_cues where owner_id = p_owner and memory_id = p_id and kind = 'semantic' and not auto;
+  end if;
+  if p_summary_cue is not null then
+    delete from public.memory_cues where owner_id = p_owner and memory_id = p_id and auto;
+  end if;
+  insert into public.memory_cues (memory_id, owner_id, kind, auto, cue_text, cue_norm, embedding)
+  select p_id, p_owner, 'semantic', c.auto, c.cue_text, c.cue_norm, c.embedding::extensions.vector
+    from (select false as auto, e->>'cue_text' as cue_text, e->>'cue_norm' as cue_norm, e->>'embedding' as embedding
+            from jsonb_array_elements(coalesce(p_cues, '[]'::jsonb)) e
+          union all
+          select true, p_summary_cue->>'cue_text', p_summary_cue->>'cue_norm', p_summary_cue->>'embedding' where p_summary_cue is not null) c;
+  return jsonb_build_object('outcome', 'saved');
+end;
+$$;

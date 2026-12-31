@@ -776,6 +776,11 @@ export class Brain {
   private async decide(what: string, fn: string, args: Record<string, unknown>): Promise<{ outcome: string; id?: string }> {
     for (let attempt = 0; ; attempt++) {
       const { data, error } = await this.db.rpc(fn, args);
+      if (error?.code === "23505" && error.message.startsWith("memory_edit:")) {
+        const other = isUuid(error.details) ? await this.get(error.details) : null;
+        throw new BrainError(`another memory already has this summary${other ? `: "${other.summary}"` : ""}. One of the two waits for review: `
+          + "write a different summary, or approve or reject the one that waits first", 409);
+      }
       if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
       if (error && ["40001", "40P01"].includes(error.code) && attempt < 3) continue;
       fail(what, error);

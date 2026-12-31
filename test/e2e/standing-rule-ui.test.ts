@@ -413,6 +413,39 @@ test("Review counts only what approving replaces, once one in the line was rejec
   assert.deepEqual([(await full(one.id)).status, (await full(three.id)).status], ["archived", "active"]);
 });
 
+test("a summary that another memory has is refused with the reason, in Spanish too, and what was typed stays", async () => {
+  const a = await account();
+  const taken = await seed(a.id, { type: "semantic" }), it = await seed(a.id, { type: "semantic" }), live = await seed(a.id, plain);
+  const input = () => (document.querySelector<HTMLInputElement>('form[aria-label="Edit"] input, form[aria-label="Editar"] input') ?? drawer()?.querySelector("input"))!;
+  await signInApp(a);
+  await go("/review");
+  await until("both", () => picks() === 2);
+  await act(async () => { [...document.querySelectorAll<HTMLButtonElement>('[data-testid="review-pick"]')].find(x => x.textContent?.includes(it.summary))!.click(); });
+  await until("the memory", () => document.querySelector("#proposed-title")?.textContent === it.summary);
+  await click("Edit");
+  await until("the form", () => input()?.value === it.summary);
+  await setValue(input(), taken.summary);
+  await click("Save");
+  await until("the reason", () => text().toLowerCase().includes(`another memory already has this summary: "${taken.summary}". one of the two waits for review`.toLowerCase()));
+  assert.deepEqual([input().value, (await full(it.id)).summary], [taken.summary, it.summary]);
+  await setValue(input(), "Synthetic: my own words");
+  await click("Save");
+  await until("saved", () => !input() && text().includes("Synthetic: my own words"));
+  await click("ES");
+  try {
+    await go("/memories");
+    await click("Lista");
+    await until("the memory", () => document.querySelector('[data-testid="memory-list"]')?.textContent?.includes(live.summary));
+    if (!byId("memory-reader")?.textContent?.includes(live.summary)) await act(async () => { ([...document.querySelectorAll('[data-testid="memory-list"] button')].find(b => b.textContent!.includes(live.summary)) as HTMLElement).click(); });
+    await click("Editar");
+    await until("the editor", () => drawer());
+    await setValue(input(), taken.summary);
+    await click("Guardar");
+    await until("the reason", () => text().includes(`Otro recuerdo ya tiene este resumen: "${taken.summary}". Uno de los dos espera en Revisar: escribe un resumen distinto, o aprueba o rechaza primero el que espera.`));
+    assert.deepEqual([input().value, (await full(live.id)).summary], [taken.summary, live.summary]);
+  } finally { await click("EN"); }
+});
+
 test("a merge whose source was deleted meanwhile says so once, and can then be approved", async () => {
   const a = await account();
   const one = await seed(a.id, plain), two = await seed(a.id, plain);

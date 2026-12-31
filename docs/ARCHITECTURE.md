@@ -320,7 +320,8 @@ calls a tool or you press a button.
   covers saves made while review is on; one saved after you turn it off replaces what it names at
   once, and leaves what waits in Review. If you write a summary yourself after an app's correction of
   a waiting one with that summary, yours stays, and approving the waiting one first puts its details
-  in. Replaced while it waited, a memory goes to the archive with its `staged_reason` kept, and apps
+  in. An edit can't give a memory the summary of another while either of them waits, since what replaces
+  each was worked out while they were two (`memory_edit`); decide the waiting one first. Replaced while it waited, a memory goes to the archive with its `staged_reason` kept, and apps
   still can't read it; restoring it makes it an ordinary memory (`20270130000000_approve_keeps_update`). While
   review is on, consolidation refuses contradictions, so no AI decision archives a memory without
   you. The changes Review can't hold are refused, not staged: `brain_forget`,

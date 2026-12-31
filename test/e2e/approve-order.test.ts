@@ -15,6 +15,12 @@
 //     from the list of one that waits; and no save, restore, edit or delete
 //     changed what another memory says.
 //
+// What the owner or an app can also do, and isn't here, because no list and no
+// match by summary depends on it: a memory's kind, importance and cues, links,
+// Pause, deciding a selection at once (it takes none that has a list or a match).
+// Accepting a share and importing a file add an active memory, like `own` and
+// `unseen`; undoing a share deletes it, like `drop`.
+//
 // APPROVE_ORDER_TIMES=20 makes 20 times as many of the longer ones, APPROVE_ORDER_SEED=1 others.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
@@ -31,10 +37,11 @@ type Which = "live" | "waiting" | "gone";
 type Step =
   | { do: "says"; at: number; body: string | null; names: [Which, number][] }  // an app, with Review on
   | { do: "own"; at: number; body: string | null }                             // the owner types it
-  | { do: "unseen"; at: number; body: string | null }                          // an app, while Review was off: active, never approved
-  | { do: "edit"; at: number; body: string | null }                            // the owner edits the one that waits, or clears its details
+  | { do: "unseen"; at: number; body: string | null; names: number[] }         // an app, while Review was off: active, never approved, and in place of active ones
+  | { do: "edit"; at: number; body: string | null; which: "live" | "waiting" } // the owner edits its details, or clears them
+  | { do: "rename"; at: number; to: number; which: Which }                     // the owner gives it another summary, which can be another memory's
   | { do: "yes" | "no"; at: number }                                           // decided before the rest is saved
-  | { do: "back" | "away" | "drop"; at: number };                              // the owner restores the last one archived; archives or deletes the active one
+  | { do: "back" | "away" | "drop" | "forget"; at: number };                   // the owner restores the last one archived; archives or deletes the active one; deletes the archived one
 
 // ---------------------------------------------------------------- the model
 interface Row { at: number; state: "live" | "waiting" | "archived" | "deleted"; body: string | null; approved: boolean; over: Set<Row>; by?: Row }
@@ -57,14 +64,23 @@ class Model {
   }
   step(s: Step) {
     const live = this.find("live", s.at), waits = this.find("waiting", s.at);
+    if (s.do === "rename") { if (this.may(s)) this.find(s.which, s.at)!.at = s.to; return; }
     if (!("body" in s)) {
       if (s.do === "yes" || s.do === "no") { if (waits) this.decide(waits, s.do === "yes"); }
       else if (s.do === "back") { const row = this.find("gone", s.at); if (row && !live) { this.leaves(row, "live"); if (waits) for (const r of this.rows) if (r.over.has(waits)) r.over.add(row); } }
+      else if (s.do === "forget") { const row = this.find("gone", s.at); if (row) this.leaves(row, "deleted"); }
       else if (live) this.leaves(live, s.do === "away" ? "archived" : "deleted");
       return;
     }
-    if (s.do === "edit") { if (waits) waits.body = s.body; return; }
-    if (s.do !== "says") { if (live) live.body = s.body ?? live.body; else this.add(s.at, "live", s.body, s.do === "own"); return; }
+    if (s.do === "edit") { const row = this.find(s.which, s.at); if (row) row.body = s.body; return; }
+    if (s.do !== "says") {
+      const over = s.do === "unseen" ? s.names.map(at => this.find("live", at)) : [];
+      // An app never rewrites what the owner approved.
+      if (live && !(live.approved && s.do === "unseen")) live.body = s.body ?? live.body;
+      const row = live ?? this.add(s.at, "live", s.body, s.do === "own");
+      for (const r of over) if (r && r !== row) this.leaves(r, "archived", row);
+      return;
+    }
     const named = s.names.map(([which, at]) => this.find(which, at)).filter(r => !!r);
     const row = waits ?? this.add(s.at, "waiting", s.body, false);
     row.body = s.body ?? row.body;
@@ -72,6 +88,11 @@ class Model {
     for (const r of named) for (const t of [r, ...(r.state === "archived" ? [] : [this.find("live", r.at), this.find("waiting", r.at)])]) if (t && t !== row) row.over.add(t);
     for (const r of [...row.over]) for (const t of [r, ...r.over]) t.over.delete(row);
     this.settle();
+  }
+  /** A summary belongs to one memory. An active one and an update to it that waits come about only by saving, and restoring: never by an edit. */
+  may(s: Step & { do: "rename" }) {
+    if (s.at === s.to || !this.find(s.which, s.at)) return false;
+    return s.which === "gone" || !this.find("live", s.to) && !this.find("waiting", s.to);
   }
   decide(row: Row, yes: boolean) {
     if (!yes) { this.leaves(row, "deleted"); return; }
@@ -181,25 +202,35 @@ begin
   return out;
 end $$;
 create function pg_temp.steps(o uuid, steps jsonb, made uuid[] default '{}') returns uuid[] language plpgsql as $$
-declare s jsonb; path text := ''; k int; live uuid; w uuid; x uuid; was jsonb; bad text;
+declare s jsonb; path text := ''; k int; live uuid; w uuid; x uuid; mine uuid; was jsonb; bad text;
 begin
   for s in select value from jsonb_array_elements(steps) loop
     k := (s->>'at')::int; path := path || ' ' || (s->>'do') || ' ' || k;
-    live := null; w := null; x := null;
+    live := null; w := null; x := null; mine := null;
     select id into live from public.memories m where m.owner_id = o and m.status = 'active' and m.summary_norm = 'synthetic order ' || k;
     select id into w from public.memories m where m.owner_id = o and m.status = 'staged' and m.summary_norm = 'synthetic order ' || k;
+    select id into x from public.memories m where m.owner_id = o and m.status = 'archived' and m.summary_norm = 'synthetic order ' || k order by array_position(made, m.id) desc limit 1;
     select coalesce(jsonb_object_agg(id, to_jsonb(m)), '{}') into was from public.memories m where m.owner_id = o;
     case s->>'do'
     when 'says' then perform pg_temp.save(o, 'staged', k, s->>'body', false, coalesce((select array_agg(x.id order by e.ord) from jsonb_array_elements(s->'names') with ordinality e(v, ord)
       cross join lateral (select id from public.memories m where m.owner_id = o and m.summary_norm = 'synthetic order ' || (e.v->>1)
         and m.status = case e.v->>0 when 'live' then 'active' when 'waiting' then 'staged' else 'archived' end order by array_position(made, m.id) desc limit 1) x), '{}'));
     when 'own' then perform pg_temp.save(o, 'active', k, s->>'body', true, '{}');
-    when 'unseen' then perform pg_temp.save(o, 'active', k, s->>'body', false, '{}');
-    when 'edit' then if w is not null then perform public.memory_edit(o, w, null, null, jsonb_build_object('body', s->'body'), null, null); end if;
+    when 'unseen' then perform pg_temp.save(o, 'active', k, s->>'body', false, array(select m.id from public.memories m
+      where m.owner_id = o and m.status = 'active' and m.summary_norm in (select 'synthetic order ' || n from jsonb_array_elements_text(s->'names') n)));
+    when 'edit' then
+      mine := case s->>'which' when 'live' then live else w end;
+      if mine is not null then perform public.memory_edit(o, mine, null, null, jsonb_build_object('body', s->'body'), null, null); end if;
+    when 'rename' then
+      mine := case s->>'which' when 'live' then live when 'waiting' then w else x end;
+      begin
+        if mine is not null then perform public.memory_edit(o, mine, null, null, jsonb_build_object('summary', 'synthetic order ' || (s->>'to'), 'summary_norm', 'synthetic order ' || (s->>'to')), null, null); end if;
+      exception when unique_violation then null;
+      end;
     when 'away' then if live is not null then perform public.memory_edit(o, live, null, null, jsonb_build_object('status', 'archived', 'archive_reason', 'FORGOTTEN', 'archived_at', now()), null, null); end if;
     when 'drop' then delete from public.memories where id = live;
+    when 'forget' then delete from public.memories where id = x;
     when 'back' then
-      select id into x from public.memories m where m.owner_id = o and m.status = 'archived' and m.summary_norm = 'synthetic order ' || k order by array_position(made, m.id) desc limit 1;
       if x is not null and live is null and public.memory_restore_capped(o, x, 0, null) <> 'restored' then raise exception 'not restored'; end if;
     else perform pg_temp.decide(o, k, s->>'do' = 'yes', path);
     end case;
@@ -209,7 +240,8 @@ begin
     -- One in the archive no longer names a memory that was deleted.
     if s->>'do' not in ('yes', 'no') then
       select string_agg(m.summary_norm || ' (' || m.status || ')', ', ') into bad from public.memories m where m.owner_id = o and was ? m.id::text
-        and m.id is distinct from (case when s->>'do' in ('says', 'edit') then w when s->>'do' = 'back' then x else live end)
+        and m.id is distinct from (case when s->>'do' in ('edit', 'rename') then mine when s->>'do' = 'says' then w when s->>'do' in ('back', 'forget') then x else live end)
+        and not (s->>'do' = 'unseen' and m.status = 'archived' and was->m.id::text->>'status' = 'active' and (s->'names') @> to_jsonb(right(m.summary_norm, 1)::int))
         and to_jsonb(m) - '{staged_supersedes,version,updated_at,superseded_by}'::text[] <> (was->m.id::text) - '{staged_supersedes,version,updated_at,superseded_by}'::text[];
       if bad is not null then raise exception 'after %: changed another: %', path, bad; end if;
       -- And a page that shows one of them stays good unless its list really changed.
@@ -267,7 +299,8 @@ async function inDatabase(stories: Step[][], rejectsUpTo: number | "stale"): Pro
   }));
   return out;
 }
-const tell = (s: Step) => s.do === "says" ? `${s.at}${s.body ? `:${s.body}` : ""}${s.names.length ? ` for ${s.names.map(([w, at]) => `${w} ${at}`).join(", ")}` : ""}` : `${s.do} ${s.at}${"body" in s && s.body ? `:${s.body}` : ""}`;
+const tell = (s: Step) => s.do === "says" ? `${s.at}${s.body ? `:${s.body}` : ""}${s.names.length ? ` for ${s.names.map(([w, at]) => `${w} ${at}`).join(", ")}` : ""}`
+  : s.do === "rename" ? `${s.which} ${s.at} becomes ${s.to}` : `${s.do} ${"which" in s ? `${s.which} ` : ""}${s.at}${s.do === "unseen" && s.names.length ? ` for ${s.names}` : ""}${"body" in s && s.body ? `:${s.body}` : ""}`;
 
 /** Compares them all with the model, and returns what differs and how much was compared. */
 async function compare(stories: Step[][], rejectsUpTo: number) {
@@ -323,13 +356,17 @@ test("sequences picked by hand: Codex's two, and what deliberate breakages got p
     [{ do: "own", at: 3, body: "10" }, says(0, "20"), says(1, "30", ["waiting", 0]), says(0, null, ["live", 3])],
     // An update without details went back on a correction. It keeps the details the owner approved, and not ones they never did.
     [{ do: "own", at: 0, body: "mine" }, says(1, "30", ["live", 0]), says(0, null, ["waiting", 1])],
-    [{ do: "unseen", at: 0, body: "unseen" }, says(1, "30", ["live", 0]), says(0, null, ["waiting", 1])],
+    [{ do: "unseen", at: 0, body: "unseen", names: [] }, says(1, "30", ["live", 0]), says(0, null, ["waiting", 1])],
     // 2 replaces the update and, only by way of 1, the memory it updates. Once the two are one, 1 no longer replaces it and 2 still does.
     [says(0, "20"), says(2, "40", ["waiting", 0]), { do: "own", at: 0, body: "mine" }, says(1, "30", ["live", 0]), says(0, null, ["waiting", 1]), says(2, null, ["waiting", 1])],
     // Codex on c8da78f: a line of six, the fifth approved, the first restored, and the sixth saved again.
     [...[0, 1, 2, 3, 4, 5].map(at => says(at, `${at + 1}0`, ...(at ? [["waiting", at - 1] as [Which, number]] : []))), says(6, "70"), { do: "yes", at: 4 }, { do: "back", at: 0 }, says(5, null, ["waiting", 6])],
     // One correction replaces the restored memory, another the update to it that waits.
     [says(0, "20"), says(1, "30", ["waiting", 0]), says(2, "40", ["waiting", 1]), { do: "yes", at: 1 }, says(0, "20 again"), says(3, "50", ["waiting", 0]), { do: "back", at: 0 }],
+    // Codex on b27a6c6: a waiting one renamed to an active one, and to another that waits. And an active one to one that waits.
+    [{ do: "own", at: 3, body: "10" }, says(0, "20"), says(1, "30", ["waiting", 0]), says(2, "40", ["live", 3]), { do: "rename", at: 0, to: 3, which: "waiting" }],
+    [says(0, "10"), says(1, "20"), { do: "rename", at: 1, to: 0, which: "waiting" }],
+    [{ do: "own", at: 3, body: "10" }, says(0, "20"), says(1, "30", ["waiting", 0]), says(2, "40", ["live", 3]), { do: "rename", at: 3, to: 0, which: "live" }],
     // Rejected, and then the one that replaced it is worked out again.
     [{ do: "own", at: 3, body: "10" }, says(0, "20", ["live", 3]), says(1, "30", ["waiting", 0]), { do: "no", at: 0 }, says(2, "40"), says(1, null, ["waiting", 2])],
   ], 3));
@@ -352,13 +389,15 @@ function atRandom(n: number, seed: number, waits: number, line = 0): Step[][] {
     const put = (s: Step) => { m.step(s); story.push(s); };
     for (let at = 0; at < line; at++) put({ do: "says", at, body: dice(4) ? `d${at}` : null, names: at ? [["waiting", at - 1]] : [] });
     while (story.length < length) {
-      const at = dice(all), roll = dice(26), body = dice(5) < 2 ? null : `d${story.length}`, live = m.find("live", at), waiting = m.find("waiting", at);
+      const at = dice(all), roll = dice(33), body = dice(5) < 2 ? null : `d${story.length}`, live = m.find("live", at), waiting = m.find("waiting", at);
       if (roll < 2) { if (!live || live.approved) put({ do: "own", at, body }); }
-      else if (roll < 3) { if (!live) put({ do: "unseen", at, body }); }
+      else if (roll < 3) put({ do: "unseen", at, body, names: [...new Set(m.rows.filter(r => r.state === "live" && r.at !== at).map(r => r.at))].filter(() => !dice(3)) });
       else if (roll < (line ? 10 : 6)) { if (waiting) put({ do: dice(3) ? "yes" : "no", at }); }
       else if (roll < 13) { if (!live && m.find("gone", at)) put({ do: "back", at }); }
       else if (roll < 14) { if (live) put({ do: dice(2) ? "away" : "drop", at }); }
-      else if (roll < 15) { if (waiting) put({ do: "edit", at, body }); }
+      else if (roll < 15) { const which = dice(3) ? "waiting" : "live"; if (m.find(which, at)) put({ do: "edit", at, body, which }); }
+      else if (roll < 16) { if (m.find("gone", at)) put({ do: "forget", at }); }
+      else if (roll < 22) { const which = (["waiting", "waiting", "live", "gone"] as const)[dice(4)], to = dice(all); if (to !== at && m.find(which, at)) put({ do: "rename", at, to, which }); }
       else {
         const can = m.rows.filter(r => r.state !== "deleted" && r !== waiting), names: [Which, number][] = [];
         for (let k = can.length ? [0, 1, 1, 1, 2, 3][dice(6)] : 0; k > 0; k--) {
@@ -390,7 +429,7 @@ test("a page from before the last step decides only what it showed", async t => 
     const count = (m: Model) => m.rows.filter(r => r.state === "waiting").sort((a, b) => a.at - b.at);
     /** What the page has on screen for one that waits: it, all it replaces and the active one with its summary. */
     const page = (m: Model, r: Row) => JSON.stringify([r, ...m.rows.filter(o => o !== r && o.state !== "deleted" && (r.over.has(o) || (o.state === "live" && o.at === r.at)))]
-      .map(o => [m.rows.indexOf(o), o.state, o.body, o.approved, o.by && m.rows.indexOf(o.by), [...o.over].filter(x => x.state !== "deleted").map(x => m.rows.indexOf(x)).sort()]));
+      .map(o => [m.rows.indexOf(o), o.at, o.state, o.body, o.approved, o.by && m.rows.indexOf(o.by), [...o.over].filter(x => x.state !== "deleted").map(x => m.rows.indexOf(x)).sort()]));
     const was = new Model(), now = new Model();
     for (const s of story.slice(0, -1)) was.step(s);
     for (const s of story) now.step(s);
@@ -433,22 +472,24 @@ test("and the same through an app and the Review page", async t => {
     };
     await review(true);
     for (const s of story) {
-      const live = ids.get(m.find("live", s.at)!), waiting = ids.get(m.find("waiting", s.at)!), gone = ids.get(m.find("gone", s.at)!);
-      const patch = async (id: string, body: object) => { const r = await web(h, u, `/memories/${id}`, { method: "PATCH", body }); assert.equal(r.status, 200, `${story.map(tell).join(" / ")}: ${JSON.stringify(r.body)}`); };
-      if (!("body" in s)) {
-        if (s.do === "back") await patch(gone!, { status: "active" });
+      const live = ids.get(m.find("live", s.at)!), gone = ids.get(m.find("gone", s.at)!);
+      const patch = async (id: string, body: object, status = 200) => { const r = await web(h, u, `/memories/${id}`, { method: "PATCH", body }); assert.equal(r.status, status, `${story.map(tell).join(" / ")}: ${JSON.stringify(r.body)}`); };
+      if (s.do === "rename") await patch(ids.get(m.find(s.which, s.at)!)!, { summary: name(s.to) }, m.may(s) ? 200 : 409);
+      else if (!("body" in s)) {
+        if (s.do === "forget") assert.equal((await web(h, u, `/memories/${gone}`, { method: "DELETE" })).status, 204);
+        else if (s.do === "back") await patch(gone!, { status: "active" });
         else if (s.do === "away") await patch(live!, { status: "archived" });
         else if (s.do === "drop") assert.equal((await web(h, u, `/memories/${live}`, { method: "DELETE" })).status, 204);
         else await decide(m.find("waiting", s.at)!, s.do === "yes");
       }
-      else if (s.do === "edit") await patch(waiting!, { body: s.body });
+      else if (s.do === "edit") await patch(ids.get(m.find(s.which, s.at)!)!, { body: s.body });
       else if (s.do === "own") {
         const r = await web(h, u, "/memories", { body: { summary: name(s.at), body: s.body ?? undefined, cues: [`cue ${s.at}`], seen: m.find("live", s.at) ? await seen(u.id, name(s.at)) : undefined } });
         assert.ok(r.status < 300, JSON.stringify(r.body));
       }
       else {
         if (s.do === "unseen") await review(false);
-        const supersedes = s.do === "says" ? s.names.map(([which, at]) => m.find(which, at)).filter(r => !!r).map(r => ids.get(r)!) : [];
+        const supersedes = s.do === "says" ? s.names.map(([which, at]) => m.find(which, at)).filter(r => !!r).map(r => ids.get(r)!) : s.names.map(at => ids.get(m.find("live", at)!)!);
         const r = await app.call("brain_write", { memories: [{ summary: name(s.at), body: s.body ?? undefined, cues: [`cue ${s.at}`], supersedes }] });
         assert.equal(idsIn(r.text).length > 0, true, r.text);
         if (s.do === "unseen") await review(true);

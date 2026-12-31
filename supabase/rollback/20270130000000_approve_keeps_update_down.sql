@@ -274,6 +274,58 @@ begin
   return 'restored';
 end $$;
 
+create or replace function public.memory_edit(
+  p_owner uuid, p_id uuid, p_version integer, p_status text, p_set jsonb, p_cues jsonb, p_summary_cue jsonb
+) returns jsonb
+language plpgsql security invoker
+set search_path = public, extensions, pg_temp
+as $$
+declare
+  m public.memories;
+  n public.memories;
+  v_by uuid;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('memories:' || p_owner::text, 0));
+  select * into m from public.memories where owner_id = p_owner and id = p_id for no key update;
+  if not found then return jsonb_build_object('outcome', 'missing'); end if;
+  if p_version is not null then
+    if m.status = 'archived' and p_status <> 'archived' and m.archive_reason in ('MERGED', 'SUPERSEDED', 'REFUTED') then
+      -- Follow what replaced it to the one in use now.
+      v_by := p_id;
+      for i in 1..20 loop
+        select r.id into v_by from public.memories o join public.memories r on r.id = o.superseded_by
+         where o.id = v_by and o.owner_id = p_owner and r.owner_id = p_owner and o.status = 'archived';
+        exit when not found;
+        m.superseded_by := v_by;
+      end loop;
+      return jsonb_build_object('outcome', 'replaced', 'id', coalesce(m.superseded_by, p_id));
+    end if;
+    if m.version <> p_version then return jsonb_build_object('outcome', 'changed', 'id', p_id); end if;
+  end if;
+  n := jsonb_populate_record(m, p_set);
+  -- Archived already: it keeps when and why. Only memory_restore_capped makes one active.
+  if m.status = 'archived' then
+    n.status := m.status; n.archive_reason := m.archive_reason; n.archived_at := m.archived_at;
+  end if;
+  update public.memories set summary = n.summary, summary_norm = n.summary_norm, body = n.body, type = n.type, salience = n.salience,
+         owner_approved = n.owner_approved, status = n.status, archive_reason = n.archive_reason, archived_at = n.archived_at
+   where id = p_id;
+  if p_cues is not null then
+    delete from public.memory_cues where owner_id = p_owner and memory_id = p_id and kind = 'semantic' and not auto;
+  end if;
+  if p_summary_cue is not null then
+    delete from public.memory_cues where owner_id = p_owner and memory_id = p_id and auto;
+  end if;
+  insert into public.memory_cues (memory_id, owner_id, kind, auto, cue_text, cue_norm, embedding)
+  select p_id, p_owner, 'semantic', c.auto, c.cue_text, c.cue_norm, c.embedding::extensions.vector
+    from (select false as auto, e->>'cue_text' as cue_text, e->>'cue_norm' as cue_norm, e->>'embedding' as embedding
+            from jsonb_array_elements(coalesce(p_cues, '[]'::jsonb)) e
+          union all
+          select true, p_summary_cue->>'cue_text', p_summary_cue->>'cue_norm', p_summary_cue->>'embedding' where p_summary_cue is not null) c;
+  return jsonb_build_object('outcome', 'saved');
+end;
+$$;
+
 drop function public.memories_staged_new(), public.memory_staged_said(uuid, uuid, uuid[], uuid[]);
 delete from supabase_migrations.schema_migrations where version = '20270130000000';
 commit;

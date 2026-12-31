@@ -415,6 +415,94 @@ test("rejecting deletes only a memory that waits, whether the page says what it 
   await close(a); await close(b);
 });
 
+// ---------------------------------------------------------------- two that come to say the same
+const TAKEN = /^another memory already has this summary: ".+"\. One of the two waits for review: write a different summary, or approve or reject the one that waits first$/;
+const rename = (u: User, id: string, summary: string, over: object = {}) => web(h, u, `/memories/${id}`, { method: "PATCH", body: { summary, ...over } });
+
+test("a waiting memory isn't given the summary of another, so every order still leaves the same", async () => {
+  // Codex on b27a6c6: approving A first left $20, $30 and $40, any other order $30 and $40.
+  for (const order of ["ABC", "ACB", "BAC", "BCA", "CAB", "CBA"]) {
+    const a = await account(), L = await own(a, "Synthetic canoe hire", "$10"), A = await says(a, "Synthetic canoe rental", { body: "$20" });
+    const ids: Record<string, string> = { A, B: await says(a, "Synthetic boat rental", { body: "$30", supersedes: [A] }), C: await says(a, "Synthetic boat hire", { body: "$40", supersedes: [L] }) };
+    const was = [await row(A), await row(L)], no = await rename(a.u, A, "Synthetic canoe hire", { body: "typed", cues: ["typed"] });
+    assert.equal(no.status, 409); assert.match(no.body.error, TAKEN);
+    assert.deepEqual([await row(A), await row(L)], was, "nothing of it was saved");
+    for (const k of order) { const p = await page(a.u); if (p.waiting.some(w => w.id === ids[k])) assert.equal((await approve(a.u, p, ids[k])).status, 200); }
+    assert.deepEqual((await live(a.u)).map(m => m.body).sort(), ["$30", "$40"], order);
+    await close(a);
+  }
+  // And two that wait: the one approved last gave the details.
+  for (const order of [[0, 1], [1, 0]]) {
+    const a = await account(), two = [await says(a, "Synthetic canoe hire", { body: "$10" }), await says(a, "Synthetic canoe rental", { body: "$20" })];
+    const no = await rename(a.u, two[1], "Synthetic canoe hire");
+    assert.equal(no.status, 409); assert.match(no.body.error, TAKEN);
+    for (const k of order) assert.equal((await approve(a.u, await page(a.u), two[k])).status, 200);
+    assert.deepEqual(await live(a.u), [{ summary: "Synthetic canoe hire", body: "$10" }, { summary: "Synthetic canoe rental", body: "$20" }]);
+    await close(a);
+  }
+});
+
+test("which edits are refused for the summary, and which are not", async () => {
+  type Is = "active" | "waits" | "archived";
+  const [ONE, OTHER] = ["Synthetic café à la carte", "Synthetic something else"];
+  const make = async (a: Account, is: Is, summary: string) => {
+    if (is === "waits") return says(a, summary, { body: `the one that ${is}` });
+    const id = await own(a, summary, `the ${is} one`);
+    if (is === "archived") assert.equal((await web(h, a.u, `/memories/${id}`, { method: "PATCH", body: { status: "archived" } })).status, 200);
+    return id;
+  };
+  const wrong: string[] = [];
+  for (const edited of ["active", "waits", "archived"] as const) for (const there of ["active", "waits", "archived"] as const) {
+    const a = await account(), other = await make(a, there, ONE), it = await make(a, edited, OTHER);
+    const both = [edited, there].includes("waits"), want = [edited, there].includes("archived") ? 200 : 409;
+    // Said the same way, or with other capitals, spaces and accents: the same summary.
+    for (const summary of [ONE, "  synthetic CAFE\u0301  à la carte. "]) {
+      const r = await rename(a.u, it, summary);
+      if (r.status !== want || (want === 409 && TAKEN.test(r.body.error) !== both)) wrong.push(`${edited} one, to that of the ${there} one: ${r.status} ${r.body.error}`);
+      if (want === 409 && both && !r.body.error.includes(`"${ONE}"`)) wrong.push(`${edited}, ${there}: doesn't name it: ${r.body.error}`);
+      if (want === 409 && (await row(it)).summary !== OTHER) wrong.push(`${edited}, ${there}: saved all the same`);
+    }
+    // A free one is always fine, and so is the old summary said another way.
+    for (const summary of ["Synthetic free", "SYNTHETIC free"]) assert.equal((await rename(a.u, it, summary)).status, 200);
+    assert.equal((await row(other)).summary, ONE);
+    await close(a);
+  }
+  assert.deepEqual(wrong, []);
+
+  // An update that waits beside the memory it updates: either is still edited, with its summary sent along, as the pages do.
+  const a = await account(), L = await own(a, ONE, "old"), U = await says(a, ONE, { body: "new" });
+  for (const id of [L, U]) for (const over of [{ body: "typed" }, { cues: ["synthetic typed"] }, {}]) assert.equal((await rename(a.u, id, ONE.toUpperCase(), over)).status, 200);
+  // Taken apart they are two memories, and not one again while it waits.
+  assert.equal((await rename(a.u, U, OTHER)).status, 200);
+  for (const [id, to] of [[U, ONE], [L, OTHER]]) { const r = await rename(a.u, id, to); assert.equal(r.status, 409); assert.match(r.body.error, TAKEN); }
+  assert.equal((await approve(a.u, await page(a.u), U)).status, 200);
+  assert.deepEqual((await live(a.u)).map(m => m.summary), [ONE.toUpperCase(), OTHER]);
+  // Another account's memories don't count.
+  const b = await account(), theirs = await says(b, "Synthetic theirs");
+  assert.equal((await rename(b.u, theirs, OTHER)).status, 200);
+  await close(a); await close(b);
+});
+
+test("two edits, or an edit and a save, in the same instant never leave two that wait with one summary", async () => {
+  const seen = new Set<string>();
+  await Promise.all(Array.from({ length: 6 }, async (_, i) => {
+    const a = await account();
+    for (let k = 0; k < 4; k++) {
+      const to = `Synthetic same ${k}`, one = await says(a, `Synthetic one ${k}`), two = await says(a, `Synthetic two ${k}`);
+      const second = i % 2 ? rename(a.u, two, to) : a.other.call("brain_write", { memories: [{ summary: to, cues: ["synthetic"] }] });
+      const [x, y] = await Promise.all([rename(a.u, one, to), second]);
+      assert.ok([200, 409].includes(x.status), JSON.stringify(x.body));
+      if ("text" in y) assert.match(y.text, /^staged for review/);
+      const { count } = await admin().from("memories").select("id", { count: "exact", head: true }).eq("owner_id", a.u.id).eq("summary", to);
+      assert.equal(count, 1);
+      if (i % 2) assert.deepEqual([x.status, (y as { status: number }).status].sort(), [200, 409]);
+      seen.add(`${i % 2 ? "edit" : "save"} ${x.status}`);
+    }
+    await close(a);
+  }));
+  assert.ok(seen.size >= 2, [...seen].join());
+});
+
 // ---------------------------------------------------------------- what Review shows
 test("Review gives the details an approval would replace, and counts every memory it takes with it", async () => {
   const a = await account();
