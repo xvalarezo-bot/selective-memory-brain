@@ -33,8 +33,8 @@ trigger words; this one wakes one memory when the conversation touches its cue.
 ## Operating Context
 
 - AI apps connect over MCP with a personal URL or token, approved for read or read and write.
-- Apps save memories, to-dos, project whiteboard changes and links; with Review on (the default
-  for new accounts) those wait in the owner's Review inbox until approved.
+- Apps save memories, to-dos, project whiteboard changes and links straight away; with Review on
+  (off for new accounts, the owner's choice) those wait in the owner's Review inbox until approved.
 - The owner's web app screens: landing and sign-in, Memories (list, spiderweb graph, timeline),
   Review inbox, Projects whiteboards, To-dos, Brain status, Recall, Rooms, Connect, Privacy and
   settings, plus first-run onboarding and the consent screen an app opens when it asks to connect.

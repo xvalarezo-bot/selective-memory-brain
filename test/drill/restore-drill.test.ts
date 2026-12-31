@@ -77,7 +77,7 @@ const readerPw = `drill-${randomUUID()}`;
 const word = `synthdrill${randomUUID().replace(/-/g, "").slice(0, 10)}`;
 
 let h: Harness;
-let ana: User, ben: User;
+let ana: User, ben: User, cyd = "";
 let anaToken = "";
 let inviteToken = "";
 let anaMemories: string[] = [];
@@ -175,6 +175,9 @@ test("a brain full of synthetic accounts: memories, cues, links, friends, projec
   // Ben pauses his brain: a restore must bring the pause back, never drop it.
   assert.equal((await web(h, ben, "/settings", { method: "PATCH", body: { paused: true } })).status, 200);
   assert.equal(sql(`select paused from public.brain_settings where owner_id = '${ben.id}'`), "t");
+  // Cyd's account is from before sign-up wrote a settings row, so its Review is on: the restore must not give it one.
+  cyd = (await signUp()).id;
+  sql(`delete from public.brain_settings where owner_id = '${cyd}'`);
   // Ana asks for a password reset and the link sits unused in her mail.
   const link = await admin().auth.admin.generateLink({ type: "recovery", email: ana.email });
   assert.equal(link.error, null);
@@ -286,6 +289,8 @@ test("a fresh project rebuilt from the backup has every kept row, and nothing of
   assert.equal(rows("public.access_tokens where revoked_at is null"), 0, "every app token from the backup is revoked");
   assert.equal(rows("public.friend_invites where revoked_at is null and used_at is null"), 0, "and every open invite link");
   assert.equal(sql(`select paused from public.brain_settings where owner_id = '${ben.id}'`), "t", "ben's brain is still paused");
+  assert.deepEqual([rows(`auth.users where id = '${cyd}'`), rows(`public.brain_settings where owner_id = '${cyd}'`)], [1, 0], "cyd is back, still without a settings row");
+  assert.equal(rows("pg_trigger where tgname = 'settings_at_sign_up' and tgenabled = 'O'"), 1, "and sign-up writes one for new accounts");
   assert.equal(rows(`auth.users where coalesce(recovery_token, '') <> '' or coalesce(confirmation_token, '') <> ''
     or coalesce(email_change_token_new, '') <> '' or coalesce(email_change_token_current, '') <> ''
     or coalesce(reauthentication_token, '') <> ''`), 0, "every emailed link's token is cleared");

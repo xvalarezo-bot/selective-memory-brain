@@ -100,7 +100,7 @@ test("approving an app needs a recent sign-in, saying no doesn't", async () => {
 test("turning Review off needs a recent sign-in; turning it on, pausing and onboarding don't", async () => {
   const short = await startServer({ reauthWindowMs: 3000 });
   try {
-    const u = await signUp({ review: "default" });
+    const u = await signUp({ review: "on" });
     await sleep(4500);
     const set = (body: object, headers = {}) => web(short, u, "/settings", { method: "PATCH", body, reauth: "none", headers });
     const review = async () => (await web(short, u, "/me")).body.settings.review_writes;

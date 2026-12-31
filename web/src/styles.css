@@ -203,6 +203,7 @@ label { display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 .empty { padding: 2rem 1.5rem; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); }
 .empty h3 { color: var(--ink); margin-bottom: .35rem; }
 .empty p { max-width: 56ch; }
+.empty p + p { margin-top: .6rem; }
 .loading { display: flex; align-items: center; gap: .7rem; color: var(--muted); padding: 1.25rem .25rem; }
 .loading.small { padding: .35rem .25rem; }
 .loading-dots { display: inline-flex; gap: .3rem; }

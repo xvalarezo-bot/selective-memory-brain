@@ -227,7 +227,7 @@ test("the tour, finished or skipped, doesn't come back for that account: not on 
   }
 });
 
-test("a new account's review stays on when the tour is the first thing saved, and the tour never traps anyone offline", async () => {
+test("a new account's review stays off when the tour is the first thing saved, and the tour never traps anyone offline", async () => {
   const u = await signUp({ review: "default" });
   await signInAs(u); await load(); await onTour();
   broken = ["/api/onboarding"];
@@ -238,7 +238,7 @@ test("a new account's review stays on when the tour is the first thing saved, an
   await until("saved by itself, now that there is a connection", () => localStorage.getItem(`pending-tour-done-${u.id}`) === null);
   assert.equal((await web(h, u, "/me")).body.tour_done, true);
   await load(); assert.equal(await onTour(), "memory");
-  assert.equal((await web(h, u, "/me")).body.settings.review_writes, true);
+  assert.equal((await web(h, u, "/me")).body.settings.review_writes, false);
   // The page of another account can't mark this one's.
   const other = await signUp();
   assert.equal((await web(h, other, "/onboarding/tour", { body: { account: u.id } })).status, 409);
