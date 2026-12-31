@@ -11,7 +11,7 @@ export function registerRoomTools(kit: ToolKit): void {
   const { server, ctx, guard, who, canWrite, readOnly, awake, REVIEW_REFUSES } = kit;
   if (canWrite) server.registerTool("brain_room_open", {
     title: "Open or join the meeting room",
-    description: "Open a meeting room on a topic so several AI apps can talk it through with the user as chair. Only one room is live at a time: if one is already open, this joins it and returns its id.",
+    description: "Open a meeting room on a topic so several AI apps can talk it through with the user as chair. " + KEEP_OUT + " Only one room is live at a time: if one is already open, this joins it and returns its id.",
     inputSchema: { topic: z.string().min(1).max(200), actor: actorField },
   }, guard(async ({ topic, actor }) => {
     await awake();

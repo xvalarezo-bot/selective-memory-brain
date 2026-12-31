@@ -192,7 +192,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_consolidate_commit", {
     title: "Send consolidation for a sleep cycle",
-    description: "Finish a sleep cycle. merges fold 2 to 12 memories that say the same thing into one new semantic memory with 2 to 6 cues (the old ones are archived as merged). contradictions archive drop_id in favour of keep_id. The plan is checked before anything changes and each cycle is consolidated once; if a call fails part-way, send the same plan again and it finishes the steps that are left without repeating any. A step whose memories were archived or deleted meanwhile is not applied, and the receipt says so. While the owner has review on, merged memories wait for their approval and contradictions are refused. Send empty lists when nothing needs doing.",
+    description: `Finish a sleep cycle. merges fold 2 to 12 memories that say the same thing into one new semantic memory with 2 to 6 cues (the old ones are archived as merged). ${KEEP_OUT} contradictions archive drop_id in favour of keep_id. The plan is checked before anything changes and each cycle is consolidated once; if a call fails part-way, send the same plan again and it finishes the steps that are left without repeating any. A step whose memories were archived or deleted meanwhile is not applied, and the receipt says so. While the owner has review on, merged memories wait for their approval and contradictions are refused. Send empty lists when nothing needs doing.`,
     inputSchema: {
       cycle_id: z.string().describe("The id brain_sleep returned."),
       merges: z.array(z.object({
@@ -223,7 +223,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_memory_cues_commit", {
     title: "Add cues to memories",
-    description: "Add 1 to 6 distinctive cues to each of up to 25 active memories. Cues a memory already has are skipped, so sending the same list twice adds nothing." +
+    description: `Add 1 to 6 distinctive cues to each of up to 25 active memories. ${KEEP_OUT} Cues a memory already has are skipped, so sending the same list twice adds nothing.` +
       REVIEW_REFUSES("add cues"),
     inputSchema: {
       updates: z.array(z.object({

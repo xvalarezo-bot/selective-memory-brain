@@ -37,9 +37,11 @@ export const actorField = z.string().max(64).optional()
 export const includeLinkedField = z.boolean().optional()
   .describe(`Off by default. When true, each memory returned also brings the memories it is directly linked to (one hop; at most ${LINKED_PER_MEMORY} per memory and ${LINKED_TOTAL} in all), listed apart and marked as linked, never as if a cue woke them.`);
 
-/** In the description of every tool that saves words an app wrote as a memory.
- *  INSTRUCTIONS says it too, but an app may never show those to its model. It
- *  only tells: nothing here reads a memory for a password. */
+/** In the description of every tool whose words can end up in a memory, at once
+ *  or when a project or room closes (title, goal, steps, topic). INSTRUCTIONS
+ *  says it too, but an app may never show those to its model. It only tells:
+ *  nothing here reads a memory for a password. cue-wording.test.ts lists every
+ *  input and where it goes; keep-out.test.ts sends words and looks. */
 export const KEEP_OUT = "Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out.";
 
 export const memoryShape = z.object({

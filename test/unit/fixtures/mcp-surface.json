@@ -429,7 +429,7 @@
       {
         "name": "brain_consolidate_commit",
         "title": "Send consolidation for a sleep cycle",
-        "description": "Finish a sleep cycle. merges fold 2 to 12 memories that say the same thing into one new semantic memory with 2 to 6 cues (the old ones are archived as merged). contradictions archive drop_id in favour of keep_id. The plan is checked before anything changes and each cycle is consolidated once; if a call fails part-way, send the same plan again and it finishes the steps that are left without repeating any. A step whose memories were archived or deleted meanwhile is not applied, and the receipt says so. While the owner has review on, merged memories wait for their approval and contradictions are refused. Send empty lists when nothing needs doing.",
+        "description": "Finish a sleep cycle. merges fold 2 to 12 memories that say the same thing into one new semantic memory with 2 to 6 cues (the old ones are archived as merged). Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. contradictions archive drop_id in favour of keep_id. The plan is checked before anything changes and each cycle is consolidated once; if a call fails part-way, send the same plan again and it finishes the steps that are left without repeating any. A step whose memories were archived or deleted meanwhile is not applied, and the receipt says so. While the owner has review on, merged memories wait for their approval and contradictions are refused. Send empty lists when nothing needs doing.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -534,7 +534,7 @@
       {
         "name": "brain_memory_cues_commit",
         "title": "Add cues to memories",
-        "description": "Add 1 to 6 distinctive cues to each of up to 25 active memories. Cues a memory already has are skipped, so sending the same list twice adds nothing. While the owner has review on, apps can't add cues: tell the user, who does it in the web app.",
+        "description": "Add 1 to 6 distinctive cues to each of up to 25 active memories. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Cues a memory already has are skipped, so sending the same list twice adds nothing. While the owner has review on, apps can't add cues: tell the user, who does it in the web app.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -650,7 +650,7 @@
       {
         "name": "brain_room_open",
         "title": "Open or join the meeting room",
-        "description": "Open a meeting room on a topic so several AI apps can talk it through with the user as chair. Only one room is live at a time: if one is already open, this joins it and returns its id.",
+        "description": "Open a meeting room on a topic so several AI apps can talk it through with the user as chair. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Only one room is live at a time: if one is already open, this joins it and returns its id.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -877,7 +877,7 @@
       {
         "name": "brain_project_open",
         "title": "Open a project",
-        "description": "Open a project whiteboard for work that will span chats or apps: a title and a goal. Every app connected to this brain sees the board and can carry on. At most 50 steps per board. While the owner has review on, it waits for their approval before it is on the board.",
+        "description": "Open a project whiteboard for work that will span chats or apps: a title and a goal. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Every app connected to this brain sees the board and can carry on. At most 50 steps per board. While the owner has review on, it waits for their approval before it is on the board.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -957,7 +957,7 @@
       {
         "name": "brain_project_update",
         "title": "Update a project board",
-        "description": "Make one change to an active board, logged with your name and the time. change is one of: note (text; log only), add_step (text), step_done (step: its number), next_step (text), add_blocker (text), clear_blocker (blocker: its number), decision (text). Steps are an ordered list and keep their numbers. While the owner has review on, the change waits for their approval and the board stays as it is.",
+        "description": "Make one change to an active board, logged with your name and the time. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. change is one of: note (text; log only), add_step (text), step_done (step: its number), next_step (text), add_blocker (text), clear_blocker (blocker: its number), decision (text). Steps are an ordered list and keep their numbers. While the owner has review on, the change waits for their approval and the board stays as it is.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1808,7 +1808,7 @@
       {
         "name": "brain_consolidate_commit",
         "title": "Send consolidation for a sleep cycle",
-        "description": "Finish a sleep cycle. merges fold 2 to 12 memories that say the same thing into one new semantic memory with 2 to 6 cues (the old ones are archived as merged). contradictions archive drop_id in favour of keep_id. The plan is checked before anything changes and each cycle is consolidated once; if a call fails part-way, send the same plan again and it finishes the steps that are left without repeating any. A step whose memories were archived or deleted meanwhile is not applied, and the receipt says so. While the owner has review on, merged memories wait for their approval and contradictions are refused. Send empty lists when nothing needs doing.",
+        "description": "Finish a sleep cycle. merges fold 2 to 12 memories that say the same thing into one new semantic memory with 2 to 6 cues (the old ones are archived as merged). Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. contradictions archive drop_id in favour of keep_id. The plan is checked before anything changes and each cycle is consolidated once; if a call fails part-way, send the same plan again and it finishes the steps that are left without repeating any. A step whose memories were archived or deleted meanwhile is not applied, and the receipt says so. While the owner has review on, merged memories wait for their approval and contradictions are refused. Send empty lists when nothing needs doing.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1913,7 +1913,7 @@
       {
         "name": "brain_memory_cues_commit",
         "title": "Add cues to memories",
-        "description": "Add 1 to 6 distinctive cues to each of up to 25 active memories. Cues a memory already has are skipped, so sending the same list twice adds nothing. While the owner has review on, apps can't add cues: tell the user, who does it in the web app.",
+        "description": "Add 1 to 6 distinctive cues to each of up to 25 active memories. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Cues a memory already has are skipped, so sending the same list twice adds nothing. While the owner has review on, apps can't add cues: tell the user, who does it in the web app.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -2029,7 +2029,7 @@
       {
         "name": "brain_room_open",
         "title": "Open or join the meeting room",
-        "description": "Open a meeting room on a topic so several AI apps can talk it through with the user as chair. Only one room is live at a time: if one is already open, this joins it and returns its id.",
+        "description": "Open a meeting room on a topic so several AI apps can talk it through with the user as chair. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Only one room is live at a time: if one is already open, this joins it and returns its id.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -2256,7 +2256,7 @@
       {
         "name": "brain_project_open",
         "title": "Open a project",
-        "description": "Open a project whiteboard for work that will span chats or apps: a title and a goal. Every app connected to this brain sees the board and can carry on. At most 50 steps per board. While the owner has review on, it waits for their approval before it is on the board.",
+        "description": "Open a project whiteboard for work that will span chats or apps: a title and a goal. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Every app connected to this brain sees the board and can carry on. At most 50 steps per board. While the owner has review on, it waits for their approval before it is on the board.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -2336,7 +2336,7 @@
       {
         "name": "brain_project_update",
         "title": "Update a project board",
-        "description": "Make one change to an active board, logged with your name and the time. change is one of: note (text; log only), add_step (text), step_done (step: its number), next_step (text), add_blocker (text), clear_blocker (blocker: its number), decision (text). Steps are an ordered list and keep their numbers. While the owner has review on, the change waits for their approval and the board stays as it is.",
+        "description": "Make one change to an active board, logged with your name and the time. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. change is one of: note (text; log only), add_step (text), step_done (step: its number), next_step (text), add_blocker (text), clear_blocker (blocker: its number), decision (text). Steps are an ordered list and keep their numbers. While the owner has review on, the change waits for their approval and the board stays as it is.",
         "inputSchema": {
           "type": "object",
           "properties": {

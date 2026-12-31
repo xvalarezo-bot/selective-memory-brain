@@ -12,7 +12,7 @@ export function registerProjectTools(kit: ToolKit): void {
   const L = PROJECT_LIMITS;
   if (canWrite) server.registerTool("brain_project_open", {
     title: "Open a project",
-    description: `Open a project whiteboard for work that will span chats or apps: a title and a goal. Every app connected to this brain sees the board and can carry on. At most ${L.steps} steps per board. While the owner has review on, it waits for their approval before it is on the board.`,
+    description: `Open a project whiteboard for work that will span chats or apps: a title and a goal. ${KEEP_OUT} Every app connected to this brain sees the board and can carry on. At most ${L.steps} steps per board. While the owner has review on, it waits for their approval before it is on the board.`,
     inputSchema: {
       title: z.string().min(1).max(L.title).describe("A short name for the project."),
       goal: z.string().min(1).max(L.goal).describe("What finished looks like."),
@@ -43,7 +43,7 @@ export function registerProjectTools(kit: ToolKit): void {
 
   if (canWrite) server.registerTool("brain_project_update", {
     title: "Update a project board",
-    description: "Make one change to an active board, logged with your name and the time. change is one of: note (text; log only), add_step (text), step_done (step: its number), next_step (text), add_blocker (text), clear_blocker (blocker: its number), decision (text). Steps are an ordered list and keep their numbers. While the owner has review on, the change waits for their approval and the board stays as it is.",
+    description: `Make one change to an active board, logged with your name and the time. ${KEEP_OUT} change is one of: note (text; log only), add_step (text), step_done (step: its number), next_step (text), add_blocker (text), clear_blocker (blocker: its number), decision (text). Steps are an ordered list and keep their numbers. While the owner has review on, the change waits for their approval and the board stays as it is.`,
     inputSchema: {
       id: z.string().describe("The project's id."),
       change: z.enum(UPDATE_KINDS),

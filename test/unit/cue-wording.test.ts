@@ -44,12 +44,42 @@ test("the wording before it is seen as missing the rule", () => {
   assert.deepEqual(missing("4 a 6 pistas que yo diría, al menos una en el idioma del recuerdo"), Object.keys(RULE).slice(3));
 });
 
-test("every tool that saves new memory text tells the app to keep passwords and codes out", () => {
-  // The listing mcp-surface.test.ts holds the server to. brain_consolidate_commit only folds text already saved.
-  const { tools } = JSON.parse(readFileSync("test/unit/fixtures/mcp-surface.json", "utf8")) as { tools: Record<string, { name: string; description: string }[]> };
-  const say = (list: string) => tools[list].filter(t => t.description.includes(KEEP_OUT)).map(t => t.name).sort();
-  assert.deepEqual(say("write"), ["brain_checkpoint", "brain_project_close", "brain_room_close", "brain_write"]);
-  assert.deepEqual(say("read_only"), [], "a read-only app saves nothing");
+/** Every input of every tool that takes an app's own words (not an id, a number
+ *  or a choice from a list), and where they go. A new one has to be added here;
+ *  test/e2e/keep-out.test.ts sends words through the tools and looks. */
+const LANDS = "a memory";
+const WORDS_GO: Record<string, Record<string, string>> = {
+  [LANDS]: {
+    brain_write: "memories[].summary memories[].body memories[].cues[]", brain_checkpoint: "memories[].summary memories[].body memories[].cues[]",
+    brain_consolidate_commit: "merges[].summary merges[].body merges[].cues[]", brain_memory_cues_commit: "updates[].cues[]",
+    brain_project_open: "title goal", brain_project_update: "text", brain_project_close: "outcome cues[]", // the board goes into the closing memory
+    brain_room_open: "topic", brain_room_close: "summary body cues[]", // the topic heads the closing memory
+  },
+  "deleted when the room closes": { brain_room_post: "content prompt" },
+  "the to-do list": { brain_todo_add: "text" },
+  "the link": { brain_link_add: "note" },
+  "looked up": { brain_sweep: "message", brain_recall: "query", brain_memory_archive: "summary_prefix superseded_by_summary_prefix" },
+  "a person's name": { brain_friend_request: "username", brain_share_send: "friend" },
+  "a time": { brain_write: "memories[].remind_at memories[].remind_until", brain_checkpoint: "memories[].remind_at memories[].remind_until", brain_timeline: "around", brain_todo_add: "due" },
+};
+interface Tool { name: string; description: string; inputSchema: any }
+const IDS = /(^|[._])ids?(\[\])?$|\.supersedes\[\]$|^(from|to)$/;
+/** Where a schema takes free words. The app's name (actor) is on every tool. */
+const words = (s: any, at = ""): string[] =>
+  s.type === "object" ? Object.entries(s.properties ?? {}).flatMap(([k, v]) => words(v, at ? `${at}.${k}` : k))
+  : s.type === "array" ? words(s.items, `${at}[]`)
+  : s.type === "string" && !s.enum && at !== "actor" && !IDS.test(at) ? [at] : [];
+
+test("every tool whose words can end up in a memory says to keep passwords and codes out, and no other does", () => {
+  // The listing mcp-surface.test.ts holds the server to.
+  const { tools } = JSON.parse(readFileSync("test/unit/fixtures/mcp-surface.json", "utf8")) as { tools: Record<string, Tool[]> };
+  const listed = Object.values(WORDS_GO).flatMap(g => Object.entries(g).flatMap(([t, paths]) => paths.split(" ").map(p => `${t} ${p}`)));
+  const real = tools.write_sharing_admin.flatMap(t => words(t.inputSchema).map(p => `${t.name} ${p}`));
+  assert.deepEqual(real.sort(), listed.sort(), "say in WORDS_GO where a new input's words go");
+  for (const [list, ts] of Object.entries(tools)) {
+    const says = ts.filter(t => t.description.includes(KEEP_OUT)).map(t => t.name).sort();
+    assert.deepEqual(says, list.startsWith("write") ? Object.keys(WORDS_GO[LANDS]).sort() : [], list);
+  }
   for (const word of ["passwords", "sign-in codes", "card numbers", "anything the user asks you to keep out"])
     for (const [name, text] of [["the tools", KEEP_OUT], ["the server's instructions", INSTRUCTIONS]]) assert.ok(text.includes(word), `${name}: ${word}`);
 });
