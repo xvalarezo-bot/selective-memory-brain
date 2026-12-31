@@ -31,6 +31,7 @@ export function ConnectSteps({ me }: { me: Me }) {
         <li><strong>{t.connect.claude}</strong> {t.connect.claudeHow}</li>
         <li><strong>{t.connect.others}</strong> {t.connect.othersHow}</li>
       </ul>
+      <p data-testid="connect-saves">{me.settings.review_writes ? t.connect.savesOn : t.connect.savesOff}</p>
       <h2>{t.connect.step2}</h2>
       <p>{t.connect.step2How}</p>
       <p className="muted">{t.connect.versionsHow}</p>

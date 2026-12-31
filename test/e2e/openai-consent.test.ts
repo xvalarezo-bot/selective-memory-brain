@@ -71,7 +71,7 @@ const search = (u: User, q: string, on = s) => web(on, u, `/search?q=${encodeURI
 
 test("an account that never answered: no path sends any of its text, and all of them work", async () => {
   reset();
-  const u = await signUp({ review: "default" });
+  const u = await signUp({ review: "on" });
   // The web app: save, edit, sweep, search.
   const id = await remember(u, "Synthetic: the harbor key hangs by the door", ["harbor key"]);
   assert.equal((await web(s, u, `/memories/${id}`, { method: "PATCH", body: { summary: "Synthetic: the harbor key hangs by the window", cues: ["harbor key", "window hook"] } })).status, 200);

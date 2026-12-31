@@ -9,7 +9,7 @@ before(async () => { h = await startServer({ sharing: true }); });
 after(async () => { await h.stop(); });
 
 type Who = { u: User; name: string };
-const named = async (opts: { review?: "default" } = {}): Promise<Who> => { const u = await signUp(opts); return { u, name: await withUsername(h, u) }; };
+const named = async (opts: { review?: "on" } = {}): Promise<Who> => { const u = await signUp(opts); return { u, name: await withUsername(h, u) }; };
 async function befriend(a: Who, b: Who) {
   assert.equal((await web(h, a.u, "/friends/requests", { body: { username: b.name } })).status, 202);
   const req = ((await web(h, b.u, "/friends")).body.incoming as { id: string; from: { username: string } }[]).find(r => r.from.username === a.name)!;
@@ -86,8 +86,8 @@ test("every share step needs the user's yes, one id at a time", async () => {
 });
 
 test("an app on an account with review on can't send or accept on its own: both wait for the owner", async () => {
-  const ana = await named({ review: "default" });
-  const ben = await named({ review: "default" });
+  const ana = await named({ review: "on" });
+  const ben = await named({ review: "on" });
   await befriend(ana, ben);
   const m = await remember(ana.u);
   const a = await app(ana.u);
