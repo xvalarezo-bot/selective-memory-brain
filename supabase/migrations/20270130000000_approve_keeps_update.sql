@@ -118,8 +118,11 @@ declare
 begin
   select coalesce(array_agg(id) filter (where staged_supersedes @> array[p_live, p_waiting]), '{}'), coalesce(array_agg(id), '{}') into v_both, v_some
     from public.memories where owner_id = p_owner and status = 'staged' and id <> p_waiting and staged_supersedes && array[p_live, p_waiting];
-  update public.memories set staged_names = array_remove(coalesce(staged_names, staged_supersedes), p_kept) || case when id = any (v_both) then array[p_kept] else '{}' end
-   where id = any (v_some);
+  update public.memories set staged_names = array_remove(coalesce(staged_names, staged_supersedes), p_kept)
+   where id = any (v_some) and id <> all (v_both) and p_kept = any (coalesce(staged_names, staged_supersedes));
+  -- Those that reached it only through one that no longer does. The rest stay as they are, version and all.
+  update public.memories set staged_names = coalesce(staged_names, staged_supersedes) || p_kept
+   where id = any (v_both) and p_kept <> all (public.memory_staged_all(p_owner, id, coalesce(staged_names, staged_supersedes)));
   perform public.memory_staged_again(p_owner, v_some);
 end;
 $$;

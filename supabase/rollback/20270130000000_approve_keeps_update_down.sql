@@ -30,7 +30,7 @@ begin
 end;
 $$;
 
-update public.memories set staged_supersedes = coalesce(staged_names, staged_supersedes)[1:20]
+update public.memories set staged_supersedes = (coalesce(staged_names, staged_supersedes))[1:20]
  where status = 'staged' and cardinality(staged_supersedes) > 0;
 alter table public.memories add constraint memories_staged_supersedes_check check (cardinality(staged_supersedes) <= 20);
 

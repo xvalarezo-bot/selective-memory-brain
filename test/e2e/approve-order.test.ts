@@ -67,8 +67,8 @@ class Model {
     // The memory and its update are one from here on: what replaces the one, but not the other, doesn't replace it.
     if (live) {
       const kept = live.approved ? live : row, both = this.rows.filter(r => r !== row && this.reach(r).has(live) && this.reach(r).has(row));
-      for (const r of this.rows) r.to.delete(kept);
-      for (const r of both) r.to.add(kept);
+      for (const r of this.rows) if (!both.includes(r)) r.to.delete(kept);
+      for (const r of both.filter(r => !this.reach(r).has(kept))) r.to.add(kept);
     }
     if (live?.approved) { live.body = has(row.body) ? row.body : live.body; row.state = "deleted"; }
     else { if (live) live.state = "archived"; row.state = "live"; row.approved = true; }
@@ -228,6 +228,8 @@ test("sequences picked by hand: Codex's two, and what deliberate breakages got p
     // An update without details went back on a correction. It keeps the details the owner approved, and not ones they never did.
     [{ do: "own", at: 0, body: "mine" }, says(1, "30", ["live", 0]), says(0, null, ["waiting", 1])],
     [{ do: "unseen", at: 0, body: "unseen" }, says(1, "30", ["live", 0]), says(0, null, ["waiting", 1])],
+    // 2 replaces the update and, only by way of 1, the memory it updates. Once the two are one, 1 no longer replaces it and 2 still does.
+    [says(0, "20"), says(2, "40", ["waiting", 0]), { do: "own", at: 0, body: "mine" }, says(1, "30", ["live", 0]), says(0, null, ["waiting", 1]), says(2, null, ["waiting", 1])],
     // Rejected, and then the one that replaced it is worked out again.
     [{ do: "own", at: 3, body: "10" }, says(0, "20", ["live", 3]), says(1, "30", ["waiting", 0]), { do: "no", at: 0 }, says(2, "40"), says(1, null, ["waiting", 2])],
   ], 3));

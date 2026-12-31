@@ -354,6 +354,18 @@ test("saved again, approved and rejected in the same instant: each is done whole
   }));
 });
 
+test("rejecting deletes only a memory that waits, whether the page says what it saw or not", async () => {
+  const a = await account(), b = await account(), L = await own(a, "Synthetic gym costs $10", "live"), A = await says(a, "Synthetic gym costs $20");
+  const no = (u: User, id: string, seen?: object) => web(h, u, `/memories/${id}/reject`, { body: { seen } });
+  assert.equal((await no(a.u, L)).status, 404);
+  assert.equal((await no(a.u, L, { id: L, version: (await row(L)).version, status: "active" })).status, 404);
+  assert.equal((await no(b.u, A)).status, 404, "nor another account's");
+  assert.deepEqual([(await row(L)).status, (await row(A)).status], ["active", "staged"]);
+  assert.equal((await no(a.u, A)).status, 204);
+  assert.equal(await row(A), null);
+  await close(a); await close(b);
+});
+
 // ---------------------------------------------------------------- what Review shows
 test("Review gives the details an approval would replace, and counts every memory it takes with it", async () => {
   const a = await account();
@@ -366,6 +378,17 @@ test("Review gives the details an approval would replace, and counts every memor
   assert.deepEqual(p.touches[P].map(t => t.id), [bare]);
   assert.deepEqual(p.waiting.find(w => w.id === B).staged_supersedes, [A, L], "Replaces 2 memories: the one it names, and the one that updates");
   assert.deepEqual(p.touches[B].map(t => t.id).sort(), [A, L].sort());
+  await close(a);
+});
+
+test("approving an update leaves the others that wait as the page shows them, when what they replace is the same", async () => {
+  const a = await account(), L = await own(a, "Synthetic gym costs $40", "since May"), pool = await own(a, "Synthetic pool costs $9", "");
+  const A = await says(a, "Synthetic gym costs $40", { body: "since June" }), B = await says(a, "Synthetic gym costs $55", { supersedes: [L, pool] }), C = await says(a, "Synthetic gym costs $60", { supersedes: [B] });
+  const was = [await row(B), await row(C)];
+  assert.equal((await approve(a.u, await page(a.u), A)).status, 200);
+  for (const w of was) { const { updated_at, ...now } = await row(w.id), { updated_at: _, ...then } = w; assert.deepEqual(now, then); }
+  assert.equal((await approve(a.u, await page(a.u), C)).status, 200);
+  assert.deepEqual((await live(a.u)).map(m => m.summary), ["Synthetic gym costs $60"]);
   await close(a);
 });
 
