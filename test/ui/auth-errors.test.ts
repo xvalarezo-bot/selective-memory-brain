@@ -18,8 +18,12 @@ const FAILS: Record<string, { answer: () => Response; says: "network" | "server"
   "a gateway's error page, with no reason (HTTP/2)": { answer: () => html(504), says: "server" },
   "a failure of its own": { answer: () => json({ code: 500, error_code: "unexpected_failure", msg: "Database error saving new user" }, 500), says: "server" },
   "an answer nobody can read": { answer: () => html(403), says: "server" },
+  "a refusal with no reason in it": { answer: () => json({ code: 403, details: { reason: "temporarily_unavailable" } }, 403), says: "server" },
+  "an empty refusal": { answer: () => json({}, 400), says: "server" },
+  "a refusal that is only a code": { answer: () => json({ msg: "temporarily_unavailable" }, 403), says: "server" },
+  "a page's markup as the reason": { answer: () => json({ msg: "<b>Access denied</b> by policy" }, 403), says: "server" },
 };
-const RAW = /failed to fetch|load failed|bad gateway|http 50\d|database error|unexpected token|not valid json|doctype/i;
+const RAW = /failed to fetch|load failed|bad gateway|http 50\d|database error|unexpected token|not valid json|doctype|[{}<>]|temporarily_unavailable|access denied/i;
 const WORDS = {
   en: { network: "Couldn't reach the server. Check your connection and try again.", server: "The server had a problem. Try again in a moment." },
   es: { network: "No se pudo conectar con el servidor. Revisa tu conexión e inténtalo de nuevo.", server: "El servidor tuvo un problema. Inténtalo de nuevo en un momento." },
@@ -127,6 +131,10 @@ test("each kind of refusal has its own words, and one the app doesn't know keeps
     // Reasons a person can act on, in the server's words: bare in English, introduced and quoted in Spanish.
     [api("Signups not allowed for this instance", 422, "signup_disabled"), /^Signups not allowed for this instance$/, /^El servidor no aceptó .*en inglés: "Signups not allowed for this instance"$/],
     [api("Unable to validate email address: invalid format", 400, "validation_failed"), /^Unable to validate email address: invalid format$/, /en inglés: "Unable to validate/],
+    [api('Email address "pat@example" is invalid', 400, "email_address_invalid"), /^Email address "pat@example" is invalid$/, /en inglés: "Email address "pat@example" is invalid"$/],
+    // Refusals with no reason a person can read.
+    ...['{"code":403,"details":{"reason":"temporarily_unavailable"}}', "{}", "[]", '"temporarily unavailable"', "null", "", "HTTP 403", "Forbidden", "over_quota", "error: over_quota",
+      'Request failed: {"code":403}', "<!doctype html><title>Access denied for you</title>"].map(m => [api(m, 403), /^The server had a problem\. Try/, /^El servidor tuvo un problema\. Inténtalo/] as [unknown, RegExp, RegExp]),
     // Not an answer at all: a fault in the page.
     [new TypeError("Cannot read properties of undefined (reading 'x')"), /^something went wrong$/, /^algo salió mal$/],
     [null, /^something went wrong$/, /^algo salió mal$/],

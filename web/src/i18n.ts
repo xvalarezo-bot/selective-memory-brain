@@ -278,6 +278,7 @@ const en = {
     newCue: "New cue",
     cuePlaceholder: "Add a cue and press Enter",
     removeCue: (c: string) => `Remove cue ${c}`,
+    cueLimit: (n: number) => `You can add at most ${n} cues here. Remove one to add this one.`,
   },
   memories: {
     pageFilters: "Filter this page",
@@ -1472,6 +1473,7 @@ const es: Strings = {
     newCue: "Nueva pista",
     cuePlaceholder: "Agrega una pista y pulsa Enter",
     removeCue: c => `Quitar la pista ${c}`,
+    cueLimit: n => `Aquí puedes agregar como máximo ${n} pistas. Quita una para agregar esta.`,
   },
   memories: {
     pageFilters: "Filtrar esta página",

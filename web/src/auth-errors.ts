@@ -4,13 +4,13 @@
 // are for its developers, and English only, so they are never shown.
 import { NEW_PASSWORD_MIN, authKind, noAnswer } from "./account";
 import { STRINGS, currentLang, type Lang } from "./i18n";
-import { serverError } from "./server-errors";
+import { readable, serverError } from "./server-errors";
 
 /** The sign-in itself is over: only signing in again helps. */
 const ENDED = new Set(["session_not_found", "session_expired", "bad_jwt", "refresh_token_not_found", "refresh_token_already_used"]);
 
 /** Whether a failure is about the connection or the server, never about what was typed. */
-export function authTrouble(err: unknown): "network" | "server" | null {
+function authTrouble(err: unknown): "network" | "server" | null {
   if (noAnswer(err)) return "network";
   const e = (err ?? {}) as { name?: unknown; status?: unknown };
   // AuthUnknownError: an answer that couldn't be read, such as a proxy's error page.
@@ -18,7 +18,9 @@ export function authTrouble(err: unknown): "network" | "server" | null {
 }
 
 /** An auth error in the person's language. A refusal this app has no words for
- *  keeps the server's own reason, as the rest of the app does (server-errors.ts). */
+ *  keeps the server's own reason, as the rest of the app does (server-errors.ts),
+ *  as long as it is one a person can read: with no reason in it, the auth
+ *  library's message is the answer's whole JSON. */
 export function authMessage(err: unknown, lang: Lang = currentLang()): string {
   const t = STRINGS[lang];
   const trouble = authTrouble(err);
@@ -35,5 +37,6 @@ export function authMessage(err: unknown, lang: Lang = currentLang()): string {
   const e = (err ?? {}) as { name?: unknown; status?: unknown; code?: unknown; message?: unknown };
   if (e.name === "AuthSessionMissingError" || e.name === "AuthInvalidJwtError" || (typeof e.code === "string" && ENDED.has(e.code))) return t.errors.signedOut;
   // Only the server's answers have a status. Anything else is a fault in this page, and its words say nothing useful.
-  return typeof e.status === "number" && typeof e.message === "string" && e.message ? serverError(e.message, e.status, lang) : t.failed;
+  if (typeof e.status !== "number") return t.failed;
+  return readable(e.message) ? serverError(e.message, e.status, lang) : t.errors.server;
 }

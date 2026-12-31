@@ -1,5 +1,5 @@
 import { createClient, isAuthApiError, isAuthRetryableFetchError, type Session } from "@supabase/supabase-js";
-import { authMessage, authTrouble } from "./auth-errors";
+import { authMessage } from "./auth-errors";
 import { startAuth, type LinkProblem } from "./auth-url";
 import { STRINGS, currentLang } from "./i18n";
 import { clearInvite } from "./invite";
@@ -124,14 +124,17 @@ export async function checkPassword(email: string, password: string): Promise<bo
 /** Why a request failed: the server said no (http), it never answered in time
  *  (timeout), it couldn't be reached (network), the sign-in couldn't be read
  *  (session), the sign-in has ended and this browser was signed out (signedOut),
- *  the server refused a freshly refreshed sign-in (service), or another account
+ *  the server refused a freshly refreshed sign-in or the auth server refused to
+ *  check the password again (service), or another account
  *  signed in while the request was under way, so it was stopped (changed). */
 export type ApiFailure = "http" | "timeout" | "network" | "session" | "signedOut" | "service" | "changed";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly kind: ApiFailure = "http", readonly code: string | null = null,
     /** The memory to look at, when code is "memory_changed", "memory_replaced" or "memory_exists". */
-    readonly memoryId: string | null = null) { super(message); }
+    readonly memoryId: string | null = null,
+    /** False when the server refused and gave no reason, or none that could be read, such as a proxy's error page. */
+    readonly reason = true) { super(message); }
 }
 
 /** A fresh sign-in made for one protected step (export, delete, a new token),
@@ -190,8 +193,9 @@ export async function reauthSignIn(password: string, as: SignInId): Promise<Reau
     return { token: data.session.access_token, end };
   }
   if (error && (error.code === "invalid_credentials" || /^Invalid login credentials$/i.test(error.message))) return null;
-  // The screen that asked shows this as it is, so it goes out in words, and says whether trying again can help.
-  throw new ApiError(authMessage(error), error?.status ?? 0, authTrouble(error) === "network" ? "network" : authTrouble(error) ? "service" : "http");
+  // The screen that asked shows this as it is, so it goes out in words. With no status there was no answer, or none
+  // that could be read: a restore sends its step again then, and never after an answer (lostConnection in restore.ts).
+  throw new ApiError(authMessage(error), error?.status ?? 0, error?.status ? "service" : "network");
 }
 
 /** The header that carries a fresh sign-in for a step that asks for one. */
@@ -552,8 +556,8 @@ function finish<T>(a: Answer): T {
   if (a.status < 200 || a.status >= 300) {
     if (a.status === 401) throw new ApiError(words().signedOut, 401, "signedOut");
     const code = !a.unreadable && typeof a.json?.code === "string" ? a.json.code : null;
-    const said = (!a.unreadable && typeof a.json?.error === "string" && a.json.error) || `request failed (${a.status})`;
-    throw new ApiError(serverError(said, a.status, currentLang()), a.status, "http", code, typeof a.json?.memory_id === "string" ? a.json.memory_id : null);
+    const reason = !a.unreadable && typeof a.json?.error === "string" ? a.json.error : "", said = reason || `request failed (${a.status})`;
+    throw new ApiError(serverError(said, a.status, currentLang()), a.status, "http", code, typeof a.json?.memory_id === "string" ? a.json.memory_id : null, !!reason);
   }
   // Every successful answer with a body is JSON: one that can't be read (cut off, broken) is a failure, never an empty success.
   if (a.unreadable) throw new ApiError(words().badAnswer, a.status, "http");

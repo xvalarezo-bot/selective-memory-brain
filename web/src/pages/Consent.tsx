@@ -3,6 +3,7 @@ import { ApiError, api, disclaimerVersion, showing, signInIdOf, signOut, type Se
 import { DisclaimerText } from "../disclaimer";
 import { ErrorNote, LangToggle, Brand, SignedInAs } from "../ui";
 import { useT } from "../i18n";
+import { readable } from "../server-errors";
 import { useReauth } from "../reauth";
 import { AuthPage } from "./Auth";
 
@@ -13,9 +14,9 @@ interface ClientInfo {
   callback_pinned?: boolean;
 }
 
-/** A failure that says nothing about the link itself: no answer, too many requests, the server's own trouble, or
- *  something this account has to accept first. Trying again can work, so the link is never called unusable for it. */
-const passing = (e: unknown) => e instanceof ApiError && (e.kind !== "http" || e.status === 429 || e.status >= 500 || e.code === "legal_required");
+/** A failure that says nothing about the link itself: no answer, one with no reason in it (a proxy's
+ *  error page), too many requests, the server's own trouble, or something this account has to accept first. Trying again can work, so the link is never called unusable for it. */
+const passing = (e: unknown): e is ApiError => e instanceof ApiError && (e.kind !== "http" || !e.reason || e.status === 429 || e.status >= 500 || e.code === "legal_required");
 
 const PARAMS = ["client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope", "response_type"];
 
@@ -33,12 +34,16 @@ export function ConsentPage({ session, note }: { session: Session | null; note?:
   // An answer that got lost or was refused for now: the request itself is fine, so the buttons stay.
   const [retry, setRetry] = useState<string | null>(null);
   const [asked, setAsked] = useState(0);
+  /** The app's own server says some of these in a bare code only ("too_many_requests"). */
+  const inWords = (e: ApiError) => e.kind !== "http" ? e.message : e.status === 429 ? t.auth.rate : e.status >= 500 || !e.reason ? t.errors.server : e.message;
+  /** Why the link can't be used, if the server says it in words: a bare code ("invalid_target") would tell nobody anything. */
+  const why = (e: any): string => readable(e?.message) ? e.message : "";
   const reauth = useReauth();
 
   useEffect(() => {
     if (!session) return;
     api<ClientInfo>(`/oauth/client?${new URLSearchParams(params)}`)
-      .then(setClient).catch(e => { if (passing(e)) setRetry(e.message); else setError(e.message); });
+      .then(setClient).catch(e => { if (passing(e)) setRetry(inWords(e)); else setError(why(e)); });
   }, [session, params, asked]);
 
   if (!session) return <AuthPage intro note={note} />;
@@ -61,7 +66,7 @@ export function ConsentPage({ session, note }: { session: Session | null; note?:
       if (r && !showing(as.userId)) return;
       if (r) window.location.assign(r.redirect_to); else setBusy(false);
     } catch (e: any) {
-      if (passing(e)) setRetry(e.message); else setError(e.message);
+      if (passing(e)) setRetry(inWords(e)); else setError(why(e));
       setBusy(false);
     }
   }
@@ -72,11 +77,11 @@ export function ConsentPage({ session, note }: { session: Session | null; note?:
         <div className="card-top"><Brand /><LangToggle /></div>
         {/* Approving connects an app to this account: say which one it is. */}
         <SignedInAs email={session.user.email} onSignOut={() => { void signOut("local"); }} />
-        {error && <><h1>{t.consent.bad}</h1><ErrorNote error={error} /></>}
-        {!error && !client && (retry
+        {error !== null && <><h1>{t.consent.bad}</h1><ErrorNote error={error} /></>}
+        {error === null && !client && (retry
           ? <ErrorNote error={retry} onRetry={() => { setRetry(null); setAsked(n => n + 1); }} />
           : <p className="muted">{t.consent.checking}</p>)}
-        {!error && client && <>
+        {error === null && client && <>
           {/* Lead with where the app really is; its name is its own choice. */}
           <h1>{t.consent.title(client.redirect_host)}</h1>
           <p data-testid="consent-name">{client.name_verified ? t.consent.callsItselfVerified(client.client_name) : t.consent.callsItself(client.client_name)}</p>

@@ -170,19 +170,31 @@ export function Brand({ big }: { big?: boolean }) {
  *  when a press is what leaves the box, the chip waits until the press has landed:
  *  added sooner, it took Save away from under the finger and the press did nothing.
  *  It is added just before the button hears the press, so that press saves it too,
- *  also in a browser that keeps the box focused when a button is pressed. */
-export function CueEditor({ cues, onChange, onPending }: { cues: string[]; onChange: (c: string[]) => void; onPending?: (text: string) => void }) {
+ *  also in a browser that keeps the box focused when a button is pressed.
+ *
+ *  A typed cue is never dropped without a word. Past `max` it stays in the box,
+ *  the limit is said, and the form around the box isn't sent until the cue fits
+ *  or is taken out: sent without it, the cue would be gone with the editor. */
+export function CueEditor({ cues, onChange, onPending, max = 12 }: { cues: string[]; onChange: (c: string[]) => void; onPending?: (text: string) => void; max?: number }) {
   const { t } = useT();
   const [draft, setDraftState] = useState("");
   const setDraft = (v: string) => { setDraftState(v); onPending?.(v); };
   const box = useRef<HTMLInputElement>(null);
+  const limitId = useId();
+  const [refused, setRefused] = useState(false);
   /** Where the press under way began. */
   const press = useRef<"box" | "elsewhere" | null>(null);
-  const add = () => {
+  /** Adds what is in the box. False when there is no room for it, and it stays there. */
+  const add = (): boolean => {
     const v = draft.trim();
-    if (v && !cues.some(c => c.toLowerCase() === v.toLowerCase()) && cues.length < 12) onChange([...cues, v]);
-    setDraft("");
+    if (v && !cues.some(c => c.toLowerCase() === v.toLowerCase())) {
+      if (cues.length >= max) { setRefused(true); return false; }
+      onChange([...cues, v]);
+    }
+    setDraft(""); setRefused(false);
+    return true;
   };
+  const full = refused && !!draft.trim() && cues.length >= max;
   const now = useRef({ add, onPending });
   now.current = { add, onPending };
   const typing = !!draft.trim();
@@ -193,11 +205,19 @@ export function CueEditor({ cues, onChange, onPending }: { cues: string[]; onCha
     const click = (e: MouseEvent) => { if (e.target !== box.current && press.current !== "box") flushSync(() => now.current.add()); };
     // A press that ends with no click, such as one that slid off the button.
     const up = () => { timer = setTimeout(() => { press.current = null; if (document.activeElement !== box.current) now.current.add(); }); };
+    const send = (e: Event) => {
+      if (!(e.target instanceof Element) || !e.target.contains(box.current)) return;
+      let fits = true;
+      flushSync(() => { fits = now.current.add(); });
+      if (!fits) { e.preventDefault(); e.stopPropagation(); box.current?.focus(); }
+    };
+    window.addEventListener("submit", send, true);
     window.addEventListener("mousedown", down, true);
     window.addEventListener("click", click, true);
     window.addEventListener("mouseup", up, true);
     return () => {
       clearTimeout(timer); press.current = null;
+      window.removeEventListener("submit", send, true);
       window.removeEventListener("mousedown", down, true);
       window.removeEventListener("click", click, true);
       window.removeEventListener("mouseup", up, true);
@@ -221,10 +241,12 @@ export function CueEditor({ cues, onChange, onPending }: { cues: string[]; onCha
         placeholder={t.ui.cuePlaceholder}
         value={draft}
         aria-label={t.ui.newCue}
+        aria-invalid={full || undefined} aria-describedby={full ? limitId : undefined}
         onChange={e => setDraft(e.target.value)}
         onKeyDown={e => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); add(); } }}
         onBlur={() => { if (press.current !== "elsewhere") add(); }}
       />
+      {full && <p className="error" role="alert" id={limitId} data-testid="cue-limit">{t.ui.cueLimit(max)}</p>}
     </div>
   );
 }

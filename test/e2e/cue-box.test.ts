@@ -58,7 +58,7 @@ async function waiting(u: User, summary: string, cue: string) {
 }
 
 /** Each screen: gets to its cue box, with everything but the last cue filled in, and says what must be saved after one press. */
-interface Screen { name: string; onboarded?: false; open: (p: Page, u: User) => Promise<{ save: string; summary: string; had: string[] }> }
+interface Screen { name: string; onboarded?: false; max?: number; open: (p: Page, u: User) => Promise<{ save: string; summary: string; had: string[] }> }
 const SCREENS: Screen[] = [
   { name: "a new memory", open: async p => {
     await p.getByRole("button", { name: "New memory" }).first().click();
@@ -85,7 +85,7 @@ const SCREENS: Screen[] = [
     await p.getByRole("button", { name: "Remove cue ladder" }).click();
     return { save: "Save", summary: "Synthetic: the ladder is lent out", had: [] };
   } },
-  { name: "a memory with too few cues in Brain status", open: async (p, u) => {
+  { name: "a memory with too few cues in Brain status", max: 6, open: async (p, u) => {
     ok(await web(h, u, "/memories", { body: { summary: "Synthetic: the drill needs a new bit", cues: ["power drill"], type: "semantic" } }));
     await p.goto(`${h.base}/status`);
     await p.getByTestId("audit-row").first().waitFor({ timeout: 10_000 });
@@ -131,6 +131,112 @@ for (const device of ["finger", "mouse"] as const) for (const s of SCREENS) {
     } finally { await ctx.close(); }
   });
 }
+
+// A box holds 12 cues, or 6 in Brain status. One below the limit, one more cue is
+// saved; at the limit it stays in the box and the screen says why, and once a chip
+// is taken off, the cue in the box takes its place.
+const LIMITED = SCREENS.filter(s => s.name !== "a new memory whose chips already fill the row");
+const LIMIT = {
+  en: (n: number) => `You can add at most ${n} cues here. Remove one to add this one.`,
+  es: (n: number) => `Aquí puedes agregar como máximo ${n} pistas. Quita una para agregar esta.`,
+};
+const chipsOf = async (p: Page) => (await p.locator(".cues-editor .chip").allTextContents()).map(c => c.trim());
+/** Adds chips until the box holds `n`, whatever the screen started it with. */
+async function fillTo(p: Page, n: number) {
+  const box = p.getByLabel("New cue").first();
+  for (let i = (await chipsOf(p)).length; i < n; i++) { await box.fill(`synthetic cue ${i + 1}`); await box.press("Enter"); }
+  assert.equal((await chipsOf(p)).length, n);
+}
+async function savedCues(u: User, summary: string, want: string[]) {
+  let got: string[] = [];
+  for (let i = 0; i < 30 && got.join() !== want.join(); i++) { await new Promise(r => setTimeout(r, 100)); got = await cuesOf(u, summary); }
+  assert.deepEqual(got, want);
+}
+type Way = "a mouse" | "a finger" | "Enter" | "Tab";
+for (const s of LIMITED) for (const way of ["a mouse", "a finger", "Enter", "Tab"] as const satisfies readonly Way[]) {
+  const max = s.max ?? 12;
+  test(`${s.name}: at ${max - 1} cues and at ${max}, with ${way}: one more is saved, or stays in the box with the limit said, and takes a removed cue's place`, { skip, timeout: 90_000 }, async () => {
+    const key = way === "Enter" || way === "Tab";
+    const start = async () => {
+      const u = await signUp();
+      await settings(u, s.onboarded ?? true);
+      const { ctx, p } = await signedIn(u, way === "a finger" ? "finger" : "mouse");
+      const at = await s.open(p, u);
+      const box = p.getByLabel("New cue").first(), save = p.getByRole("button", { name: at.save, exact: true }).first();
+      let writes = 0;
+      p.on("request", q => { if (q.method() !== "GET" && q.url().startsWith(`${h.base}/api/`)) writes++; });
+      const press = async (l: ReturnType<Page["locator"]>) => {
+        await l.scrollIntoViewIfNeeded();
+        const b = (await l.boundingBox())!, x = b.x + b.width / 2, y = b.y + b.height / 2;
+        if (way === "a finger") await p.touchscreen.tap(x, y);
+        else { await p.mouse.move(x, y); await p.mouse.down(); await p.waitForTimeout(40); await p.mouse.up(); }
+      };
+      const type = async (cue: string) => { await box.click(); await box.pressSequentially(cue); };
+      /** What tries to add the cue in the box: the key, or one press on the button that saves. */
+      const go = async () => { if (key) await box.press(way); else await press(save); };
+      // Brain status adds to the cues a memory has; the others save what the box holds.
+      const held = await chipsOf(p), had = at.had.filter(c => !held.includes(c));
+      return { u, ctx, p, box, save, press, type, go, summary: at.summary, had, writes: () => writes };
+    };
+
+    // One below the limit: there is room for it.
+    {
+      const { u, ctx, p, press, save, type, go, summary, had } = await start();
+      try {
+        await fillTo(p, max - 1);
+        const want = [...had, ...await chipsOf(p), "the last one"].sort();
+        await type("the last one"); await go();
+        if (key) {
+          assert.deepEqual([(await chipsOf(p)).length, await p.getByTestId("cue-limit").count()], [max, 0]);
+          await press(save);
+        }
+        await savedCues(u, summary, want);
+      } finally { await ctx.close(); }
+    }
+
+    // At the limit.
+    const { u, ctx, p, box, press, save, type, go, summary, had, writes } = await start();
+    try {
+      await fillTo(p, max);
+      const before = await chipsOf(p);
+      const refused = async (how: string) => {
+        await p.waitForTimeout(150);
+        assert.deepEqual([await chipsOf(p), await box.inputValue(), writes()], [before, "one too many", 0], `${how}: it stays in the box and nothing is sent`);
+        assert.equal(await p.getByTestId("cue-limit").textContent(), LIMIT.en(max), how);
+        assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `${how}: the page keeps its width`);
+      };
+      await type("one too many"); await go(); await refused("tried once");
+      await press(save); await refused("Save pressed with it still there");
+      const off = before[1];
+      await press(p.getByRole("button", { name: `Remove cue ${off}`, exact: true }));
+      await p.waitForTimeout(150);
+      assert.equal(await p.getByTestId("cue-limit").count(), 0, "there is room now");
+      await press(save);
+      await savedCues(u, summary, [...had, ...before.filter(c => c !== off), "one too many"].sort());
+    } finally { await ctx.close(); }
+  });
+}
+
+test("the limit in Spanish, a cue already there, and a box emptied by hand", { skip, timeout: 60_000 }, async () => {
+  for (const s of LIMITED.filter(s => s.max || s.name === "closing a project")) {
+    const u = await signUp(), max = s.max ?? 12;
+    await settings(u, true);
+    const { ctx, p } = await signedIn(u, "mouse");
+    try {
+      await s.open(p, u);
+      await fillTo(p, max);
+      const box = p.locator(".cues-editor input").first(), limit = p.getByTestId("cue-limit");
+      await box.fill("SYNTHETIC CUE 2"); await box.press("Enter");
+      assert.deepEqual([await box.inputValue(), await limit.count()], ["", 0], "a cue it already holds needs no room");
+      await box.fill("una de más"); await box.press("Enter");
+      assert.equal(await limit.textContent(), LIMIT.en(max));
+      await p.getByRole("button", { name: "ES", exact: true }).first().click();
+      assert.equal(await limit.textContent(), LIMIT.es(max));
+      await box.fill("");
+      assert.equal(await limit.count(), 0, "nothing left to add, nothing to say");
+    } finally { await ctx.close(); }
+  }
+});
 
 test("what else happens to a cue still in the box: Tab, a press that slides off, words picked with the mouse, a chip taken off, a cancelled edit", { skip, timeout: 60_000 }, async () => {
   const u = await signUp();
