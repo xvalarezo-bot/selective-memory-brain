@@ -413,11 +413,16 @@ up to `20270129000000`, then run this one. To undo, put the server before this o
 
 `20270131000000_step_in_progress` goes in before the server. It lets a project's log say that a step was marked in progress, has the
 database check each change of a step's state against the board it ends on, and changes no row. In the other order, marking a step
-in progress is refused until it is there. The server before this one may keep running meanwhile. It can't approve "in progress", or an
-app's "back to to do" on a step that is in progress: that is refused, nothing changes, and the change stays in Review for the new
-server. It shows a step in progress as to do, and can't word its log line. To undo, put the server before this one back, then run
-`supabase/rollback/20270131000000_step_in_progress_down.sql`: steps in progress go back to to do, and an app's "in progress", "back to
-to do" or "done" on a step that is done becomes, while it waits in Review, a note of what was asked.
+in progress is refused until it is there. The server before this one may keep running meanwhile. It can't put a step in progress, or
+one that is in progress back to to do: approving an app's request for that is refused, nothing changes, and it stays in Review for the
+new server. If the step is in the state asked for already, the approval goes through, no step changes, and the log says that it was
+already so. That server shows a step in progress as to do, and can't word the log line that marked it.
+
+To undo it, put the server before this one back, then run `supabase/rollback/20270131000000_step_in_progress_down.sql`. Steps in
+progress go back to to do. Every request to change a step's state that still waits in Review, "done" too, becomes a note of what was
+asked, and approving it changes no step: mark those steps by hand on the board. Putting the migration in again later doesn't bring
+them back. Lines of the log that marked a step in progress, or put one back that wasn't done, become notes that say so. A backup made
+while this migration was in goes into a database that has it; then run the undo script there.
 
 ## Limits for a shared server
 

@@ -418,14 +418,131 @@ test("the export carries who started a step and when, and the closing summary sa
   assert.match(data!.body, /1\. \[~\] Synthetic: pour the base \(in progress\)/);
 });
 
+const ASKED = (n = 1): Record<string, string> => ({ reopen_step: `asked to put step ${n} back to to do`, step_in_progress: `asked to mark step ${n} in progress`, step_done: `asked to mark step ${n} done` });
+const DONE_AGAIN = `begin;\n${UP}\n${RECORD}\ncommit;`;
+/** The server before this one on the database before this one: what it sends to
+ *  approve a change, or for a tap, and how it words a line of the log. */
+const older = {
+  async put(u: User, id: string, kind: string, text: string | null, log: string | null, actor: string) {
+    const p = await row(id), [s] = p.steps;
+    const moves = kind === "step_done" ? !s.done : kind === "reopen_step" ? s.done : false;
+    const steps = [{ ...s, ...(kind === "step_done" ? { done: true, done_by: actor, done_at: new Date().toISOString() } : { done: false, done_by: null, done_at: null }) }];
+    const { error } = await admin().rpc("project_apply", { p_owner: u.id, p_id: id, p_version: p.version, p_fields: moves ? { steps } : {}, p_actor: actor, p_kind: kind, p_text: text, p_n: 1, p_log_id: log });
+    assert.ifError(error);
+  },
+  says: (e: any) => e.kind === "note" ? `note: ${e.text}` : e.kind === "step_done" ? "marked step 1 done" : e.kind === "reopen_step" ? "reopened step 1" : `?? ${e.kind}`,
+};
+const applied = async (id: string) => (await logs(id)).filter(e => e.status === "applied").sort((a, b) => a.applied_at < b.applied_at ? -1 : 1);
+
+test("undone, and put in again: no request from before goes on any more, what was refused stays off, and every line is true on both servers", async () => {
+  const orders: Record<number, number[][]> = { 2: [[], [0], [1], [0, 1], [1, 0]],
+    3: [[], [0], [1], [2], [0, 1], [0, 2], [1, 0], [1, 2], [2, 0], [2, 1], [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] };
+  interface Board { u: User; id: string; ids: string[]; kinds: State[]; cell: string; approve: number[]; state: State; old: [string, string][]; now: [string, string][]; between: number; grok?: string }
+  const boards: Board[] = [];
+  let u = await signUp();
+  for (const again of [false, true]) for (const from of STATES) for (const a of STATES) for (const b of STATES) {
+    const pairs = orders[2].map(o => [[a, b], o] as const), i = boards.length;
+    // Every pair with every way of approving some of it before, and every three with a few.
+    const threes = STATES.map((c, k) => [[a, b, c], orders[3][(i * 7 + k * 5 + (again ? 3 : 0)) % 16]] as const);
+    for (const [kinds, approve] of [...pairs, ...threes]) {
+      if (boards.length % 60 === 59) u = await signUp();
+      boards.push({ u, id: "", ids: [], kinds: [...kinds], approve, cell: `${again ? "in again" : "undone"}: ${from}: ${kinds}, approved ${approve.join() || "none"} before`, state: from, old: [], now: [], between: again ? boards.length % 4 : -1 });
+    }
+  }
+  const each = async (f: (b: Board, i: number) => Promise<void>, some = boards) => {
+    const left = [...some.entries()];
+    await Promise.all(Array.from({ length: 8 }, async () => { for (let x = left.shift(); x; x = left.shift()) await f(x[1], x[0]); }));
+  };
+  const say = (b: Board, actor: string, to: State) => {
+    const was = b.state;
+    b.state = to;
+    b.old.push([actor, was === to ? `note: ${ALREADY[to]}` : to === "done" ? "marked step 1 done" : to === "in_progress" ? "note: marked step 1 in progress" : was === "done" ? "reopened step 1" : "note: put step 1 back to to do"]);
+    b.now.push([actor, was === to ? ALREADY[to] : to === "done" ? "marked step 1 done" : to === "in_progress" ? "note: marked step 1 in progress" : was === "done" ? "put step 1 back to to do" : "note: put step 1 back to to do"]);
+  };
+  const check = async (b: Board, on: "old" | "now") => {
+    const lines = (await applied(b.id)).map(e => [e.actor, on === "old" ? older.says(e) : e.kind === "note" ? (e.n ? e.text : `note: ${e.text}`) : SAID[STATES.find(s => KIND[s] === e.kind)!]]);
+    assert.deepEqual([stateOf((await row(b.id)).steps[0]), lines], [b.state, b[on]], `${b.cell}, read by the ${on === "old" ? "older" : "new"} server`);
+  };
+  await each(async b => {
+    const q = await queue(b.u, b.state, b.kinds), newest: number[] = [];
+    Object.assign(b, q);
+    // How it came to be in progress or done is in the log, as it is for every real board.
+    if (b.state !== "todo") {
+      const { error } = await admin().from("project_log").insert({ owner_id: b.u.id, project_id: b.id, actor: "Blue", kind: KIND[b.state], n: 1, status: "applied", applied_at: AT, created_at: AT });
+      assert.ifError(error);
+      const at = b.state;
+      b.state = "todo"; say(b, "Blue", at);
+    }
+    for (const k of b.approve) {
+      const late: boolean = newest.some(x => x > k) && b.kinds[k] !== b.state;
+      assert.equal((await approve(b.u, b.ids[k])).status, late ? 409 : 200, b.cell);
+      if (!late) { say(b, ACTORS[k % 2], b.kinds[k]); newest.push(k); }
+    }
+  });
+  /** What still waits, approved in an order that differs from board to board. Nothing moves. */
+  const rest = async (b: Board, i: number, go: (e: any) => Promise<void>) => {
+    const left = (await waiting(b.id)).filter(e => e.id !== b.grok), turned = i % 2 ? left.reverse() : [...left.slice(1), ...left.slice(0, 1)];
+    for (const e of turned) {
+      assert.deepEqual([e.kind, e.n], ["note", null], b.cell);
+      assert.equal(e.text, ASKED()[KIND[b.kinds[b.ids.indexOf(e.id)]]], b.cell);
+      await go(e);
+      b.old.push([e.actor, `note: ${e.text}`]); b.now.push([e.actor, `note: ${e.text}`]);
+    }
+  };
+  const again = boards.filter(b => b.between >= 0), undone = boards.filter(b => b.between < 0);
+  try {
+    psql(DOWN);
+    for (const b of boards) if (b.state === "in_progress") b.state = "todo";
+    await each(b => check(b, "old"));
+    await each(async (b, i) => { await rest(b, i, e => older.put(b.u, b.id, e.kind, e.text, e.id, e.actor)); await check(b, "old"); }, undone);
+    // Meanwhile: an app asks the older server for "done", and the owner taps there.
+    await each(async b => {
+      if (b.between === 0) return;
+      const { data, error } = await admin().from("project_log").insert({ owner_id: b.u.id, project_id: b.id, actor: "Grok", kind: "step_done", n: 1, status: "staged" }).select("id").single();
+      assert.ifError(error);
+      b.grok = data!.id;
+      for (const to of b.between === 1 ? [] : b.state === "done" ? ["todo"] as const : b.between === 2 ? ["done"] as const : ["done", "todo"] as const) {
+        await older.put(b.u, b.id, KIND[to], null, null, "web");
+        say(b, "web", to);
+      }
+    }, again);
+    await each(b => check(b, "old"), again);
+    psql(DONE_AGAIN);
+    await each(b => check(b, "now"));
+    await each(async (b, i) => {
+      await rest(b, i, async e => assert.equal((await approve(b.u, e.id)).status, 200, b.cell));
+      if (b.grok) {
+        // Sent before the owner's taps: refused if it would undo them.
+        const late: boolean = b.between > 1 && b.state !== "done";
+        assert.equal((await approve(b.u, b.grok)).status, late ? 409 : 200, b.cell);
+        if (!late) say(b, "Grok", "done");
+      }
+      await check(b, "now");
+    }, again);
+    // Twice round: what was noted stays as it is, and what waits by now is noted too.
+    psql(DOWN);
+    await each(b => check(b, "old"));
+    const grok = again.filter(b => b.grok && b.between > 1 && b.state !== "done");
+    assert.ok(grok.length);
+    await each(async b => {
+      const [e] = await waiting(b.id);
+      assert.deepEqual([e.kind, e.text], ["note", ASKED().step_done], b.cell);
+      await older.put(b.u, b.id, e.kind, e.text, e.id, e.actor);
+      b.old.push(["Grok", `note: ${e.text}`]);
+      await check(b, "old");
+    }, grok);
+  } finally { psql(DONE_AGAIN); }
+});
+
 test("the migration: nothing on a board or in its log changes going forward, and going back keeps what the older server can hold", async () => {
   const u = await signUp();
   const ids = { todo: await put(u), in_progress: await put(u, "in_progress"), done: await put(u, "done") };
   const two = { ...STORED.in_progress, n: 2, text: "Synthetic: build the frame" };
   await admin().from("projects").update({ steps: [STORED.done, two, { ...plain, n: 3 }], last_step_n: 3 }).eq("id", ids.in_progress);
-  const line = (kind: string, n: number | null, status: string) => ({ owner_id: u.id, project_id: ids.in_progress, actor: "Blue", kind, n, status, applied_at: status === "applied" ? AT : null });
+  let at = 0;
+  const line = (kind: string, n: number | null, status: string) => ({ owner_id: u.id, project_id: ids.in_progress, actor: "Blue", kind, n, status, applied_at: status === "applied" ? new Date(Date.parse(AT) + 1000 * at++).toISOString() : null });
   const { error } = await admin().from("project_log").insert([line("step_in_progress", 2, "applied"), line("step_in_progress", 3, "staged"), line("step_done", 1, "applied"),
-    line("reopen_step", 1, "applied"), line("reopen_step", 1, "staged"), line("step_done", 3, "staged"), line("step_done", 1, "staged"),
+    line("reopen_step", 2, "applied"), line("reopen_step", 1, "applied"), line("reopen_step", 3, "applied"), line("reopen_step", 1, "staged"), line("step_done", 3, "staged"), line("step_done", 1, "staged"),
     { ...line("note", 1, "applied"), text: ALREADY.todo }, { ...line("note", null, "staged"), text: "Synthetic: a note" }]);
   assert.ifError(error);
   const snapshot = async () => ({ rows: await Promise.all(Object.values(ids).map(row)), log: await logs(ids.in_progress) });
@@ -444,12 +561,15 @@ test("the migration: nothing on a board or in its log changes going forward, and
     const back = await snapshot();
     assert.deepEqual([back.rows[0], back.rows[2]], [before.rows[0], before.rows[2]], "boards with no step in progress are untouched");
     assert.deepEqual(back.rows[1], { ...before.rows[1], version: before.rows[1].version + 1, steps: [STORED.done, { ...plain, n: 2, text: two.text }, { ...plain, n: 3 }] }, "in order, back to to do, not moved up the list");
-    // What happened stays said. What only waits says that it was asked, and the older server can't make it say more.
-    const noted = (e: any) => e.status === "applied" ? (e.kind === "step_in_progress" ? { ...e, kind: "note", n: null, text: `marked step ${e.n} in progress` } : e)
-      : e.kind === "step_in_progress" ? { ...e, kind: "note", n: null, text: `asked to mark step ${e.n} in progress` }
-      : e.kind === "reopen_step" ? { ...e, kind: "note", n: null, text: `asked to put step ${e.n} back to to do` }
-      : e.kind === "step_done" && e.n === 1 ? { ...e, kind: "note", n: null, text: "asked to mark step 1 done" } : e;
+    // What happened stays said, in words the older server can't turn into more: steps 2 and 3 were never done that it
+    // knows of, so they were never "reopened". What only waits becomes a note of what was asked, which changes no step.
+    const noted = (e: any) => !Object.values(KIND).includes(e.kind) ? e
+      : e.status === "staged" ? { ...e, kind: "note", n: null, text: ASKED(e.n)[e.kind] }
+      : e.kind === "step_in_progress" ? { ...e, kind: "note", n: null, text: `marked step ${e.n} in progress` }
+      : e.kind === "reopen_step" && e.n !== 1 ? { ...e, kind: "note", n: null, text: `put step ${e.n} back to to do` } : e;
     assert.deepEqual(back.log, before.log.map(noted));
+    // A backup from before the undo doesn't fit a database without the migration.
+    assert.match((await admin().from("project_log").insert(before.log.filter(e => e.kind === "step_in_progress").map(({ id: _, ...e }) => e))).error!.code, /23514/);
     // That server sends no fields for a note; the board stays, and the log says no more than was asked.
     for (const e of back.log.filter(e => e.status === "staged" && e.kind === "note")) {
       const steps = (await row(ids.in_progress)).steps, { error } = await admin().rpc("project_apply", { p_owner: u.id, p_id: ids.in_progress,
@@ -467,6 +587,12 @@ test("the migration: nothing on a board or in its log changes going forward, and
     assert.equal((await tap(u, ids.todo, "todo", "done")).status, 200);
     psql(`begin;\n${UP}\ncommit;`);
     assert.deepEqual(await snapshot().then(s => [s.rows[1], s.rows[2], s.log]), [old.rows[1], old.rows[2], old.log], "forwards changes no row");
+    // With the migration in, that backup goes in, and the undo script leaves what it left the first time.
+    await admin().from("project_log").delete().eq("project_id", ids.in_progress);
+    assert.ifError((await admin().from("project_log").insert(before.log)).error);
+    assert.ifError((await admin().from("projects").update({ steps: before.rows[1].steps }).eq("id", ids.in_progress)).error);
+    psql(DOWN);
+    assert.deepEqual([(await row(ids.in_progress)).steps, await logs(ids.in_progress)], [back.rows[1].steps, back.log]);
   } finally {
     // Whatever failed above, the next file finds the database as the migrations leave it.
     psql(`begin;\n${UP}\n${RECORD}\ncommit;`);

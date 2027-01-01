@@ -1,11 +1,16 @@
 -- Undoes 20270131000000_step_in_progress.sql. Put the server before it back first.
--- That server knows only to do and done. A step in progress goes back to to do,
--- and who was on it since when is lost from the board. Each log line that
--- marked a step in progress stays as a note saying so. That server can't put an
--- app's "in progress" or "back to to do" on a board as this one does, and logs
--- a "done" as if it happened when the step is done already. So of the changes
--- still waiting for review, those wait as notes of what was asked: approving
--- one changes no step.
+-- That server knows only to do and done, and lets an older request undo a newer
+-- change. To keep what was refused off the boards, and every line of a log true:
+-- - A step in progress goes back to to do. Who was on it since when is lost from
+--   the board.
+-- - Every request to change a step's state that still waits for review ("done"
+--   too, from before the migration as well) becomes a note of what was asked.
+--   Approving one changes no step: the owner marks those steps by hand.
+-- - A log line that marked a step in progress becomes a note saying so, and so
+--   does one that put a step back that wasn't done, which that server would call
+--   "reopened".
+-- Putting the migration in again brings none of this back. Requests sent in
+-- between are not notes, and wait as any other.
 begin;
 -- Only the steps change: the board isn't moved up the list as if it were new.
 alter table public.projects disable trigger projects_updated_at;
@@ -13,11 +18,17 @@ update public.projects p set version = version + 1, steps =
     (select jsonb_agg(s - 'started_by' - 'started_at' order by i) from jsonb_array_elements(p.steps) with ordinality x(s, i))
   where steps @? '$[*].started_at';
 alter table public.projects enable trigger projects_updated_at;
-update public.project_log l set kind = 'note', n = null, text = case when l.status = 'applied' then format('marked step %s in progress', l.n)
-    when l.kind = 'step_in_progress' then format('asked to mark step %s in progress', l.n)
-    when l.kind = 'step_done' then format('asked to mark step %s done', l.n) else format('asked to put step %s back to to do', l.n) end
-  from public.projects p where p.id = l.project_id and (l.kind = 'step_in_progress' or (l.status = 'staged' and (l.kind = 'reopen_step'
-    or (l.kind = 'step_done' and public.project_step_state(p.steps, l.n) = 'step_done'))));
+update public.project_log l set kind = 'note', n = null, text = format(case l.status || ' ' || l.kind
+      when 'staged step_in_progress' then 'asked to mark step %s in progress'
+      when 'staged step_done' then 'asked to mark step %s done'
+      when 'staged reopen_step' then 'asked to put step %s back to to do'
+      when 'applied step_in_progress' then 'marked step %s in progress'
+      else 'put step %s back to to do' end, l.n)
+  where l.kind = 'step_in_progress' or (l.status = 'staged' and l.kind in ('reopen_step', 'step_done'))
+    -- The change of that step before it says whether it was done.
+    or (l.kind = 'reopen_step' and 'step_done' is distinct from (select b.kind from public.project_log b
+      where b.project_id = l.project_id and b.n = l.n and b.status = 'applied' and b.kind in ('reopen_step', 'step_in_progress', 'step_done')
+        and (b.applied_at, b.id) < (l.applied_at, l.id) order by b.applied_at desc, b.id desc limit 1));
 alter table public.project_log drop constraint project_log_kind_check, add constraint project_log_kind_check check (kind in
   ('opened', 'note', 'add_step', 'step_done', 'next_step', 'add_blocker', 'clear_blocker', 'decision',
    'reopen_step', 'edit_step', 'delete_step', 'rename')) not valid;
