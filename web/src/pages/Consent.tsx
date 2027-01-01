@@ -3,6 +3,7 @@ import { ApiError, api, disclaimerVersion, showing, signInIdOf, signOut, type Se
 import { DisclaimerText } from "../disclaimer";
 import { ErrorNote, LangToggle, Brand, SignedInAs } from "../ui";
 import { useT } from "../i18n";
+import { readable } from "../server-errors";
 import { useReauth } from "../reauth";
 import { AuthPage } from "./Auth";
 
@@ -12,6 +13,20 @@ interface ClientInfo {
   /** The name is checked against an exact callback, not a domain (Muse). */
   callback_pinned?: boolean;
 }
+
+/** What this app's server says, with a 400, when the request in the link is no good (checkAuthorize in src/oauth.ts).
+ *  Only these call the link unusable. Whatever else goes wrong, here, on the way or at the password check, says
+ *  nothing about the link, so the buttons stay or there is a Try again. */
+const BAD_LINK = new Set([
+  "unknown client_id; the app must register first",
+  "this app asked to be sent back to a kind of address this server doesn't support; it must be an https URL (or http on localhost) that the app registered",
+  "redirect_uri does not match what this app registered",
+  "unsupported_response_type",
+  "invalid_request: PKCE with code_challenge_method=S256 is required",
+  "invalid_target",
+  "invalid_request: bad state",
+]);
+const badLink = (e: unknown): e is ApiError => e instanceof ApiError && e.status === 400 && BAD_LINK.has(e.said ?? "");
 
 const PARAMS = ["client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope", "response_type"];
 
@@ -28,13 +43,20 @@ export function ConsentPage({ session, note }: { session: Session | null; note?:
   const [needAccept, setNeedAccept] = useState(false);
   // An answer that got lost or was refused for now: the request itself is fine, so the buttons stay.
   const [retry, setRetry] = useState<string | null>(null);
+  const [asked, setAsked] = useState(0);
+  /** A reason is shown only if the server's own words hold one a person can read, whatever they are put into after. */
+  function failed(e: any) {
+    const reason = !(e instanceof ApiError) || e.kind !== "http" || readable(e.said) ? e.message as string : null;
+    if (badLink(e)) setError(reason ?? "");
+    else setRetry(e.status === 429 ? t.auth.rate : e.status >= 500 ? t.errors.server : reason ?? t.errors.server);
+  }
   const reauth = useReauth();
 
   useEffect(() => {
     if (!session) return;
     api<ClientInfo>(`/oauth/client?${new URLSearchParams(params)}`)
-      .then(setClient).catch(e => setError(e.message));
-  }, [session, params]);
+      .then(setClient).catch(failed);
+  }, [session, params, asked]);
 
   if (!session) return <AuthPage intro note={note} />;
 
@@ -56,7 +78,7 @@ export function ConsentPage({ session, note }: { session: Session | null; note?:
       if (r && !showing(as.userId)) return;
       if (r) window.location.assign(r.redirect_to); else setBusy(false);
     } catch (e: any) {
-      if (e instanceof ApiError && (e.kind !== "http" || e.status === 429 || e.status >= 500)) setRetry(e.message); else setError(e.message);
+      failed(e);
       setBusy(false);
     }
   }
@@ -67,9 +89,11 @@ export function ConsentPage({ session, note }: { session: Session | null; note?:
         <div className="card-top"><Brand /><LangToggle /></div>
         {/* Approving connects an app to this account: say which one it is. */}
         <SignedInAs email={session.user.email} onSignOut={() => { void signOut("local"); }} />
-        {error && <><h1>{t.consent.bad}</h1><ErrorNote error={error} /></>}
-        {!error && !client && <p className="muted">{t.consent.checking}</p>}
-        {!error && client && <>
+        {error !== null && <><h1>{t.consent.bad}</h1><ErrorNote error={error} /></>}
+        {error === null && !client && (retry
+          ? <ErrorNote error={retry} onRetry={() => { setRetry(null); setAsked(n => n + 1); }} />
+          : <p className="muted">{t.consent.checking}</p>)}
+        {error === null && client && <>
           {/* Lead with where the app really is; its name is its own choice. */}
           <h1>{t.consent.title(client.redirect_host)}</h1>
           <p data-testid="consent-name">{client.name_verified ? t.consent.callsItselfVerified(client.client_name) : t.consent.callsItself(client.client_name)}</p>

@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useApi, type BrainStatus, type CueAudit, type Me } from "../api";
 import { CueEditor, ErrorNote, Link, Loading } from "../ui";
 import { useT } from "../i18n";
 
+/** The server takes this many new cues for one memory at a time (addCues in src/brain.ts). */
+const AUDIT_CUES = 6;
 const BUCKETS = ["0", "1", "2", "3", "4", "5+"] as const;
 
 /** Brain status: health, sleep with a Run sleep button, and the cue audit. */
@@ -136,8 +138,10 @@ function AuditRow({ id, summary, label, onSaved, onError }: {
   const api = useApi();
   const { t } = useT();
   const [cues, setCues] = useState<string[]>([]);
+  const [typing, setTyping] = useState("");
   const [busy, setBusy] = useState(false);
-  async function save() {
+  async function save(e: FormEvent) {
+    e.preventDefault();
     setBusy(true);
     try {
       const r = await api<{ added: number }>(`/memories/${id}/cues`, { body: { cues } });
@@ -146,11 +150,11 @@ function AuditRow({ id, summary, label, onSaved, onError }: {
     finally { setBusy(false); }
   }
   return (
-    <div className="row static" data-testid="audit-row">
+    <form className="row static" data-testid="audit-row" onSubmit={save}>
       <span className="row-title">{summary}</span>
       <span className="row-meta">{label}</span>
-      <CueEditor cues={cues} onChange={c => setCues(c.slice(0, 6))} />
-      <div><button className="btn small" disabled={busy || !cues.length} onClick={save}>{t.status.save}</button></div>
-    </div>
+      <CueEditor cues={cues} onChange={setCues} onPending={setTyping} max={AUDIT_CUES} saving={busy} />
+      <div><button className="btn small" type="submit" disabled={busy || !(cues.length || typing.trim())}>{t.status.save}</button></div>
+    </form>
   );
 }

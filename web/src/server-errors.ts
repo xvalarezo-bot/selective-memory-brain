@@ -116,6 +116,14 @@ const ES: Rule[] = [
 
 function capital(s: string) { return s.charAt(0).toUpperCase() + s.slice(1); }
 
+/** Whether a server's reason is something a person can read: at least two plain
+ *  words, no bracket that JSON or markup would bring, and no bare code ("too_many_requests", "HTTP 403"). */
+export function readable(message: unknown): message is string {
+  if (typeof message !== "string" || /[{}[\]<>]/.test(message)) return false;
+  try { JSON.parse(message); return false; } catch { /* not JSON, as it should be */ }
+  return message.split(/\s+/).filter(w => /^["'“(¿¡]*\p{L}[\p{L}\p{M}'’-]*["'”).,:;!?]*$/u.test(w)).length > 1;
+}
+
 /** What a person sees for an error the server wrote, in their language. */
 export function serverError(message: string, status: number, lang: Lang): string {
   if (lang !== "es") return message;

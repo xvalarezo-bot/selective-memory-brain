@@ -40,6 +40,7 @@ export function OnboardingPage({ me, question, onTour, onDone }: { me: Me; quest
   const [summary, setSummary] = useState("");
   const [cues, setCues] = useState<string[]>([]);
   const [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [probe, setProbe] = useState("");
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -48,8 +49,10 @@ export function OnboardingPage({ me, question, onTour, onDone }: { me: Me; quest
   async function save(e: FormEvent) {
     e.preventDefault();
     if (!cues.length) { setError(t.onboarding.needCue); return; }
+    setBusy(true);
     try { await api("/memories", { body: { summary, cues, type: "semantic" } }); setSaved(true); setError(null); setProbe(t.onboarding.probe(cues[0])); }
     catch (err: any) { setError(err.message); }
+    finally { setBusy(false); }
   }
   async function tryIt(e: FormEvent) {
     e.preventDefault();
@@ -86,11 +89,11 @@ export function OnboardingPage({ me, question, onTour, onDone }: { me: Me; quest
         {step === 1 && <>
           <h1>{t.onboarding.h2}</h1>
           {!saved && <form onSubmit={save} className="stack">
-            <label>{t.onboarding.memory}<input required value={summary} onChange={e => setSummary(e.target.value)} placeholder={t.onboarding.memoryPlaceholder} /></label>
+            <label>{t.onboarding.memory}<input required value={summary} readOnly={busy} onChange={e => setSummary(e.target.value)} placeholder={t.onboarding.memoryPlaceholder} /></label>
             <label>{t.onboarding.cues} <span className="hint">{t.onboarding.cuesHint}</span>
-              <CueEditor cues={cues} onChange={setCues} /></label>
+              <CueEditor cues={cues} onChange={setCues} saving={busy} /></label>
             <ErrorNote error={error} />
-            <div className="actions"><button className="btn primary" type="submit">{t.onboarding.save}</button>
+            <div className="actions"><button className="btn primary" type="submit" disabled={busy}>{t.onboarding.save}</button>
               <button className="btn ghost" type="button" onClick={() => setStep(2)}>{t.onboarding.skip}</button></div>
           </form>}
           {saved && <form onSubmit={tryIt} className="stack">

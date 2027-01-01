@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useApi, ApiError, type Dream, type LogEntry, type Me, type Memory, type Project, type ReviewDuplicate, type Seen, type StagedLink, type Todo } from "../api";
-import { AppName, CueEditor, AppKindFilters, Empty, ErrorNote, Loading, sourceKey } from "../ui";
+import { AppName, CueEditor, AppKindFilters, Empty, ErrorNote, Loading, sourceKey, useLocked } from "../ui";
 import { Icon } from "../icons";
 import { useT } from "../i18n";
 import { useReauth } from "../reauth";
@@ -30,7 +30,9 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [edit, setEdit] = useState<Edit | null>(null);
   /** A memory edited elsewhere while this page was deciding, as it is now. */
   const [changed, setChanged] = useState<{ says: string; m: Memory } | null>(null);
+  /** The one decision or save whose answer is awaited. Until it is here, nothing else on the page can be started. */
   const [busy, setBusy] = useState<string | null>(null);
+  const locked = useLocked(!!busy);
   const [pick, setPick] = useState<string | null>(null);
   const on = me.settings.review_writes;
   const reauth = useReauth({ keep: true });
@@ -77,8 +79,8 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
         }} />
     </label>;
   }
-  // The memory looked over: the one picked, or the first still waiting.
-  const current = items.find(m => m.id === pick) ?? items[0] ?? null;
+  // The memory looked over: the one being edited, the one picked, or the first still waiting.
+  const current = items.find(m => m.id === edit?.id) ?? items.find(m => m.id === pick) ?? items[0] ?? null;
 
   const load = useCallback(async () => {
     try {
@@ -138,8 +140,10 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
 
   async function toggle() {
     // Turning it off may ask for the password first; cancelling leaves it on.
+    setBusy("setting");
     try { await reauth.run(step => api("/settings", { ...step, method: "PATCH", body: { review_writes: !on } })); setError(null); onChange(); }
     catch (e: any) { setError(e.message); }
+    finally { setBusy(null); }
   }
   async function act(m: Memory, what: "approve" | "reject" | "replace") {
     if (what === "reject" && !confirm(t.review.rejectConfirm)) return;
@@ -223,7 +227,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   }
 
   return (<>
-    <section className={bulk ? "batch-mode" : ""} inert={busy === "bulk"} aria-busy={busy === "bulk"}>
+    <section className={bulk ? "batch-mode" : ""} {...locked}>
       <header className="page-head"><div>
         <h1>{t.review.title}</h1>
         <p className="muted" data-testid="review-lead">{on ? t.review.lead : t.review.leadOff}</p>
@@ -376,7 +380,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
         </div>
       </div>
     </section>
-    {/* Outside the list, which can't be used while a selection is being decided. */}
+    {/* Outside the page, which can't be used while a decision waits for its answer. */}
     {reauth.prompt && <div className="review-confirm">{reauth.prompt}</div>}
   </>);
 }
@@ -388,6 +392,7 @@ function Proposed({ m, dup, edit, busy, onEdit, onSaveEdit, onAct }: {
   onEdit: (e: Edit | null) => void; onSaveEdit: (e: FormEvent) => void; onAct: (what: "approve" | "reject" | "replace") => void;
 }) {
   const { t } = useT();
+  const [typingCue, setTypingCue] = useState("");
   const cues = m.cues.filter(c => c.kind === "semantic" && !c.auto);
   return (
     <aside className="proposed" aria-labelledby="proposed-title">
@@ -400,11 +405,11 @@ function Proposed({ m, dup, edit, busy, onEdit, onSaveEdit, onAct }: {
           <form className="stack" onSubmit={onSaveEdit} aria-label={t.review.edit}>
             <h3 className="proposed-title" id="proposed-title">{t.review.edit}</h3>
             <p className="hint">{t.review.editing}</p>
-            <label>{t.editor.summary}<input required maxLength={500} value={edit.summary} onChange={e => onEdit({ ...edit, summary: e.target.value })} /></label>
-            <label>{t.editor.cues}<CueEditor cues={edit.cues} onChange={c => onEdit({ ...edit, cues: c })} /></label>
-            <label>{t.editor.details}<textarea rows={4} value={edit.body} onChange={e => onEdit({ ...edit, body: e.target.value })} placeholder={t.editor.optional} /></label>
+            <label>{t.editor.summary}<input required maxLength={500} value={edit.summary} readOnly={busy} onChange={e => onEdit({ ...edit, summary: e.target.value })} /></label>
+            <label>{t.editor.cues}<CueEditor cues={edit.cues} onChange={c => onEdit({ ...edit, cues: c })} onPending={setTypingCue} saving={busy} /></label>
+            <label>{t.editor.details}<textarea rows={4} value={edit.body} readOnly={busy} onChange={e => onEdit({ ...edit, body: e.target.value })} placeholder={t.editor.optional} /></label>
             <div className="actions">
-              <button className="btn primary" type="submit" disabled={busy || !edit.cues.length}>{t.editor.save}</button>
+              <button className="btn primary" type="submit" disabled={busy || !(edit.cues.length || typingCue.trim())}>{t.editor.save}</button>
               <button className="btn ghost" type="button" onClick={() => onEdit(null)}>{t.editor.cancel}</button>
             </div>
           </form>

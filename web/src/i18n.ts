@@ -202,6 +202,7 @@ const en = {
   errors: {
     timeout: "The server took too long to answer. Check your connection and try again.",
     network: "Couldn't reach the server. Check your connection and try again.",
+    server: "The server had a problem. Try again in a moment.",
     session: "Couldn't check your sign-in. Check your connection and try again.",
     signedOut: "Your sign-in ended. Sign in again to carry on.",
     sessionEnded: "Your sign-in ended, so you were signed out. Sign in again to carry on.",
@@ -277,6 +278,7 @@ const en = {
     newCue: "New cue",
     cuePlaceholder: "Add a cue and press Enter",
     removeCue: (c: string) => `Remove cue ${c}`,
+    cueLimit: (n: number) => `You can add at most ${n} cues here. Remove one to add this one.`,
   },
   memories: {
     pageFilters: "Filter this page",
@@ -1395,6 +1397,7 @@ const es: Strings = {
   errors: {
     timeout: "El servidor tardó demasiado en responder. Revisa tu conexión e inténtalo de nuevo.",
     network: "No se pudo conectar con el servidor. Revisa tu conexión e inténtalo de nuevo.",
+    server: "El servidor tuvo un problema. Inténtalo de nuevo en un momento.",
     session: "No se pudo comprobar tu sesión. Revisa tu conexión e inténtalo de nuevo.",
     signedOut: "Tu sesión terminó. Vuelve a iniciar sesión para continuar.",
     sessionEnded: "Tu sesión terminó, así que se cerró. Vuelve a iniciar sesión para continuar.",
@@ -1470,6 +1473,7 @@ const es: Strings = {
     newCue: "Nueva pista",
     cuePlaceholder: "Agrega una pista y pulsa Enter",
     removeCue: c => `Quitar la pista ${c}`,
+    cueLimit: n => `Aquí puedes agregar como máximo ${n} pistas. Quita una para agregar esta.`,
   },
   memories: {
     pageFilters: "Filtrar esta página",
