@@ -4,6 +4,7 @@ import { isSignedInElsewhere, type LinkProblem } from "../auth-url";
 import { Brand, ErrorNote, LangToggle, PasswordField } from "../ui";
 import { NEW_PASSWORD_MIN, authKind, hidesAccount, noAnswer, returnUrl, sameEmail, signUpOutcome, suggestEmail } from "../account";
 import { authMessage } from "../auth-errors";
+import { HeroSky } from "../HeroSky";
 import { MemoryGraph } from "../MemoryGraph";
 import { useT } from "../i18n";
 import { DisclaimerText, LegalLinks, rememberSigninAccept } from "../disclaimer";
@@ -241,10 +242,11 @@ export function AuthPage({ intro, note: waiting, onDismissNote }: { intro?: bool
     </main>
   );
 
-  // The landing page: the thesis, the web that shows it, and the way in.
+  // The landing page: the thesis and the web that shows it, under one night sky, and the way in.
   return (
     <main className="landing">
       <header className="landing-top"><Brand big /><LangToggle /></header>
+      <HeroSky />
       <div className="landing-copy">
         <h1 className="hero-title">{t.tagline}</h1>
         <p className="hero-sub">{t.handoff}</p>
