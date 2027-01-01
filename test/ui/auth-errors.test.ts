@@ -21,6 +21,7 @@ const FAILS: Record<string, { answer: () => Response; says: "network" | "server"
   "a refusal with no reason in it": { answer: () => json({ code: 403, details: { reason: "temporarily_unavailable" } }, 403), says: "server" },
   "an empty refusal": { answer: () => json({}, 400), says: "server" },
   "a refusal that is only a code": { answer: () => json({ msg: "temporarily_unavailable" }, 403), says: "server" },
+  "a list inside the reason": { answer: () => json({ msg: 'Access denied: [null, "temporarily_unavailable"]' }, 403), says: "server" },
   "a page's markup as the reason": { answer: () => json({ msg: "<b>Access denied</b> by policy" }, 403), says: "server" },
 };
 const RAW = /failed to fetch|load failed|bad gateway|http 50\d|database error|unexpected token|not valid json|doctype|[{}<>]|temporarily_unavailable|access denied/i;
@@ -134,7 +135,7 @@ test("each kind of refusal has its own words, and one the app doesn't know keeps
     [api('Email address "pat@example" is invalid', 400, "email_address_invalid"), /^Email address "pat@example" is invalid$/, /en inglés: "Email address "pat@example" is invalid"$/],
     // Refusals with no reason a person can read.
     ...['{"code":403,"details":{"reason":"temporarily_unavailable"}}', "{}", "[]", '"temporarily unavailable"', "null", "", "HTTP 403", "Forbidden", "over_quota", "error: over_quota",
-      'Request failed: {"code":403}', "<!doctype html><title>Access denied for you</title>"].map(m => [api(m, 403), /^The server had a problem\. Try/, /^El servidor tuvo un problema\. Inténtalo/] as [unknown, RegExp, RegExp]),
+      'Request failed: {"code":403}', 'Access denied here: [null, "temporarily_unavailable"]', "The request failed: [403, 401]", "The request failed: [true]", "The request failed: {code: 403}", "Access <b>denied</b> for you", "<!doctype html><title>Access denied for you</title>"].map(m => [api(m, 403), /^The server had a problem\. Try/, /^El servidor tuvo un problema\. Inténtalo/] as [unknown, RegExp, RegExp]),
     // Not an answer at all: a fault in the page.
     [new TypeError("Cannot read properties of undefined (reading 'x')"), /^something went wrong$/, /^algo salió mal$/],
     [null, /^something went wrong$/, /^algo salió mal$/],

@@ -17,8 +17,16 @@ interface ClientInfo {
 /** What this app's server says, with a 400, when the request in the link is no good (checkAuthorize in src/oauth.ts).
  *  Only these call the link unusable. Whatever else goes wrong, here, on the way or at the password check, says
  *  nothing about the link, so the buttons stay or there is a Try again. */
-const BAD_LINK = /^(unknown client_id|this app asked to be sent back to|redirect_uri does not match|invalid_request:|(unsupported_response_type|invalid_target)$)/;
-const badLink = (e: unknown): e is ApiError => e instanceof ApiError && e.status === 400 && BAD_LINK.test(e.said ?? "");
+const BAD_LINK = new Set([
+  "unknown client_id; the app must register first",
+  "this app asked to be sent back to a kind of address this server doesn't support; it must be an https URL (or http on localhost) that the app registered",
+  "redirect_uri does not match what this app registered",
+  "unsupported_response_type",
+  "invalid_request: PKCE with code_challenge_method=S256 is required",
+  "invalid_target",
+  "invalid_request: bad state",
+]);
+const badLink = (e: unknown): e is ApiError => e instanceof ApiError && e.status === 400 && BAD_LINK.has(e.said ?? "");
 
 const PARAMS = ["client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope", "response_type"];
 

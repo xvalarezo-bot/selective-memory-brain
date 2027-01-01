@@ -97,6 +97,8 @@ export function MemoriesPage({ onChange, review, sharing = false, count = null, 
   // way, so a slow answer can't swap another memory into view.
   const turn = useRef(0);
   const setDraft = (d: Draft | null) => { turn.current++; setOpening(false); setDraftState(d); };
+  /** After a slow answer: closes the editor only if it is still the one meant, never another opened since. */
+  const closeEditor = (meant: (d: Draft) => boolean) => setDraftState(v => v && meant(v) ? null : v);
   const setOpened = (o: Open | null) => { turn.current++; setOpening(false); setOpenedState(o); };
   // What went wrong with a step on this screen (a search, a restore…). Reading
   // the memories again, in the background or not, never clears it; moving to
@@ -271,15 +273,17 @@ export function MemoriesPage({ onChange, review, sharing = false, count = null, 
       if (!saved) return;
       setNotice(saved?.held_beside ? t.memories.heldForReview : null);
     }
-    setDraft(null); reload(); onChange();
-    if (d.id && opened?.m.id === d.id) await read(d.id).catch(() => {});
+    closeEditor(v => v === draft); reload(); onChange();
+    if (d.id && isOpen(d.id)) await read(d.id).catch(() => {});
   }
+  /** Still the memory being read, when a slow answer about it comes in. */
+  const isOpen = (id: string) => idInUrl() === id;
   /** An archive, restore or delete that failed. One about a memory edited meanwhile did nothing, and shows what it says now. */
   async function notDone(e: any, id: string) {
     const now = await changedMemory(e, api);
     if (!now) { setError(e?.message ?? t.failed); return; }
     reload();
-    if (opened?.m.id === id) await read(id).catch(() => {});
+    if (isOpen(id)) await read(id).catch(() => {});
     setChanged(now.m);
   }
   /** Archive or restore. A failure says so on the page; nothing looks done that wasn't. */
@@ -292,8 +296,8 @@ export function MemoriesPage({ onChange, review, sharing = false, count = null, 
       else if (!(await reauth.run(step => api(`/memories/${id}`, { ...step, method: "PATCH", body })))) return;
     }
     catch (e: any) { await notDone(e, id); return; }
-    setDraft(null); reload(); onChange();
-    if (opened?.m.id === id) await read(id).catch(() => {});
+    closeEditor(v => v.id === id); reload(); onChange();
+    if (isOpen(id)) await read(id).catch(() => {});
   }
   async function remove(m: Memory) {
     if (!confirm(t.memories.deleteConfirm)) return;
@@ -301,8 +305,8 @@ export function MemoriesPage({ onChange, review, sharing = false, count = null, 
     setError(null); setChanged(null);
     try { await api(`/memories/${id}`, { method: "DELETE", body: { seen: seenOf(m) } }); }
     catch (e: any) { await notDone(e, id); return; }
-    setDraft(null); reload(); onChange();
-    if (opened?.m.id === id && p.live()) close();   // it moves through this window's history
+    closeEditor(v => v.id === id); reload(); onChange();
+    if (isOpen(id) && p.live()) close();   // it moves through this window's history
   }
 
   /** Moves the list to a page. Asking again for a page that failed to load tries it again. */
@@ -687,21 +691,21 @@ function Editor({ draft, sharing: _sharing, onClose, onSave, onRuleChange, reaut
       <form ref={drawer} className="drawer stack" onClick={e => e.stopPropagation()} onSubmit={submit} aria-label={t.editor.label}
         role="dialog" aria-modal="true">
         <h2>{d.id ? t.editor.edit : t.editor.create}</h2>
-        <label>{t.editor.summary}<input required maxLength={500} value={d.summary} onChange={e => setD({ ...d, summary: e.target.value })}
+        <label>{t.editor.summary}<input required maxLength={500} value={d.summary} readOnly={busy} onChange={e => setD({ ...d, summary: e.target.value })}
           placeholder={t.editor.summaryPlaceholder} /></label>
         <label>{t.editor.cues}
           <span className="hint">{t.editor.cuesHint}</span>
           <CueEditor cues={d.cues} onChange={cues => setD({ ...d, cues })} onPending={setPendingCue} saving={busy} />
         </label>
-        <label>{t.editor.details}<textarea rows={5} value={d.body} onChange={e => setD({ ...d, body: e.target.value })} placeholder={t.editor.optional} /></label>
+        <label>{t.editor.details}<textarea rows={5} value={d.body} readOnly={busy} onChange={e => setD({ ...d, body: e.target.value })} placeholder={t.editor.optional} /></label>
         <div className="grid2">
           <label>{t.editor.kind}
-            <select value={d.type} onChange={e => setD({ ...d, type: e.target.value as MemoryType })}>
+            <select value={d.type} disabled={busy} onChange={e => setD({ ...d, type: e.target.value as MemoryType })}>
               {(Object.keys(t.types) as MemoryType[]).map(k => <option key={k} value={k}>{t.types[k]}</option>)}
             </select>
           </label>
           <label>{t.editor.importance(Math.round(d.salience * 100))}
-            <input type="range" min={0} max={100} step={5} value={Math.round(d.salience * 100)} onChange={e => setD({ ...d, salience: Number(e.target.value) / 100 })} />
+            <input type="range" min={0} max={100} step={5} value={Math.round(d.salience * 100)} disabled={busy} onChange={e => setD({ ...d, salience: Number(e.target.value) / 100 })} />
           </label>
         </div>
         {d.type === "procedural" && (
@@ -949,7 +953,7 @@ function LinksSection({ id, staged, onOpen, title, onLoaded }: {
                 </select>
               </label>
               <label>{t.links.note}
-                <input maxLength={300} value={note} placeholder={t.links.notePlaceholder} onChange={e => setNote(e.target.value)} />
+                <input maxLength={300} value={note} readOnly={busy} placeholder={t.links.notePlaceholder} onChange={e => setNote(e.target.value)} />
               </label>
             </div>
             <div className="actions">

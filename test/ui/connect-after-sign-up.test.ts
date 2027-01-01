@@ -141,11 +141,15 @@ const ANSWERS: Record<string, [(status: number) => Response, string?]> = {
   "a JSON-encoded string as the error": [s => json({ error: '"access denied by proxy"' }, s)],
   "a bare code": [s => json({ error: "temporarily_unavailable" }, s)],
   "a bare word": [s => json({ error: "Forbidden" }, s)],
+  "a list inside a sentence": [s => json({ error: 'Access denied here: [null, "temporarily_unavailable"]' }, s)],
+  "a list of numbers inside a sentence": [s => json({ error: "The proxy said no: [403, 401]" }, s)],
+  "a code behind another": [s => json({ error: "invalid_request: temporarily_unavailable" }, s)],
+  "a sentence that starts like a reason for a bad link": [s => json({ error: "invalid_request: missing required header" }, s), "invalid_request: missing required header"],
   "a sentence": [s => json({ error: "This account is busy right now" }, s), "This account is busy right now"],
 };
 const GENERAL = { en: "The server had a problem. Try again in a moment.", es: "El servidor tuvo un problema. Inténtalo de nuevo en un momento." };
 const RATE = { en: /^Too many tries/i, es: /^Demasiados intentos/i };
-const LEAK = /access denied|forbidden|temporarily|nope|doctype|request failed|la solicitud \(|[{}<>]/i;
+const LEAK = /access denied|the proxy|forbidden|temporarily|nope|doctype|request failed|la solicitud \(|[{}<>]/i;
 const shown = () => (document.querySelector("[data-testid=consent] .error")?.childNodes[0]?.textContent ?? "").trim();
 for (const lang of ["en", "es"] as const) for (const at of ["/oauth/client", "/oauth/decision"] as const)
   test(`${at === "/oauth/client" ? "looking the app up" : "Allow"} (${lang}): whatever a refusal holds, the link is not called unusable, and only a readable reason is shown`, async () => {
@@ -165,6 +169,14 @@ for (const lang of ["en", "es"] as const) for (const at of ["/oauth/client", "/o
     }
     assert.deepEqual(bad, []);
   });
+
+test("words around one of the server's reasons for a bad link are not that reason", async () => {
+  for (const error of await refusals()) for (const near of [`${error} or else`, `we think ${error}`, error.toUpperCase()]) {
+    await open({ "/oauth/client": () => json({ error: near }, 400) });
+    await until("the error", () => byTest("error-retry"));
+    assert.doesNotMatch(page(), UNUSABLE, near);
+  }
+});
 
 /** Every reason the server has for turning a link down, from the server's own check. */
 async function refusals(): Promise<string[]> {

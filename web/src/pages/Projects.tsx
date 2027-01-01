@@ -55,10 +55,10 @@ function ProjectList({ me, onChange }: { me: Me; onChange: () => void }) {
         <h2>{t.projects.openTitle}</h2>
         <label>{t.projects.titleLabel}
           <input value={title} maxLength={120} required onChange={e => setTitle(e.target.value)}
-            placeholder={t.projects.titlePlaceholder} disabled={paused} /></label>
+            placeholder={t.projects.titlePlaceholder} disabled={paused} readOnly={busy} /></label>
         <label>{t.projects.goalLabel}
           <textarea rows={2} value={goal} maxLength={1000} required onChange={e => setGoal(e.target.value)}
-            placeholder={t.projects.goalPlaceholder} disabled={paused} /></label>
+            placeholder={t.projects.goalPlaceholder} disabled={paused} readOnly={busy} /></label>
         <div className="actions">
           <button className="btn primary" type="submit" disabled={paused || busy || !title.trim() || !goal.trim()}>{t.projects.open}</button>
         </div>

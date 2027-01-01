@@ -31,6 +31,8 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   /** A memory edited elsewhere while this page was deciding, as it is now. */
   const [changed, setChanged] = useState<{ says: string; m: Memory } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  /** An edit is being saved. Until the answer is here no other memory can be picked: a refused save needs its text back. */
+  const [saving, setSaving] = useState(false);
   const [pick, setPick] = useState<string | null>(null);
   const on = me.settings.review_writes;
   const reauth = useReauth({ keep: true });
@@ -77,8 +79,8 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
         }} />
     </label>;
   }
-  // The memory looked over: the one picked, or the first still waiting.
-  const current = items.find(m => m.id === pick) ?? items[0] ?? null;
+  // The memory looked over: the one being edited, the one picked, or the first still waiting.
+  const current = items.find(m => m.id === edit?.id) ?? items.find(m => m.id === pick) ?? items[0] ?? null;
 
   const load = useCallback(async () => {
     try {
@@ -148,9 +150,10 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
       if (what === "reject") await api(`/memories/${m.id}/reject`, { body: { seen: seenOf(m) } });
       else if (!(await reauth.run(step => api(`/memories/${m.id}/approve`, { ...step, body: { replace: what === "replace", seen: [seenOf(m), ...(touches[m.id] ?? [])] } })))) return;
       setNotice(what === "approve" ? t.review.approved(m.summary) : what === "replace" ? t.review.replaced(m.summary) : t.review.rejected(m.summary));
-      setError(null); setPick(null); setEdit(null); await load(); onChange();
+      // Another memory may have been picked, or its edit begun, since the press: that one stays as it is.
+      setError(null); setPick(p => p === m.id ? null : p); setEdit(v => v?.id === m.id ? null : v); await load(); onChange();
     } catch (e: any) { await failed(e, m.id); }
-    finally { setBusy(null); }
+    finally { setBusy(b => b === m.id ? null : b); }
   }
   /** A failed decision about a memory. One that was edited meanwhile is shown as it is now, and stays picked to decide again. */
   async function failed(e: any, id: string) {
@@ -214,12 +217,12 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   async function saveEdit(e: FormEvent) {
     e.preventDefault();
     if (!edit) return;
-    setBusy(edit.id); setChanged(null);
+    setSaving(true); setChanged(null);
     try {
       await api(`/memories/${edit.id}`, { method: "PATCH", body: { summary: edit.summary, body: edit.body, cues: edit.cues, seen: edit.seen } });
       setEdit(null); setError(null); setNotice(t.review.saved); await load();
     } catch (err: any) { await failed(err, edit.id); }
-    finally { setBusy(null); }
+    finally { setSaving(false); }
   }
 
   return (<>
@@ -239,7 +242,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
           <div className="review-filters">
             <AppKindFilters apps={apps} kinds={kinds} app={app} kind={kind} disabled={!!edit}
               onChange={(a, k) => { setApp(a); setKind(k); clearSelection(); }} />
-            <button className="btn" aria-pressed={bulk} disabled={!!edit || !!busy} onClick={() => { setBulk(!bulk); clearSelection(); }}>
+            <button className="btn" aria-pressed={bulk} disabled={!!edit || !!busy || saving} onClick={() => { setBulk(!bulk); clearSelection(); }}>
               {bulk ? t.review.exitBulk : t.review.bulk}
             </button>
           </div>
@@ -268,7 +271,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
               <div className="batch-row" key={m.id}>
                 {checkbox("memory:" + m.id, m.summary)}
                 <button type="button" className={`row mem-card review-pick${m.id === current?.id ? " selected" : ""}`}
-                  aria-current={m.id === current?.id ? "true" : undefined} data-testid="review-pick" onClick={() => { setPick(m.id); setEdit(null); setChanged(null); }}>
+                  aria-current={m.id === current?.id ? "true" : undefined} data-testid="review-pick" disabled={saving} onClick={() => { setPick(m.id); setEdit(null); setChanged(null); }}>
                   <span className="mem-card-top">
                     <span className="kind">{t.typesShort[m.type]}</span>
                     <AppName actor={m.actor} />
@@ -282,7 +285,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
               </div>
             ))}
           </div>
-          {current && <Proposed key={current.id} m={current} dup={dups.get(current.id)} edit={edit?.id === current.id ? edit : null} busy={busy === current.id}
+          {current && <Proposed key={current.id} m={current} dup={dups.get(current.id)} edit={edit?.id === current.id ? edit : null} busy={saving || busy === current.id}
             onEdit={setEdit} onSaveEdit={saveEdit} onAct={what => act(current, what)} />}
         </div>
       )}
@@ -401,9 +404,9 @@ function Proposed({ m, dup, edit, busy, onEdit, onSaveEdit, onAct }: {
           <form className="stack" onSubmit={onSaveEdit} aria-label={t.review.edit}>
             <h3 className="proposed-title" id="proposed-title">{t.review.edit}</h3>
             <p className="hint">{t.review.editing}</p>
-            <label>{t.editor.summary}<input required maxLength={500} value={edit.summary} onChange={e => onEdit({ ...edit, summary: e.target.value })} /></label>
+            <label>{t.editor.summary}<input required maxLength={500} value={edit.summary} readOnly={busy} onChange={e => onEdit({ ...edit, summary: e.target.value })} /></label>
             <label>{t.editor.cues}<CueEditor cues={edit.cues} onChange={c => onEdit({ ...edit, cues: c })} onPending={setTypingCue} saving={busy} /></label>
-            <label>{t.editor.details}<textarea rows={4} value={edit.body} onChange={e => onEdit({ ...edit, body: e.target.value })} placeholder={t.editor.optional} /></label>
+            <label>{t.editor.details}<textarea rows={4} value={edit.body} readOnly={busy} onChange={e => onEdit({ ...edit, body: e.target.value })} placeholder={t.editor.optional} /></label>
             <div className="actions">
               <button className="btn primary" type="submit" disabled={busy || !(edit.cues.length || typingCue.trim())}>{t.editor.save}</button>
               <button className="btn ghost" type="button" onClick={() => onEdit(null)}>{t.editor.cancel}</button>

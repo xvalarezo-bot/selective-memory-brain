@@ -244,6 +244,8 @@ for (const s of LIMITED) test(`${s.name}: while it is being saved the cues can't
       assert.equal(await remove(cues[0]).isDisabled(), true, "a chip stays");
       await box.focus(); await p.keyboard.type("typed too late"); await p.keyboard.press("Enter");
       assert.deepEqual([await chipsOf(p), await box.inputValue()], [cues, ""], "nothing goes in");
+      // The same for the rest of the form: a word typed now would go with it.
+      assert.deepEqual(await box.evaluate(el => [...el.closest("form")!.querySelectorAll("input, textarea, select")].filter(f => !f.matches(":disabled, [readonly]")).map(f => f.outerHTML.slice(0, 80))), [], "every box is locked");
     };
     await button.click();
     await locked([...start, "first cue here", "second cue here"]);

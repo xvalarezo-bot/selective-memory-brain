@@ -89,7 +89,7 @@ export function OnboardingPage({ me, question, onTour, onDone }: { me: Me; quest
         {step === 1 && <>
           <h1>{t.onboarding.h2}</h1>
           {!saved && <form onSubmit={save} className="stack">
-            <label>{t.onboarding.memory}<input required value={summary} onChange={e => setSummary(e.target.value)} placeholder={t.onboarding.memoryPlaceholder} /></label>
+            <label>{t.onboarding.memory}<input required value={summary} readOnly={busy} onChange={e => setSummary(e.target.value)} placeholder={t.onboarding.memoryPlaceholder} /></label>
             <label>{t.onboarding.cues} <span className="hint">{t.onboarding.cuesHint}</span>
               <CueEditor cues={cues} onChange={setCues} saving={busy} /></label>
             <ErrorNote error={error} />
