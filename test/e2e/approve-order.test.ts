@@ -283,6 +283,52 @@ exception when sqlstate 'ZZ999' then return out;
 end; end $$;
 `;
 
+// The step of the migration that works out the lists of what waits already, and
+// the check to run before it.
+const MIGRATION = readFileSync(new URL("../../supabase/migrations/20270130000000_approve_keeps_update.sql", import.meta.url), "utf8");
+const FILL = MIGRATION.match(/^do \$\$[^]*?^\$\$;/gm)!.join("\n");
+const CHECK = readFileSync(new URL("../../supabase/checks/20270130000000_before.sql", import.meta.url), "utf8");
+/** What main leaves after the same saves: a waiting one holds the ids its app named, and nothing that follows from them. */
+const BEFORE = `
+create function pg_temp.before(o uuid, steps jsonb) returns void language plpgsql as $$
+declare s jsonb; i int := 0; n text; names uuid[]; state text;
+begin
+  for s in select value from jsonb_array_elements(steps) loop
+    i := i + 1; n := 'synthetic order ' || (s->>'at'); state := case when s->>'do' = 'own' then 'active' else 'staged' end;
+    names := coalesce((select array_agg(x.id order by e.ord) from jsonb_array_elements(s->'names') with ordinality e(v, ord)
+      join public.memories x on x.owner_id = o and x.summary_norm = 'synthetic order ' || (e.v->>1) and x.status = case e.v->>0 when 'live' then 'active' else 'staged' end), '{}');
+    update public.memories m set body = coalesce(s->>'body', m.body), updated_at = now() + i * interval '1 second',
+      staged_supersedes = m.staged_supersedes || array(select x from unnest(names) x where x <> all (m.staged_supersedes)) where m.owner_id = o and m.summary_norm = n and m.status = state;
+    if not found then
+      insert into public.memories (owner_id, actor, type, summary, summary_norm, body, salience, strength, status, owner_approved, staged_supersedes, created_at, updated_at)
+        values (o, 'synthetic', 'semantic', n, n, s->>'body', 0.5, 0.5, state, state = 'active', names, now() + i * interval '1 second', now() + i * interval '1 second');
+    end if;
+  end loop;
+end $$;
+create function pg_temp.after(o uuid, most int) returns text[] language plpgsql as $$
+declare w int[];
+begin
+  perform pg_temp.whole(o, 'the migration');
+  select coalesce(array_agg(right(summary_norm, 1)::int order by summary_norm), '{}') into w from public.memories where owner_id = o and status = 'staged';
+  return pg_temp.tree(o, '', w, cardinality(w) <= most);
+end $$;`;
+/** Saved on main, migrated together, and then decided in every order. Nothing is kept. */
+async function migrated(stories: Step[][], rejectsUpTo: number): Promise<string[][]> {
+  const o = (i: number) => `00000000-0000-4000-a000-${String(i).padStart(12, "0")}`;
+  const said = execFileSync("psql", [dbUrl, "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1"], { encoding: "utf8", maxBuffer: 1 << 28, input: `begin; set local client_min_messages = error;\n${DRIVER}\n${BEFORE}
+set local session_replication_role = replica;
+delete from public.memories;
+insert into auth.users (id, email) values ${stories.map((_, i) => `('${o(i)}', 'order-${i}@example.test')`).join(", ")};
+do $do$ begin ${stories.map((s, i) => `perform pg_temp.before('${o(i)}', '${JSON.stringify(s)}');`).join("\n")} end $do$;
+set local session_replication_role = origin;
+${FILL}
+${stories.map((_, i) => `select to_jsonb(pg_temp.after('${o(i)}', ${rejectsUpTo}));`).join("\n")}
+rollback;` });
+  const lines = said.trim().split("\n");
+  assert.equal(lines.length, stories.length);
+  return lines.map(l => JSON.parse(l));
+}
+
 /** Runs each story on its own account, a few at a time, and returns for each the state after every decision in every order. */
 async function inDatabase(stories: Step[][], rejectsUpTo: number | "stale"): Promise<string[][]> {
   const out: string[][] = new Array(stories.length), hands = 4;
@@ -304,10 +350,10 @@ const tell = (s: Step) => s.do === "says" ? `${s.at}${s.body ? `:${s.body}` : ""
   : s.do === "rename" ? `${s.which} ${s.at} becomes ${s.to}` : `${s.do} ${"which" in s ? `${s.which} ` : ""}${s.at}${s.do === "unseen" && s.names.length ? ` for ${s.names}` : ""}${"body" in s && s.body ? `:${s.body}` : ""}`;
 
 /** Compares them all with the model, and returns what differs and how much was compared. */
-async function compare(stories: Step[][], rejectsUpTo: number) {
+async function compare(stories: Step[][], rejectsUpTo: number, run: (stories: Step[][], rejectsUpTo: number) => Promise<string[][]> = inDatabase) {
   const wrong: string[] = [];
   let orders = 0, decisions = 0;
-  const got = await inDatabase(stories, rejectsUpTo);
+  const got = await run(stories, rejectsUpTo);
   stories.forEach((story, i) => {
     const m = new Model();
     for (const s of story) m.step(s);
@@ -517,41 +563,127 @@ test("and the same through an app and the Review page", async t => {
 /** The owner saves over an active memory only as they saw it. */
 const seen = async (owner: string, summary: string) => (await admin().from("memories").select("id, version, status").eq("owner_id", owner).eq("status", "active").eq("summary", summary)).data;
 
-test("the migration gives the ones that wait already the same lists, and ends on lines longer than a list can hold", async () => {
-  const sql = readFileSync(new URL("../../supabase/migrations/20270130000000_approve_keeps_update.sql", import.meta.url), "utf8");
-  const from = sql.indexOf("do $$", sql.indexOf("-- The ones that already wait")), block = sql.slice(from, sql.indexOf("$$;", from) + 3);
-  const u = await signUp();
-  const id = (i: number) => `00000000-0000-4000-9000-${String(i).padStart(12, "0")}`;
-  interface Old { i: number; summary: number; status: "staged" | "active" | "archived"; names: number[]; at: number }
-  /** What the block leaves, with these planted as main wrote them; nothing is kept. */
-  const lists = (rows: Old[]) => JSON.parse(execFileSync("psql", [dbUrl, "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1"], { encoding: "utf8", maxBuffer: 1 << 26, input: `begin; set local client_min_messages = error; set local session_replication_role = replica;
-    insert into public.memories (id, owner_id, actor, type, summary, summary_norm, salience, strength, status, owner_approved, created_at, staged_supersedes) values
-    ${rows.map(r => `('${id(r.i)}', '${u.id}', 'x', 'semantic', 's${r.summary}', 's${r.summary}', .5, .5, '${r.status}', false, now() + ${r.at} * interval '1 minute', '{${r.names.map(id).join(",")}}')`).join(",\n")};
-    set local session_replication_role = origin; ${block}
-    select json_object_agg(right(id::text, 12)::int, array(select right(x::text, 12)::int from unnest(staged_supersedes) x)) from public.memories where owner_id = '${u.id}'; rollback;` })) as Record<string, number[]>;
+// ---------------------------------------------------------------- what waited before the migration
+interface Old { i: number; summary: number; status: "staged" | "active" | "archived"; names: number[]; at: number }
+const oldId = (i: number) => `00000000-0000-4000-9000-${String(i).padStart(12, "0")}`;
+/** These planted as main wrote them, what the check says, and then the migration's step, or what it refuses with. Nothing is kept. */
+function plant(rows: Old[], then = "") {
+  const said = execFileSync("psql", [dbUrl, "-X", "-q", "-tA", "-F", ",", "-v", "ON_ERROR_STOP=1"], { encoding: "utf8", maxBuffer: 1 << 28, input: `begin; set local client_min_messages = error; set local session_replication_role = replica;
+    delete from public.memories;
+    insert into auth.users (id, email) values ('${oldId(0)}', 'waits@example.test');
+    insert into public.memories (id, owner_id, actor, type, summary, summary_norm, salience, strength, status, owner_approved, created_at, updated_at, staged_supersedes) values
+    ${rows.map(r => `('${oldId(r.i)}', '${oldId(0)}', 'x', 'semantic', 'Synthetic ${r.summary}', 'synthetic ${r.summary}', .5, .5, '${r.status}', ${r.status === "active"}, now(), now() + ${r.at} * interval '1 minute', '{${r.names.map(oldId).join(",")}}')`).join(",\n")};
+    set local session_replication_role = origin;
+    create function pg_temp.fill() returns text language plpgsql as $fill$ declare m text; d text; begin execute $run$${FILL}$run$; return ''; exception when raise_exception then
+      get stacked diagnostics m = message_text, d = pg_exception_detail; return m || ' | ' || d; end $fill$;
+    create temporary table was as select * from public.memories;
+    ${CHECK}
+    select count(*) from (select * from public.memories except select * from was) x;
+    select pg_temp.fill();
+    select count(*) from (select * from public.memories except select * from was) x;
+    select json_object_agg(right(id::text, 12)::int, array(select right(x::text, 12)::int from unnest(staged_supersedes) x)) from public.memories;
+    ${then} rollback;` }).replace(/\n$/, "").split("\n");
+  const [over, largest] = said[0].split(",").map(Number);
+  return { over, largest, read: Number(said[1]), refused: said[2], changed: Number(said[3]), lists: JSON.parse(said[4]) as Record<string, number[]>, rest: said.slice(5) };
+}
+/** All each waiting one replaces, by the rule, before two that replace each other are told apart. */
+function reached(rows: Old[]) {
+  const by = new Map(rows.map(r => [r.i, r]));
+  const direct = (r: Old) => (r.status === "staged" ? r.names.filter(x => by.has(x)) : []).concat(r.status === "archived" ? [] : rows.filter(t => t !== r && t.summary === r.summary && t.status !== "archived").map(t => t.i));
+  return new Map(rows.filter(r => r.status === "staged" && r.names.length).map(r => {
+    const all = new Set<number>(), next = r.names.filter(x => by.has(x));
+    for (let o = next.pop(); o !== undefined; o = next.pop()) if (!all.has(o)) { all.add(o); next.push(...direct(by.get(o)!)); }
+    all.delete(r.i);
+    return [r.i, all];
+  }));
+}
+
+test("what waited before the migration ends as if it had been saved after it, in every order", async t => {
+  // Main keeps the names of one that was saved twice together, and when it was saved last. So what named something first, and was
+  // saved again with other names or none, can't be told apart from one that named them all at the end: those come next.
+  const known = (s: Step[]) => s.every((x, i) => !("names" in x) || !x.names.length || !s.slice(i + 1).some(y => y.do === "says" && y.at === x.at));
+  const stories = every(4), unknown = stories.filter(s => !known(s));
+  check(t, await compare(stories.filter(known), 3, migrated));
+  // The same is left in every order all the same (and `whole` has looked at the lists after each decision).
+  const got = await migrated(unknown, 0);
+  got.forEach((lines, i) => {
+    const most = Math.max(...lines.map(l => l.split("|")[0].length)), ends = new Set(lines.filter(l => l.split("|")[0].length === most).map(l => Object.keys(JSON.parse(l.split("|")[1])).sort().join()));
+    assert.equal(ends.size, 1, `${unknown[i].map(tell).join(" / ")}: ${[...ends].join(" or ")}`);
+  });
+  t.diagnostic(`${unknown.length} sequences where main doesn't keep which names came first: one end each`);
+});
+
+test("the migration gives what waits already its whole list, and the check before it says the same", () => {
   let x = 7;
-  const rnd = () => (x = (x * 48271) % 2147483647) / 2147483647;
-  for (let n = 0; n < 12; n++) {
-    const summaries = [25, 40, 50][n % 3], taken = new Set<number>(), rows: Old[] = [];
+  const rnd = () => (x = (x * 48271) % 2147483647) / 2147483647, sorted = (l: Iterable<number>) => [...l].sort((a, b) => a - b);
+  let plain = 0, circles = 0;
+  for (let n = 0; n < 24; n++) {
+    const summaries = [25, 40, 50, 50][n % 4], taken = new Set<number>(), rows: Old[] = [];
     for (let i = 1; i <= 50; i++) {
       const summary = i % summaries; let status: Old["status"] = rnd() < 0.6 ? "staged" : rnd() < 0.5 ? "active" : "archived";
       if (status === "active" && taken.has(summary)) status = "staged";
       if (status === "active") taken.add(summary);
       // Mostly earlier ones, now and then a later one, itself or one that is gone (51 to 53).
-      const names = status === "staged" ? [...new Set(Array.from({ length: Math.floor(rnd() * 4) }, () => rnd() < 0.15 ? 1 + Math.floor(rnd() * 53) : Math.max(1, i - 1 - Math.floor(rnd() * 8))))] : [];
-      rows.push({ i, summary, status, names, at: rnd() < 0.2 ? Math.floor(rnd() * 50) : i });
+      const names = status === "staged" ? [...new Set(Array.from({ length: Math.floor(rnd() * 4) }, () => rnd() < [0, 0.02, 0.15][n % 3] ? 1 + Math.floor(rnd() * 53) : Math.max(1, i - 1 - Math.floor(rnd() * 8))))] : [];
+      rows.push({ i, summary, status, names, at: rnd() < 0.2 ? Math.floor(rnd() * 50) + 0.5 + i / 1000 : i });
     }
-    const by = new Map(rows.map(r => [r.i, r]));
-    const direct = (r: Old) => r.names.flatMap(x => { const o = by.get(x); return !o ? [] : [x, ...(o.status === "archived" ? [] : rows.filter(t => t.summary === o.summary && t.status !== "archived").map(t => t.i))]; });
-    const got = lists(rows);
-    for (const r of rows) {
-      const all = new Set<number>(), next = direct(r);
-      for (let o = next.pop(); o !== undefined; o = next.pop()) if (!all.has(o)) { all.add(o); if (by.get(o)!.status === "staged") next.push(...direct(by.get(o)!)); }
-      all.delete(r.i);
-      assert.deepEqual([...got[r.i]].sort((a, b) => a - b), all.size ? [...all].sort((a, b) => a - b) : [...r.names].sort((a, b) => a - b), `${n}: ${JSON.stringify(r)}`);
+    const got = plant(rows), want = reached(rows);
+    assert.deepEqual([got.refused, got.read, got.over, got.largest], ["", 0, 0, Math.max(0, ...[...want.values()].map(l => l.size))], String(n));
+    const turns = new Set([...want].filter(([i, l]) => [...l].some(o => want.get(o)?.has(i))).map(([i]) => i));
+    for (const [i, all] of want) {
+      const is = got.lists[i], what = `${n}: ${JSON.stringify(rows[i - 1])}`;
+      if (!turns.has(i) && ![...all].some(o => turns.has(o))) { assert.deepEqual(sorted(is), sorted(all), what); plain++; continue; }
+      // Some of these replace each other. One of them has the last word, and every list is still whole.
+      circles++;
+      assert.ok(is.every(o => all.has(o)), what);
+      for (const o of is) { assert.ok(!got.lists[o].includes(i), what); for (const x of got.lists[o]) assert.ok(x === i || is.includes(x), what); }
     }
   }
-  // One line of 300, each saved before the one it names.
-  const long = lists(Array.from({ length: 300 }, (_, k) => ({ i: k + 1, summary: k + 1, status: "staged", names: k ? [k] : [], at: -k })));
-  for (const i of [1, 150, 201, 202, 300]) assert.deepEqual([long[i].length, long[i][0] ?? 0], [Math.min(i - 1, 200), i - 1], String(i));
+  assert.ok(plain > 400 && circles > 50, `${plain} plain, ${circles} with circles`);
+});
+
+test("where a waiting memory would need more than 200, the migration changes nothing and says what to do; the check says so first", () => {
+  const waits = (i: number, names: number[], at = i): Old => ({ i, summary: i, status: "staged", names, at }), live = (i: number): Old => ({ i, summary: i, status: "active", names: [], at: i });
+  const upTo = (from: number, n: number) => Array.from({ length: n }, (_, k) => from + k);
+  const shapes: Record<string, (n: number) => Old[]> = {
+    "a straight line": n => upTo(1, n + 1).map(i => waits(i, i > 1 ? [i - 1] : [])),
+    "a line whose names were saved after it": n => upTo(1, n + 1).map(i => waits(i, i > 1 ? [i - 1] : [], -i)),
+    // Each replaces all the others, until the last one has the last word.
+    "a ring": n => upTo(1, n + 1).map(i => waits(i, [i > 1 ? i - 1 : n + 1])),
+    // One over ten that replace twenty active ones each, or what is left of them: Codex's case, at n = 210.
+    "a branching one": n => [...upTo(1, n - 10).map(live), ...upTo(0, 10).map(k => waits(1001 + k, upTo(1, n - 10).filter(i => i % 10 === k))), waits(1011, upTo(1001, 10))],
+    // Half of them only by way of the summary: an active one, and the update to it that waits.
+    "updates": n => [...upTo(1, Math.floor(n / 2)).flatMap(i => [live(i), { ...waits(1000 + i, []), summary: i }]), ...(n % 2 ? [live(500)] : []),
+      ...upTo(0, 10).map(k => waits(2001 + k, upTo(1, Math.floor(n / 2)).concat(n % 2 ? [500] : []).filter(i => i % 10 === k))), waits(2011, upTo(2001, 10))],
+  };
+  for (const [shape, rows] of Object.entries(shapes)) for (const n of shape === "a ring" ? [200, 201] : [199, 200, 201, 210]) {
+    const all = rows(n), by = reached(all), sizes = [...by.values()].map(l => l.size), over = sizes.filter(s => s > 200).length, got = plant(all), what = `${shape}, ${n}`;
+    if (shape !== "updates") assert.equal(Math.max(...sizes), n, what);
+    assert.deepEqual([got.over, got.largest, got.read], [over, Math.min(201, Math.max(...sizes)), 0], what);
+    if (over) {
+      assert.equal(got.refused, `Nothing was changed. Waiting memories that would each replace more than 200 others: ${over}. Accounts: 1. Their owners approve or reject some of what waits in Review first. Then run this migration again. | Account ids: ${oldId(0)}`, what);
+      assert.doesNotMatch(got.refused, /synthetic/i);
+      assert.equal(got.changed, 0, what);
+    } else {
+      assert.equal(got.refused, "", what);
+      if (shape === "a ring") assert.deepEqual(got.lists[n + 1].length, n, what);
+      else for (const [i, l] of by) assert.deepEqual([...got.lists[i]].sort((a, b) => a - b), [...l].sort((a, b) => a - b), `${what}: ${i}`);
+    }
+  }
+});
+
+test("a full branching list from before the migration leaves the same one active, whichever is approved first", () => {
+  // Ten corrections of 19 active ones each, and one correction of those ten: 200.
+  const rows: Old[] = [...Array.from({ length: 190 }, (_, k) => ({ i: k + 1, summary: k + 1, status: "active" as const, names: [], at: 0 })),
+    ...Array.from({ length: 10 }, (_, k) => ({ i: 1001 + k, summary: 1001 + k, status: "staged" as const, names: Array.from({ length: 19 }, (_, j) => k * 19 + j + 1), at: k + 1 })),
+    { i: 1011, summary: 1011, status: "staged", names: Array.from({ length: 10 }, (_, k) => 1001 + k), at: 11 }];
+  const orders = [[1011], [1010, 1011], [1001, 1005, 1011], [1003, 1011, 1004], [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011]];
+  const got = plant(rows, `create function pg_temp.seen(o uuid, w uuid) returns jsonb language sql as $s$ select jsonb_agg(jsonb_build_object('id', x.id, 'version', x.version, 'status', x.status)) from public.memories x, public.memories m
+      where m.id = w and x.owner_id = o and (x.id = m.id or x.id = any (m.staged_supersedes)) $s$;
+    create function pg_temp.approve(l uuid[]) returns text language plpgsql as $a$ declare w uuid; out text; begin
+      foreach w in array l loop if exists (select 1 from public.memories where id = w and status = 'staged') then
+        perform public.memory_approve('${oldId(0)}', w, pg_temp.seen('${oldId(0)}', w), (select summary_norm from public.memories where id = w), false, 12); end if; end loop;
+      select string_agg(right(id::text, 4), ' ' order by id) filter (where status = 'active') || '/' || count(*) filter (where status = 'staged') into out from public.memories; return out; end $a$;
+    ${orders.map(o => `savepoint s; select pg_temp.approve('{${o.map(oldId).join(",")}}'); rollback to s;`).join("\n")}`);
+  assert.deepEqual([got.refused, got.rest], ["", orders.map(() => "1011/0")]);
 });

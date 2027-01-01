@@ -3,9 +3,15 @@
 -- memory it replaces in Review. Put the server before it back first. That server
 -- also works without this, so run it only to undo the database too.
 --
--- Nothing already decided comes back. What waits keeps the first 20 of what it
--- replaces, the most a list could hold before: what its app named comes first,
--- and some of what follows from it can stay. A memory that was replaced
+-- It loses something: a list could hold 20 before, so a waiting memory that
+-- replaces more keeps only the first 20, and approving it later leaves the
+-- others active. It warns with how many lists it cut. To lose nothing, let the
+-- owner approve or reject those first; this counts them:
+--   select count(*) from public.memories where cardinality(staged_supersedes) > 20;
+-- What an app named comes first in a list, unless it was saved again with more
+-- names, and some of what follows from it can stay.
+--
+-- Nothing already decided comes back. A memory that was replaced
 -- while it waited stays in the archive, where that server lets an app that has
 -- its id read it.
 --
@@ -28,8 +34,14 @@ begin
 end;
 $$;
 
-update public.memories set staged_supersedes = staged_supersedes[1:20]
- where cardinality(staged_supersedes) > 20;
+do $$
+declare v_cut integer;
+begin
+  update public.memories set staged_supersedes = staged_supersedes[1:20] where cardinality(staged_supersedes) > 20;
+  get diagnostics v_cut = row_count;
+  if v_cut > 0 then raise warning 'Waiting memories that kept only the first 20 of what they replace: %', v_cut; end if;
+end;
+$$;
 alter table public.memories drop constraint memories_staged_supersedes_check,
   add constraint memories_staged_supersedes_check check (cardinality(staged_supersedes) <= 20);
 

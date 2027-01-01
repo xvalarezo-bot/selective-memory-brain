@@ -41,11 +41,52 @@
 -- this one keeps working. It goes before or after 20270129000000 (Review off at
 -- sign-up): neither touches what the other does.
 
+-- First what already waits, before anything is changed. Each gets its whole
+-- list: what it names, the other memory with the same summary as one of those,
+-- and all that the waiting ones among them replace.
+--
 -- A list was 20 at most, as many as an app can name. All that follows from
 -- them can be more, and one left out would stay active beside its correction.
--- So none is left out, and a save that would make a list longer than 200 is
--- refused whole (src/brain-write.ts says so). Without an end, a line of n
--- corrections holds n * n / 2 ids: 801 MB at 10,000.
+-- So none is ever left out. Without an end, a line of n corrections holds
+-- n * n / 2 ids, 801 MB at 10,000, so a list holds 200 at most, and what needs
+-- more is refused whole: a save (src/brain-write.ts says so), and this
+-- migration too. Then nothing is changed, and it can run again once the owner
+-- decided some. supabase/checks/20270130000000_before.sql counts them without
+-- changing anything.
+do $$
+declare
+  v_over integer;
+  v_owners uuid[];
+begin
+  lock table public.memories in access exclusive mode;
+  -- What each leads to: what a waiting one names, and the other one with its summary.
+  create temporary table staged_next on commit drop as
+  select w.id, o.id as other, n.ord from public.memories w cross join unnest(w.staged_supersedes) with ordinality n(id, ord)
+    join public.memories o on o.id = n.id and o.owner_id = w.owner_id where w.status = 'staged'
+  union all
+  select a.id, b.id, null from public.memories a join public.memories b on b.owner_id = a.owner_id and b.summary_norm = a.summary_norm and b.id <> a.id
+   where a.status in ('active', 'staged') and b.status in ('active', 'staged') and (a.status = 'staged' or b.status = 'staged');
+  create index on staged_next (id);
+  analyze staged_next;
+  -- Counting stops at 201: that is enough to refuse.
+  create temporary table staged_whole on commit drop as
+  select w.id, w.owner_id, array(
+    with recursive reached as (
+      select other as id from (select n.other from staged_next n where n.id = w.id and n.ord is not null order by n.ord) named
+      union
+      -- offset 0: looked up by the index each time, whatever the planner expects.
+      select n.other from reached r cross join lateral (select other from staged_next where id = r.id offset 0) n)
+    select id from reached where id <> w.id limit 201) as list
+    from public.memories w where w.status = 'staged' and cardinality(w.staged_supersedes) > 0;
+  select count(*), array_agg(distinct owner_id) into v_over, v_owners from staged_whole where cardinality(list) > 200;
+  if v_over > 0 then
+    raise exception 'Nothing was changed. Waiting memories that would each replace more than 200 others: %. Accounts: %. Their owners approve or reject some of what waits in Review first. Then run this migration again.',
+      v_over, cardinality(v_owners)
+      using detail = 'Account ids: ' || array_to_string(v_owners[1:10], ', ') || case when cardinality(v_owners) > 10 then ' and more' else '' end;
+  end if;
+end;
+$$;
+
 alter table public.memories drop constraint memories_staged_supersedes_check,
   add constraint memories_staged_supersedes_check check (cardinality(staged_supersedes) <= 200);
 
@@ -121,47 +162,26 @@ create trigger memories_staged_new after insert on public.memories
 revoke execute on function public.memory_staged_said(uuid, uuid, uuid[], uuid[]), public.memories_staged_new() from public, anon, authenticated;
 grant execute on function public.memory_staged_said(uuid, uuid, uuid[], uuid[]) to service_role;
 
--- The ones that already wait get their whole list, 200 at most: first what they
--- name and the others with the same summary, then what the waiting ones among
--- those replace, oldest first and then back again, until nothing is added. The order they were saved
--- in wasn't kept, so two that name each other still do until one is saved again.
+-- The ones that already wait get the lists worked out at the top.
 do $$
 declare
   v_row record;
-  v_list uuid[];
-  v_more boolean := true;
-  v_way integer := 1;
 begin
-  create temporary table staged_named on commit drop as
-  with says as (
-    select m.id, m.owner_id, n.ord, o.id as other, o.status, o.summary_norm from public.memories m
-     cross join unnest(m.staged_supersedes) with ordinality n(id, ord) join public.memories o on o.id = n.id and o.owner_id = m.owner_id where m.status = 'staged'),
-  pairs as (
-    select id, other, 0 as part, ord from says
-    union all select s.id, t.id, 1, s.ord from says s join public.memories t on t.owner_id = s.owner_id and t.summary_norm = s.summary_norm
-     where s.status in ('active', 'staged') and t.status in ('active', 'staged')),
-  once as (select id, other, min(part) as part, min(ord) as ord from pairs where other <> id group by id, other)
-  select id, array_agg(other order by part, ord, other) as named from once group by id;
-  analyze staged_named;
-  update public.memories m set staged_supersedes = n.named[1:200] from staged_named n
-   where n.id = m.id and m.staged_supersedes is distinct from n.named[1:200];
-  while v_more loop
-    v_more := false;
-    for v_row in select n.id, n.named from staged_named n join public.memories m on m.id = n.id order by v_way * extract(epoch from m.created_at), m.id loop
-      select (array(select u.x from (
-          select z.x, min(z.at) as at from (
-            select a.x, array[0, a.i, 0] as at from unnest(m.staged_supersedes) with ordinality a(x, i)
-            union all select y.x, array[1, b.i, y.k] from unnest(v_row.named) with ordinality b(id, i)
-              join public.memories o on o.id = b.id and o.status = 'staged' cross join unnest(o.staged_supersedes) with ordinality y(x, k)) z
-           where z.x <> m.id group by z.x) u
-         where exists (select 1 from public.memories g where g.id = u.x and g.owner_id = m.owner_id) order by u.at))[1:200]
-        into v_list from public.memories m where m.id = v_row.id and cardinality(m.staged_supersedes) < 200;
-      if cardinality(v_list) > 0 then
-        update public.memories set staged_supersedes = v_list where id = v_row.id and cardinality(staged_supersedes) < cardinality(v_list);
-        v_more := v_more or found;
-      end if;
-    end loop;
-    v_way := -v_way;
+  create unique index on staged_whole (id);
+  analyze staged_whole;
+  -- Two can replace each other on main, each named after the other. Those, and
+  -- the ones that replace any of them, are said again in the order they were
+  -- last saved or edited in, so that the last one has the last word.
+  create temporary table staged_again on commit drop as
+  with circle as materialized (select distinct w.id from staged_whole w cross join unnest(w.list) u(id)
+    join staged_whole o on o.id = u.id where w.id = any (o.list))
+  select w.id, m.owner_id, m.staged_supersedes as names, m.updated_at, m.created_at from staged_whole w join public.memories m on m.id = w.id
+   where exists (select 1 from circle c where c.id = w.id or c.id = any (w.list));
+  update staged_whole w set list = '{}' where exists (select 1 from staged_again a where a.id = w.id);
+  update public.memories m set staged_supersedes = w.list from staged_whole w
+   where m.id = w.id and m.staged_supersedes is distinct from w.list;
+  for v_row in select * from staged_again order by updated_at, created_at, id loop
+    perform public.memory_staged_said(v_row.owner_id, v_row.id, v_row.names);
   end loop;
 end;
 $$;
