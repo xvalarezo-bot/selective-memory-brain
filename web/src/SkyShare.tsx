@@ -10,7 +10,7 @@ export function SkyShare({ stars, heaven, count, disabled, t }: {
   stars: () => CardStar[]; heaven: Heavens; count: string; disabled: boolean; t: Strings;
 }) {
   const [open, setOpen] = useState(false);
-  const [card, setCard] = useState<{ file: File; picture: string } | null>(null);
+  const [card, setCard] = useState<{ file: File; picture: string; alt: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const box = useRef<HTMLDialogElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -28,7 +28,8 @@ export function SkyShare({ stars, heaven, count, disabled, t }: {
       // Sky that took seconds to come.
       const picture = (await skyCard(stars(), heaven, count)).toDataURL("image/png");
       const bytes = Uint8Array.from(atob(picture.split(",")[1]), c => c.charCodeAt(0));
-      if (live) setCard({ file: new File([bytes], "my-memory-sky.png", { type: "image/png" }), picture });
+      // The description is of this picture: a count that changes while it is open doesn't touch either.
+      if (live) setCard({ file: new File([bytes], "my-memory-sky.png", { type: "image/png" }), picture, alt: s.alt(count) });
     })().catch(() => { if (live) setError(s.failed); });
     return () => { live = false; };
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -67,7 +68,7 @@ export function SkyShare({ stars, heaven, count, disabled, t }: {
           <button type="button" className="btn ghost" aria-label={s.close} title={s.close} onClick={() => box.current?.close()}>✕</button>
         </div>
         <div className="sky-card-picture">
-          {card ? <img src={card.picture} alt={s.alt(count)} width={1080} height={1350} /> : !error && <p role="status">{s.making}</p>}
+          {card ? <img src={card.picture} alt={card.alt} width={1080} height={1350} /> : !error && <p role="status">{s.making}</p>}
         </div>
         {error && <p className="error" role="alert">{error}</p>}
         <p className="muted small">{s.note}</p>

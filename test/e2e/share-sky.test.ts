@@ -41,6 +41,16 @@ test("Share my sky makes a picture of stars, a count and the address, and nothin
     const p = await ctx.newPage();
     p.on("console", m => { if (m.type() === "error") problems.push(m.text()); });
     p.on("pageerror", e => problems.push(e.message));
+    // What the page itself still has on the way, so that it isn't taken for something sharing sent.
+    const open = new Set<unknown>();
+    let last = Date.now();
+    p.on("request", r => { open.add(r); last = Date.now(); });
+    for (const end of ["requestfinished", "requestfailed"] as const) p.on(end as "requestfinished", r => { open.delete(r); last = Date.now(); });
+    const quiet = async () => {
+      for (const limit = Date.now() + 15_000; open.size || Date.now() - last < 500; await p.waitForTimeout(50)) assert.ok(Date.now() < limit, "the page's own requests never ended");
+    };
+    // As on the live site, where coming back to the tab reads the counts again.
+    await p.route("**/config.js", async r => { const got = await r.fetch(); await r.fulfill({ response: got, body: `${await got.text()}\nwindow.__BRAIN_CONFIG__.openaiConsentVersion = "test";` }); });
     // Every word painted on any canvas, and what reaches the share sheet.
     await p.addInitScript(`
       window.__words = []; window.__shared = null;
@@ -59,8 +69,11 @@ test("Share my sky makes a picture of stars, a count and the address, and nothin
       await p.locator('input[type="email"]').first().fill(owner.email);
       await p.locator('input[type="password"]').first().fill(owner.password!);
       await p.getByTestId("beta-accept").check();
+      // The accept goes out on its own, sometimes well after the main screen is there.
+      const accepted = p.waitForResponse(r => r.url().endsWith("/api/disclaimer/accept"), { timeout: 15_000 });
       await p.locator('form button[type="submit"]').first().click();
       await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      assert.ok((await accepted).ok());
       if (phone) {
         await p.evaluate(() => localStorage.setItem("lang", "es"));
         await p.reload();
@@ -71,7 +84,7 @@ test("Share my sky makes a picture of stars, a count and the address, and nothin
       for (const [button, dots, count] of [[0, 200, words[200]], [2, 260, words.all]] as const) {
         await size.nth(button).click();
         await p.waitForFunction(n => document.querySelectorAll(".mgraph-dot").length === n, dots, { timeout: 15_000 });
-        await p.waitForLoadState("networkidle");
+        await quiet();
         assert.deepEqual(await p.evaluate("window.__words"), [], "the Sky itself draws no text");
         const requests: string[] = [];
         const note = (r: { url(): string }) => { if (!r.url().startsWith("data:") && !r.url().startsWith("blob:")) requests.push(r.url()); };
@@ -102,6 +115,19 @@ test("Share my sky makes a picture of stars, a count and the address, and nothin
         await p.getByTestId("sky-card").waitFor({ state: "detached" });
         assert.equal(await p.evaluate(() => (document.activeElement as HTMLElement).dataset.testid), "sky-share");
       }
+      // A memory saved elsewhere while the picture is open: it still says what it shows.
+      await p.getByTestId("sky-share").click();
+      await p.locator(".sky-card img").waitFor();
+      const late = { id: randomUUID(), owner_id: owner.id, actor: "web", type: "semantic", summary: "Made-up secret, late", summary_norm: normalizeText("Made-up secret, late") };
+      const { error: lErr } = await admin().from("memories").insert(late);
+      assert.equal(lErr, null);
+      await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await p.waitForFunction(() => document.querySelector(".graph-counts")!.textContent!.includes("261"), null, { timeout: 15_000 });
+      assert.ok((await p.locator(".sky-card img").getAttribute("alt"))!.includes(words.all), "the description matches the picture");
+      await p.keyboard.press("Escape");
+      await p.getByTestId("sky-card").waitFor({ state: "detached" });
+      const { error: dErr } = await admin().from("memories").delete().eq("id", late.id);
+      assert.equal(dErr, null);
       // From full screen, Esc closes the picture first and leaves the full-screen Sky open.
       await p.getByTestId("graph-expand").click();
       await p.getByTestId("sky-share").click();
