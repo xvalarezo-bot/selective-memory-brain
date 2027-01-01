@@ -128,8 +128,10 @@ const op = (over: Record<string, unknown>) => q([{ type: "procedural", approved:
 const cycle = (o: string, id: string) => `insert into sleep_cycles (id, owner_id, actor, consolidation) values ('${id}', '${o}', 'Synthetic', 'processing')`;
 const put = (o: string, t: Row, set: object, cues: string[] | null = null) =>
   `select memory_edit('${o}', '${t.id}', null, null, ${q(set)}, ${cues ? q(cues.map(c => ({ cue_text: c, cue_norm: c, embedding: null }))) : "null"}, null)`;
-const approveSql = (o: string, id: string, ids: string[]) => `select memory_approve('${o}', '${id}', (select jsonb_agg(jsonb_build_object('id', id, 'version', version, 'status', status)) from memories where id in (${ids.map(q).join(", ")})),
-  (select summary_norm from memories where id = '${id}'), true, 12)`;
+/** Approved as the server does it, with all it replaces as the database lists that. One that isn't approved stops the test: the cell would be about nothing. */
+const approveSql = (o: string, id: string, ids: string[]) => `select 1 / (memory_approve('${o}', '${id}', (select jsonb_agg(jsonb_build_object('id', id, 'version', version, 'status', status)) from memories
+  where id in (${ids.map(q).join(", ")}) or id = any (array(select unnest(staged_supersedes) from memories where id = '${id}'))),
+  (select summary_norm from memories where id = '${id}'), true, 12)->>'outcome' = 'approved')::int`;
 const says = (s: State, t: Row, status: string) => Object.values(s).find(r => r.status === status && normalizeText(r.summary) === normalizeText(t.summary));
 const another = (o: string, t: Row, status: string, approved: boolean, onto?: Row) =>
   `select memory_write_batch('${o}', 0, 'Synthetic', ${op({ ...(onto ? { op: "merge", target: onto.id } : { op: "insert" }), status, staging: status === "staged", approved, summary: t.summary, summary_norm: normalizeText(t.summary), body: "a duplicate's words" })}, null)`;
@@ -277,7 +279,7 @@ const approving = (replace: boolean): Rule => ({ page, first, at: { s, moved }, 
   if (dup?.approved) {
     to = dup.id;
     const carried = m.cues.filter(c => !dup.cues.includes(c));
-    next[to] = moves(dup, { ...dup, body: dup.body ?? m.body, strength: stronger(dup), evidence: dup.evidence + m.evidence, cues: [...dup.cues, ...carried].sort() }, ...carried.map(() => true));
+    next[to] = moves(dup, { ...dup, body: m.body ?? dup.body, strength: stronger(dup), evidence: dup.evidence + m.evidence, cues: [...dup.cues, ...carried].sort() }, ...carried.map(() => true));
     next = without(next, x);
   } else {
     if (dup) next[dup.id] = { ...dup, ...toArchive, reason: "SUPERSEDED", successor: x };
@@ -624,7 +626,7 @@ const plansFor = (start: Start, histories: Step[][], when: When, only: string[] 
 const pairs = (s: Start) => stepsFor(s).flatMap(a => stepsFor(s).map(b => [a, b]));
 
 /** Cells whose history can't happen, by table. The log says what each lacks. A change that starts skipping more, or fewer, has to be looked at. */
-const SKIPPED = { one: 1626, saving: 1626, middle: 199, two: 90043, twoSaving: 80957 };
+const SKIPPED = { one: 1626, saving: 1626, middle: 199, two: 89999, twoSaving: 80913 };
 test("two changes, the second still being saved, wherever the first or the second moves a status", async () => {
   const plans = STARTS.flatMap(s => plansFor(s, pairs(s).filter(h => h.some(x => STATUS_CHANGES.includes(x.change))), "still saving"));
   report("two, still saving", plans, await table(plans), SKIPPED.twoSaving);

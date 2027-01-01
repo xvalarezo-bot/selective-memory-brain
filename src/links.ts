@@ -11,6 +11,7 @@ import { safeLine } from "./text.js";
 import { batches, dbErrorText, IDS_PER_REQUEST, mapLimit, PARALLEL_REQUESTS } from "./batches.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { BrainError, isUuid, type Brain } from "./brain.js";
+import { neverApproved } from "./brain-core.js";
 import {
   LINK_COLUMNS, LINK_TYPES, LINKS_PER_MEMORY, SYMMETRIC_LINK_TYPES, capNeighbors, describeLink, directionFrom,
   linkedNeighbors, type Direction, type LinkedNeighbor, type LinkRow, type LinkType,
@@ -140,11 +141,11 @@ export class Links {
   async list(memoryId: string, opts: { limit?: number; includeStaged?: boolean } = {}): Promise<LinkListing> {
     const limit = Math.min(Math.max(opts.limit ?? LINKS_PER_MEMORY, 1), 200);
     if (!isUuid(String(memoryId))) throw new BrainError("no memory with that id", 404);
-    const { data: mem, error: mErr } = await this.db.from("memories").select("id, summary, status")
+    const { data: mem, error: mErr } = await this.db.from("memories").select("id, summary, status, staged_reason")
       .eq("owner_id", this.ownerId).eq("id", memoryId).maybeSingle();
     fail("read memory", mErr);
-    // A memory waiting for review has not entered recall yet, so apps can't see it.
-    if (!mem || (mem.status === "staged" && !opts.includeStaged)) throw new BrainError("no memory with that id", 404);
+    // A memory the owner never approved has not entered recall, so apps can't see it.
+    if (!mem || (neverApproved(mem) && !opts.includeStaged)) throw new BrainError("no memory with that id", 404);
     let q = this.db.from("memory_links").select(LINK_COLUMNS)
       .eq("owner_id", this.ownerId).or(`from_id.eq.${memoryId},to_id.eq.${memoryId}`);
     if (!opts.includeStaged) q = q.eq("status", "active");
@@ -155,10 +156,10 @@ export class Links {
     const otherIds = [...new Set(shown.map(l => (l.from_id === memoryId ? l.to_id : l.from_id)))];
     const others = new Map<string, { id: string; summary: string; status: LinkView["other"]["status"] }>();
     if (otherIds.length) {
-      const { data: ms, error: oErr } = await this.db.from("memories").select("id, summary, status")
+      const { data: ms, error: oErr } = await this.db.from("memories").select("id, summary, status, staged_reason")
         .eq("owner_id", this.ownerId).in("id", otherIds);
       fail("read linked memories", oErr);
-      for (const m of ms ?? []) others.set(m.id, m as any);
+      for (const m of ms ?? []) if (opts.includeStaged || !neverApproved(m)) others.set(m.id, { id: m.id, summary: m.summary, status: m.status });
     }
     const links: LinkView[] = [];
     for (const l of shown) {

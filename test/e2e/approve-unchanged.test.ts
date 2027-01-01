@@ -56,8 +56,9 @@ test("approving into a rule that was edited meanwhile keeps the edit and the wai
   assert.deepEqual(await cuesOf(rule), ["walnut"]);
   assert.equal((await row(pending)).status, "staged");
   assert.deepEqual(await cuesOf(pending), ["almond", "walnut"], "its cues stayed with it");
+  // Asked again it is about both texts as they are now, and an approved update's details win.
   await brain(u, async () => {}).approve(pending);
-  assert.equal((await row(rule)).body, "new text");
+  assert.equal((await row(rule)).body, "waiting text");
   assert.equal((await row(rule)).evidence_count, 2);
   assert.deepEqual(await cuesOf(rule), ["almond", "walnut"]);
   assert.equal(await row(pending), null);

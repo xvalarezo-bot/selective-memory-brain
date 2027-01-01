@@ -12,7 +12,7 @@ import type { BrainOptions } from "./brain.js";
 import { clampUnit, cueProblem, normalizeText, oneLine } from "./text.js";
 import { CLAIM_KINDS, clampSigned, type UnmergedStep } from "./maintenance.js";
 import {
-  BrainError, MAX_CUES, MemoryChanged, ReauthRequired, cleanCues, fail, isUuid, pausedError,
+  BrainError, MAX_CUES, MemoryChanged, ReauthRequired, cleanCues, fail, isUuid, lineFull, pausedError,
   type BrainSettings, type MemoryInput, type MemoryType, type SavedMemory, type Seen,
 } from "./brain-core.js";
 import { ChunkStored, ClaimLost, type ChunkReceipt } from "./brain-restore.js";
@@ -149,6 +149,7 @@ export class BrainWrite {
           : await this.db.rpc(m ? "consolidate_merge" : opts.seen ? "memory_write_seen" : "memory_write_batch", { ...base, p_app_review: opts.fromApp ? settings.review_writes : null,
               ...(opts.seen ? { p_seen: plan.touched } : {}),
               ...(m ? { p_cycle: m.cycle, p_index: m.index, p_sources: m.sources, p_whole: true } : {}) });
+        lineFull(error);
         fail("save memories", error);
         const outcome = (data as { outcome?: string } | null)?.outcome;
         if (outcome === "lost") throw m ? cycleLost() : new ClaimLost();

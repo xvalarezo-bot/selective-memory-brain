@@ -8,7 +8,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Brain } from "./brain.js";
-import { fail, pageAll } from "./brain-core.js";
+import { fail, neverApproved, pageAll } from "./brain-core.js";
 import { cueHistogram, gradeDecay, type CueAudit, type DeepMemory, type StatusReport } from "./maintenance.js";
 
 /** What the reports need from the brain they report on. */
@@ -103,10 +103,11 @@ export class BrainReports {
   }
 
   /** One memory with everything about it: its first version, what replaced it
-   *  and what it replaced. Reading it does not strengthen it. */
-  async deep(id: string): Promise<DeepMemory | null> {
+   *  and what it replaced. Reading it does not strengthen it. An app is given
+   *  no word the owner never approved (neverApproved). */
+  async deep(id: string, opts: { forApp?: boolean } = {}): Promise<DeepMemory | null> {
     const m = await this.get(id);
-    if (!m) return null;
+    if (!m || (opts.forApp && neverApproved(m))) return null;
     const { data: extra, error } = await this.db.from("memories").select("origin_body")
       .eq("owner_id", this.ownerId).eq("id", id).single();
     fail("read first version", error);
@@ -116,8 +117,10 @@ export class BrainReports {
         .eq("owner_id", this.ownerId).eq("id", m.superseded_by).maybeSingle();
       if (s) supersededBy = { id: s.id, summary: s.summary };
     }
-    const { data: replaces, error: rErr } = await this.db.from("memories").select("id, summary, archive_reason")
-      .eq("owner_id", this.ownerId).eq("superseded_by", id).order("created_at").limit(50);
+    let before = this.db.from("memories").select("id, summary, archive_reason").eq("owner_id", this.ownerId).eq("superseded_by", id);
+    // Left out before they are counted to 50, or they could hide the ones an app may read. As neverApproved.
+    if (opts.forApp) before = before.neq("status", "staged").or("status.neq.archived,staged_reason.is.null");
+    const { data: replaces, error: rErr } = await before.order("created_at").order("id").limit(50);
     fail("read replaced memories", rErr);
     return {
       id: m.id, summary: m.summary, type: m.type, status: m.status, actor: m.actor, body: m.body,

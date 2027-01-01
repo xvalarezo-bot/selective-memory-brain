@@ -20,8 +20,8 @@ import { wakeOrder } from "./todo-order.js";
 import { counted, type Cue, type Match } from "./meaning-guard.js";
 import { openTodoIndex, openTodosById, savedTodoOrder } from "./todo-index.js";
 import {
-  BrainError, CUE_COLUMNS, MAX_CUES, MEMORY_COLUMNS, MemoryChanged, ReauthRequired, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, checkSeen, cleanCues, fail, isUuid, pageAll, pausedError,
-  type BrainSettings, type Memory, type MemoryType, type RecallHit, type Reminder, type ReviewDuplicate, type ReviewTouches, type Seen,
+  BrainError, CUE_COLUMNS, MAX_CUES, MEMORY_COLUMNS, MemoryChanged, ReauthRequired, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, checkSeen, cleanCues, fail, isUuid, lineFull, pageAll, pausedError, REVIEW_SHOWN,
+  type BrainSettings, type Memory, type MemoryType, type RecallHit, type Reminder, type ReviewDuplicate, type ReviewTouches, type ReviewUpdate, type Seen,
   type WakeProject, type WakeResult, type WakeTodo,
 } from "./brain-core.js";
 import { BrainRestore } from "./brain-restore.js";
@@ -723,6 +723,7 @@ export class Brain {
         p_owner: this.ownerId, p_id: id, p_max: this.opts.maxMemories ?? 0, p_version: on.version,
       });
       if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
+      lineFull(error);
       fail("restore memory", error);
       if (data === "changed") throw new MemoryChanged(id);
       if (data === "cap") throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories; archive some first`, 403);
@@ -776,6 +777,11 @@ export class Brain {
   private async decide(what: string, fn: string, args: Record<string, unknown>): Promise<{ outcome: string; id?: string }> {
     for (let attempt = 0; ; attempt++) {
       const { data, error } = await this.db.rpc(fn, args);
+      if (error?.code === "23505" && error.message.startsWith("memory_edit:")) {
+        const other = isUuid(error.details) ? await this.get(error.details) : null;
+        throw new BrainError(`another memory already has this summary${other ? `: "${other.summary}"` : ""}. One of the two waits for review: `
+          + "write a different summary, or approve or reject the one that waits first", 409);
+      }
       if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
       if (error && ["40001", "40P01"].includes(error.code) && attempt < 3) continue;
       fail(what, error);
@@ -814,8 +820,10 @@ export class Brain {
 
   // ------------------------------------------------------------- review
   /** The owner lets a staged memory into recall. If an active memory already
-   *  says the same thing, the staged one is folded into it. Then the memories
-   *  it was written to replace are archived. Returns the memory now active.
+   *  says the same thing, the staged one is folded into it: its details, when
+   *  it has any, take the place of the old ones. Then the memories it replaces
+   *  (staged_supersedes) are archived, those still waiting too. Returns the
+   *  memory now active.
    *  The database does all of it in one step (memory_approve), and only if
    *  every memory it touches is as it was seen: the version on the person's
    *  page when it says (`seen`), and in any case the one read here. If one
@@ -827,15 +835,20 @@ export class Brain {
     const others = () => this.db.from("memories").select("id, version, status, type, owner_approved").eq("owner_id", this.ownerId).neq("id", id);
     const { data: same, error: dErr } = await others().eq("status", "active").eq("summary_norm", norm).limit(1);
     fail("look for duplicate", dErr);
-    const { data: old, error: oErr } = m.staged_supersedes.length ? await others().in("id", m.staged_supersedes) : { data: [], error: null };
-    fail("read replaced memories", oErr);
+    const old: Seen[] = [];
+    for (let i = 0; i < m.staged_supersedes.length; i += 100) {
+      const { data, error } = await others().in("id", m.staged_supersedes.slice(i, i + 100));
+      fail("read replaced memories", error);
+      old.push(...(data ?? []) as Seen[]);
+    }
     const dup = same?.[0];
-    const now: Seen[] = [m, ...(dup ? [dup] : []), ...(old ?? []).filter(o => o.id !== dup?.id)]
+    const now: Seen[] = [m, ...(dup ? [dup] : []), ...old.filter(o => o.id !== dup?.id)]
       .map(o => ({ id: o.id as string, version: o.version as number, status: o.status as string }));
     if (opts.seen) checkSeen(opts.seen, now);
     // Approving a procedural memory makes it a standing rule, and folding one
-    // into a rule can give that rule its text.
-    if (m.type === "procedural" || (dup?.owner_approved && dup.type === "procedural")) await this.confirmRule();
+    // into a rule can give that rule its text. Folded into any other memory, it
+    // takes that one's kind. Review says which it will be (ruleNote, keepsKind).
+    if ((dup?.owner_approved ? dup.type : m.type) === "procedural") await this.confirmRule();
     const done = await this.decide("approve memory", "memory_approve", {
       p_owner: this.ownerId, p_id: id, p_seen: now, p_norm: norm, p_replace: opts.replaceDuplicate === true, p_max_cues: MAX_CUES,
     });
@@ -849,16 +862,26 @@ export class Brain {
     return (await this.get(done.id!))!;
   }
 
-  /** Only an unapproved active match needs the replace comparison. All
-   * active or staged matches require individual decisions, even off-page. */
+  /** An unapproved active match needs the replace comparison (duplicates); an
+   * approved one's details and kind are shown, since approving replaces the one
+   * and keeps the other (updates). All active or staged matches require individual
+   * decisions, even off-page; the rest is only about the ones Review shows. */
   async reviewDuplicates() {
-    const staged = await pageAll<{ id: string; summary_norm: string; staged_supersedes: string[] }>((from, to) =>
-      this.db.from("memories").select("id, summary_norm, staged_supersedes").eq("owner_id", this.ownerId)
+    const staged = await pageAll<{ id: string; summary_norm: string }>((from, to) =>
+      this.db.from("memories").select("id, summary_norm").eq("owner_id", this.ownerId)
         .eq("status", "staged").order("id").range(from, to), "read staged memories");
     const duplicates: ReviewDuplicate[] = [];
+    const updates: ReviewUpdate[] = [];
     const individual: string[] = [];
     const touches: ReviewTouches = {};
-    if (!staged.length) return { duplicates, individual, touches };
+    /** How many approving each one takes out of use: the ones it replaces that are there, and not in the archive already. */
+    const replaces: Record<string, number> = {};
+    if (!staged.length) return { duplicates, updates, individual, touches, replaces };
+    // The same ones in the same order as list().
+    const { data: page, error: pErr } = await this.db.from("memories").select("id, summary_norm, staged_supersedes").eq("owner_id", this.ownerId)
+      .eq("status", "staged").order("created_at", { ascending: false }).order("id", { ascending: false }).limit(REVIEW_SHOWN);
+    fail("read the memories shown", pErr);
+    const shown = (page ?? []) as { id: string; summary_norm: string; staged_supersedes: string[] }[];
     const byNorm = new Map<string, string[]>();
     for (const row of staged) {
       const ids = byNorm.get(row.summary_norm) ?? [];
@@ -871,40 +894,37 @@ export class Brain {
       this.db.from("memories").select("id, version, status, summary_norm, owner_approved").eq("owner_id", this.ownerId)
         .eq("status", "active").order("id").range(from, to), "read active summaries");
     const matches = new Map(active.map(a => [a.summary_norm, a]));
-    const comparisons: string[] = [];
-    for (const [norm, ids] of byNorm) {
-      const match = matches.get(norm);
-      if (ids.length > 1 || match) individual.push(...ids);
-      if (match && !match.owner_approved) comparisons.push(match.id);
-    }
+    for (const [norm, ids] of byNorm) if (ids.length > 1 || matches.has(norm)) individual.push(...ids);
+    const comparisons = [...new Set(shown.flatMap(m => matches.get(m.summary_norm)?.id ?? []))];
     // The versions a decision made on this page is about (approve's `seen`).
     const replaced = new Map<string, Seen>();
-    const sources = [...new Set(staged.flatMap(m => m.staged_supersedes))];
+    const sources = [...new Set(shown.flatMap(m => m.staged_supersedes))];
     for (let i = 0; i < sources.length; i += 100) {
       const { data, error } = await this.db.from("memories").select("id, version, status").eq("owner_id", this.ownerId).in("id", sources.slice(i, i + 100));
       fail("read replaced memories", error);
       for (const o of (data ?? []) as Seen[]) replaced.set(o.id, o);
     }
-    for (const m of staged) {
+    for (const m of shown) {
       const match = matches.get(m.summary_norm);
       const all = new Map([...(match ? [match] : []), ...m.staged_supersedes.map(v => replaced.get(v)).filter(o => !!o)].map(o => [o.id, o]));
       if (all.size) touches[m.id] = [...all.values()].map(({ id, version, status }) => ({ id, version, status }));
+      replaces[m.id] = [...all.values()].filter(o => o.id !== match?.id && o.status !== "archived").length;
     }
     for (let i = 0; i < comparisons.length; i += 100) {
       const { data, error } = await this.db.from("memories")
-        .select("id, version, status, actor, type, summary, summary_norm, body, salience, created_at")
-        .eq("owner_id", this.ownerId).eq("status", "active").eq("owner_approved", false)
+        .select("id, version, status, actor, type, summary, summary_norm, body, salience, created_at, owner_approved")
+        .eq("owner_id", this.ownerId).eq("status", "active")
         .in("id", comparisons.slice(i, i + 100));
       fail("read duplicates", error);
-      for (const { summary_norm, version, status, ...memory } of data ?? []) {
-        for (const staged_id of byNorm.get(summary_norm) ?? []) {
-          duplicates.push({ staged_id, memory });
+      for (const { summary_norm, version, status, owner_approved, ...memory } of data ?? []) {
+        for (const { id: staged_id } of shown.filter(m => m.summary_norm === summary_norm)) {
+          (owner_approved ? updates : duplicates).push({ staged_id, memory });
           // Shown word for word, so it is this very version that was seen.
           touches[staged_id] = [{ id: memory.id, version, status }, ...(touches[staged_id] ?? []).filter(o => o.id !== memory.id)];
         }
       }
     }
-    return { duplicates, individual, touches };
+    return { duplicates, updates, individual, touches, replaces };
   }
 
   /** The owner turns a staged memory down. It never woke, so it is deleted. */

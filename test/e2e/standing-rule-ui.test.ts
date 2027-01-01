@@ -355,6 +355,163 @@ test("a merge source restored while Review is open isn't merged away again unsee
   assert.deepEqual([(await full(one.id)).archive_reason, (await full(two.id)).archive_reason, (await full(merge.id)).status], ["MERGED", "MERGED", "active"]);
 });
 
+test("an update shows the details it replaces, as they are now, and only when there are any to lose", async () => {
+  const a = await account();
+  const old = await seed(a.id, { ...plain, body: "Synthetic: Tuesday at 3" }), same = await seed(a.id, { ...plain, body: "Synthetic: every May" }), bare = await seed(a.id, { ...plain, body: "Synthetic: on the left" });
+  const waits = (m: { summary: string }, body: string | null) => seed(a.id, { type: "semantic", summary: m.summary, summary_norm: normalizeText(m.summary), body });
+  const update = await waits(old, "Synthetic: moved to Monday at 4"), again = await waits(same, "Synthetic: every May"), without = await waits(bare, null);
+  await signInApp(a);
+  await go("/review");
+  await until("the updates", () => picks() === 3);
+  const note = () => document.querySelector('[data-testid="review-update"]')?.textContent ?? "";
+  const pick = async (m: { summary: string }) => {
+    const b = await until("its row", () => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="review-pick"]')].find(x => x.textContent?.includes(m.summary)));
+    await act(async () => { b.click(); });
+  };
+  for (const m of [again, without]) { await pick(m); await until("the memory", () => document.querySelector("#proposed-title")?.textContent === m.summary); assert.equal(note(), ""); }
+  await pick(update);
+  await until("the old details", () => note() === "You already have this memory. Approving replaces these details with the ones above:Synthetic: Tuesday at 3");
+  // Edited elsewhere meanwhile: refused, and the details shown are the new ones.
+  await setMemory(old.id, { body: "Synthetic: Wednesday at 5" });
+  await click("Approve");
+  await until("the edit", () => changedNote().includes("Wednesday at 5") && note().includes("Wednesday at 5"));
+  assert.equal((await full(old.id)).body, "Synthetic: Wednesday at 5");
+  await click("Approve");
+  await until("two left", () => picks() === 2);
+  assert.deepEqual([(await full(old.id)).body, await full(update.id)], ["Synthetic: moved to Monday at 4", null]);
+});
+
+test("Review says what approving leaves, a rule or not, and that is when the password is asked for", async () => {
+  // Every kind over every kind, with details there or not; beside one the owner approved, one they didn't, and none.
+  const KINDS = ["semantic", "episodic", "procedural"] as const, a = await account(), wrong: string[] = [];
+  const cases = KINDS.flatMap(type => [{ type, there: null, approved: false, body: null }, ...KINDS.flatMap(there => [true, false].flatMap(approved => ["Synthetic: old", null].map(body => ({ type, there, approved, body }))))])
+    .map(c => ({ ...c, mine: "Synthetic: new" })).concat({ type: "semantic", there: "semantic", approved: true, body: "Synthetic: old", mine: " \n " } as any);
+  const note = (id: string) => document.querySelector(`[data-testid="${id}"]`)?.textContent ?? "";
+  await signInApp(a);
+  const rows = [];
+  for (const c of cases) {
+    const m = await seed(a.id, { type: c.type, body: c.mine });
+    const other = c.there && await seed(a.id, { type: c.there, status: "active", owner_approved: c.approved, body: c.body, summary: m.summary, summary_norm: normalizeText(m.summary) });
+    rows.push({ ...c, m, other });
+  }
+  // All on one page, and what it says about each.
+  const said = new Map<string, string[]>();
+  await go("/review");
+  await until("them all", () => picks() === cases.length);
+  for (const { m } of rows) {
+    await act(async () => { [...document.querySelectorAll<HTMLButtonElement>('[data-testid="review-pick"]')].find(x => x.textContent?.includes(m.summary))!.click(); });
+    await until("the memory", () => document.querySelector("#proposed-title")?.textContent === m.summary);
+    said.set(m.id, [note("review-rule-note"), note("review-kind-note"), note("review-update")]);
+  }
+  await goStale();
+  for (const { m, other, type, there, approved, body, mine } of rows) {
+    const more = await (await nodeFetch(`${h.base}/api/memories/review-duplicates`, { headers: { Authorization: `Bearer ${(await appSupabase.auth.getSession()).data.session.access_token}` } })).json();
+    const { version } = (await admin().from("memories").select("version").eq("id", m.id).single()).data!;
+    const press = (headers = {}) => nodeFetch(`${h.base}/api/memories/${m.id}/approve`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: token, ...headers },
+      body: JSON.stringify({ replace: !!other && !approved, seen: [{ id: m.id, version, status: "staged" }, ...(more.touches[m.id] ?? [])] }) });
+    const token = `Bearer ${(await appSupabase.auth.getSession()).data.session.access_token}`, first = await press(), asked = first.status === 403;
+    if (asked) assert.equal((await press({ "X-Reauth": await freshToken(a) })).status, 200); else assert.equal(first.status, 200, JSON.stringify(await first.json()));
+    const { data: left } = await admin().from("memories").select("type").eq("owner_id", a.id).eq("summary", m.summary).eq("status", "active").single();
+    const [rule, kind, old] = said.get(m.id)!, folded = !!other && approved, is = left!.type as keyof typeof TYPES;
+    const want = is === "procedural" ? [folded ? "You already have this as a standing rule." : "This is a rule.", ""] : ["", folded && is !== type ? `You already have this memory as "${TYPES[is]}".` : ""];
+    if (is !== (folded ? there : type) || asked !== (is === "procedural") || !rule.startsWith(want[0]) || !kind.startsWith(want[1]) || !!rule !== !!want[0] || !!kind !== !!want[1] || !!old !== (folded && !!body && !!mine.trim()))
+      wrong.push(`${type} over ${approved ? "an approved" : "an app's"} ${there} ${body ? "with" : "without"} details: is ${is}, password ${asked}, "${rule}" "${kind}" "${old}"`);
+  }
+  assert.deepEqual(wrong, []);
+});
+const TYPES = { semantic: "Fact or preference", episodic: "Something that happened", procedural: "Standing rule" };
+/** A sign-in of this moment, as the page sends it for a protected step. */
+async function freshToken(a: { email: string; password: string }) {
+  const { createClient } = await import("@supabase/supabase-js");
+  const { data } = await createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, { auth: { persistSession: false } }).auth.signInWithPassword({ email: a.email, password: a.password });
+  return data.session!.access_token;
+}
+
+test("the kind it will be is the one on screen: changed in another tab, the approval is refused and the note follows", async () => {
+  const a = await account();
+  const live = await seed(a.id, { ...plain, body: null }), m = await seed(a.id, { type: "semantic", summary: live.summary, summary_norm: normalizeText(live.summary), body: "Synthetic: new" });
+  await signInApp(a);
+  await go("/review");
+  await until("it", () => document.querySelector("#proposed-title")?.textContent === m.summary);
+  assert.equal(byId("review-rule-note"), null);
+  await setMemory(live.id, { type: "procedural", salience: 0.9 });
+  await click("Approve");
+  await until("the note", () => byId("review-rule-note")?.textContent?.startsWith("You already have this as a standing rule."));
+  assert.deepEqual([(await full(live.id)).body, (await full(m.id)).status], [null, "staged"]);
+  // And its own words edited before it is approved: the note stays true.
+  await click("Edit");
+  await until("the form", () => document.querySelector('form[aria-label="Edit"] input'));
+  await click("Save");
+  await until("back", () => byId("review-rule-note") && !document.querySelector('form[aria-label="Edit"]'));
+  await click("ES");
+  try { await until("in Spanish", () => byId("review-rule-note")?.textContent?.startsWith("Ya tienes esto como regla permanente.")); } finally { await click("EN"); }
+});
+
+test("approving a correction takes the one it corrects out of Review, and says how many it replaces", async () => {
+  const a = await account();
+  const first = await seed(a.id, { type: "semantic" }), fix = await seed(a.id, { type: "semantic", staged_supersedes: [first.id], staged_reason: "SUPERSEDED" });
+  await signInApp(a);
+  await go("/review");
+  await until("both", () => picks() === 2);
+  const row = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="review-pick"]')].find(x => x.textContent?.includes(fix.summary))!;
+  assert.match(row.textContent!, /Replaces 1 memory once approved/);
+  await act(async () => { row.click(); });
+  await until("the correction", () => document.querySelector("#proposed-title")?.textContent === fix.summary);
+  await click("Approve");
+  await until("nothing waiting", () => picks() === 0);
+  assert.deepEqual([(await full(first.id)).status, (await full(first.id)).superseded_by, (await full(fix.id)).status], ["archived", fix.id, "active"]);
+});
+
+test("Review counts only what approving replaces, once one in the line was rejected", async () => {
+  const a = await account();
+  const one = await seed(a.id, plain), two = await seed(a.id, { type: "semantic", staged_supersedes: [one.id], staged_reason: "SUPERSEDED" });
+  const three = await seed(a.id, { type: "semantic", staged_supersedes: [two.id], staged_reason: "SUPERSEDED" });
+  await signInApp(a);
+  await go("/review");
+  const row = (m: { summary: string }) => until("its row", () => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="review-pick"]')].find(x => x.textContent?.includes(m.summary)));
+  assert.match((await row(three)).textContent!, /Replaces 2 memories once approved/);
+  await act(async () => { (await row(two)).click(); });
+  await until("the one between", () => document.querySelector("#proposed-title")?.textContent === two.summary);
+  await click("Reject");
+  await until("one waiting", () => picks() === 1 && /Replaces 1 memory once approved/.test(document.querySelector('[data-testid="review-pick"]')!.textContent!));
+  await click("Approve");
+  await until("nothing waiting", () => picks() === 0);
+  assert.deepEqual([(await full(one.id)).status, (await full(three.id)).status], ["archived", "active"]);
+});
+
+test("a summary that another memory has is refused with the reason, in Spanish too, and what was typed stays", async () => {
+  const a = await account();
+  const taken = await seed(a.id, { type: "semantic" }), it = await seed(a.id, { type: "semantic" }), live = await seed(a.id, plain);
+  const input = () => (document.querySelector<HTMLInputElement>('form[aria-label="Edit"] input, form[aria-label="Editar"] input') ?? drawer()?.querySelector("input"))!;
+  await signInApp(a);
+  await go("/review");
+  await until("both", () => picks() === 2);
+  await act(async () => { [...document.querySelectorAll<HTMLButtonElement>('[data-testid="review-pick"]')].find(x => x.textContent?.includes(it.summary))!.click(); });
+  await until("the memory", () => document.querySelector("#proposed-title")?.textContent === it.summary);
+  await click("Edit");
+  await until("the form", () => input()?.value === it.summary);
+  await setValue(input(), taken.summary);
+  await click("Save");
+  await until("the reason", () => text().toLowerCase().includes(`another memory already has this summary: "${taken.summary}". one of the two waits for review`.toLowerCase()));
+  assert.deepEqual([input().value, (await full(it.id)).summary], [taken.summary, it.summary]);
+  await setValue(input(), "Synthetic: my own words");
+  await click("Save");
+  await until("saved", () => !input() && text().includes("Synthetic: my own words"));
+  await click("ES");
+  try {
+    await go("/memories");
+    await click("Lista");
+    await until("the memory", () => document.querySelector('[data-testid="memory-list"]')?.textContent?.includes(live.summary));
+    if (!byId("memory-reader")?.textContent?.includes(live.summary)) await act(async () => { ([...document.querySelectorAll('[data-testid="memory-list"] button')].find(b => b.textContent!.includes(live.summary)) as HTMLElement).click(); });
+    await click("Editar");
+    await until("the editor", () => drawer());
+    await setValue(input(), taken.summary);
+    await click("Guardar");
+    await until("the reason", () => text().includes(`Otro recuerdo ya tiene este resumen: "${taken.summary}". Uno de los dos espera en Revisar: escribe un resumen distinto, o aprueba o rechaza primero el que espera.`));
+    assert.deepEqual([input().value, (await full(live.id)).summary], [taken.summary, live.summary]);
+  } finally { await click("EN"); }
+});
+
 test("a merge whose source was deleted meanwhile says so once, and can then be approved", async () => {
   const a = await account();
   const one = await seed(a.id, plain), two = await seed(a.id, plain);

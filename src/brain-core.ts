@@ -82,9 +82,29 @@ export interface ReviewDuplicate {
   staged_id: string;
   memory: { id: string; actor: string; type: MemoryType; summary: string; body: string | null; salience: number; created_at: string };
 }
+/** An active memory the owner approved, with the same summary as a memory
+ *  waiting in Review and with details of its own. Approving the waiting one
+ *  puts its details, when it has any, in the place of these. */
+export type ReviewUpdate = ReviewDuplicate;
 /** What approving a waiting memory touches besides itself: the active one that
  *  says the same thing and the ones it replaces, as they are now. */
 export type ReviewTouches = Record<string, Seen[]>;
+
+/** How many memories approving one that waits can replace, all that follows from the ones it names included (20270130000000,
+ *  memories_staged_supersedes_check). A save that would need more is refused. */
+export const MAX_REPLACED = 200;
+/** How many waiting memories Review shows at once, the newest first. */
+export const REVIEW_SHOWN = 200;
+/** What the database says when a list would be longer than that. */
+export const lineFull = (error: { code?: string; message: string } | null) => {
+  if (error?.code === "23514" && error.message.includes("memories_staged_supersedes_check"))
+    throw new BrainError(`more than ${MAX_REPLACED} memories that correct each other would wait for review, so nothing was saved; the owner approves or rejects some of them in Review first`, 409);
+};
+
+/** Whether the owner never let this memory in: it waits for review, or it was
+ *  replaced while it still waited (20270130000000). Apps can't read it. */
+export const neverApproved = (m: { status: string; staged_reason: string | null }) =>
+  m.status === "staged" || (m.status === "archived" && m.staged_reason !== null);
 
 export interface WakeResult {
   /** null while memory is paused: no session is recorded. */

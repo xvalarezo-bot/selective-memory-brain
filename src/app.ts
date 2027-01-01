@@ -17,7 +17,7 @@ import { OPENAI_CONSENT_VERSION, answerProblem, checkAnswers, clearOpenAIVectors
 import { DEFAULT_RATE_LIMITS, type AppConfig } from "./config.js";
 import { createEmbedder, createRecallEmbedder, type Embedder, type RecallEmbedder } from "./embeddings.js";
 import { Brain, BrainError } from "./brain.js";
-import { MemoryChanged, ReauthRequired, isUuid, type Seen } from "./brain-core.js";
+import { MAX_REPLACED, MemoryChanged, ReauthRequired, isUuid, type Seen } from "./brain-core.js";
 import { reviewBulk } from "./review.js";
 import { SignInLookups, addressKey } from "./limiter.js";
 import { AccountLimits, type AccountLimit } from "./account-limits.js";
@@ -385,11 +385,12 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     confirmed(req).then(ok => next(ok ? undefined : new ReauthRequired()), next);
   };
   /** The versions the page had on screen when the person decided, if it said:
-   *  [{id, version, status}], or just the one the request is about. */
+   *  [{id, version, status}], or just the one the request is about. Itself, the
+   *  active one with its summary, and all it replaces. */
   const seenList = (body: any): Seen[] | undefined => {
     if (body?.seen === undefined || body.seen === null) return undefined;
     const list: any[] = Array.isArray(body.seen) ? body.seen : [body.seen];
-    if (list.length > 100 || !list.every(s => isUuid(s?.id) && Number.isInteger(s.version) && ["active", "archived", "staged"].includes(s.status)))
+    if (list.length > MAX_REPLACED + 2 || !list.every(s => isUuid(s?.id) && Number.isInteger(s.version) && ["active", "archived", "staged"].includes(s.status)))
       throw new BrainError("seen takes the id, version and status of each memory");
     return list.map(s => ({ id: s.id.toLowerCase(), version: s.version, status: s.status }));
   };
