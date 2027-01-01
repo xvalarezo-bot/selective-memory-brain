@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { LANGS, useT } from "./i18n";
 import { Icon } from "./icons";
@@ -105,6 +105,21 @@ export function CodeLine({ text, testId }: { text: string; testId?: string }) {
       <CopyButton text={text} onFailed={select} />
     </div>
   );
+}
+
+/** For a page that changes one thing at a time: while the answer to a change is
+ *  awaited, nothing under this can be pressed or typed in, so there is nothing
+ *  the answer could close or overwrite. What had the focus gets it back. A box
+ *  that has to be answered first, such as the password prompt, goes outside. */
+export function useLocked(waiting: boolean) {
+  const at = useRef<Element | null>(null);
+  useLayoutEffect(() => { if (waiting) at.current = document.activeElement; }, [waiting]);
+  useEffect(() => {
+    if (waiting) return;
+    const was = at.current; at.current = null;
+    if (was instanceof HTMLElement && was.isConnected && (!document.activeElement || document.activeElement === document.body)) was.focus({ preventScroll: true });
+  }, [waiting]);
+  return { inert: waiting, "aria-busy": waiting };
 }
 
 /** What went wrong, with a way to try again when the page's own data didn't load. */

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { press, useApi, LINK_TYPES, type Friend, type Provenance, type DeepMemory, type Hit, type LinkListing, type LinkType, type Memory, type MemoryLink, type MemoryType, type Seen, type TimelineRow } from "../api";
-import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Link, Loading, localDay, sourceKey } from "../ui";
+import { AppName, AppKindFilters, CueEditor, Empty, ErrorNote, Link, Loading, localDay, sourceKey, useLocked } from "../ui";
 import { Icon } from "../icons";
 import { useReauth } from "../reauth";
 import { ChangedNote, changedMemory, seenOf } from "../changed";
@@ -97,8 +97,10 @@ export function MemoriesPage({ onChange, review, sharing = false, count = null, 
   // way, so a slow answer can't swap another memory into view.
   const turn = useRef(0);
   const setDraft = (d: Draft | null) => { turn.current++; setOpening(false); setDraftState(d); };
-  /** After a slow answer: closes the editor only if it is still the one meant, never another opened since. */
-  const closeEditor = (meant: (d: Draft) => boolean) => setDraftState(v => v && meant(v) ? null : v);
+  /** A save, archive, restore or delete whose answer is awaited. Until it is here, nothing else on the page can be started. */
+  const [acting, setActing] = useState(false);
+  const locked = useLocked(acting);
+  const alone = async (step: () => Promise<void>) => { setActing(true); try { await step(); } finally { setActing(false); } };
   const setOpened = (o: Open | null) => { turn.current++; setOpening(false); setOpenedState(o); };
   // What went wrong with a step on this screen (a search, a restore…). Reading
   // the memories again, in the background or not, never clears it; moving to
@@ -273,10 +275,11 @@ export function MemoriesPage({ onChange, review, sharing = false, count = null, 
       if (!saved) return;
       setNotice(saved?.held_beside ? t.memories.heldForReview : null);
     }
-    closeEditor(v => v === draft); reload(); onChange();
+    // Unlocked as the editor closes, so the button that opened it can take the focus back.
+    setActing(false); setDraftState(null); reload(); onChange();
     if (d.id && isOpen(d.id)) await read(d.id).catch(() => {});
   }
-  /** Still the memory being read, when a slow answer about it comes in. */
+  /** Still the memory being read when its answer comes in: Back and Forward work all the time. */
   const isOpen = (id: string) => idInUrl() === id;
   /** An archive, restore or delete that failed. One about a memory edited meanwhile did nothing, and shows what it says now. */
   async function notDone(e: any, id: string) {
@@ -296,7 +299,7 @@ export function MemoriesPage({ onChange, review, sharing = false, count = null, 
       else if (!(await reauth.run(step => api(`/memories/${id}`, { ...step, method: "PATCH", body })))) return;
     }
     catch (e: any) { await notDone(e, id); return; }
-    closeEditor(v => v.id === id); reload(); onChange();
+    reload(); onChange();
     if (isOpen(id)) await read(id).catch(() => {});
   }
   async function remove(m: Memory) {
@@ -305,7 +308,7 @@ export function MemoriesPage({ onChange, review, sharing = false, count = null, 
     setError(null); setChanged(null);
     try { await api(`/memories/${id}`, { method: "DELETE", body: { seen: seenOf(m) } }); }
     catch (e: any) { await notDone(e, id); return; }
-    closeEditor(v => v.id === id); reload(); onChange();
+    reload(); onChange();
     if (isOpen(id) && p.live()) close();   // it moves through this window's history
   }
 
@@ -340,7 +343,7 @@ export function MemoriesPage({ onChange, review, sharing = false, count = null, 
   );
   const reader = opened
     ? <Reader key={opened.m.id} open={opened} sharing={sharing} titleRef={readerTitle} onClose={close} onEdit={() => edit(opened)} onOpen={open}
-        onArchive={() => void setMemoryStatus(opened.m, "archived")} onRestore={() => void setMemoryStatus(opened.m, "active")} onDelete={() => void remove(opened.m)}
+        onArchive={() => void alone(() => setMemoryStatus(opened.m, "archived"))} onRestore={() => void alone(() => setMemoryStatus(opened.m, "active"))} onDelete={() => void alone(() => remove(opened.m))}
         onWeb={opened.m.status === "active" || opened.m.status === "archived" ? () => {
           // The Sky draws one tab at a time: show it on the memory's own tab.
           const { id, status: tab } = opened.m;
@@ -354,8 +357,8 @@ export function MemoriesPage({ onChange, review, sharing = false, count = null, 
     : <aside className="reader reader-empty" aria-label={t.reader.label} data-testid="memory-reader-empty">
         <h2>{t.reader.pickTitle}</h2><p>{t.reader.pick}</p>
       </aside>;
-  return (
-    <section className={`mem-page${view === "graph" ? " web-page" : ""}${reading ? " reading" : ""}`}>
+  return (<>
+    <section {...locked} className={`mem-page${view === "graph" ? " web-page" : ""}${reading ? " reading" : ""}`}>
       <header className="page-head">
         <div>
           <h1>{t.memories.title}</h1>
@@ -442,7 +445,7 @@ export function MemoriesPage({ onChange, review, sharing = false, count = null, 
               {filtered.map(m => m.status !== "archived" ? card(m) : (
                 <div key={m.id} className="row-with-action">
                   {card(m)}
-                  <button className="btn small" aria-label={t.memories.restoreLabel(m.summary)} onClick={() => void setMemoryStatus(m, "active")}>{t.memories.restore}</button>
+                  <button className="btn small" aria-label={t.memories.restoreLabel(m.summary)} onClick={() => void alone(() => setMemoryStatus(m, "active"))}>{t.memories.restore}</button>
                 </div>
               ))}
               {total > LIST_PAGE && <Pager page={shownPage} total={total} onPage={p => { toPage(p); window.scrollTo?.({ top: 0 }); }} disabled={loading} bottom />}
@@ -453,11 +456,12 @@ export function MemoriesPage({ onChange, review, sharing = false, count = null, 
         {(view !== "graph" || reading) && reader}
       </div>
 
-      {!draft && reauth.prompt}
-      {draft && <Editor key={draft.id ?? "new"} sharing={sharing} draft={draft} onClose={() => { reauth.cancel(); setDraft(null); }} onSave={save} reauth={reauth}
-        onRuleChange={() => { reload(); onChange(); if (draft.id) void read(draft.id).catch(() => {}); }} />}
     </section>
-  );
+    {/* Outside the page, which can't be used while a change waits for its answer. */}
+    {!draft && reauth.prompt && <div className="review-confirm">{reauth.prompt}</div>}
+    {draft && <Editor key={draft.id ?? "new"} sharing={sharing} draft={draft} onClose={() => { reauth.cancel(); setDraft(null); }} onSave={d => alone(() => save(d))} reauth={reauth}
+      onRuleChange={() => { reload(); onChange(); if (draft.id && isOpen(draft.id)) void read(draft.id).catch(() => {}); }} />}
+  </>);
 }
 
 /** The memory you opened, to read before you change anything: where it came
@@ -861,6 +865,7 @@ function LinksSection({ id, staged, onOpen, title, onLoaded }: {
   const [type, setType] = useState<LinkType>("related");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const locked = useLocked(busy);   // the form is emptied when its link is saved
 
   const load = useCallback(async () => {
     try { const l = await api<LinkListing>(`/memories/${id}/links`); setListing(l); onLoaded?.(l); setError(null); }
@@ -925,7 +930,7 @@ function LinksSection({ id, staged, onOpen, title, onLoaded }: {
       {staged ? <p className="muted small">{t.links.stagedOnly}</p>
         : !adding ? <div><button type="button" className="btn small" onClick={() => { setAdding(true); setNotice(null); }}>{t.links.add}</button></div>
         : (
-          <div className="stack" data-testid="link-add">
+          <div className="stack" data-testid="link-add" {...locked}>
             {!other ? (
               <div className="link-pick">
                 <label>{t.links.find}
