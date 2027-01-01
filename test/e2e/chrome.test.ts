@@ -1477,6 +1477,170 @@ test("Memory Sky moves a few depth pictures per frame, not every star, on phones
   assert.deepEqual(problems, []);
 });
 
+test("the natural sky: near stars outrun far ones on a drag, a flick coasts to rest, Motion off freezes it all, a tap finds the closest star, and nothing is written on it", { skip, timeout: 120_000 }, async () => {
+  const owner = await signUp();
+  const { error: oErr } = await admin().from("brain_settings").upsert({ owner_id: owner.id, onboarded: true, review_writes: false });
+  if (oErr) throw new Error(`settings: ${oErr.message}`);
+  const now = Date.now(), types = ["semantic", "episodic", "procedural"];
+  const { error: mErr } = await admin().from("memories").insert(Array.from({ length: 400 }, (_, i) => {
+    const summary = `Made-up natural sky star ${String(i).padStart(3, "0")}`;
+    return { id: randomUUID(), owner_id: owner.id, actor: "web", type: types[i % 3], summary, summary_norm: normalizeText(summary),
+      created_at: new Date(now - (i + 1) * 60_000).toISOString() };
+  }));
+  if (mErr) throw new Error(`memories: ${mErr.message}`);
+  for (const phone of [false, true]) {
+    const ctx = await browser.newContext(phone ? { viewport: { width: 375, height: 760 }, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 800 } });
+    const p = await ctx.newPage();
+    watch(p);
+    await p.addInitScript(`
+      window.__skyText = 0;
+      for (const name of ["fillText", "strokeText"]) {
+        const real = CanvasRenderingContext2D.prototype[name];
+        CanvasRenderingContext2D.prototype[name] = function () { if (this.canvas.closest(".mgraph-stage") || !this.canvas.isConnected) window.__skyText++; return real.apply(this, arguments); };
+      }`);
+    try {
+      await p.goto(`${h.base}/`);
+      const tab = p.getByRole("tab", { name: "Sign in" });
+      if (await tab.count()) await tab.click();
+      await p.locator('input[type="email"]').first().fill(owner.email);
+      await p.locator('input[type="password"]').first().fill(owner.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      await p.getByRole("button", { name: "Sky", exact: true }).first().click();
+      await p.getByTestId("graph-size").getByRole("button", { name: "All", exact: true }).click();
+      await p.waitForFunction(() => document.querySelectorAll(".mgraph-dot").length === 400, null, { timeout: 15_000 });
+      const stage = p.locator(".mgraph-stage");
+      await stage.scrollIntoViewIfNeeded();
+      const area = (await stage.boundingBox())!;
+      // Where each depth plane is, far to near.
+      const planes = () => p.locator(".sky-plane").evaluateAll(els => els.slice(0, 5).map(el => new DOMMatrix(getComputedStyle(el).transform).e));
+      const text = () => p.evaluate(() => (window as unknown as { __skyText: number }).__skyText);
+      const moved = (a: number[], b: number[]) => a.map((x, k) => b[k] - x);
+
+      if (phone) {
+        // A finger on the page turns the sky sideways and leaves up and down to the page.
+        assert.equal(await stage.evaluate(el => getComputedStyle(el).touchAction), "pan-y pinch-zoom");
+        const cdp = await ctx.newCDPSession(p);
+        const touch = (type: "touchStart" | "touchMove" | "touchEnd", x = 0, y = 0) =>
+          cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: area.x + x, y: area.y + area.height / 2 + y }] });
+        const before = await planes(), scroll = await p.evaluate(() => scrollY);
+        await touch("touchStart", 90);
+        for (let x = 95; x <= 190; x += 5) await touch("touchMove", x);
+        await p.waitForTimeout(150);
+        const by = moved(before, await planes());
+        await touch("touchEnd");
+        assert.ok(by[4] > 60 && by[4] > by[0] * 3.5, `a sideways swipe moved the planes by ${by.map(Math.round)}`);
+        assert.equal(await p.evaluate(() => scrollY), scroll, "the page itself stays put");
+        // An up swipe, a little crooked, scrolls the page and never nudges the sky, not even as it starts.
+        await p.getByTestId("graph-fit").click();
+        await p.waitForTimeout(300);
+        await p.evaluate(`{
+          const at = () => [...document.querySelectorAll(".sky-plane")].slice(0, 5).map(el => new DOMMatrix(getComputedStyle(el).transform));
+          const from = at();
+          window.__nudge = 0; window.__watch = true;
+          const look = () => {
+            at().forEach((m, k) => { window.__nudge = Math.max(window.__nudge, Math.abs(m.e - from[k].e), Math.abs(m.f - from[k].f)); });
+            if (window.__watch) requestAnimationFrame(look);
+          };
+          requestAnimationFrame(look);
+        }`);
+        await touch("touchStart", 180);
+        for (let y = 5; y <= 100; y += 5) { await touch("touchMove", 180 + y * .3, -y); await p.waitForTimeout(16); }
+        await touch("touchEnd");
+        await p.waitForTimeout(150);
+        const nudge = await p.evaluate("window.__watch = false; window.__nudge") as number;
+        assert.ok(await p.evaluate(() => scrollY) > scroll + 40, "an up swipe scrolls the page");
+        assert.ok(nudge < 1, `and the sky stays still (${nudge.toFixed(1)}px)`);
+        await p.evaluate(y => scrollTo(0, y), scroll);
+        await p.waitForTimeout(150);
+        // Full screen has no page to scroll: every touch is the sky's.
+        await p.getByTestId("graph-expand").click();
+        assert.equal(await stage.evaluate(el => getComputedStyle(el).touchAction), "none");
+        await p.getByTestId("graph-close").click();
+        await p.waitForTimeout(300);
+        await p.getByTestId("graph-fit").click();
+        await p.getByTestId("sky-motion").click();
+        await p.waitForTimeout(200);
+        // Stars crowd in the band. A tap shows the star it landed on, or one closer still.
+        for (let i = 7; i < 400; i += 49) {
+          const at = await p.locator(`.mgraph-dot[data-index="${i}"]`).evaluate(el => {
+            const r = el.getBoundingClientRect(), x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2);
+            const s = el.closest(".mgraph-stage")!.getBoundingClientRect();    // opening a card may scroll the page
+            return { x, y, inX: x - s.x, inY: y - s.y, star: !!document.elementFromPoint(x, y)?.closest(".mgraph-dot") };
+          });
+          if (!at.star) continue;
+          await p.touchscreen.tap(at.x, at.y);
+          const card = p.locator("#mgraph-preview.pinned");
+          await card.waitFor();
+          const off = await p.evaluate(() => {
+            const name = document.querySelector("#sky-preview-title")!.textContent, el = document.querySelector('.mgraph-dot[aria-describedby="mgraph-preview"]') as HTMLElement;
+            return { same: el.getAttribute("aria-label") === name, index: Number(el.dataset.index) };
+          });
+          assert.ok(off.same, "the card is about the star that is marked");
+          await card.getByRole("button", { name: "Close preview" }).click();
+          await card.waitFor({ state: "detached" });
+          // An open card moves its star clear of itself; the sky is back two frames after it closes.
+          await p.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+          const gap = await p.locator(`.mgraph-dot[data-index="${off.index}"]`).evaluate((el, t) => {
+            const r = el.getBoundingClientRect(), s = el.closest(".mgraph-stage")!.getBoundingClientRect();
+            return Math.hypot(r.x + r.width / 2 - s.x - t.inX, r.y + r.height / 2 - s.y - t.inY);
+          }, at);
+          // At most 4px of extra reach for the brightest, and a touch lands on a whole pixel.
+          assert.ok(gap <= 4.8, `a tap on star ${i} showed a star ${gap.toFixed(1)}px away`);
+        }
+      } else {
+        const drag = async (dx: number, rest: boolean) => {
+          const x = area.x + area.width * .4, y = area.y + area.height * .2;
+          await p.mouse.move(x, y);
+          await p.waitForTimeout(900);    // the hover tilt comes to rest first
+          const before = await planes();
+          await p.mouse.down();
+          await p.mouse.move(x + dx, y, { steps: 8 });
+          if (rest) await p.waitForTimeout(200);
+          const by = moved(before, await planes());
+          await p.mouse.up();
+          return by;
+        };
+        const by = await drag(120, true);
+        assert.ok(by.every((d, k) => !k || d > by[k - 1]), `each nearer plane moves farther: ${by.map(Math.round)}`);
+        assert.ok(by[4] > by[0] * 4, `near ${Math.round(by[4])}px, far ${Math.round(by[0])}px`);
+        // Let go in mid-flick: it coasts on, then stops by itself.
+        await drag(-160, false);
+        const thrown = await planes();
+        await p.waitForTimeout(250);
+        const later = await planes();
+        assert.ok(later[4] < thrown[4] - 2, `the sky coasts on (${Math.round(thrown[4])} to ${Math.round(later[4])})`);
+        await p.mouse.move(5, 5);
+        await p.waitForTimeout(2500);
+        const still = await planes();
+        await p.waitForTimeout(300);
+        assert.deepEqual(await planes(), still, "and comes to rest");
+
+        // Motion off: nothing moves on its own, and a drag moves one flat sheet.
+        await p.getByTestId("sky-motion").click();
+        await p.mouse.move(5, 5);
+        await p.waitForTimeout(300);
+        const picture = () => p.evaluate(() => [(document.querySelector(".mgraph-stage canvas") as HTMLCanvasElement).toDataURL(), (document.querySelector(".sky-haze") as HTMLElement).style.transform]);
+        const frozen = await picture();
+        await p.mouse.move(area.x + area.width * .9, area.y + area.height * .1);
+        await p.mouse.move(5, 5);
+        await p.waitForTimeout(900);
+        assert.deepEqual(await picture(), frozen, "no drift, no tilt, no breathing");
+        const flat = await drag(60, false);
+        assert.ok(flat.every(d => Math.abs(d - flat[0]) < .5) && Math.abs(flat[0] - 60) < 6, `one sheet: ${flat.map(Math.round)}`);
+        const let_go = await planes();
+        await p.waitForTimeout(300);
+        assert.deepEqual(await planes(), let_go, "and it does not coast");
+      }
+      assert.equal(await text(), 0, "the Sky draws no text");
+    } finally {
+      await ctx.close();
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
 test("on a phone: every button, field and link a finger presses is at least 44px tall, at 320, 375 and 390px in English and Spanish", { skip, timeout: 180_000 }, async () => {
   const u = await signUp();
   const { error } = await admin().from("brain_settings").upsert({ owner_id: u.id, onboarded: true, review_writes: false });
