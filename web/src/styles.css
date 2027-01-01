@@ -853,6 +853,18 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
 }
 .sky-haze { position: absolute; background-size: 100% 100%; pointer-events: none; will-change: transform; }
 .sky-toggles { position: absolute; bottom: .7rem; left: .7rem; z-index: 3; display: flex; gap: .25rem; }
+/* Share my sky: the button under the Sky, and the picture before it goes anywhere. */
+.sky-share { align-self: flex-start; gap: .5rem; min-height: var(--tap); }
+.sky-card { width: min(24rem, calc(100vw - 1.5rem)); max-width: none; max-height: calc(100dvh - 1.5rem); margin: auto; padding: 0; border: 1px solid var(--line); border-radius: var(--r-stage); background: var(--panel); color: var(--ink); overflow: auto; overscroll-behavior: contain; }
+.sky-card::backdrop { background: rgb(2 4 11 / .72); }
+.sky-card-in { display: flex; flex-direction: column; gap: .75rem; padding: .9rem 1rem 1rem; }
+.sky-card-top { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.sky-card-top h2 { margin: 0; }
+.sky-card p { margin: 0; }
+.sky-card-picture { align-self: center; aspect-ratio: 4 / 5; width: min(100%, 48dvh); display: grid; place-items: center; overflow: hidden; border-radius: 12px; background: var(--night); color: var(--night-muted); }
+.sky-card-picture img { display: block; width: 100%; height: 100%; }
+.sky-card-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.sky-card-actions .btn { flex: 1; min-height: var(--tap); }
 /* A narrow Sky keeps the bottom row clear of the zoom buttons: Motion, then
    Lines, drop their words but keep them as the button's name, and stay 44px. */
 .mgraph-stage { container-type: inline-size; }

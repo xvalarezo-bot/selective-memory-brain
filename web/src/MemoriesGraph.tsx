@@ -5,6 +5,8 @@ import { GRAPH_SIZES, linkBatches, type GraphSize } from "./memoryPages";
 import { driveSky, SkyCameras, useSkyLines, useSkyMotion } from "./skyCamera";
 import { approach, breath, bufferScale, cacheSleepers, clearOfControls, DEPTH, dragGain, HAZE_DEPTH, HAZE_MARGIN, heavens, linesCapped, LIVE_STARS, paintHaze, PLANE,
   restLines, scatter, skyHash, skyLayers, starLook, starSprite, project, frameSky, smooth, newCamera, pan, starNear, waking } from "./memorySky";
+import { SkyShare } from "./SkyShare";
+import { CARD, onCard, type CardStar } from "./skyCard";
 import type { Strings } from "./i18n";
 
 // Canvas and accessible targets share the same camera and depth planes.
@@ -801,6 +803,19 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
     };
   }, [targets, tabStop, focus]);
 
+  /** The loaded memories as bare stars for the card: always the whole sky at
+   * rest, without what is picked, awake, zoomed or joined by lines. */
+  function cardStars(): CardStar[] {
+    const n = background.length, tall = CARD.h - CARD.foot;
+    const fitted = web && fit(web, CARD.w, tall, 46);
+    const room = .62 + .95 * Math.min(1.3, Math.sqrt(CARD.w * tall / (Math.max(n, 1) * 2300)));
+    return background.map((m, i) => {
+      const look = starLook(m.id, layers[i], weight(m), strengthAlpha(m.strength));
+      const at = fitted ? { x: fitted.px[i], y: fitted.py[i] } : onCard(field!.u[i], field!.v[i]);
+      return { ...at, layer: layers[i], core: look.core * room, alpha: look.alpha, rgb: COLOR[m.type] };
+    });
+  }
+
   return (
     <div ref={root} className={`mgraph${expanded ? " expanded" : ""}`} data-testid="memory-graph"
       {...(expanded ? { role: "dialog", "aria-modal": true, "aria-label": t.graph.expanded } : {})}>
@@ -904,6 +919,8 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
         {outside.length > 0 && <span data-testid="woke-outside">{" "}{t.graph.wokeOutside(outside.length)}
           {size !== "all" && <> <button type="button" className="linklike" onClick={() => onSize("all")}>{t.graph.showAll}</button></>}</span>}
       </div>
+      {scene === "active" && background.length > 0 &&
+        <SkyShare stars={cardStars} heaven={heaven} count={t.graph.share.count(background.length, Math.max(total, background.length))} disabled={loading} t={t} />}
       {!isolated && memories.length > 1 && links.length === 0 && real.length === 0 && <p className="muted small">{t.graph.noLinks}</p>}
       {linesCapped(lines.shown, isolated, links.length + real.length) &&
         <p className="muted small" data-testid="lines-capped">{t.graph.linesCapped(links.length + real.length)}</p>}
