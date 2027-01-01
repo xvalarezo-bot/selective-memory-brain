@@ -652,13 +652,14 @@ test("where a waiting memory would need more than 200, the migration changes not
     "a ring": n => upTo(1, n + 1).map(i => waits(i, [i > 1 ? i - 1 : n + 1])),
     // One over ten that replace twenty active ones each, or what is left of them: Codex's case, at n = 210.
     "a branching one": n => [...upTo(1, n - 10).map(live), ...upTo(0, 10).map(k => waits(1001 + k, upTo(1, n - 10).filter(i => i % 10 === k))), waits(1011, upTo(1001, 10))],
-    // Half of them only by way of the summary: an active one, and the update to it that waits.
-    "updates": n => [...upTo(1, Math.floor(n / 2)).flatMap(i => [live(i), { ...waits(1000 + i, []), summary: i }]), ...(n % 2 ? [live(500)] : []),
-      ...upTo(0, 10).map(k => waits(2001 + k, upTo(1, Math.floor(n / 2)).concat(n % 2 ? [500] : []).filter(i => i % 10 === k))), waits(2011, upTo(2001, 10))],
+    // The same over ten, but half of what those replace only by way of the summary: an active one, and the update to it that waits.
+    "updates": n => { const pairs = Math.floor((n - 10) / 2), alone = n % 2 ? [500] : [];
+      return [...upTo(1, pairs).flatMap(i => [live(i), { ...waits(1000 + i, []), summary: i }]), ...alone.map(live),
+        ...upTo(0, 10).map(k => waits(2001 + k, upTo(1, pairs).concat(alone).filter(i => i % 10 === k))), waits(2011, upTo(2001, 10))]; },
   };
   for (const [shape, rows] of Object.entries(shapes)) for (const n of shape === "a ring" ? [200, 201] : [199, 200, 201, 210]) {
     const all = rows(n), by = reached(all), sizes = [...by.values()].map(l => l.size), over = sizes.filter(s => s > 200).length, got = plant(all), what = `${shape}, ${n}`;
-    if (shape !== "updates") assert.equal(Math.max(...sizes), n, what);
+    assert.equal(Math.max(...sizes), n, what);
     assert.deepEqual([got.over, got.largest, got.read], [over, Math.min(201, Math.max(...sizes)), 0], what);
     if (over) {
       assert.equal(got.refused, `Nothing was changed. Waiting memories that would each replace more than 200 others: ${over}. Accounts: 1. Their owners approve or reject some of what waits in Review first. Then run this migration again. | Account ids: ${oldId(0)}`, what);

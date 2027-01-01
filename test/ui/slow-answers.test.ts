@@ -262,6 +262,26 @@ for (const first of Object.keys(MEMORIES)) test(`Memories, while the answer to "
   await act(async () => { await sleep(40); });
   nothingLocked("cancelled");
 });
+// What is read again after the answer is part of the wait: the memory that is open, as it says now. One that was deleted has nothing to read again.
+for (const first of Object.keys(MEMORIES)) for (const [how, answer] of Object.entries({ done: first === "delete" ? () => now(A, null)() : OUTCOMES.saved(A), "changed elsewhere": OUTCOMES["changed elsewhere"](A) }))
+  test(`Memories, "${first}" is answered (${how}), ${first === "delete" && how === "done" ? "and nothing is read again: the page is free at once" : "but the memory is read again slowly: nothing else can be started until it is here"}`, async () => {
+    const button = await openMemories(first);
+    const req = hold(MEMORIES[first].is, answer);
+    await press(button); await req.here;
+    // Changed elsewhere, it is read twice: what it says now, and then what is open here.
+    const reads = Array.from({ length: how !== "done" ? 2 : first === "delete" ? 0 : 1 }, () => hold(on("GET", `/memories/${A}`)));
+    await req.go();
+    for (const again of reads) {
+      await again.here;
+      for (const [second, el] of Object.entries(THEN)) { const e = el(); assert.ok(e, `${second} is on the page`); assert.ok(blocked(e), `${first}, then ${second}: blocked`); }
+      await press(newOne()); assert.equal(editor(), null, "nothing opens");
+      await again.go();
+    }
+    nothingLocked(how);
+    await press(newOne());
+    await type(editor()!.querySelector("input"), "New one typed");
+    assert.ok(held().includes("New one typed"));
+  });
 for (const [how, answer] of Object.entries(OUTCOMES)) test(`Memories, an edit saved slowly (${how}), its editor closed meanwhile: nothing else can be started until the answer`, async () => {
   memories = [memory(A, "Alpha", "active"), memory(B, "Beta", "active")]; full = false; dups = [];
   await openA();
@@ -306,9 +326,11 @@ const STEPS: Record<string, (answer?: () => Response) => Promise<Hold>> = {
   },
   "delete": async a => { const id = await openOne(), item = await menu("Delete")(), req = hold(on("DELETE", `/memories/${id}`), a ?? now(id, null)); await press(item); await req.here; return req; },
 };
-/** What a step reads again afterwards: the list, and the memory it was about, unless that is gone. */
-const refresh = (gone: boolean) => { const all = [...(gone ? [] : [hold(on("GET", /^\/memories\/[^/]+$/))]), hold(on("GET", "/memories"))]; return async () => { for (const h of all) await h.go(); }; };
+/** What a step reads again afterwards: the list, and the memory it was about, unless that is gone or new. */
+const refresh = (step: string) => { const all = [...(/^delete|^save a new/.test(step) ? [] : [hold(on("GET", /^\/memories\/[^/]+$/))]), hold(on("GET", "/memories"))]; return async () => { for (const h of all) await h.go(); }; };
 const pageLocked = () => !!document.querySelector("section[inert]");
+/** An archive or restore that was done ends only once the memory is read again. A save, a delete and whatever failed end with their answer. */
+const endsWithRefresh = (step: string) => step === "archive or restore";
 for (const first of Object.keys(STEPS)) for (const second of Object.keys(STEPS).filter(s => s !== "save an edit" && s !== "save a new one")) for (const order of ["the first one's refresh, then the second answer", "the second answer, then the first one's refresh"])
   test(`Memories, "${first}", then "${second}", then another is typed; ${order}: its text stays and the page is free`, async () => {
     for (const [how, answer] of Object.entries({ done: undefined, failed: () => json({ error: "internal error" }, 500) })) {
@@ -316,20 +338,23 @@ for (const first of Object.keys(STEPS)) for (const second of Object.keys(STEPS).
       await openA();
       const one = await STEPS[first]();
       assert.ok(pageLocked(), "locked by the first");
-      const late = refresh(first === "delete");
+      const late = refresh(first);
       await one.go();
-      // An archive, restore or delete ends with its refresh; a save ends with its answer.
-      if (pageLocked()) { assert.ok(!first.startsWith("save")); await late(); }
+      assert.equal(pageLocked(), endsWithRefresh(first), "the first is answered, and its refresh isn't here");
+      if (endsWithRefresh(first)) await late();
       assert.ok(!pageLocked(), "free once the first is over");
       const two = await STEPS[second](answer);
       const typeThird = async () => { if (editor()) return; await press(newOne()); if (editor()) await type(editor()!.querySelector("input"), "Third typed"); };
       const lockedByTwo = async (when: string) => { assert.ok(pageLocked(), `locked by the second, ${when}`); await typeThird(); assert.equal(editor(), null, `nothing opens, ${when}`); };
       await lockedByTwo("at first");
       if (order.startsWith("the first")) { await late(); await lockedByTwo("when the first one's refresh is here"); }
-      const later = refresh(second === "delete");
+      const later = refresh(second);
       await two.go();
+      const waits = endsWithRefresh(second) && how === "done";
+      assert.equal(pageLocked(), waits, `${how}: the second is answered, and its refresh isn't here`);
       await typeThird();                       // at once, when the second is over with its answer
       const typed = !!editor();
+      assert.equal(typed, !waits, `${how}: another opens only once the second is over`);
       await late(); await later();
       if (!typed) await typeThird();
       assert.ok(held().includes("Third typed"), `${how}: what was typed third is still there`);
