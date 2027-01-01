@@ -912,6 +912,49 @@ test("projects: open a board, work it, see another app carry on, review what app
   await see("No next step set");
 });
 
+test("projects: approving an app's change to a step that is there already says that nothing changed, in Review and in the log, in English and Spanish", async () => {
+  window.confirm = () => true;
+  const id = (await tool(token, "brain_project_open", { actor: "Claude", title: "Synthetic: fix the fence", goal: "Synthetic: a straight fence" })).match(/\[([0-9a-f-]{36})\]/)![1];
+  const send = (change: string, step?: number, text?: string) => tool(token, "brain_project_update", { id, actor: "Claude", change, ...(step ? { step } : {}), ...(text ? { text } : {}) });
+  for (const [i, kind] of [null, "step_in_progress", "step_done"].entries()) {
+    assert.match(await send("add_step", undefined, `Synthetic: post ${i + 1}`), /^updated /);
+    if (kind) assert.match(await send(kind, i + 1), /^updated /);
+  }
+  await go("/review");
+  await click("Turn review on");
+  await see("Turn review off");
+  const entries = () => [...document.querySelectorAll('[data-testid="project-log"] li')].map(l => l.textContent ?? "");
+  // Each step is asked to move and then to stay, and only the second is approved.
+  for (const [n, away, stay, asks, en, es] of [
+    [1, "step_done", "reopen_step", "put step 1 back to to do", "asked to put step 1 back to to do; it was already to do", "pidió volver a dejar el paso 1 por hacer; ya estaba por hacer"],
+    [2, "step_done", "step_in_progress", "marked step 2 in progress", "asked to mark step 2 in progress; it was already in progress", "pidió marcar el paso 2 en curso; ya estaba en curso"],
+    [3, "step_in_progress", "step_done", "marked step 3 done", "asked to mark step 3 done; it was already done", "pidió marcar el paso 3 como hecho; ya estaba hecho"],
+  ] as const) {
+    for (const kind of [away, stay]) assert.match(await send(kind, n), /^staged for review/);
+    await go("/projects");
+    await go("/review");
+    await clickIn((await until(asks, () => within("review-change", asks)))!, "Approve");
+    await see(`Nothing on the board changed: ${en}`);
+    await go(`/projects/${id}`);
+    await until(en, () => entries()[0]?.endsWith(en) && !entries()[0].includes("note:"));
+    await click("ES");
+    await until(es, () => entries()[0]?.endsWith(es) && !entries()[0].includes("nota:"));
+    await click("EN");
+  }
+  // The ones they took back are refused, and turned down.
+  await go("/review");
+  for (const asks of ["marked step 1 done", "marked step 2 done", "marked step 3 in progress"]) {
+    const item = (await until(asks, () => within("review-change", asks)))!;
+    await clickIn(item, "Approve");
+    await see("was changed again after this was sent");
+    await clickIn(item, "Reject");
+    await until("turned down", () => !within("review-change", asks));
+  }
+  await click("Turn review off");
+  await see("Turn review on");
+  assert.match(await tool(token, "brain_project_close", { id, actor: "Claude", outcome: "Synthetic: the fence stands", cues: ["synthetic fence"] }), /^closed /);
+});
+
 test("links: link two memories from the detail, open the other, see the link on the graph, review an app's link, remove one, in English and Spanish", async () => {
   window.confirm = () => true;
   const wrote = await tool(token, "brain_write", { actor: "Claude", memories: [

@@ -103,12 +103,12 @@ for (const lang of ["EN", "ES"] as const) {
   const w = lang === "EN"
     ? { edit: "Edit", del: "Delete", save: "Save", cancel: "Cancel", rename: "Rename", states: ["To do", "In progress", "Done"], hint: "Tap a step to move it on.",
         todo: ": to do. Press to mark it in progress.", doing: ": in progress. Press to mark it done.", done: ": done. Press to put it back to to do.",
-        said: [": now to do", ": now in progress", ": now done"], by: "in progress · web · ", logged: ["reopened step 1", "marked step 1 in progress", "marked step 1 done"],
+        said: [": now to do", ": now in progress", ": now done"], by: "in progress · web · ", logged: ["put step 1 back to to do", "marked step 1 in progress", "marked step 1 done"],
         discard: "Throw away", search: "Search the log", showAll: "Show all 11", fewer: "Show fewer", noMatch: "Nothing in the log matches.",
         renamed: 'renamed the project to "Synthetic: tool shed"', deleted: "deleted step 3", newest: "Newest first." }
     : { edit: "Editar", del: "Eliminar", save: "Guardar", cancel: "Cancelar", rename: "Renombrar", states: ["Por hacer", "En curso", "Hecho"], hint: "Toca un paso para avanzarlo.",
         todo: ": por hacer. Pulsa para marcarlo en curso.", doing: ": en curso. Pulsa para marcarlo como hecho.", done: ": hecho. Pulsa para volver a dejarlo por hacer.",
-        said: [": ahora por hacer", ": ahora en curso", ": ahora hecho"], by: "en curso · web · ", logged: ["reabrió el paso 1", "marcó el paso 1 en curso", "marcó el paso 1 como hecho"],
+        said: [": ahora por hacer", ": ahora en curso", ": ahora hecho"], by: "en curso · web · ", logged: ["volvió a dejar el paso 1 por hacer", "marcó el paso 1 en curso", "marcó el paso 1 como hecho"],
         discard: "Descartar", search: "Buscar en el registro", showAll: "Mostrar las 11", fewer: "Mostrar menos", noMatch: "Nada del registro coincide.",
         renamed: 'renombró el proyecto a "Synthetic: tool shed"', deleted: "eliminó el paso 3", newest: "Lo más reciente primero." };
 

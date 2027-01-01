@@ -430,7 +430,7 @@ export class Projects {
       const changed = applyChange(p, ch, actor, new Date().toISOString());
       if (!changed && !waiting && isStateKind(ch.kind)) return unchanged(p, ch.n);
       // A note, and a waiting change the board already shows, still count as
-      // an update.
+      // an update. The log says of the second only that it was asked.
       const fields = changed ?? {};
       const { data, error } = await this.db.rpc("project_apply", {
         p_owner: this.ownerId, p_id: id, p_version: p.version, p_fields: fields,
@@ -758,7 +758,7 @@ export class Projects {
     lines.push("");
     lines.push(`log (newest last${b.log_earlier ? `; ${b.log_earlier} earlier entr${b.log_earlier === 1 ? "y" : "ies"} not shown` : ""}):`);
     for (const e of b.log) {
-      if (e.kind === "note" || e.kind === "decision") lines.push(`- ${e.applied_at} ${safeLine(e.actor)}: ${e.kind}:`, ...quoteBody(e.text));
+      if ((e.kind === "note" && !e.n) || e.kind === "decision") lines.push(`- ${e.applied_at} ${safeLine(e.actor)}: ${e.kind}:`, ...quoteBody(e.text));
       else lines.push(`- ${e.applied_at} ${safeLine(e.actor)}: ${describeEntry(e)}`);
     }
     const out = [head, ...PROJECT_FENCE.wrap(lines)];
@@ -811,7 +811,9 @@ export function describeEntry(e: Pick<LogEntry, "kind" | "text" | "n">): string 
   const text = safeLine(e.text);
   switch (e.kind) {
     case "opened": return `opened "${text}"`;
-    case "note": return `note: ${text}`;
+    // The one note that names a step is the log's own: an approved change that
+    // found the step in that state already (project_apply).
+    case "note": return e.n ? text : `note: ${text}`;
     case "add_step": return `added step: ${text}`;
     case "step_in_progress": return `marked step ${e.n} in progress`;
     case "step_done": return `marked step ${e.n} done`;
@@ -819,7 +821,7 @@ export function describeEntry(e: Pick<LogEntry, "kind" | "text" | "n">): string 
     case "add_blocker": return `blocker: ${text}`;
     case "clear_blocker": return `cleared blocker b${e.n}`;
     case "decision": return `decision: ${text}`;
-    case "reopen_step": return `reopened step ${e.n}`;
+    case "reopen_step": return `put step ${e.n} back to to do`;
     case "edit_step": return `changed step ${e.n} to: ${text}`;
     case "delete_step": return `deleted step ${e.n}`;
     case "rename": return `renamed the project to "${text}"`;

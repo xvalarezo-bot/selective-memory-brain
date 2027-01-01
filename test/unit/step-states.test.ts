@@ -88,6 +88,9 @@ test("a receipt says what happened, and who already has the step", () => {
   assert.match(same(DOING), /: that step is already in progress, marked by Blue at 2027-01-01T01:00:00Z$/);
   assert.match(same(TODO), /: that step is already to do$/);
   assert.equal(describeEntry({ kind: "step_in_progress", text: null, n: 3 }), "marked step 3 in progress");
+  // The log's own note, of an approved change that found the step there, against an app's note.
+  const asked = "asked to mark step 3 done; it was already done";
+  assert.deepEqual([describeEntry({ kind: "note", text: asked, n: 3 }), describeEntry({ kind: "note", text: asked, n: null })], [asked, `note: ${asked}`]);
 });
 
 test("the closing summary tells a step in progress from one never started", () => {

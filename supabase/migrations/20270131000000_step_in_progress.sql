@@ -1,11 +1,13 @@
 -- A board step can be in progress, between to do and done. The step says so
 -- itself, in projects.steps, with who set it and when ("started_by" and
 -- "started_at", only while it is in progress), so no board is changed here.
--- The log can hold the change that sets it, and project_apply keeps three
+-- The log can hold the change that sets it, and project_apply keeps these
 -- promises for the changes of a step's state, whichever server calls it: the
--- log never says a step is in a state its board doesn't show, a step that is
--- done holds nothing from when it was in progress, and a change that waited
--- for review never undoes one that was sent after it.
+-- log says a step was set to a state only if its board shows it and didn't
+-- before, a step that is done holds nothing from when it was in progress, and
+-- a change that waited for review never undoes one that was sent after it.
+-- Changes approved together each get their own time, so the log keeps the
+-- order they went on in.
 --
 -- Apply it before the server that goes with it: the older server never writes
 -- "in progress", and without this the new one can't either. Every row already fits.
@@ -29,7 +31,7 @@ $$;
 revoke execute on function public.project_step_state(jsonb, integer) from public, anon, authenticated;
 grant execute on function public.project_step_state(jsonb, integer) to service_role;
 
--- Same as before (20270106000000), and the three promises above.
+-- Same as before (20270106000000), and the promises above.
 create or replace function public.project_apply(
   p_owner uuid, p_id uuid, p_version integer, p_fields jsonb,
   p_actor text, p_kind text, p_text text, p_n integer, p_log_id uuid default null
@@ -68,10 +70,10 @@ begin
 
   if p_log_id is null then
     insert into project_log (project_id, owner_id, actor, kind, text, n, status, applied_at)
-    values (p_id, p_owner, p_actor, p_kind, p_text, p_n, 'applied', now())
+    values (p_id, p_owner, p_actor, p_kind, p_text, p_n, 'applied', clock_timestamp())
     returning * into v_log;
   else
-    update project_log set status = 'applied', applied_at = now()
+    update project_log set status = 'applied', applied_at = clock_timestamp()
      where id = p_log_id and owner_id = p_owner and project_id = p_id and status = 'staged'
     returning * into v_log;
     if not found then
@@ -85,11 +87,19 @@ begin
     if public.project_step_state(v_steps, v_log.n) is distinct from v_log.kind then
       raise exception 'the board does not show that change; nothing was changed' using errcode = 'PT409';
     end if;
-    -- Any change that was sent later and is on the board, whichever way it
-    -- went. One that changes nothing now undoes nothing, so it may pass.
-    if p_log_id is not null and public.project_step_state(v_before, v_log.n) is distinct from v_log.kind and exists (
+    if public.project_step_state(v_before, v_log.n) = v_log.kind then
+      -- The step was there already, so nothing happened to it: the log says
+      -- what was asked. A note, which every server can read, and the only kind
+      -- that names a step, so that it still counts below as sent after others.
+      update project_log set kind = 'note', text = case v_log.kind
+          when 'step_done' then format('asked to mark step %s done; it was already done', v_log.n)
+          when 'step_in_progress' then format('asked to mark step %s in progress; it was already in progress', v_log.n)
+          else format('asked to put step %s back to to do; it was already to do', v_log.n) end
+       where id = v_log.id returning * into v_log;
+    elsif p_log_id is not null and exists (
+      -- Any change that was sent later and was let through, whichever way it went.
       select 1 from project_log l where l.owner_id = p_owner and l.project_id = p_id and l.status = 'applied' and l.n = v_log.n
-        and l.kind in ('reopen_step', 'step_in_progress', 'step_done') and (l.created_at, l.id) > (v_log.created_at, v_log.id)
+        and l.kind in ('reopen_step', 'step_in_progress', 'step_done', 'note') and (l.created_at, l.id) > (v_log.created_at, v_log.id)
     ) then
       raise exception 'step % was changed again after this was sent', v_log.n using errcode = 'PT409', detail = v_title;
     end if;

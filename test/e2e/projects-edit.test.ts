@@ -76,7 +76,7 @@ test("the owner reopens, edits and deletes steps and renames the project, and ea
   const c = await mcp(h, (await personalToken(h, u, "read", "Claude")).token);
   const board = (await c.call("brain_project_read", { id })).text;
   assert.match(board, /Synthetic: tool shed/);
-  assert.match(board, /web: reopened step 2/);
+  assert.match(board, /web: put step 2 back to to do/);
   assert.match(board, /web: changed step 3 to: Synthetic: fit the felt roof/);
   assert.match(board, /web: deleted step 1/);
   assert.match(board, /web: renamed the project to "Synthetic: tool shed"/);

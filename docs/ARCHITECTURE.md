@@ -401,7 +401,10 @@ board is where things are.
 - **Changes are all-or-nothing.** A board change and its log row are written in one database
   function (`project_apply`), checked against the board's version, so two apps changing the same
   board can't overwrite each other, a board never changes without its log row, and a waiting change
-  approved twice at once is applied once (the second approval gets 404).
+  approved twice at once is applied once (the second approval gets 404). An approved change of a
+  step's state that finds the step there already is logged as a note of what was asked ("asked to
+  mark step 1 done; it was already done"), the only note with a step number: it still counts as
+  sent after older changes of that step. Each entry gets its own `applied_at`, also in a selection.
 - **Closing.** Close moves the project to `closing` and stores the outcome and cues, saves ONE
   episodic memory (summary `Project "<title>" closed: <first line of the outcome>`, the outcome,
   goal, steps, decisions and open blockers as its body, the cues given at close), then in one

@@ -25,7 +25,10 @@ after(async () => { await h.stop(); });
 const STATES = ["todo", "in_progress", "done"] as const;
 type State = typeof STATES[number];
 const KIND: Record<State, string> = { todo: "reopen_step", in_progress: "step_in_progress", done: "step_done" };
-const SAID: Record<State, string> = { todo: "reopened step 1", in_progress: "marked step 1 in progress", done: "marked step 1 done" };
+const SAID: Record<State, string> = { todo: "put step 1 back to to do", in_progress: "marked step 1 in progress", done: "marked step 1 done" };
+/** What the log says of an approved change that found the step there already. */
+const ALREADY: Record<State, string> = { todo: "asked to put step 1 back to to do; it was already to do",
+  in_progress: "asked to mark step 1 in progress; it was already in progress", done: "asked to mark step 1 done; it was already done" };
 const AT = "2026-12-02T12:00:00+00:00";
 const plain = { n: 1, text: "Synthetic: pour the base", done: false, done_by: null, done_at: null };
 /** A step as the server stores it, set by Blue. */
@@ -46,6 +49,15 @@ const app = async (u: User, name = "Claude", scope: "read" | "write" = "write") 
 const tap = (u: User, id: string, to: State, expect?: unknown, n = 1) => web(h, u, `/projects/${id}/update`, { body: { kind: KIND[to], text: null, n, expect } });
 const set = (u: User, body: object) => web(h, u, "/settings", { method: "PATCH", body });
 const approve = (u: User, logId: string) => web(h, u, `/projects/changes/${logId}/approve`, { method: "POST" });
+/** The history as the page and the apps get it, oldest first. */
+const history = async (u: User, id: string) => ((await web(h, u, `/projects/${id}`)).body.log as any[]).map(e => [e.actor, e.kind, e.n, e.text]);
+/** What the history must say once these changes were put on the board in this
+ *  order: that it moved where it moved, and nowhere else. */
+function happened(from: State, done: [actor: string, to: State][]): { end: State; log: unknown[][] } {
+  let at = from;
+  const log = done.map(([actor, to]) => { const moved = at !== to; at = to; return moved ? [actor, KIND[to], 1, null] : [actor, "note", 1, ALREADY[to]]; });
+  return { end: at, log };
+}
 const waiting = async (id: string) => (await logs(id)).filter(e => e.status === "staged");
 
 test("the table: each state by each change, by an app and by the owner, straight on, with Review on and while paused", async () => {
@@ -137,7 +149,7 @@ async function queue(u: User, from: State, kinds: State[]): Promise<{ id: string
 }
 const together = (u: User, ids: string[]) => web(h, u, "/review/bulk", { body: { action: "approve", items: ids.map(id => ({ kind: "change", id })) } });
 
-test("the table of waiting changes: every start, every pair, every order, one by one, in two selections and in one: the last one sent is what stays", async () => {
+test("the table of waiting changes: every start, every pair, every order, one by one, in two selections and in one: the last one sent is what stays, and the history says what happened", async () => {
   let u = await signUp(), cells = 0, selections = 0;
   for (const from of STATES) for (const first of STATES) for (const second of STATES) for (const newestFirst of [false, true]) for (const how of ["one by one", "two selections", "one selection"] as const) {
     const cell = `${from}: ${first}, then ${second}, ${newestFirst ? "newest first" : "in order"}, ${how}`;
@@ -152,27 +164,92 @@ test("the table of waiting changes: every start, every pair, every order, one by
     if (late) assert.match(answers[1].body.error, how === "one by one" ? /no longer fits the board \(step 1 was changed again after this was sent\); turn it down instead/
       : /^nothing was approved: step 1 of "Synthetic: garden shed" was changed again after a change you picked was sent\. Turn that one down/, cell);
     const [s] = (await row(id)).steps;
-    assert.equal(stateOf(s), second, cell);
+    const order = how === "one selection" || !newestFirst ? [0, 1] : late ? [1] : [1, 0];
+    const truth = happened(from, order.map(i => [ACTORS[i], [first, second][i]]));
+    assert.deepEqual([stateOf(s), truth.end], [second, second], cell);
+    assert.deepEqual(await history(u, id), truth.log, cell);
+    // Who the board names is who the history says moved it, or Blue from before.
+    const mover = truth.log.filter(e => e[1] !== "note").at(-1)?.[0] ?? "Blue";
+    if (second !== "todo") assert.equal(s.done_by ?? s.started_by, mover, cell);
     assert.deepEqual((await waiting(id)).map(e => e.id), late ? [ids[0]] : [], `${cell}: what is refused stays, to be turned down`);
     cells++;
   }
   assert.equal(cells, 162);
 });
 
-test("three waiting changes approved in any of the six orders end on the newest one approved", async () => {
+test("three waiting changes approved in any of the six orders end on the newest one approved, with the history that happened", async () => {
   const u = await signUp();
   for (const from of STATES) for (const kinds of [["done", "todo", "in_progress"], ["in_progress", "done", "todo"], ["done", "in_progress", "done"], ["todo", "in_progress", "todo"]] as State[][])
     for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
       const { id, ids } = await queue(u, from, kinds);
       let newest = -1, state: State = from;
+      const on: [string, State][] = [];
       for (const i of order) {
         const cell = `${from}: ${kinds} in order ${order}, at ${i}`, stale = i < newest && kinds[i] !== state;
         assert.equal((await approve(u, ids[i])).status, stale ? 409 : 200, cell);
+        if (!stale) on.push([ACTORS[i % 2], kinds[i]]);
         if (i > newest) { newest = i; state = kinds[i]; }
         assert.equal(stateOf((await row(id)).steps[0]), state, cell);
       }
       assert.equal(state, kinds[2]);
+      assert.deepEqual(await history(u, id), happened(from, on).log, `${from}: ${kinds} in order ${order}`);
     }
+  // And picked together, whatever the order of picking.
+  for (const from of STATES) for (const kinds of [["done", "todo", "in_progress"], ["todo", "done", "todo"], ["done", "done", "done"]] as State[][]) {
+    const { id, ids } = await queue(u, from, kinds), cell = `${from}: ${kinds} together`;
+    assert.equal((await together(u, [ids[2], ids[0], ids[1]])).status, 200, cell);
+    assert.deepEqual(await history(u, id), happened(from, kinds.map((k, i) => [ACTORS[i % 2], k])).log, cell);
+  }
+});
+
+test("an approved change that changes nothing says so to apps and in the answer, and still keeps an older one off the board", async () => {
+  const u = await signUp(), [blue, red] = [await app(u, "Blue"), await app(u, "Red")];
+  await set(u, { review_writes: true });
+  const ask = (c: typeof blue, id: string, to: State) => c.call("brain_project_update", { id, change: KIND[to], step: 1 });
+  for (const from of STATES) for (const to of STATES) {
+    if (from === to) continue;
+    const id = await put(u, from), cell = `${from}: Blue asks for ${to}, Red takes it back`;
+    await ask(blue, id, to); await ask(red, id, from);
+    const [first, back] = (await waiting(id)).map(e => e.id);
+    const r = await approve(u, back);
+    assert.deepEqual([r.status, r.body.entry.kind, r.body.entry.n, r.body.entry.text, r.body.entry.status], [200, "note", 1, ALREADY[from], "applied"], cell);
+    assert.deepEqual((await row(id)).steps, [STORED[from]], `${cell}: the step is as it was, and whose it was`);
+    const text = (await blue.call("brain_project_read", { id })).text;
+    assert.match(text, new RegExp(`Red: ${ALREADY[from]}$`, "m"), cell);
+    assert.ok(!text.includes(`: ${SAID[from]}`) && !text.includes(`: ${SAID[to]}`), `${cell}: ${text}`);
+    assert.equal((await approve(u, first)).status, 409, cell);
+    assert.equal((await together(u, [first])).status, 409, cell);
+    assert.deepEqual(await history(u, id), [["Red", "note", 1, ALREADY[from]]], cell);
+    // What is sent after it goes on as usual.
+    await web(h, u, `/projects/changes/${first}/reject`, { method: "POST" });
+    await ask(blue, id, to);
+    assert.equal((await approve(u, (await waiting(id))[0].id)).status, 200, cell);
+    assert.deepEqual((await history(u, id)).at(-1), ["Blue", KIND[to], 1, null], cell);
+  }
+  // An app's own note is no such line, whatever it says: it names no step and holds nothing back.
+  const id = await put(u), one = ALREADY.todo;
+  await ask(blue, id, "done");
+  await red.call("brain_project_update", { id, change: "note", text: one, step: 1 });
+  const [done, note] = (await waiting(id)).map(e => e.id);
+  assert.equal((await approve(u, note)).status, 200);
+  assert.equal((await approve(u, done)).status, 200);
+  assert.deepEqual(await history(u, id), [["Red", "note", null, one], ["Blue", "step_done", 1, null]]);
+  assert.match((await blue.call("brain_project_read", { id })).text, /Red: note:\n\| asked to put step 1/);
+  await set(u, { review_writes: false });
+  await blue.close(); await red.close();
+});
+
+test("changes approved together are in the history in the order they went on, each at its own time", async () => {
+  const u = await signUp(), id = await put(u), ids: string[] = [], texts = [..."abcdefgh"].map(x => `Synthetic: next ${x}`);
+  for (const text of texts) {
+    const { data, error } = await admin().from("project_log").insert({ owner_id: u.id, project_id: id, actor: "Blue", kind: "next_step", text, status: "staged" }).select("id").single();
+    assert.ifError(error);
+    ids.push(data!.id);
+  }
+  assert.equal((await together(u, ids)).status, 200);
+  assert.deepEqual((await history(u, id)).map(e => e[3]), texts);
+  assert.equal((await row(id)).next_step, texts.at(-1));
+  assert.equal(new Set((await logs(id)).map(e => e.applied_at)).size, texts.length);
 });
 
 test("waiting changes and the owner's own: what the owner did after a change was sent stays, and the rest of a selection waits with a refused one", async () => {
@@ -225,6 +302,11 @@ test("waiting changes and the owner's own: what the owner did after a change was
   assert.equal((await approve(u, first)).status, 200);
   assert.equal(stateOf((await row(free)).steps[0]), "in_progress");
 
+  // Only what waited can come too late: a tap goes on, even if the database gave a change it waited behind a later time.
+  const ahead = await put(u, "in_progress");
+  await admin().from("project_log").insert({ owner_id: u.id, project_id: ahead, actor: "Blue", kind: "step_in_progress", n: 1, status: "applied", applied_at: AT, created_at: new Date(Date.now() + 60_000).toISOString() });
+  assert.equal((await tap(u, ahead, "done", "in_progress")).status, 200);
+
   // Sent in the same instant: the ids settle which is newer, the same way one by one and together.
   const same = await queue(u, "todo", ["in_progress", "done"]);
   await admin().from("project_log").update({ created_at: AT }).in("id", same.ids);
@@ -272,7 +354,7 @@ test("a page from before says only done or not done: unticking never clears a st
   }
   // An app isn't a page: it names the state it wants, and may say so for a step in progress.
   const c = await app(u), id = await put(u, "in_progress");
-  assert.match((await c.call("brain_project_update", { id, change: "reopen_step", step: 1 })).text, /^updated .*: reopened step 1/);
+  assert.match((await c.call("brain_project_update", { id, change: "reopen_step", step: 1 })).text, /^updated .*: put step 1 back to to do/);
   await c.close();
 });
 
@@ -284,7 +366,14 @@ test("the older server on this database: what it can't put on the board is refus
   for (const from of STATES) for (const to of STATES) {
     const { id, ids: [e] } = await queue(u, from, [to]), cell = `${from} to ${to}, no fields`;
     const r = await old(id, 0, KIND[to], {}, e);
-    if (from === to) { assert.ifError(r.error); continue; }
+    if (from === to) {
+      assert.ifError(r.error);
+      assert.deepEqual(await history(u, id), [["Claude", "note", 1, ALREADY[to]]], cell);
+      // Straight on, when two of them do the same at once, is no different.
+      assert.ifError((await old(id, 1, KIND[to], {}, null)).error);
+      assert.deepEqual((await history(u, id))[1], ["Claude", "note", 1, ALREADY[to]], cell);
+      continue;
+    }
     assert.equal(r.error?.code, "PT409", cell);
     assert.deepEqual([(await row(id)).steps, (await row(id)).version, (await logs(id)).map(l => l.status)], [[STORED[from]], 0, ["staged"]], cell);
     // Straight on is no different.
@@ -335,7 +424,9 @@ test("the migration: nothing on a board or in its log changes going forward, and
   const two = { ...STORED.in_progress, n: 2, text: "Synthetic: build the frame" };
   await admin().from("projects").update({ steps: [STORED.done, two, { ...plain, n: 3 }], last_step_n: 3 }).eq("id", ids.in_progress);
   const line = (kind: string, n: number | null, status: string) => ({ owner_id: u.id, project_id: ids.in_progress, actor: "Blue", kind, n, status, applied_at: status === "applied" ? AT : null });
-  const { error } = await admin().from("project_log").insert([line("step_in_progress", 2, "applied"), line("step_in_progress", 3, "staged"), line("step_done", 1, "applied"), line("reopen_step", 1, "staged")]);
+  const { error } = await admin().from("project_log").insert([line("step_in_progress", 2, "applied"), line("step_in_progress", 3, "staged"), line("step_done", 1, "applied"),
+    line("reopen_step", 1, "applied"), line("reopen_step", 1, "staged"), line("step_done", 3, "staged"), line("step_done", 1, "staged"),
+    { ...line("note", 1, "applied"), text: ALREADY.todo }, { ...line("note", null, "staged"), text: "Synthetic: a note" }]);
   assert.ifError(error);
   const snapshot = async () => ({ rows: await Promise.all(Object.values(ids).map(row)), log: await logs(ids.in_progress) });
   const BEFORE = readFileSync("supabase/migrations/20270106000000_project_owner_edits.sql", "utf8");
@@ -353,8 +444,21 @@ test("the migration: nothing on a board or in its log changes going forward, and
     const back = await snapshot();
     assert.deepEqual([back.rows[0], back.rows[2]], [before.rows[0], before.rows[2]], "boards with no step in progress are untouched");
     assert.deepEqual(back.rows[1], { ...before.rows[1], version: before.rows[1].version + 1, steps: [STORED.done, { ...plain, n: 2, text: two.text }, { ...plain, n: 3 }] }, "in order, back to to do, not moved up the list");
-    const noted = (e: any) => e.kind === "step_in_progress" ? { ...e, kind: "note", n: null, text: `marked step ${e.n} in progress` } : e;
+    // What happened stays said. What only waits says that it was asked, and the older server can't make it say more.
+    const noted = (e: any) => e.status === "applied" ? (e.kind === "step_in_progress" ? { ...e, kind: "note", n: null, text: `marked step ${e.n} in progress` } : e)
+      : e.kind === "step_in_progress" ? { ...e, kind: "note", n: null, text: `asked to mark step ${e.n} in progress` }
+      : e.kind === "reopen_step" ? { ...e, kind: "note", n: null, text: `asked to put step ${e.n} back to to do` }
+      : e.kind === "step_done" && e.n === 1 ? { ...e, kind: "note", n: null, text: "asked to mark step 1 done" } : e;
     assert.deepEqual(back.log, before.log.map(noted));
+    // That server sends no fields for a note; the board stays, and the log says no more than was asked.
+    for (const e of back.log.filter(e => e.status === "staged" && e.kind === "note")) {
+      const steps = (await row(ids.in_progress)).steps, { error } = await admin().rpc("project_apply", { p_owner: u.id, p_id: ids.in_progress,
+        p_version: (await row(ids.in_progress)).version, p_fields: {}, p_actor: "Blue", p_kind: "note", p_text: e.text, p_n: null, p_log_id: e.id });
+      assert.ifError(error);
+      assert.deepEqual([(await row(ids.in_progress)).steps, (await logs(ids.in_progress)).find(l => l.id === e.id).text], [steps, e.text]);
+      assert.match(e.text, /^asked to|^Synthetic/);
+    }
+    const old = await snapshot();
     // The new server on the older database: that one change fails whole, and the other two work.
     const failed = await tap(u, ids.todo, "in_progress", "todo");
     assert.equal(failed.status, 500);
@@ -362,7 +466,7 @@ test("the migration: nothing on a board or in its log changes going forward, and
     assert.equal((await tap(u, ids.todo, "done", "todo")).status, 200);
     assert.equal((await tap(u, ids.todo, "todo", "done")).status, 200);
     psql(`begin;\n${UP}\ncommit;`);
-    assert.deepEqual(await snapshot().then(s => [s.rows[1], s.rows[2], s.log]), [back.rows[1], back.rows[2], back.log], "forwards changes no row");
+    assert.deepEqual(await snapshot().then(s => [s.rows[1], s.rows[2], s.log]), [old.rows[1], old.rows[2], old.log], "forwards changes no row");
   } finally {
     // Whatever failed above, the next file finds the database as the migrations leave it.
     psql(`begin;\n${UP}\n${RECORD}\ncommit;`);

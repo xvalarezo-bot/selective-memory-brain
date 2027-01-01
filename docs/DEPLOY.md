@@ -416,7 +416,8 @@ database check each change of a step's state against the board it ends on, and c
 in progress is refused until it is there. The server before this one may keep running meanwhile. It can't approve "in progress", or an
 app's "back to to do" on a step that is in progress: that is refused, nothing changes, and the change stays in Review for the new
 server. It shows a step in progress as to do, and can't word its log line. To undo, put the server before this one back, then run
-`supabase/rollback/20270131000000_step_in_progress_down.sql`: steps in progress go back to to do.
+`supabase/rollback/20270131000000_step_in_progress_down.sql`: steps in progress go back to to do, and an app's "in progress", "back to
+to do" or "done" on a step that is done becomes, while it waits in Review, a note of what was asked.
 
 ## Limits for a shared server
 

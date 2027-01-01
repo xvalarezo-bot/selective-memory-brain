@@ -1,8 +1,11 @@
 -- Undoes 20270131000000_step_in_progress.sql. Put the server before it back first.
 -- That server knows only to do and done. A step in progress goes back to to do,
 -- and who was on it since when is lost from the board. Each log line that
--- marked a step in progress stays as a note saying so, and one still waiting
--- for review waits as that note.
+-- marked a step in progress stays as a note saying so. That server can't put an
+-- app's "in progress" or "back to to do" on a board as this one does, and logs
+-- a "done" as if it happened when the step is done already. So of the changes
+-- still waiting for review, those wait as notes of what was asked: approving
+-- one changes no step.
 begin;
 -- Only the steps change: the board isn't moved up the list as if it were new.
 alter table public.projects disable trigger projects_updated_at;
@@ -10,7 +13,11 @@ update public.projects p set version = version + 1, steps =
     (select jsonb_agg(s - 'started_by' - 'started_at' order by i) from jsonb_array_elements(p.steps) with ordinality x(s, i))
   where steps @? '$[*].started_at';
 alter table public.projects enable trigger projects_updated_at;
-update public.project_log set kind = 'note', text = 'marked step ' || n || ' in progress', n = null where kind = 'step_in_progress';
+update public.project_log l set kind = 'note', n = null, text = case when l.status = 'applied' then format('marked step %s in progress', l.n)
+    when l.kind = 'step_in_progress' then format('asked to mark step %s in progress', l.n)
+    when l.kind = 'step_done' then format('asked to mark step %s done', l.n) else format('asked to put step %s back to to do', l.n) end
+  from public.projects p where p.id = l.project_id and (l.kind = 'step_in_progress' or (l.status = 'staged' and (l.kind = 'reopen_step'
+    or (l.kind = 'step_done' and public.project_step_state(p.steps, l.n) = 'step_done'))));
 alter table public.project_log drop constraint project_log_kind_check, add constraint project_log_kind_check check (kind in
   ('opened', 'note', 'add_step', 'step_done', 'next_step', 'add_blocker', 'clear_blocker', 'decision',
    'reopen_step', 'edit_step', 'delete_step', 'rename')) not valid;
