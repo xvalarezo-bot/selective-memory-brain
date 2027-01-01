@@ -523,6 +523,7 @@ const en = {
     stepNow: (text: string, state: "todo" | "in_progress" | "done") =>
       `${text}: now ${state === "done" ? "done" : state === "in_progress" ? "in progress" : "to do"}`,
     stepMoved: "That step was changed in another tab or app before you tapped it, so your tap changed nothing. The board now shows where it stands.",
+    stepSavedUnseen: "Your tap was saved, but the board couldn't be refreshed, so what you see may be out of date. Try again refreshes it.",
     startedBy: (actor: string, when: string) => `in progress · ${actor} · ${when}`,
     edit: "Edit",
     editStep: (text: string) => `Edit step: ${text}`,
@@ -1728,6 +1729,7 @@ const es: Strings = {
     stepNow: (text, state) =>
       `${text}: ahora ${state === "done" ? "hecho" : state === "in_progress" ? "en curso" : "por hacer"}`,
     stepMoved: "Ese paso cambió en otra pestaña o app antes de que lo tocaras, así que tu toque no cambió nada. El tablero ya muestra cómo está.",
+    stepSavedUnseen: "Tu toque se guardó, pero el tablero no se pudo actualizar, así que lo que ves puede estar desactualizado. Reintentar lo actualiza.",
     startedBy: (actor, when) => `en curso · ${actor} · ${when}`,
     edit: "Editar",
     editStep: text => `Editar paso: ${text}`,

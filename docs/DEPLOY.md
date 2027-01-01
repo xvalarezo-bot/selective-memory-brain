@@ -411,9 +411,12 @@ job stays as it is. A backup made before this migration holds the short lists: r
 up to `20270129000000`, then run this one. To undo, put the server before this one back, then run
 `supabase/rollback/20270130000000_approve_keeps_update_down.sql`; its first lines say what that loses.
 
-`20270131000000_step_in_progress` goes in the same way, before the server: it lets a project's log say that a step was marked in
-progress, and changes no row. In the other order that one change is refused until it is there. To undo, put the server before
-this one back, then run `supabase/rollback/20270131000000_step_in_progress_down.sql`: steps in progress go back to to do.
+`20270131000000_step_in_progress` goes in before the server. It lets a project's log say that a step was marked in progress, has the
+database check each change of a step's state against the board it ends on, and changes no row. In the other order, marking a step
+in progress is refused until it is there. The server before this one may keep running meanwhile. It can't approve "in progress", or an
+app's "back to to do" on a step that is in progress: that is refused, nothing changes, and the change stays in Review for the new
+server. It shows a step in progress as to do, and can't word its log line. To undo, put the server before this one back, then run
+`supabase/rollback/20270131000000_step_in_progress_down.sql`: steps in progress go back to to do.
 
 ## Limits for a shared server
 

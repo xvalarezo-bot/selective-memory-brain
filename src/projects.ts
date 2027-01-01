@@ -274,7 +274,7 @@ function unchanged(p: Project, n: number | null): UpdateResult {
 }
 
 function staleStep(n: number) {
-  return new BrainError(`step ${n} was changed somewhere else since you saw it; nothing was changed. Look at it again first.`, 409);
+  return new BrainError(`step ${n} was changed somewhere else since you saw it; nothing was changed. Reload the page and look at it again first.`, 409);
 }
 
 /** The step an app is on: the first one in progress, or else the first to do. */
@@ -282,17 +282,12 @@ export function currentStep(p: Project): Step | null {
   return p.steps.find(s => stepState(s) === "in_progress") ?? p.steps.find(s => !s.done) ?? null;
 }
 
-/** Refuses a waiting change that would take a step back past a newer one: an
- *  app's older "in progress", approved after the same step was marked done.
- *  Read after the board, so a change that lands later fails on its version. */
-export async function assertNotOvertaken(db: SupabaseClient, ownerId: string, p: Project,
-  e: Pick<LogEntry, "kind" | "n" | "created_at">): Promise<void> {
-  const step = p.steps.find(s => s.n === e.n);
-  if (!step || !isStateKind(e.kind) || STEP_STATES.indexOf(KIND_STATE[e.kind]) >= STEP_STATES.indexOf(stepState(step))) return;
-  const { data, error } = await db.from("project_log").select("id").eq("owner_id", ownerId).eq("project_id", p.id)
-    .eq("status", "applied").eq("n", e.n!).in("kind", STATE_KINDS).gt("created_at", e.created_at).limit(1);
-  fail("read newer step changes", error);
-  if (data!.length) throw new BrainError(`step ${e.n} was changed again after this was sent`, 409);
+/** project_apply refused a waiting change because a change of the same step
+ *  that was sent after it is on the board already: which step, and of which
+ *  project. Null for any other error. */
+export function overtaken(error: { code?: string; message: string; details?: string | null } | null): { step: string; title: string } | null {
+  const m = error?.code === "PT409" ? /^(step \d+) was changed again after this was sent$/.exec(error.message) : null;
+  return m && { step: m[1], title: error!.details ?? "" };
 }
 
 export class Projects {
@@ -434,7 +429,6 @@ export class Projects {
       const p = await this.active(id);
       const changed = applyChange(p, ch, actor, new Date().toISOString());
       if (!changed && !waiting && isStateKind(ch.kind)) return unchanged(p, ch.n);
-      if (waiting) await assertNotOvertaken(this.db, this.ownerId, p, waiting);
       // A note, and a waiting change the board already shows, still count as
       // an update.
       const fields = changed ?? {};
@@ -443,6 +437,8 @@ export class Projects {
         p_actor: actor.slice(0, 64) || "unknown", p_kind: ch.kind, p_text: ch.text, p_n: ch.n, p_log_id: waiting?.id ?? null,
       });
       if (error && /no change waiting/.test(error.message)) throw new BrainError("no change waiting for review with that id", 404);
+      const newer = overtaken(error);
+      if (newer) throw new BrainError(`${newer.step} was changed again after this was sent`, 409);
       fail("update project", error);
       if (data) {
         const project = await this.get(id);
@@ -453,6 +449,15 @@ export class Projects {
     throw new BrainError("the board kept changing while saving; try again", 409);
   }
 
+  /** Does the newest change waiting for this step ask for another state than
+   *  this one? Then this one takes it back, even if the board is already there. */
+  private async takesBack(id: string, ch: { kind: UpdateKind; n: number | null }): Promise<boolean> {
+    const { data, error } = await this.db.from("project_log").select("kind").eq("owner_id", this.ownerId).eq("project_id", id)
+      .eq("status", "staged").eq("n", ch.n!).in("kind", STATE_KINDS).order("created_at", { ascending: false }).order("id", { ascending: false }).limit(1);
+    fail("read waiting changes", error);
+    return !!data!.length && data![0].kind !== ch.kind;
+  }
+
   /** One change per call: a note, a step, a step's state, the next step, a
    *  blocker added or cleared, or a decision. From an AI app while review is
    *  on, the change waits for the owner and the board stays as it is. */
@@ -461,18 +466,25 @@ export class Projects {
     if (opts.fromApp && (OWNER_KINDS as readonly string[]).includes(String(change.kind)))
       throw new BrainError(`change must be one of ${UPDATE_KINDS.join(", ")}; only the owner can rename a project or edit or delete a step, in the web app`);
     const ch = parseChange(change);
+    // A page from before there was an "in progress" says nothing of what it
+    // showed. Its tick showed done or not done, and only a ticked step can be
+    // unticked: a step in progress is not what it saw.
+    if (!opts.fromApp && ch.kind === "reopen_step") ch.expect ??= "done";
     const settings = await this.brain.settings();
     const p = await this.active(id);
     if ((await this.logCount(id)) >= PROJECT_LIMITS.logEntries)
       throw new BrainError(`this project's log is full (${PROJECT_LIMITS.logEntries} entries); close it and open a new one`, 403);
-    // Setting a step to the state it is in is harmless: nothing changes, nothing is logged.
-    if (isStateKind(ch.kind) && p.steps.some(st => st.n === ch.n && stepState(st) === KIND_STATE[ch.kind as StateKind]))
-      return unchanged(p, ch.n);
+    // Setting a step to the state it is in is harmless: nothing changes,
+    // nothing is logged. But with a change waiting that the app now takes
+    // back, this one waits after it.
+    const review = !!opts.fromApp && settings.review_writes;
+    if (isStateKind(ch.kind) && p.steps.some(st => st.n === ch.n && stepState(st) === KIND_STATE[ch.kind as StateKind])
+      && !(review && await this.takesBack(id, ch))) return unchanged(p, ch.n);
     // The owner's fixes that change nothing (saving the same words) aren't
     // logged either.
     if ((OWNER_KINDS as readonly string[]).includes(ch.kind) && applyChange(p, ch, actor, new Date().toISOString()) === null)
       return { project: p, entry: null, staged: false };
-    if (opts.fromApp && settings.review_writes) {
+    if (review) {
       // Check it against the board now, so a change that can't apply is refused
       // at once instead of waiting for review.
       applyChange(p, ch, actor, new Date().toISOString());
@@ -665,7 +677,7 @@ export class Projects {
 
   /** The owner lets a change an app sent onto the board. It is applied to the
    *  board as it is now; if it no longer fits (its blocker was cleared, say,
-   *  or it would take a step back past a newer change), it is refused and
+   *  or a change of the same step sent after it is on already), it is refused and
    *  stays waiting so the owner can turn it down. */
   async approveChange(logId: string): Promise<UpdateResult> {
     const entry = await this.stagedChange(logId);

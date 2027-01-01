@@ -3,7 +3,7 @@ import { z } from "zod";
 import { BrainError, isUuid } from "./brain.js";
 import { MemoryChanged, ReauthRequired } from "./brain-core.js";
 import { LINKS_PER_MEMORY } from "./neighbors.js";
-import { applyChange, assertNotOvertaken, isStateKind, PROJECT_COLUMNS, type Project, type LogEntry } from "./projects.js";
+import { applyChange, isStateKind, overtaken, PROJECT_COLUMNS, type Project, type LogEntry } from "./projects.js";
 
 const request = z.strictObject({
   action: z.enum(["approve", "reject"]),
@@ -18,13 +18,14 @@ const request = z.strictObject({
 const gone = () => new BrainError("An item is no longer waiting for review.", 404);
 
 /** Changes of a step's state go first, in the order they were sent, whatever
- *  order they were picked in, so "in progress" can't undo the "done" sent after
- *  it. They touch nothing the other changes do, which keep their order. */
+ *  order they were picked in, so the last one sent is the one that stays, as
+ *  project_apply asks. They touch nothing the other changes do, which keep
+ *  their order. */
 function inOrderSent(ids: string[], entries: Map<string, LogEntry>): string[] {
   const sent = (id: string) => entries.get(id)!.created_at;
   const isState = (id: string) => isStateKind(entries.get(id)!.kind);
   return [
-    ...ids.filter(isState).sort((a, b) => Date.parse(sent(a)) - Date.parse(sent(b)) || (sent(a) < sent(b) ? -1 : 1)),
+    ...ids.filter(isState).sort((a, b) => Date.parse(sent(a)) - Date.parse(sent(b)) || (sent(a) + a < sent(b) + b ? -1 : 1)),
     ...ids.filter(id => !isState(id)),
   ];
 }
@@ -48,7 +49,6 @@ async function prepareChanges(db: SupabaseClient, owner: string, ids: string[]) 
     const e = entries.get(id)!;
     const p = boards.get(e.project_id);
     if (!p || e.kind === "opened") throw gone();
-    await assertNotOvertaken(db, owner, p, e);
     const fields = applyChange(p, { kind: e.kind, text: e.text, n: e.n }, e.actor, new Date().toISOString()) ?? {};
     patches.set(id, { version: p.version, fields });
     boards.set(p.id, { ...p, ...fields, version: p.version + 1 });
@@ -91,6 +91,8 @@ export async function reviewBulk(db: SupabaseClient, owner: string, body: unknow
     p_max_per_memory: LINKS_PER_MEMORY, p_max_links: maxLinks,
   });
   if (error) {
+    const newer = overtaken(error);
+    if (newer) throw new BrainError(`nothing was approved: ${newer.step} of "${newer.title}" was changed again after a change you picked was sent. Turn that one down, then approve the rest.`, 409);
     if (error.code === "PT410" && isUuid(error.details)) throw new MemoryChanged(error.details);
     if (error.code === "P0002") throw gone();
     if (error.code === "PT423") throw new BrainError("Memory is paused.", 423);

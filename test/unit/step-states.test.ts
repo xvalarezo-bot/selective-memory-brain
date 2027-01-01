@@ -53,7 +53,7 @@ test("a change of state names a step that is there and a state that exists", () 
 });
 
 test("a step the older server marked done while it was in progress is done, and reopening it leaves nothing behind", () => {
-  // That server kept the two fields it didn't know.
+  // That server keeps the two fields it doesn't know; project_apply drops them, and so does this.
   const mixed: Step = { ...DOING, done: true, done_by: "web", done_at: NOW };
   assert.equal(stepState(mixed), "done");
   assert.equal(applyChange(board(mixed), parseChange({ kind: "step_done", n: 1 }), "Claude", NOW), null);

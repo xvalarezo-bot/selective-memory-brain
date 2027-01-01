@@ -395,7 +395,8 @@ board is where things are.
   one twice changes nothing the second time, and an app that starts a step another one already has
   is told who has it and since when. A tap in the web app goes from to do to in progress to done and
   back; it also sends the state it was made on (`expect`), and is refused (409) when the step has
-  moved since. A step in progress carries `started_by` and `started_at`; no other step has them, so
+  moved since. A page from before sends no state, so its untick counts as made on a step it saw done.
+  `project_apply` refuses a change of state that the board it ends on doesn't show. A step in progress carries `started_by` and `started_at`; no other step has them, so
   boards from before look and read the same.
 - **Changes are all-or-nothing.** A board change and its log row are written in one database
   function (`project_apply`), checked against the board's version, so two apps changing the same
@@ -425,9 +426,10 @@ board is where things are.
 - **Review.** With review on, a project an app opens waits as `staged` and an app's change waits
   as a `staged` log row; the board stays as it is until the owner approves. A waiting change is
   checked against the board when it is sent, and again when approved: one that no longer fits is
-  refused and stays waiting for the owner to turn down. So is one that would take a step back past a
-  change sent after it, such as an app's "in progress" approved after its "done"; approved together,
-  a step's changes go on in the order they were sent. Apps can't close a project while review is
+  refused and stays waiting for the owner to turn down. So is one that would change
+  a step's state after a change sent later is on already (`project_apply` checks it, so one by one
+  and in a selection agree); picked together, a step's changes go on in the order they were sent. An
+  app can take back a change that waits: the one that says so waits after it. Apps can't close a project while review is
   on (409 with a message saying so), because the closing summary is a memory the owner hasn't
   approved; the owner closes it in the web app. What the owner does in the web app never waits.
 - **Export and import.** Export includes `projects` and `project_log`. Import restores memories

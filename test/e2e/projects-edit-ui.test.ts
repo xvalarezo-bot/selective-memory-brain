@@ -250,6 +250,78 @@ test("while paused, tapping, Edit, Delete and Rename are all turned off", async 
     assert.equal((el as HTMLButtonElement | null)?.disabled, true, el?.outerHTML ?? "missing");
 });
 
+for (const lang of ["EN", "ES"] as const) {
+  const now = lang === "EN" ? { todo: ": now to do", in_progress: ": now in progress", done: ": now done" } : { todo: ": ahora por hacer", in_progress: ": ahora en curso", done: ": ahora hecho" };
+  const text = "Synthetic: build the frame", said = () => byTest("step-said")!.textContent;
+  test(`${lang}: what is announced after a tap is the state the board shows, whatever happened before it was read again`, async () => {
+    await setLang(lang);
+    for (const from of ["todo", "in_progress", "done"] as const) for (const other of ["todo", "in_progress", "done", "gone"] as const) {
+      setState(project.steps[1], from, "web");
+      fake.api = projectApi;
+      await open();
+      // Saved, and then another writer gets in before the page reads the board.
+      fake.api = (path, init) => {
+        const r = projectApi(path, init);
+        if (init.method === "POST") { if (other === "gone") project.steps = project.steps.filter((s: any) => s.n !== 2); else setState(project.steps[1], other, "Blue"); }
+        return r;
+      };
+      const kept = project.steps;
+      await click(tapOn(text));
+      await settle();
+      assert.equal(said(), other === "gone" ? "" : text + now[other], `${from}, then ${other}`);
+      assert.equal(shown(text), other === "gone" ? undefined : other);
+      // It is never left standing beside a board that says otherwise.
+      if (other !== "gone") {
+        fake.api = (path, init) => { if (init.method === "POST") setState(project.steps[1], "todo", "Blue"); return projectApi(path, init); };
+        await click(tapOn("fit the roof"));
+        await settle();
+        assert.ok(!said()!.startsWith(text), said()!);
+      }
+      project.steps = kept;
+    }
+    await setLang("EN");
+  });
+
+  test(`${lang}: a tap that was saved while the board can't be read says so, announces nothing, and Try again shows and announces what is there`, async () => {
+    await setLang(lang);
+    await open();
+    let down = true;
+    fake.api = (path, init) => down && init.method === "GET" && path.startsWith("/projects/") ? json({ error: "Synthetic: offline" }, 503) : projectApi(path, init);
+    await click(tapOn(text));
+    await until("told", () => document.querySelector("[role=alert]")?.textContent?.includes(lang === "EN" ? "Your tap was saved, but the board couldn't be refreshed" : "Tu toque se guardó, pero el tablero no se pudo actualizar"));
+    assert.deepEqual([said(), shown(text), stateOf(project.steps[1])], ["", "todo", "in_progress"]);
+    setState(project.steps[1], "done", "Blue");
+    down = false;
+    await click(byTest("error-retry"));
+    await until("refreshed", () => shown(text) === "done");
+    assert.equal(said(), text + now.done);
+    assert.equal(document.querySelector("[role=alert]"), null);
+    assert.equal(calls.length, 1, "Try again only reads");
+    await setLang("EN");
+  });
+}
+
+test("the announcement goes when the board is read again for anything else", async () => {
+  await open();
+  await click(tapOn("build the frame"));
+  await until("announced", () => byTest("step-said")!.textContent === "Synthetic: build the frame: now in progress");
+  setState(project.steps[1], "done", "Blue");
+  confirmAnswer = true;
+  await click(button("Delete", step("fit the roof")!));
+  await until("deleted", () => !step("fit the roof"));
+  assert.deepEqual([shown("build the frame"), byTest("step-said")!.textContent], ["done", ""]);
+});
+
+test("a tap refused for another reason than a change of that step gives the server's reason", async () => {
+  await open();
+  const busy = "the board kept changing while saving; try again";
+  fake.api = (path, init) => init.method === "POST" ? json({ error: busy }, 409) : projectApi(path, init);
+  await click(tapOn("build the frame"));
+  await until("told", () => document.querySelector("[role=alert]")?.textContent?.includes(busy));
+  assert.ok(!document.querySelector("[role=alert]")!.textContent!.includes("another tab"));
+  assert.equal(byTest("step-said")!.textContent, "");
+});
+
 test("taps while one is being saved send nothing more, and the step is not turned off meanwhile", async () => {
   await open();
   let release!: () => void;
