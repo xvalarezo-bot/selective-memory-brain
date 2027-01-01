@@ -28,6 +28,17 @@ jobs:
 
       - run: npm ci
 
+      # The model library is an optional dependency, so when its download fails
+      # npm leaves it out without an error, and a later step fails for no clear reason.
+      - name: Check that the model library was installed
+        run: |
+          have() { [ -f node_modules/@huggingface/transformers/package.json ]; }
+          if ! have; then
+            echo "::warning::npm ci left out @huggingface/transformers. Installing once more."
+            npm ci
+            have || { echo "::error::@huggingface/transformers is still missing after a second npm ci."; exit 1; }
+          fi
+
       - run: npm run typecheck
 
       - run: npm test
@@ -55,6 +66,15 @@ jobs:
           cache: npm
 
       - run: npm ci
+
+      - name: Check that the model library was installed
+        run: |
+          have() { [ -f node_modules/@huggingface/transformers/package.json ]; }
+          if ! have; then
+            echo "::warning::npm ci left out @huggingface/transformers. Installing once more."
+            npm ci
+            have || { echo "::error::@huggingface/transformers is still missing after a second npm ci."; exit 1; }
+          fi
 
       # The two-window tests run in Firefox as well as in the runner's Chrome.
       # Only the shard that has them installs it: the build that playwright-core,
@@ -147,6 +167,15 @@ jobs:
           cache: npm
 
       - run: npm ci
+
+      - name: Check that the model library was installed
+        run: |
+          have() { [ -f node_modules/@huggingface/transformers/package.json ]; }
+          if ! have; then
+            echo "::warning::npm ci left out @huggingface/transformers. Installing once more."
+            npm ci
+            have || { echo "::error::@huggingface/transformers is still missing after a second npm ci."; exit 1; }
+          fi
 
       # The ~25 MB model is downloaded once and reused by later runs.
       - name: Restore the embedding model
