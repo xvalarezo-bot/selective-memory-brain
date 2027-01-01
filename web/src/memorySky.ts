@@ -309,6 +309,19 @@ export function breath(phase: number, id: string): number {
   return Math.sin(phase / LOOP_MS * Math.PI * 2 * beats + start);
 }
 
+/** A wake, start to rest: the stars light within BLOOM_MS, then their glow swells
+ * and sinks in three soft beats, each weaker than the last, until FLARE_MS. */
+export const BLOOM_MS = 1300;
+export const FLARE_MS = 4400;
+const BEAT_MS = 1150;
+/** How far one star's glow has swollen (0 to 1), `ms` after the wake began. It
+ * starts and ends at exactly 0, so the flare settles into the plain woken glow. */
+export function flare(ms: number, place: number, count: number): number {
+  const t = ms - (count > 1 ? .4 * BLOOM_MS * place / (count - 1) : 0);
+  if (t <= 0 || ms >= FLARE_MS) return 0;
+  return 1.4 * Math.exp(-t / 1600) * (.5 - .5 * Math.cos(t / BEAT_MS * Math.PI * 2)) * smooth((FLARE_MS - ms) / 900);
+}
+
 /** How far awake one star is (0 to 1) while a wake plays from 0 to 1: the best
  * match first, the others close behind, all of them done at 1. */
 export function waking(progress: number, place: number, count: number): number {
