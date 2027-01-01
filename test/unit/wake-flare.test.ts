@@ -11,9 +11,9 @@ test("a woken star flares once, softly, and settles into exactly the plain woken
     assert.equal(flare(FLARE_MS * 9, place, count), 0);
     // No jump a person would see as a flicker, least of all at the end.
     line.forEach((v, i) => assert.ok(!i || Math.abs(v - line[i - 1]) < .035, `${i * 10} ms: ${line[i - 1]} to ${v}`));
-    // Each beat is clearly weaker than the one before, and there are under three a second.
-    const peaks = line.filter((v, i) => i && v > line[i - 1] && v >= (line[i + 1] ?? 0) && v > .02);
-    assert.ok(peaks.length >= 2 && peaks.length <= 4, `${peaks.length} beats`);
+    // Exactly three beats, however faint one is, each clearly weaker than the one before, and under three a second.
+    const peaks = Array.from({ length: FLARE_MS + 1 }, (_, ms) => flare(ms, place, count)).filter((v, ms, all) => ms && v > all[ms - 1] && v >= (all[ms + 1] ?? 0));
+    assert.equal(peaks.length, 3, `${peaks}`);
     peaks.forEach((v, i) => assert.ok(!i || v < peaks[i - 1] * .65, `beat ${i}: ${peaks}`));
     assert.ok(peaks[0] > .85 && peaks.length / (FLARE_MS / 1000) < 3);
   }
