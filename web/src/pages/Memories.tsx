@@ -269,15 +269,19 @@ export function MemoriesPage({ onChange, review, sharing = false, count = null, 
   /** Making a standing rule, or changing one, may ask for the password first. Cancelled, nothing is saved and the editor stays. */
   async function save(d: Draft) {
     const body = { summary: d.summary, body: d.body, type: d.type, salience: d.salience, cues: d.cues };
-    if (d.id) { if (!(await reauth.run(step => api(`/memories/${d.id}`, { ...step, method: "PATCH", body: { ...body, seen: d.seen } })))) return; }
-    else {
-      const saved = await reauth.run(step => api<{ held_beside?: string }>("/memories", { ...step, body: { ...body, seen: d.seen ? [d.seen] : [] } }));
-      if (!saved) return;
-      setNotice(saved?.held_beside ? t.memories.heldForReview : null);
-    }
+    setActing(true);
+    try {
+      if (d.id) { if (!(await reauth.run(step => api(`/memories/${d.id}`, { ...step, method: "PATCH", body: { ...body, seen: d.seen } })))) return; }
+      else {
+        const saved = await reauth.run(step => api<{ held_beside?: string }>("/memories", { ...step, body: { ...body, seen: d.seen ? [d.seen] : [] } }));
+        if (!saved) return;
+        setNotice(saved?.held_beside ? t.memories.heldForReview : null);
+      }
+    } finally { setActing(false); }
     // Unlocked as the editor closes, so the button that opened it can take the focus back.
-    setActing(false); setDraftState(null); reload(); onChange();
-    if (d.id && isOpen(d.id)) await read(d.id).catch(() => {});
+    // Nothing is awaited from here on: another change may be waiting before the memory is read again.
+    setDraftState(v => v === draft ? null : v); reload(); onChange();
+    if (d.id && isOpen(d.id)) void read(d.id).catch(() => {});
   }
   /** Still the memory being read when its answer comes in: Back and Forward work all the time. */
   const isOpen = (id: string) => idInUrl() === id;
@@ -459,7 +463,7 @@ export function MemoriesPage({ onChange, review, sharing = false, count = null, 
     </section>
     {/* Outside the page, which can't be used while a change waits for its answer. */}
     {!draft && reauth.prompt && <div className="review-confirm">{reauth.prompt}</div>}
-    {draft && <Editor key={draft.id ?? "new"} sharing={sharing} draft={draft} onClose={() => { reauth.cancel(); setDraft(null); }} onSave={d => alone(() => save(d))} reauth={reauth}
+    {draft && <Editor key={draft.id ?? "new"} sharing={sharing} draft={draft} onClose={() => { reauth.cancel(); setDraft(null); }} onSave={save} reauth={reauth}
       onRuleChange={() => { reload(); onChange(); if (draft.id && isOpen(draft.id)) void read(draft.id).catch(() => {}); }} />}
   </>);
 }

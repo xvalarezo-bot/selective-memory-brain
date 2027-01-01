@@ -110,3 +110,38 @@ test("Memories: while an archive is awaited its editor can't be opened; answered
     await p.locator(".drawer").waitFor();
   } finally { await ctx.close(); }
 });
+
+test("Memories: a save whose refresh is slow doesn't unlock a newer one, and the third text typed stays", { skip, timeout: 60_000 }, async () => {
+  const { u, ctx, p } = await signedIn();
+  try {
+    const made = await web<any>(h, u, "/memories", { body: { summary: "Synthetic: the sled is in the barn", cues: ["sled"], type: "semantic" } });
+    assert.ok(made.status < 300);
+    await p.goto(`${h.base}/memories?m=${made.body.id}`);
+    const reader = p.getByTestId("memory-reader"), drawer = p.locator(".drawer"), fresh = p.locator(".page-head .btn.primary");
+    await reader.getByRole("button", { name: "Edit", exact: true }).click();
+    await drawer.locator("input").first().fill("Synthetic: the sled is in the shed");
+    const refresh = await hold(p, "GET", new RegExp(`/api/memories/${made.body.id}$`));
+    await drawer.locator('button[type="submit"]').click();
+    await refresh.here; await drawer.waitFor({ state: "detached" }); await free(p);
+    const second = await hold(p, "POST", /\/api\/memories$/);
+    await fresh.click();
+    await drawer.locator("input").first().fill("Synthetic: the skates need laces");
+    await drawer.locator(".cues-editor input").fill("skates");
+    await drawer.locator('button[type="submit"]').click();
+    await second.here;
+    await drawer.getByRole("button", { name: "Cancel", exact: true }).click();
+    await drawer.waitFor({ state: "detached" });
+    const refreshed = p.waitForResponse(r => r.request().method() === "GET" && r.url().endsWith(`/api/memories/${made.body.id}`));
+    refresh.go(); await refreshed;
+    await p.waitForTimeout(200);   // time for the page to take it in
+    await pressAt(p, fresh);
+    assert.equal(await drawer.count(), 0, "still locked by the second save");
+    const saved = p.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/api/memories"));
+    second.go(); assert.equal((await saved).status(), 201);
+    await free(p);
+    await fresh.click();
+    await drawer.locator("input").first().fill("Synthetic: the third one");
+    await p.waitForTimeout(500);   // and whatever the second save still does
+    assert.equal(await drawer.locator("input").first().inputValue(), "Synthetic: the third one");
+  } finally { await ctx.close(); }
+});

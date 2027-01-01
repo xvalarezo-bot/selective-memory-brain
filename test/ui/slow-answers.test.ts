@@ -22,19 +22,20 @@ const PROJECT = { id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", title: "Synthetic 
 const CHANGE = { id: "ffffffff-ffff-4fff-8fff-ffffffffffff", kind: "note", text: "Synthetic note", n: null, project_title: "Synthetic project", ...by };
 const LINK = { id: "99999999-9999-4999-8999-999999999999", type: "related", from_summary: "One", to_summary: "Two", note: null, ...by };
 const DREAM = { id: "88888888-8888-4888-8888-888888888888", kind: "related", score: 0.8, bulk_eligible: true, a: { id: A, summary: "One", status: "active" }, b: { id: B, summary: "Two", status: "active" }, ...by };
-/** The one slow request: what it is, and what it answers once let go. */
-let slow: { is: (m: string, p: string) => boolean; answer: () => Response; here: () => void; go: Promise<void> } | null = null;
-function hold(is: (m: string, p: string) => boolean, answer: () => Response) {
+/** The slow requests: what each is, and what it answers once let go (as usual, when it has no answer of its own). */
+let slow: { is: (m: string, p: string) => boolean; answer?: () => Response; here: () => void; go: Promise<void> }[] = [];
+function hold(is: (m: string, p: string) => boolean, answer?: () => Response) {
   let arrived!: () => void, go!: () => void;
   const here = new Promise<void>(r => { arrived = r; }), on = new Promise<void>(r => { go = r; });
-  slow = { is, answer, here: arrived, go: on };
+  slow.push({ is, answer, here: arrived, go: on });
   const sent = Promise.race([here, sleep(3000).then(() => { throw new Error("the request was never sent"); })]);
   sent.catch(() => {});
   return { here: sent, go: async () => { await act(async () => { go(); await sleep(60); }); } };
 }
 fake.api = async (path, init) => {
   const [p, q = ""] = path.split("?");
-  if (slow?.is(init.method, p)) { const s = slow; slow = null; s.here(); await Promise.race([s.go, hang(init.signal)]); return s.answer(); }
+  const s = slow.find(x => x.is(init.method, p));
+  if (s) { slow = slow.filter(x => x !== s); s.here(); await Promise.race([s.go, hang(init.signal)]); if (s.answer) return s.answer(); }
   if (p === "/memories" && init.method === "POST") return json(memory(C, "Gamma", "active"));
   if (p === "/memories" && init.method === "GET") { const list = memories.filter(m => m.status === (q.includes("status=staged") ? "staged" : q.includes("archived") ? "archived" : "active")); return json({ memories: list, total: list.length }); }
   const id = p.match(/^\/memories\/([0-9a-f-]{36})(\/.*)?$/);
@@ -49,7 +50,7 @@ fake.api = async (path, init) => {
   return undefined;
 };
 async function open(at: string) {
-  slow = null; fake.apiModule && (fake.apiModule.apiSettings.timeoutMs = 20_000);
+  slow = []; fake.apiModule && (fake.apiModule.apiSettings.timeoutMs = 20_000);
   const ready = () => { localStorage.clear(); localStorage.setItem("lang", "en"); localStorage.setItem(STORAGE_KEY, JSON.stringify(fakeSession())); window.confirm = () => true; };
   if (!started) { started = true; await startApp({ url: `https://brain.example.test${at}`, before: ready }); }
   else { await unmount(); ready(); window.history.replaceState(null, "", at); await mount(); }
@@ -174,6 +175,18 @@ for (const first of Object.keys(REVIEW)) test(`Review, while the answer to "${fi
   freed("no answer in time");
   await never.go();
 });
+for (const first of Object.keys(REVIEW).filter(f => f !== "switch Review on or off")) for (const [how, answer] of Object.entries({ done: () => json({ count: 1 }), failed: () => json({ error: "this memory changed", code: "memory_changed", memory_id: A }, 409) }))
+  test(`Review, "${first}" is answered (${how}) but the list after it is slow: nothing else can be started until the list is here`, async () => {
+    await openReview(first);
+    const req = hold(REVIEW[first].is, answer), list = hold(on("GET", "/memories"));
+    await press(REVIEW[first].press()); await req.here; await req.go();
+    // A to-do or project that failed reads nothing again, so it is over already.
+    if (slow.length) { assert.equal(how, "failed"); freed(how); return; }
+    for (const [second, el] of Object.entries(SECOND)) { const e = el(); if (e) assert.ok(blocked(e), `${first}, then ${second}: blocked`); }
+    await list.go(); freed(how);
+    await press(button("Exit selection")); await press(pick("Beta")); await edit(); await typeEdit("Beta typed");
+    assert.ok(held().includes("Beta typed"));
+  });
 for (const first of Object.keys(REVIEW).filter(f => REVIEW[f].asks)) test(`Review, "${first}" asks for the password: only the prompt works until it is answered, and Cancel ends the wait`, async () => {
   await openReview(first);
   const req = hold(REVIEW[first].is, () => json({ error: "Confirm it's you", code: "reauth_required" }, 403));
@@ -266,6 +279,63 @@ for (const [how, answer] of Object.entries(OUTCOMES)) test(`Memories, an edit sa
   await type(editor()!.querySelector("input"), "New one typed");
   assert.ok(held().includes("New one typed"));
 });
+// Three in a row. What each one reads again afterwards is slow too, and an editor can be closed by hand while its save waits.
+const newOne = () => button("New memory");
+const saveIn = async (text: string, is: (m: string, p: string) => boolean, answer: () => Response, cancelled: boolean) => {
+  await type(editor()!.querySelector("input"), text);
+  const box = editor()!.querySelector(".cues-editor input");
+  await type(box, `${text} cue`); await click(editor()!.querySelector("h2"));
+  const req = hold(is, answer);
+  await click(editor()!.querySelector('button[type="submit"]')); await req.here;
+  if (cancelled) { await press(button("Cancel", editor()!)); assert.equal(editor(), null); }
+  return req;
+};
+const now = (id: string, change: Partial<Mem> | null) => () => { memories = memories.flatMap(m => m.id !== id ? [m] : change ? [{ ...m, ...change }] : []); return json(memories.find(m => m.id === id) ?? {}); };
+/** The memory open beside the list; another one when that was deleted. */
+const openOne = async () => { if (!reader()) await press(document.querySelector(`[data-memory="${memories[0].id}"]`)); await until("the reader", reader); return new URLSearchParams(window.location.search).get("m")!; };
+const STEPS: Record<string, (answer?: () => Response) => Promise<Hold>> = {
+  "save an edit": async a => { const id = await openOne(); await press(button("Edit", reader())); return saveIn("Edit typed", on("PATCH", `/memories/${id}`), a ?? now(id, { version: 2 }), false); },
+  "save an edit and cancel it meanwhile": async a => { const id = await openOne(); await press(button("Edit", reader())); return saveIn("Edit typed", on("PATCH", `/memories/${id}`), a ?? now(id, { version: 2 }), true); },
+  "save a new one": async a => { await press(newOne()); return saveIn("New typed", on("POST", "/memories"), a ?? (() => json(memory(C, "Gamma", "active"), 201)), false); },
+  "save a new one and cancel it meanwhile": async a => { await press(newOne()); return saveIn("New typed", on("POST", "/memories"), a ?? (() => json(memory(C, "Gamma", "active"), 201)), true); },
+  "archive or restore": async a => {
+    const id = await openOne(), archived = memories.find(m => m.id === id)!.status === "archived";
+    const item = await menu(archived ? "Restore" : "Archive")();
+    const req = hold(on("PATCH", `/memories/${id}`), a ?? now(id, { status: archived ? "active" : "archived" }));
+    await press(item); await req.here; return req;
+  },
+  "delete": async a => { const id = await openOne(), item = await menu("Delete")(), req = hold(on("DELETE", `/memories/${id}`), a ?? now(id, null)); await press(item); await req.here; return req; },
+};
+/** What a step reads again afterwards: the list, and the memory it was about, unless that is gone. */
+const refresh = (gone: boolean) => { const all = [...(gone ? [] : [hold(on("GET", /^\/memories\/[^/]+$/))]), hold(on("GET", "/memories"))]; return async () => { for (const h of all) await h.go(); }; };
+const pageLocked = () => !!document.querySelector("section[inert]");
+for (const first of Object.keys(STEPS)) for (const second of Object.keys(STEPS).filter(s => s !== "save an edit" && s !== "save a new one")) for (const order of ["the first one's refresh, then the second answer", "the second answer, then the first one's refresh"])
+  test(`Memories, "${first}", then "${second}", then another is typed; ${order}: its text stays and the page is free`, async () => {
+    for (const [how, answer] of Object.entries({ done: undefined, failed: () => json({ error: "internal error" }, 500) })) {
+      memories = [memory(A, "Alpha", "active"), memory(B, "Beta", "active")]; full = false; dups = [];
+      await openA();
+      const one = await STEPS[first]();
+      assert.ok(pageLocked(), "locked by the first");
+      const late = refresh(first === "delete");
+      await one.go();
+      // An archive, restore or delete ends with its refresh; a save ends with its answer.
+      if (pageLocked()) { assert.ok(!first.startsWith("save")); await late(); }
+      assert.ok(!pageLocked(), "free once the first is over");
+      const two = await STEPS[second](answer);
+      const typeThird = async () => { if (editor()) return; await press(newOne()); if (editor()) await type(editor()!.querySelector("input"), "Third typed"); };
+      const lockedByTwo = async (when: string) => { assert.ok(pageLocked(), `locked by the second, ${when}`); await typeThird(); assert.equal(editor(), null, `nothing opens, ${when}`); };
+      await lockedByTwo("at first");
+      if (order.startsWith("the first")) { await late(); await lockedByTwo("when the first one's refresh is here"); }
+      const later = refresh(second === "delete");
+      await two.go();
+      await typeThird();                       // at once, when the second is over with its answer
+      const typed = !!editor();
+      await late(); await later();
+      if (!typed) await typeThird();
+      assert.ok(held().includes("Third typed"), `${how}: what was typed third is still there`);
+      assert.ok(!pageLocked(), `${how}: free`);
+    }
+  });
 test("Memories, a refused save: the editor keeps what was typed and can be saved again", async () => {
   memories = [memory(A, "Alpha", "active")]; full = false; dups = [];
   await openA();
@@ -300,19 +370,21 @@ for (const [how, answer] of Object.entries({ saved: () => json({ link: LINK, exi
   await open(`/memories?m=${A}`);
   const form = () => byTest("link-add");
   const fill = async (note: string) => {
-    await press(await until("the links", () => button("Add a link")));
+    if (!form()) await press(await until("the links", () => button("Add a link")));
     await type(form()!.querySelector('input[type="search"]'), "Beta");
     await press(button("Find", form()!));
     await press(await until("the match", () => form()!.querySelector(".row")));
     await type([...form()!.querySelectorAll("input")].at(-1)!, note);
   };
   await fill("A note");
-  const req = hold(on("POST", "/links"), answer);
+  const req = hold(on("POST", "/links"), answer), links = hold(on("GET", `/memories/${A}/links`));
   await press(form()!.querySelector(".btn.primary")); await req.here;
   for (const el of form()!.querySelectorAll("button, input, select")) assert.ok(blocked(el), "nothing in it can be used");
   await press(button("Edit", reader()));
   await type(editor()!.querySelector("input"), "Alpha typed");
   await req.go();
+  if (how === "saved") { await press(button("Add a link")); assert.ok([...form()!.querySelectorAll("input")].every(blocked), "nor until the links are here"); }
+  await links.go();
   assert.ok(held().includes("Alpha typed"));
   nothingLocked(how);
   if (how === "failed") assert.ok(held().includes("A note"), "and what was typed for it is still there"); else await fill("Another note");
