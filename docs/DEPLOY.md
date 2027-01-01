@@ -408,6 +408,10 @@ as it is. A backup made before this migration holds the short lists: restore it 
 `20270129000000`, then run this one. To undo, put the server before this one back, then run
 `supabase/rollback/20270130000000_approve_keeps_update_down.sql`; its first lines say what that loses.
 
+`20270131000000_step_in_progress` goes in the same way, before the server: it lets a project's log say that a step was marked in
+progress, and changes no row. In the other order that one change is refused until it is there. To undo, put the server before
+this one back, then run `supabase/rollback/20270131000000_step_in_progress_down.sql`: steps in progress go back to to do.
+
 ## Limits for a shared server
 
 `MAX_MEMORIES_PER_ACCOUNT` caps active memories per account. It defaults to 10000; only an explicit

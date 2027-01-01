@@ -3,7 +3,7 @@
 // the tool list, through registerProjectTools.
 
 import { z } from "zod";
-import { PROJECT_LIMITS, Projects, UPDATE_KINDS } from "./projects.js";
+import { PROJECT_LIMITS, Projects, UPDATE_KINDS, isStateKind } from "./projects.js";
 import { KEEP_OUT, actorField, type ToolKit } from "./mcp-fields.js";
 
 export function registerProjectTools(kit: ToolKit): void {
@@ -34,7 +34,7 @@ export function registerProjectTools(kit: ToolKit): void {
 
   server.registerTool("brain_project_read", {
     title: "Read a project board",
-    description: `Read-only. One project's board first (goal, steps with done marks, next step, blockers, decisions), then its last ${L.logShown} log entries with who changed what and when. Read it before carrying on with a project another app worked on.`,
+    description: `Read-only. One project's board first (goal, steps marked [ ] to do, [~] in progress or [x] done, next step, blockers, decisions), then its last ${L.logShown} log entries with who changed what and when. Read it before carrying on with a project another app worked on.`,
     inputSchema: { id: z.string().describe("The project's id from brain_wake or brain_project_list."), actor: actorField },
   }, guard(async ({ id }) => {
     await awake();
@@ -43,18 +43,18 @@ export function registerProjectTools(kit: ToolKit): void {
 
   if (canWrite) server.registerTool("brain_project_update", {
     title: "Update a project board",
-    description: `Make one change to an active board, logged with your name and the time. ${KEEP_OUT} change is one of: note (text; log only), add_step (text), step_done (step: its number), next_step (text), add_blocker (text), clear_blocker (blocker: its number), decision (text). Steps are an ordered list and keep their numbers. While the owner has review on, the change waits for their approval and the board stays as it is.`,
+    description: `Make one change to an active board, logged with your name and the time. ${KEEP_OUT} change is one of: note (text; log only), add_step (text), step_in_progress, step_done or reopen_step, which puts it back to to do (step: its number), next_step (text), add_blocker (text), clear_blocker (blocker: its number), decision (text). Steps are an ordered list and keep their numbers. Mark a step in progress when you start it, so other apps see who is on it and since when. While the owner has review on, the change waits for their approval and the board stays as it is.`,
     inputSchema: {
       id: z.string().describe("The project's id."),
       change: z.enum(UPDATE_KINDS),
       text: z.string().max(L.note).optional().describe("The note, step, next step, blocker or decision."),
-      step: z.number().int().min(1).max(L.steps).optional().describe("For step_done: the step's number."),
+      step: z.number().int().min(1).max(L.steps).optional().describe("For step_in_progress, step_done and reopen_step: the step's number."),
       blocker: z.number().int().min(1).optional().describe("For clear_blocker: the blocker's number."),
       actor: actorField,
     },
   }, guard(async ({ id, change, text, step, blocker, actor }) => {
     await awake();
-    const n = change === "step_done" ? step : change === "clear_blocker" ? blocker : undefined;
+    const n = isStateKind(change) ? step : change === "clear_blocker" ? blocker : undefined;
     return Projects.formatUpdate(await ctx.projects.update(who(actor), id, { kind: change, text, n }, { fromApp: true }));
   }));
 

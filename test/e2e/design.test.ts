@@ -197,7 +197,7 @@ test("every screen fits a phone and its controls are at least 44px to touch", { 
     const client = document.documentElement.clientWidth;
     const small: string[] = [];
     // The graph's dots are exempt: they sit on the picture, and each memory is also in the list view.
-    const controls = document.querySelectorAll("button, nav a, a.btn, [role=tab], select, input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=hidden]), .project-steps label");
+    const controls = document.querySelectorAll("button, nav a, a.btn, [role=tab], select, input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=hidden])");
     for (const el of controls) {
       if (el.closest(".mgraph-dot, .chip, .sr-only") || el.classList.contains("linklike")) continue;
       const r = el.getBoundingClientRect();

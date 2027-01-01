@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { showing, useApi, type Me, type Project, type ProjectBoard, type ProjectChangeKind, type ProjectListing, type Step } from "../api";
+import { showing, useApi, type Me, type Project, type ProjectBoard, type ProjectChangeKind, type ProjectListing, type Step, type StepState } from "../api";
 import { CueEditor, Empty, ErrorNote, Link, Loading, navigate, usePath } from "../ui";
+import { Icon } from "../icons";
 import { useT } from "../i18n";
 
 /** Project whiteboards: where each piece of work stands, readable by any
@@ -10,6 +11,14 @@ export function ProjectsPage({ me, onChange }: { me: Me; onChange: () => void })
   const id = path.replace(/^\/projects\/?/, "").split("/")[0];
   return id ? <Board id={id} me={me} onChange={onChange} /> : <ProjectList me={me} onChange={onChange} />;
 }
+
+function stepState(s: Step): StepState { return s.done ? "done" : s.started_at ? "in_progress" : "todo"; }
+/** What a tap on a step asks for: the state after the one it shows. */
+const TAP: Record<StepState, { kind: ProjectChangeKind; to: StepState }> = {
+  todo: { kind: "step_in_progress", to: "in_progress" }, in_progress: { kind: "step_done", to: "done" }, done: { kind: "reopen_step", to: "todo" },
+};
+const STATES = Object.keys(TAP) as StepState[];
+const StepMark = ({ state }: { state: StepState }) => <Icon name={`step_${state}`} className={`step-mark ${state}`} />;
 
 function done(p: Project) { return p.steps.filter(s => s.done).length; }
 
@@ -149,27 +158,30 @@ function InlineEdit({ initial, label, max, disabled, testid, onSave, onDone, onD
   );
 }
 
-/** A step: tick to mark it done, untick to reopen it, or edit or delete it. */
-function StepRow({ s, off, editing, locked, onEdit, onChange, onDraft }: {
-  s: Step; off: boolean; editing: boolean; locked: boolean; onEdit: (on: boolean) => void; onDraft: (text: string) => void;
+/** A step: tap to take it from to do to in progress to done and back, or edit or delete it. */
+function StepRow({ s, off, fixed, busy, editing, locked, onEdit, onChange, onDraft, onSay }: {
+  s: Step; off: boolean;
+  /** The board can't change at all, apart from a save under way (busy): that one
+   *  doesn't disable the step, which would take the keyboard's place from it. */
+  fixed: boolean; busy: boolean; onSay: (words: string) => void; editing: boolean; locked: boolean; onEdit: (on: boolean) => void; onDraft: (text: string) => void;
   onChange: (kind: ProjectChangeKind, text: string | null, n: number, expect?: string) => Promise<boolean | "conflict">;
 }) {
   const { t } = useT();
+  const state = stepState(s), tap = TAP[state];
   if (editing) return (
-    <li className={s.done ? "done" : ""}>
+    <li className={state}>
       <InlineEdit initial={s.text} label={t.projects.stepTextLabel} max={300} disabled={off} testid="step-edit"
         onSave={(text, original) => onChange("edit_step", text, s.n, original)} onDone={() => onEdit(false)} onDraft={onDraft} />
     </li>
   );
   return (
-    <li className={s.done ? "done" : ""}>
+    <li className={state}>
       <div className="step-row">
-        <label>
-          <input type="checkbox" checked={s.done} disabled={off}
-            aria-label={s.done ? t.projects.markOpen(s.text) : t.projects.markDone(s.text)}
-            onChange={() => void onChange(s.done ? "reopen_step" : "step_done", null, s.n)} />
+        <button className="step-tap" type="button" disabled={fixed} aria-busy={busy} aria-label={t.projects.stepTap(s.text, state)}
+          onClick={async () => { if (await onChange(tap.kind, null, s.n, state) === true) onSay(t.projects.stepNow(s.text, tap.to)); }}>
+          <StepMark state={state} />
           <span>{s.text}</span>
-        </label>
+        </button>
         <span className="step-actions">
           <button className="btn small" type="button" disabled={off || locked} aria-label={t.projects.editStep(s.text)}
             onClick={() => onEdit(true)}>{t.projects.edit}</button>
@@ -178,6 +190,7 @@ function StepRow({ s, off, editing, locked, onEdit, onChange, onDraft }: {
         </span>
       </div>
       {s.done && s.done_by && <span className="muted small"> {t.projects.doneBy(s.done_by)}</span>}
+      {state === "in_progress" && <span className="muted small"> {t.projects.startedBy(s.started_by ?? "", t.ago(s.started_at!))}</span>}
     </li>
   );
 }
@@ -256,6 +269,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
   // A refused change whose board refresh failed: the error stays, with a
   // Retry that only refreshes the board and never sends the change again.
   const [stale, setStale] = useState(false);
+  const [said, setSaid] = useState("");
   const paused = me.settings.paused;
 
   // Each board read is numbered, and only the newest one may change what's
@@ -277,8 +291,9 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
   }, [id]);
   useEffect(() => { void load(); }, [load]);
 
-  // A step's edit or delete carries the text the owner saw, so the server can
-  // refuse it when another tab changed that step since.
+  // A step's edit or delete carries the text the owner saw, and a tap the state
+  // it showed, so the server can refuse it when another tab or app changed
+  // that since.
   async function change(kind: ProjectChangeKind, text: string | null, n: number | null = null, expect?: string): Promise<boolean | "conflict"> {
     if (busy) return false;
     setBusy(true);
@@ -286,7 +301,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
       await api(`/projects/${id}/update`, { body: expect === undefined ? { kind, text, n } : { kind, text, n, expect } });
       setError(null); await load(); if (kind === "rename") onChange(); return true;
     } catch (err: any) {
-      // A refused step edit or delete: refresh the board first, then say what changed.
+      // A refused step edit, delete or tap: refresh the board first, then say what changed.
       if (expect !== undefined && (err?.status === 409 || err?.status === 404)) {
         const fresh = await load();
         if (fresh === undefined) return false; // a newer read shows the board
@@ -298,6 +313,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
         if (kind === "edit_step" && !there) { setError(null); return false; }
         if (kind === "edit_step" && err.status === 409) { setError(t.projects.stepChanged); return "conflict"; }
         if (kind === "delete_step" && err.status === 409 && there) { setError(t.projects.deleteChanged); return false; }
+        if (STATES.some(s => TAP[s].kind === kind) && err.status === 409 && there) { setError(t.projects.stepMoved); return false; }
       }
       setError(err.message);
       return false;
@@ -388,9 +404,18 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
             <div className="card stack">
               <h2>{t.projects.steps}</h2>
               {p.steps.length === 0 && <p className="muted">{t.projects.noSteps}</p>}
+              {p.steps.length > 0 && (
+                <div className="step-legend muted small">
+                  <ul aria-label={t.projects.stepLegend} data-testid="step-legend">
+                    {STATES.map(state => <li key={state}><StepMark state={state} /> {t.projects.stepStates[state]}</li>)}
+                  </ul>
+                  <span>{t.projects.stepHint}</span>
+                </div>
+              )}
+              <span className="sr-only" role="status" data-testid="step-said">{said}</span>
               <ol className="project-steps" data-testid="project-steps">
                 {p.steps.map(s => (
-                  <StepRow key={s.n} s={s} off={off || p.status !== "active"} editing={editingStep === s.n}
+                  <StepRow key={s.n} s={s} off={off || p.status !== "active"} fixed={paused || p.status !== "active"} busy={busy} onSay={setSaid} editing={editingStep === s.n}
                     locked={editingStep !== null} onDraft={setDraft}
                     onEdit={on => { setEditingStep(on ? s.n : null); setDraft(on ? s.text : ""); setCopied(false); }} onChange={change} />
                 ))}

@@ -106,6 +106,7 @@ async function seed() {
   await step("add_step", "Buy the rail pass before leaving");
   await step("add_step", "Pack the carry-on");
   await step("step_done", undefined, 1);
+  await step("step_in_progress", undefined, 2);
   await step("next_step", "Compare two ryokan near Gion");
   await step("add_blocker", "Passport renewal is still in the post");
   await step("decision", "Fly into Haneda, not Narita");

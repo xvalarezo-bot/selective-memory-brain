@@ -5,7 +5,8 @@ import type { ReactNode } from "react";
 export type IconName =
   | "memories" | "recall" | "review" | "status" | "todos" | "projects" | "rooms" | "friends" | "shared"
   | "connect" | "privacy" | "more" | "profile" | "search" | "link" | "lock" | "sun" | "moon" | "auto"
-  | "back" | "expand" | "dots" | "open" | "chevron" | "plus";
+  | "back" | "expand" | "dots" | "open" | "chevron" | "plus"
+  | "step_todo" | "step_in_progress" | "step_done";
 
 const PATHS: Record<IconName, ReactNode> = {
   memories: <><circle cx="6" cy="7" r="2.2" /><circle cx="17" cy="6" r="2.2" /><circle cx="12" cy="17" r="2.2" /><path d="M8 7.6 15 6.4M7.2 9 11 15.2M16.2 8 13 15.1" /></>,
@@ -33,6 +34,10 @@ const PATHS: Record<IconName, ReactNode> = {
   open: <path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" />,
   chevron: <path d="m9 5 7 7-7 7" />,
   plus: <path d="M12 5v14M5 12h14" />,
+  // A step's state: empty, half full, full with a tick, so they differ without their colors.
+  step_todo: <circle cx="12" cy="12" r="8.5" />,
+  step_in_progress: <><circle cx="12" cy="12" r="8.5" /><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" /></>,
+  step_done: <><circle cx="12" cy="12" r="8.5" fill="currentColor" /><path className="tick" d="m8 12.4 2.8 2.8L16 9.6" /></>,
 };
 
 export function Icon({ name, className = "nav-icon" }: { name: IconName; className?: string }) {

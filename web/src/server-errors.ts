@@ -27,6 +27,7 @@ const ES: Rule[] = [
   [/^a board holds at most (\d+) decisions/i, m => `Un tablero tiene como máximo ${m[1]} decisiones. Cierra este proyecto y abre uno nuevo.`],
   [/^this project's log is full \((\d+) entries\)/i, m => `El registro de este proyecto está lleno (${m[1]} entradas). Ciérralo y abre uno nuevo.`],
   [/^there is no step (\d+) on this board/i, m => `Este tablero no tiene un paso ${m[1]}. Puede que otra app lo haya cambiado: recarga la página.`],
+  [/^step (\d+) was changed again after this was sent/i, m => `El paso ${m[1]} volvió a cambiar después de que se envió esto. Recházalo en su lugar.`],
   [/^there is no blocker (\d+) on this board/i, m => `Este tablero no tiene un bloqueo ${m[1]}. Puede que otra app lo haya cambiado: recarga la página.`],
   [/^that project is closed\b/i, () => "Ese proyecto está cerrado. Su tablero se borró al cerrarlo."],
   [/^that project is being closed\b/i, () => "Ese proyecto se está cerrando ahora mismo. Inténtalo de nuevo en un minuto."],

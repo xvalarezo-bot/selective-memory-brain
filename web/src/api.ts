@@ -660,7 +660,9 @@ export interface Todo {
   added_by: string; completed_by: string | null; created_at: string; completed_at: string | null;
 }
 export interface TodoListing { open: Todo[]; display_order: string[]; open_total: number; open_more: boolean; done: Todo[]; done_more: boolean; staged: number }
-export interface Step { n: number; text: string; done: boolean; done_by: string | null; done_at: string | null }
+/** started_by and started_at are there only while the step is in progress. */
+export interface Step { n: number; text: string; done: boolean; done_by: string | null; done_at: string | null; started_by?: string; started_at?: string }
+export type StepState = "todo" | "in_progress" | "done";
 export interface Blocker { n: number; text: string; by: string; at: string }
 export interface Decision { text: string; by: string; at: string }
 export interface Project {
@@ -669,7 +671,7 @@ export interface Project {
   opened_by: string; closed_by: string | null; outcome_memory_id: string | null;
   created_at: string; updated_at: string; closed_at: string | null;
 }
-export type ProjectChangeKind = "note" | "add_step" | "step_done" | "next_step" | "add_blocker" | "clear_blocker" | "decision"
+export type ProjectChangeKind = "note" | "add_step" | "step_in_progress" | "step_done" | "next_step" | "add_blocker" | "clear_blocker" | "decision"
   | "reopen_step" | "edit_step" | "delete_step" | "rename";
 export interface LogEntry {
   id: string; project_id: string; actor: string; kind: "opened" | ProjectChangeKind; text: string | null; n: number | null;

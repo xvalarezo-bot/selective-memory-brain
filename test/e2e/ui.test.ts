@@ -840,7 +840,8 @@ test("projects: open a board, work it, see another app carry on, review what app
   await type("New next step", "Synthetic: buy the nails");
   await submit("Set");
   await until("next step", () => document.querySelector('[data-testid="project-next"]')?.textContent === "Synthetic: buy the nails");
-  await check("Mark step done: Synthetic: cut the panels");
+  await check("Synthetic: cut the panels: to do. Press to mark it in progress.");
+  await check("Synthetic: cut the panels: in progress. Press to mark it done.");
   await until("step done", () => document.querySelector('[data-testid="project-steps"] li.done')?.textContent?.includes("cut the panels"));
   await type("New blocker", "Synthetic: no saw at home");
   await submit("Add blocker");

@@ -515,8 +515,15 @@ const en = {
     noSteps: "No steps yet.",
     stepLabel: "New step",
     addStep: "Add step",
-    markDone: (text: string) => `Mark step done: ${text}`,
-    markOpen: (text: string) => `Reopen step: ${text}`,
+    stepStates: { todo: "To do", in_progress: "In progress", done: "Done" },
+    stepLegend: "What the marks mean",
+    stepHint: "Tap a step to move it on.",
+    stepTap: (text: string, state: "todo" | "in_progress" | "done") =>
+      `${text}: ${state === "done" ? "done. Press to put it back to to do." : state === "in_progress" ? "in progress. Press to mark it done." : "to do. Press to mark it in progress."}`,
+    stepNow: (text: string, state: "todo" | "in_progress" | "done") =>
+      `${text}: now ${state === "done" ? "done" : state === "in_progress" ? "in progress" : "to do"}`,
+    stepMoved: "That step was changed in another tab or app before you tapped it, so your tap changed nothing. The board now shows where it stands.",
+    startedBy: (actor: string, when: string) => `in progress · ${actor} · ${when}`,
     edit: "Edit",
     editStep: (text: string) => `Edit step: ${text}`,
     stepTextLabel: "Step",
@@ -570,7 +577,7 @@ const en = {
     closedBoard: "This project is closed. Its board and log were cleared, and the outcome is saved as a memory.",
     entry: (kind: string, text: string | null, n: number | null) =>
       kind === "opened" ? `opened "${text}"` : kind === "note" ? `note: ${text}` : kind === "add_step" ? `added step: ${text}`
-        : kind === "step_done" ? `marked step ${n} done` : kind === "next_step" ? `next step: ${text}`
+        : kind === "step_in_progress" ? `marked step ${n} in progress` : kind === "step_done" ? `marked step ${n} done` : kind === "next_step" ? `next step: ${text}`
         : kind === "add_blocker" ? `blocker: ${text}` : kind === "clear_blocker" ? `cleared blocker ${n}`
         : kind === "decision" ? `decision: ${text}` : kind === "reopen_step" ? `reopened step ${n}`
         : kind === "edit_step" ? `changed step ${n} to: ${text}` : kind === "delete_step" ? `deleted step ${n}`
@@ -1713,8 +1720,15 @@ const es: Strings = {
     noSteps: "Todavía no hay pasos.",
     stepLabel: "Nuevo paso",
     addStep: "Agregar paso",
-    markDone: text => `Marcar paso como hecho: ${text}`,
-    markOpen: text => `Reabrir paso: ${text}`,
+    stepStates: { todo: "Por hacer", in_progress: "En curso", done: "Hecho" },
+    stepLegend: "Qué significan las marcas",
+    stepHint: "Toca un paso para avanzarlo.",
+    stepTap: (text, state) =>
+      `${text}: ${state === "done" ? "hecho. Pulsa para volver a dejarlo por hacer." : state === "in_progress" ? "en curso. Pulsa para marcarlo como hecho." : "por hacer. Pulsa para marcarlo en curso."}`,
+    stepNow: (text, state) =>
+      `${text}: ahora ${state === "done" ? "hecho" : state === "in_progress" ? "en curso" : "por hacer"}`,
+    stepMoved: "Ese paso cambió en otra pestaña o app antes de que lo tocaras, así que tu toque no cambió nada. El tablero ya muestra cómo está.",
+    startedBy: (actor, when) => `en curso · ${actor} · ${when}`,
     edit: "Editar",
     editStep: text => `Editar paso: ${text}`,
     stepTextLabel: "Paso",
@@ -1768,7 +1782,7 @@ const es: Strings = {
     closedBoard: "Este proyecto está cerrado. Su tablero y su registro se borraron, y el resultado quedó guardado como recuerdo.",
     entry: (kind, text, n) =>
       kind === "opened" ? `abrió "${text}"` : kind === "note" ? `nota: ${text}` : kind === "add_step" ? `agregó el paso: ${text}`
-        : kind === "step_done" ? `marcó el paso ${n} como hecho` : kind === "next_step" ? `siguiente paso: ${text}`
+        : kind === "step_in_progress" ? `marcó el paso ${n} en curso` : kind === "step_done" ? `marcó el paso ${n} como hecho` : kind === "next_step" ? `siguiente paso: ${text}`
         : kind === "add_blocker" ? `bloqueo: ${text}` : kind === "clear_blocker" ? `quitó el bloqueo ${n}`
         : kind === "decision" ? `decisión: ${text}` : kind === "reopen_step" ? `reabrió el paso ${n}`
         : kind === "edit_step" ? `cambió el paso ${n} a: ${text}` : kind === "delete_step" ? `eliminó el paso ${n}`
