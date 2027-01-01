@@ -399,13 +399,16 @@ one without a settings row has Review on. To undo, run
 `supabase/rollback/20270129000000_review_off_at_sign_up_down.sql`, whatever server is running: new accounts start with Review on
 again, and no account that exists changes.
 
-`20270130000000_approve_keeps_update` goes in before the server. It gives every waiting memory the whole list of what approving it
-replaces, and a list holds 200 at most. Where one would need more it stops with an error and changes nothing: the error says how
-many, in which accounts, and that their owner approves or rejects some of what waits in Review first. Then run it again. To know
-before you deploy, run `supabase/checks/20270130000000_before.sql` on the live database: it only reads, and returns two counts.
-`over_200` must be 0. Saves wait while the migration runs: under a second for a few hundred waiting memories. The backup job stays
-as it is. A backup made before this migration holds the short lists: restore it into a database with the migrations up to
-`20270129000000`, then run this one. To undo, put the server before this one back, then run
+`20270130000000_approve_keeps_update` goes in before the server. It gives every waiting memory the whole list of what
+approving it replaces, and a list holds 200 at most. Where one would need more it stops with an error and changes nothing: the
+error says how many, in which accounts, and that their owner approves or rejects some of what waits in Review first. Then run
+it again. To know before you deploy, run `supabase/checks/20270130000000_before.sql` on the live database: it only reads, and
+returns two counts. `over_200` must be 0. Until the migration is done nothing can read or save a memory: pages, apps and
+sweeps all wait. That is usually under a second for a few hundred waiting memories, but far longer where corrections go in a
+circle, each one replacing the next and the last one the first: a single circle of 201 took between 1 and 30 seconds in local
+tests, and every further circle adds to that. The check doesn't show circles, so run the migration at a quiet time. The backup
+job stays as it is. A backup made before this migration holds the short lists: restore it into a database with the migrations
+up to `20270129000000`, then run this one. To undo, put the server before this one back, then run
 `supabase/rollback/20270130000000_approve_keeps_update_down.sql`; its first lines say what that loses.
 
 `20270131000000_step_in_progress` goes in the same way, before the server: it lets a project's log say that a step was marked in
