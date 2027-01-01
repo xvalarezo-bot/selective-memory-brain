@@ -55,10 +55,10 @@ function ProjectList({ me, onChange }: { me: Me; onChange: () => void }) {
         <h2>{t.projects.openTitle}</h2>
         <label>{t.projects.titleLabel}
           <input value={title} maxLength={120} required onChange={e => setTitle(e.target.value)}
-            placeholder={t.projects.titlePlaceholder} disabled={paused} /></label>
+            placeholder={t.projects.titlePlaceholder} disabled={paused} readOnly={busy} /></label>
         <label>{t.projects.goalLabel}
           <textarea rows={2} value={goal} maxLength={1000} required onChange={e => setGoal(e.target.value)}
-            placeholder={t.projects.goalPlaceholder} disabled={paused} /></label>
+            placeholder={t.projects.goalPlaceholder} disabled={paused} readOnly={busy} /></label>
         <div className="actions">
           <button className="btn primary" type="submit" disabled={paused || busy || !title.trim() || !goal.trim()}>{t.projects.open}</button>
         </div>
@@ -246,6 +246,7 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState("");
   const [cues, setCues] = useState<string[]>([]);
+  const [typingCue, setTypingCue] = useState("");
   const [editingStep, setEditingStep] = useState<number | null>(null);
   // What the open step editor holds, kept here so it survives the step being
   // deleted somewhere else while it is open.
@@ -444,9 +445,9 @@ function Board({ id, me, onChange }: { id: string; me: Me; onChange: () => void 
               <label>{t.projects.outcomeLabel}
                 <textarea rows={3} value={outcome} maxLength={2000} required onChange={e => setOutcome(e.target.value)}
                   placeholder={t.projects.outcomePlaceholder} disabled={off} /></label>
-              <label>{t.projects.cuesLabel}<CueEditor cues={cues} onChange={setCues} /></label>
+              <label>{t.projects.cuesLabel}<CueEditor cues={cues} onChange={setCues} onPending={setTypingCue} saving={busy} /></label>
               <div className="actions">
-                <button className="btn danger" type="submit" disabled={off || !outcome.trim() || !cues.length}>{t.projects.close}</button>
+                <button className="btn danger" type="submit" disabled={off || !outcome.trim() || !(cues.length || typingCue.trim())}>{t.projects.close}</button>
               </div>
             </form>
           )}

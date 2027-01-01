@@ -208,7 +208,7 @@ function RoomDetail({ id, appBlocked, onClosed, onGone }: {
   async function sendNote(e: FormEvent) {
     e.preventDefault();
     if (!note.trim()) return;
-    if (await act(() => api(`/rooms/${id}/note`, { body: { content: note } }))) setNote("");
+    if (await act(() => api(`/rooms/${id}/note`, { body: { content: note } }))) setNote(v => v === note ? "" : v);
   }
   async function close(e: FormEvent) {
     e.preventDefault();
@@ -284,8 +284,8 @@ function RoomDetail({ id, appBlocked, onClosed, onGone }: {
       )}
       {live && closing && (
         <form onSubmit={close} className="stack">
-          <label>{t.rooms.outcome}<textarea required rows={3} value={summary} onChange={e => setSummary(e.target.value)} placeholder={t.rooms.outcomePlaceholder} /></label>
-          <label>{t.rooms.cues}<CueEditor cues={cues} onChange={setCues} /></label>
+          <label>{t.rooms.outcome}<textarea required rows={3} value={summary} readOnly={busy} onChange={e => setSummary(e.target.value)} placeholder={t.rooms.outcomePlaceholder} /></label>
+          <label>{t.rooms.cues}<CueEditor cues={cues} onChange={setCues} saving={busy} /></label>
           <div className="actions">
             <button className="btn primary" type="submit" disabled={busy}>{t.rooms.saveAndClose}</button>
             <button className="btn ghost" type="button" onClick={() => setClosing(false)}>{t.rooms.cancel}</button>

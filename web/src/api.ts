@@ -1,4 +1,5 @@
 import { createClient, isAuthApiError, isAuthRetryableFetchError, type Session } from "@supabase/supabase-js";
+import { authMessage } from "./auth-errors";
 import { startAuth, type LinkProblem } from "./auth-url";
 import { STRINGS, currentLang } from "./i18n";
 import { clearInvite } from "./invite";
@@ -130,7 +131,9 @@ export type ApiFailure = "http" | "timeout" | "network" | "session" | "signedOut
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly kind: ApiFailure = "http", readonly code: string | null = null,
     /** The memory to look at, when code is "memory_changed", "memory_replaced" or "memory_exists". */
-    readonly memoryId: string | null = null) { super(message); }
+    readonly memoryId: string | null = null,
+    /** The server's own words, as they came. Null when it gave none, or none that could be read, such as a proxy's error page. */
+    readonly said: string | null = null) { super(message); }
 }
 
 /** A fresh sign-in made for one protected step (export, delete, a new token),
@@ -189,7 +192,10 @@ export async function reauthSignIn(password: string, as: SignInId): Promise<Reau
     return { token: data.session.access_token, end };
   }
   if (error && (error.code === "invalid_credentials" || /^Invalid login credentials$/i.test(error.message))) return null;
-  throw error ?? new Error("no answer");
+  // The auth library's own error, with only its words changed, because the screen that asked shows them as they are.
+  // Never an ApiError: that would read as the step's own answer, such as a 409 about a memory that changed.
+  const failed = error ?? new Error("no answer");
+  throw Object.assign(failed, { message: authMessage(failed) });
 }
 
 /** The header that carries a fresh sign-in for a step that asks for one. */
@@ -550,8 +556,8 @@ function finish<T>(a: Answer): T {
   if (a.status < 200 || a.status >= 300) {
     if (a.status === 401) throw new ApiError(words().signedOut, 401, "signedOut");
     const code = !a.unreadable && typeof a.json?.code === "string" ? a.json.code : null;
-    const said = (!a.unreadable && typeof a.json?.error === "string" && a.json.error) || `request failed (${a.status})`;
-    throw new ApiError(serverError(said, a.status, currentLang()), a.status, "http", code, typeof a.json?.memory_id === "string" ? a.json.memory_id : null);
+    const said = !a.unreadable && typeof a.json?.error === "string" && a.json.error.trim() ? a.json.error : null;
+    throw new ApiError(serverError(said ?? `request failed (${a.status})`, a.status, currentLang()), a.status, "http", code, typeof a.json?.memory_id === "string" ? a.json.memory_id : null, said);
   }
   // Every successful answer with a body is JSON: one that can't be read (cut off, broken) is a failure, never an empty success.
   if (a.unreadable) throw new ApiError(words().badAnswer, a.status, "http");

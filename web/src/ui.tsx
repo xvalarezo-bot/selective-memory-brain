@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { LANGS, useT } from "./i18n";
 import { Icon } from "./icons";
 import { THEMES, useTheme } from "./theme";
@@ -106,6 +107,21 @@ export function CodeLine({ text, testId }: { text: string; testId?: string }) {
   );
 }
 
+/** For a page that changes one thing at a time: while the answer to a change is
+ *  awaited, nothing under this can be pressed or typed in, so there is nothing
+ *  the answer could close or overwrite. What had the focus gets it back. A box
+ *  that has to be answered first, such as the password prompt, goes outside. */
+export function useLocked(waiting: boolean) {
+  const at = useRef<Element | null>(null);
+  useLayoutEffect(() => { if (waiting) at.current = document.activeElement; }, [waiting]);
+  useEffect(() => {
+    if (waiting) return;
+    const was = at.current; at.current = null;
+    if (was instanceof HTMLElement && was.isConnected && (!document.activeElement || document.activeElement === document.body)) was.focus({ preventScroll: true });
+  }, [waiting]);
+  return { inert: waiting, "aria-busy": waiting };
+}
+
 /** What went wrong, with a way to try again when the page's own data didn't load. */
 export function ErrorNote({ error, onRetry }: { error: string | null; onRetry?: () => void }) {
   const { t } = useT();
@@ -163,35 +179,92 @@ export function Brand({ big }: { big?: boolean }) {
 }
 
 /** `onPending` hears the cue still being typed (not yet added with Enter),
- *  so an editor can count it as an unsaved change. */
-export function CueEditor({ cues, onChange, onPending }: { cues: string[]; onChange: (c: string[]) => void; onPending?: (text: string) => void }) {
+ *  so an editor can count it as an unsaved change, and as a cue to save.
+ *
+ *  Leaving the box adds what was typed. A new chip moves everything below it, so
+ *  when a press is what leaves the box, the chip waits until the press has landed:
+ *  added sooner, it took Save away from under the finger and the press did nothing.
+ *  It is added just before the button hears the press, so that press saves it too,
+ *  also in a browser that keeps the box focused when a button is pressed.
+ *
+ *  A typed cue is never dropped without a word. Past `max` it stays in the box,
+ *  the limit is said, and the form around the box isn't sent until the cue fits
+ *  or is taken out: sent without it, the cue would be gone with the editor.
+ *  For the same reason nothing in the box changes while it is `saving`: what is
+ *  being saved was read when the button was pressed. */
+export function CueEditor({ cues, onChange, onPending, max = 12, saving = false }: { cues: string[]; onChange: (c: string[]) => void; onPending?: (text: string) => void; max?: number; saving?: boolean }) {
   const { t } = useT();
   const [draft, setDraftState] = useState("");
   const setDraft = (v: string) => { setDraftState(v); onPending?.(v); };
-  const add = () => {
+  const box = useRef<HTMLInputElement>(null);
+  const limitId = useId();
+  const [refused, setRefused] = useState(false);
+  /** Where the press under way began. */
+  const press = useRef<"box" | "elsewhere" | null>(null);
+  /** Adds what is in the box. False when there is no room for it, and it stays there. */
+  const add = (): boolean => {
     const v = draft.trim();
-    if (v && !cues.some(c => c.toLowerCase() === v.toLowerCase()) && cues.length < 12) onChange([...cues, v]);
-    setDraft("");
+    if (v && !cues.some(c => c.toLowerCase() === v.toLowerCase())) {
+      if (cues.length >= max) { setRefused(true); return false; }
+      onChange([...cues, v]);
+    }
+    setDraft(""); setRefused(false);
+    return true;
   };
+  const full = refused && !!draft.trim() && cues.length >= max;
+  const now = useRef({ add, onPending });
+  now.current = { add, onPending };
+  const typing = !!draft.trim();
+  useEffect(() => {
+    if (!typing) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const down = (e: MouseEvent) => { press.current = e.target === box.current ? "box" : "elsewhere"; };
+    const click = (e: MouseEvent) => { if (e.target !== box.current && press.current !== "box") flushSync(() => now.current.add()); };
+    // A press that ends with no click, such as one that slid off the button.
+    const up = () => { timer = setTimeout(() => { press.current = null; if (document.activeElement !== box.current) now.current.add(); }); };
+    const send = (e: Event) => {
+      if (!(e.target instanceof Element) || !e.target.contains(box.current)) return;
+      let fits = true;
+      flushSync(() => { fits = now.current.add(); });
+      if (!fits) { e.preventDefault(); e.stopPropagation(); box.current?.focus(); }
+    };
+    window.addEventListener("submit", send, true);
+    window.addEventListener("mousedown", down, true);
+    window.addEventListener("click", click, true);
+    window.addEventListener("mouseup", up, true);
+    return () => {
+      clearTimeout(timer); press.current = null;
+      window.removeEventListener("submit", send, true);
+      window.removeEventListener("mousedown", down, true);
+      window.removeEventListener("click", click, true);
+      window.removeEventListener("mouseup", up, true);
+    };
+  }, [typing]);
+  // The box goes away with a cue still in it: nothing is being typed any more.
+  useEffect(() => () => now.current.onPending?.(""), []);
   return (
     <div className="cues-editor">
       <div className="chips">
         {cues.map(c => (
           <span className="chip" key={c}>{c}
-            <button type="button" aria-label={t.ui.removeCue(c)} onClick={() => onChange(cues.filter(x => x !== c))}>
+            <button type="button" disabled={saving} aria-label={t.ui.removeCue(c)} onClick={() => onChange(cues.filter(x => x !== c))}>
               <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true" focusable="false"><path d="M2 2 L10 10 M10 2 L2 10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
             </button>
           </span>
         ))}
       </div>
       <input
+        ref={box}
         placeholder={t.ui.cuePlaceholder}
         value={draft}
         aria-label={t.ui.newCue}
+        readOnly={saving}
+        aria-invalid={full || undefined} aria-describedby={full ? limitId : undefined}
         onChange={e => setDraft(e.target.value)}
         onKeyDown={e => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); add(); } }}
-        onBlur={add}
+        onBlur={() => { if (press.current !== "elsewhere") add(); }}
       />
+      {full && <p className="error" role="alert" id={limitId} data-testid="cue-limit">{t.ui.cueLimit(max)}</p>}
     </div>
   );
 }
