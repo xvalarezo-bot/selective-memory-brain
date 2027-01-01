@@ -177,7 +177,7 @@ function Shell() {
     void readSession().then(s => { if (news.current === turn) { order.heard(signInKey(s) ?? null, true); setSession(s); } }, () => {});
   }, [setSession]);
   useEffect(() => { nobodyHere(session === null); }, [session === null]); // eslint-disable-line react-hooks/exhaustive-deps
-  const cameras = useMemo(newCameras, [session?.user.id]);
+  const cameras = useMemo(() => newCameras(session?.user.id), [session?.user.id]);
   // /me for the account signed in now: never another account's, after a switch.
   const [meOf, setMeOf] = useState<{ uid: string; me: Me } | null>(null);
   const me = meOf && meOf.uid === session?.user.id ? meOf.me : null;

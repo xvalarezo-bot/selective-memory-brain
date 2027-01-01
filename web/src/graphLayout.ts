@@ -219,63 +219,6 @@ export function layoutEdges(cue: Link[], real: RealLink[]): Link[] {
   return out;
 }
 
-/** Keep the force layout for small webs. For larger ones visit connected
- * components in breadth-first order, placing neighbours around a common
- * centre. A spatial hash keeps the dots apart without a simulation per frame.
- * Every position depends only on the background graph, never the sweep. */
-export function constellation(n: number, edges: Link[]): Layout {
-  if (n < 80) return settle(startLayout(n), edges);
-  const L = startLayout(n);
-  const adjacent: number[][] = Array.from({ length: n }, () => []);
-  for (const { a, b } of edges) { adjacent[a].push(b); adjacent[b].push(a); }
-  const seen = new Set<number>();
-  const groups: number[][] = [];
-  for (let i = 0; i < n; i++) {
-    if (seen.has(i)) continue;
-    const group = [i];
-    seen.add(i);
-    for (const v of group) for (const u of adjacent[v]) {
-      if (!seen.has(u)) { seen.add(u); group.push(u); }
-    }
-    groups.push(group);
-  }
-  groups.sort((a, b) => b.length - a.length);
-  let seed = 42;
-  const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
-  const cell = 0.98 / Math.sqrt(n), occupied = new Map<number, number[]>();
-  const key = (x: number, y: number) => x + y * 4096;
-  function free(x: number, y: number, col: number, row: number) {
-    for (let i = col - 1; i <= col + 1; i++) for (let j = row - 1; j <= row + 1; j++) {
-      const list = occupied.get(key(i, j));
-      if (list?.some(k => (L.x[k] - x) ** 2 + (L.y[k] - y) ** 2 < cell ** 2)) return false;
-    }
-    return true;
-  }
-  for (const group of groups) {
-    const angle = random() * Math.PI * 2;
-    // Leave space around multi-node components so clusters stay legible
-    // as the number of unrelated memories grows.
-    const step = group.length < 16 ? Math.max(cell, group.length >= 4 ? .16 : .068) : cell;
-    const radius = Math.sqrt(random()) * (1 - Math.min(1, step * Math.sqrt(group.length)));
-    const cx = Math.cos(angle) * radius, cy = Math.sin(angle) * radius;
-    group.forEach((i, k) => {
-      for (let attempt = 0; ; attempt++) {
-        const a = angle + (k + attempt) * 2.399963;
-        const r = step * Math.sqrt(k + attempt * 1.6) * .87;
-        const x = attempt < 24 ? cx + Math.cos(a) * r : random() * 2 - 1;
-        const y = attempt < 24 ? cy + Math.sin(a) * r : random() * 2 - 1;
-        const col = Math.floor(x / cell), row = Math.floor(y / cell);
-        if (attempt < 100 && (x ** 4 + y ** 4 > 1 || !free(x, y, col, row))) continue;
-        L.x[i] = x; L.y[i] = y;
-        const bucket = key(col, row), list = occupied.get(bucket) ?? [];
-        list.push(i); occupied.set(bucket, list);
-        break;
-      }
-    });
-  }
-  return L;
-}
-
 /** Map only the matching points into the stage, preserving their relative
  * positions. Singletons are centred. The ordinary camera stays untouched. */
 export function frameMatches(pos: { px: Float64Array; py: Float64Array }, nodes: Set<number>, w: number, h: number) {

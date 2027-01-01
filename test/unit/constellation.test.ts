@@ -1,21 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { constellation, fit, frameMatches, pinBox, realLinks } from "../../web/src/graphLayout.js";
+import { frameMatches, pinBox, realLinks } from "../../web/src/graphLayout.js";
 import { graphWant, linkBatches, loadPages } from "../../web/src/memoryPages.js";
-
-test("the web stays deterministic and bounded at each supported scale", () => {
-  for (const n of [200, 500, 930, 5000, 10000]) {
-    const edges = Array.from({ length: Math.floor(n / 3) }, (_, i) => ({ a: i, b: i + Math.floor(n / 2), cues: [] }));
-    const layout = constellation(n, edges);
-    const { px, py } = fit(layout, 340, 270, 20);
-    assert.deepEqual(layout.x, constellation(n, edges).x);
-    assert.ok(px.every(x => x >= 19 && x <= 321));
-    assert.ok(py.every(y => y >= 19 && y <= 251));
-    const avg = (pairs: typeof edges) =>
-      pairs.reduce((t, { a, b }) => t + Math.hypot(px[a] - px[b], py[a] - py[b]), 0) / pairs.length;
-    assert.ok(avg(edges) < avg(edges.map(e => ({ ...e, b: (e.b + 1) % n }))));
-  }
-});
 
 test("All includes 10k nodes and discovers cross-batch edges exactly once", async () => {
   const items = Array.from({ length: 10000 }, (_, i) => ({ id: String(i) }));
