@@ -30,7 +30,8 @@ $$;
 
 update public.memories set staged_supersedes = staged_supersedes[1:20]
  where cardinality(staged_supersedes) > 20;
-alter table public.memories add constraint memories_staged_supersedes_check check (cardinality(staged_supersedes) <= 20);
+alter table public.memories drop constraint memories_staged_supersedes_check,
+  add constraint memories_staged_supersedes_check check (cardinality(staged_supersedes) <= 20);
 
 create or replace function public.memory_write_batch(
   p_owner uuid, p_max integer, p_actor text, p_ops jsonb, p_app_review boolean default null

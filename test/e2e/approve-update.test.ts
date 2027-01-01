@@ -510,7 +510,7 @@ test("Review gives the details an approval would replace, and counts every memor
   const A = await says(a, "Synthetic gym costs $40", { body: "since June" }), P = await says(a, "Synthetic pool costs $9", { body: "since June" }), B = await says(a, "Synthetic gym costs $55", { supersedes: [A] });
   const p = await page(a.u);
   assert.deepEqual(p.duplicates, [], "nothing here was saved without the owner");
-  assert.deepEqual(p.updates!.map(u => [u.staged_id, u.memory.id, u.memory.body]), [[A, L, "since May"]], "one without details has none to lose");
+  assert.deepEqual(p.updates!.map(u => [u.staged_id, u.memory.id, u.memory.body]).sort((x, y) => +(y[2] !== null) - +(x[2] !== null)), [[A, L, "since May"], [P, bare, null]], "one without details has none to lose, and the page still needs its kind");
   assert.deepEqual(p.touches[A].map(t => t.id), [L]);
   assert.deepEqual(p.touches[P].map(t => t.id), [bare]);
   assert.deepEqual(p.waiting.find(w => w.id === B).staged_supersedes, [A, L], "Replaces 2 memories: the one it names, and the one that updates");
@@ -543,6 +543,94 @@ test("a long line of corrections is decided as one, and none of it stays behind"
   assert.equal(done.status, 200, JSON.stringify(done.body));
   assert.deepEqual((await live(a.u)).map(m => m.summary), [`Synthetic gym costs $${N + 1}`]);
   assert.deepEqual((await page(a.u)).waiting, []);
+  await close(a);
+});
+
+// ---------------------------------------------------------------- as many as there can be
+/** `n` that wait in one line, each replacing the one before and so all before it. Planted one by one: a list is worked out as each goes in. */
+async function line(a: Account, n: number, from: string[] = []): Promise<string[]> {
+  const ids = [...from];
+  for (let k = 0; k < n; k++) {
+    const summary = `Synthetic line ${ids.length}`;
+    const { data, error } = await admin().from("memories").insert({ owner_id: a.u.id, actor: "Synthetic one", type: "semantic", summary, summary_norm: summary.toLowerCase(), salience: 0.5, strength: 0.5, status: "staged",
+      staged_supersedes: ids.slice(-1), staged_reason: ids.length ? "SUPERSEDED" : null }).select("id").single();
+    assert.ifError(error); ids.push(data!.id);
+  }
+  return ids;
+}
+const FULL = /more than 200 memories that correct each other would wait for review, so nothing was saved/;
+
+test("a line can hold 200 and the one on top; the next correction is refused whole, until some are decided", async () => {
+  for (const how of ["approve", "reject", "restore"] as const) {
+    const a = await account(), ids = await line(a, 201), top = ids.at(-1)!, write = (over: object[]) => a.app.call("brain_write", { memories: over });
+    assert.equal((await row(top)).staged_supersedes.length, 200);
+    const count = async () => (await admin().from("memories").select("id", { count: "exact", head: true }).eq("owner_id", a.u.id)).count;
+    const was = await row(top);
+    // One more, beside another memory in the same save: neither is saved, and nothing else changed.
+    const no = await write([{ summary: "Synthetic beside it", cues: ["synthetic"] }, { summary: "Synthetic one more", cues: ["synthetic"], supersedes: [top] }]);
+    assert.match(no.text, FULL); assert.deepEqual([await count(), await row(top)], [201, was]);
+    // The first one learns that it replaces another: all above it would too.
+    await write([{ summary: "Synthetic other", cues: ["synthetic"] }]);
+    const { data: other } = await admin().from("memories").select("id").eq("owner_id", a.u.id).eq("summary", "Synthetic other").single();
+    assert.match((await write([{ summary: "Synthetic line 0", cues: ["synthetic"], supersedes: [other!.id] }])).text, FULL);
+    assert.deepEqual([await row(top), (await row(ids[0])).staged_supersedes], [was, []]);
+    const p = await page(a.u);
+    if (how === "approve") {
+      assert.equal((await approve(a.u, p, top)).status, 200);
+      assert.deepEqual((await live(a.u)).map(m => m.summary), ["Synthetic line 200"]);
+    } else if (how === "reject") {
+      // The ids of the rejected ones make room, in every list.
+      for (const id of ids.slice(0, 3)) assert.equal((await reject(a.u, await page(a.u), id)).status, 204);
+    } else {
+      // One approved, replaced and restored comes back beside an update of it, in a line that is full: said too, and nothing changes.
+      const gone = (await admin().from("memories").insert({ owner_id: a.u.id, actor: "web", type: "semantic", summary: "Synthetic line 0", summary_norm: "synthetic line 0", salience: 0.5, strength: 0.5, status: "archived", archive_reason: "FORGOTTEN", owner_approved: true }).select("id").single()).data!.id;
+      const r = await web(h, a.u, `/memories/${gone}`, { method: "PATCH", body: { status: "active" } });
+      assert.equal(r.status, 409); assert.match(r.body.error, FULL);
+      assert.equal((await row(gone)).status, "archived");
+      // The ids of rejected ones make room here too.
+      assert.equal((await reject(a.u, await page(a.u), ids[5])).status, 204);
+      assert.equal((await web(h, a.u, `/memories/${gone}`, { method: "PATCH", body: { status: "active" } })).status, 200);
+      const now = (await row(top)).staged_supersedes;
+      assert.deepEqual([now.length, now.includes(gone), now.includes(ids[5])], [200, true, false]);
+      await close(a); continue;
+    }
+    const yes = await write([{ summary: "Synthetic one more", cues: ["synthetic"], supersedes: [top] }]);
+    assert.match(yes.text, /^staged for review/);
+    assert.equal((await row(idsIn(yes.text)[0])).staged_supersedes.length, how === "approve" ? 1 : 198);
+    await close(a);
+  }
+});
+
+test("what Review reads and is sent has an end, however many wait", async () => {
+  const a = await account(), ids = await line(a, 201);
+  // 300 more, newer, each replacing all it can: what the line above gives each.
+  const rows = Array.from({ length: 300 }, (_, k) => ({ owner_id: a.u.id, actor: "Synthetic one", type: "semantic", summary: `Synthetic wide ${k}`, summary_norm: `synthetic wide ${k}`, salience: 0.5, strength: 0.5, status: "staged",
+    staged_supersedes: ids.slice(0, 200), staged_reason: "SUPERSEDED", created_at: new Date(Date.now() + k * 1000).toISOString() }));
+  for (let i = 0; i < rows.length; i += 20) assert.ifError((await admin().from("memories").insert(rows.slice(i, i + 20))).error);
+  const p = await page(a.u);
+  assert.equal(p.waiting.length, 200);
+  // All the page shows can be decided, and it is told of no other.
+  assert.deepEqual(Object.keys(p.touches).sort(), p.waiting.map(w => w.id).sort());
+  assert.ok(Object.values(p.touches).every(t => t.length === 200));
+  assert.ok(JSON.stringify(p.touches).length < 5_000_000, `${JSON.stringify(p.touches).length}`);
+  const newest = p.waiting[0];
+  assert.equal(newest.summary, "Synthetic wide 299");
+  assert.equal((await approve(a.u, p, newest.id)).status, 200);
+  assert.deepEqual([(await live(a.u)).map(m => m.summary), (await page(a.u)).replaces[p.waiting[1].id]], [["Synthetic wide 299"], 0]);
+  await close(a);
+});
+
+test("the history an app reads isn't cut short by what the owner never approved", async () => {
+  const a = await account(), last = await own(a, "Synthetic history, as it is now", "now");
+  const old = (k: number, over: object) => ({ owner_id: a.u.id, actor: "Synthetic one", type: "semantic", summary: `Synthetic history ${k}`, summary_norm: `synthetic history ${k}`, salience: 0.5, strength: 0.5, status: "archived",
+    archive_reason: "SUPERSEDED", archived_at: new Date().toISOString(), superseded_by: last, created_at: new Date(Date.parse("2026-01-01") + k * 1000).toISOString(), ...over });
+  // 60 replaced while they waited, and then two the owner had approved.
+  assert.ifError((await admin().from("memories").insert([...Array.from({ length: 60 }, (_, k) => old(k, { staged_reason: "SUPERSEDED", owner_approved: false })), old(60, { staged_reason: null, owner_approved: true }), old(61, { staged_reason: null, owner_approved: true })])).error);
+  const text = (await a.app.call("brain_recall_deep", { id: last })).text, told = [...text.matchAll(/Synthetic history (\d+)/g)].map(m => Number(m[1]));
+  assert.deepEqual([...new Set(told)], [60, 61]);
+  // The owner sees them all, 50 at a time.
+  const { body } = await web(h, a.u, `/memories/${last}/deep`);
+  assert.deepEqual(body.replaces.map((m: any) => m.summary), Array.from({ length: 50 }, (_, k) => `Synthetic history ${k}`));
   await close(a);
 });
 

@@ -424,7 +424,10 @@ function Proposed({ m, takes, dup, updates, edit, busy, onEdit, onSaveEdit, onAc
               <span className="muted">{t.ago(m.created_at)}</span>
             </p>
             <p className="lock-note"><Icon name="lock" className="" /> {t.review.outOfRecall}</p>
-            {m.type === "procedural" && <span className="hint" data-testid="review-rule-note">{t.review.ruleNote}</span>}
+            {/* What it will be once approved: folded into one they already approved, it takes that one's kind. */}
+            {updates && updates.type === "procedural" ? <span className="hint" data-testid="review-rule-note">{t.review.ruleUpdateNote}</span>
+              : updates && updates.type !== m.type ? <span className="hint" data-testid="review-kind-note">{t.review.keepsKind(t.types[updates.type])}</span>
+              : m.type === "procedural" && <span className="hint" data-testid="review-rule-note">{t.review.ruleNote}</span>}
             {takes > 0 && (
               <span className="pill warn">{m.staged_reason === "MERGED" ? t.review.merges(takes) : t.review.replaces(takes)}</span>
             )}
@@ -436,7 +439,7 @@ function Proposed({ m, takes, dup, updates, edit, busy, onEdit, onSaveEdit, onAc
                 {dup.body && <p className="review-body">{dup.body}</p>}
               </div>
             )}
-            {updates?.body && m.body && m.body !== updates.body && (
+            {updates?.body && m.body?.trim() && m.body !== updates.body && (
               <div className="review-dup" data-testid="review-update">
                 <p className="hint">{t.review.updateNote}</p>
                 <p className="review-body">{updates.body}</p>

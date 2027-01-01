@@ -24,7 +24,8 @@
 // APPROVE_ORDER_TIMES=20 makes 20 times as many of the longer ones, APPROVE_ORDER_SEED=1 others.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { admin, idsIn, mcp, personalToken, signUp, startServer, web, type Harness } from "./harness.js";
 
 const dbUrl = process.env.LOCAL_DB_URL ?? "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
@@ -515,3 +516,42 @@ test("and the same through an app and the Review page", async t => {
 });
 /** The owner saves over an active memory only as they saw it. */
 const seen = async (owner: string, summary: string) => (await admin().from("memories").select("id, version, status").eq("owner_id", owner).eq("status", "active").eq("summary", summary)).data;
+
+test("the migration gives the ones that wait already the same lists, and ends on lines longer than a list can hold", async () => {
+  const sql = readFileSync(new URL("../../supabase/migrations/20270130000000_approve_keeps_update.sql", import.meta.url), "utf8");
+  const from = sql.indexOf("do $$", sql.indexOf("-- The ones that already wait")), block = sql.slice(from, sql.indexOf("$$;", from) + 3);
+  const u = await signUp();
+  const id = (i: number) => `00000000-0000-4000-9000-${String(i).padStart(12, "0")}`;
+  interface Old { i: number; summary: number; status: "staged" | "active" | "archived"; names: number[]; at: number }
+  /** What the block leaves, with these planted as main wrote them; nothing is kept. */
+  const lists = (rows: Old[]) => JSON.parse(execFileSync("psql", [dbUrl, "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1"], { encoding: "utf8", maxBuffer: 1 << 26, input: `begin; set local client_min_messages = error; set local session_replication_role = replica;
+    insert into public.memories (id, owner_id, actor, type, summary, summary_norm, salience, strength, status, owner_approved, created_at, staged_supersedes) values
+    ${rows.map(r => `('${id(r.i)}', '${u.id}', 'x', 'semantic', 's${r.summary}', 's${r.summary}', .5, .5, '${r.status}', false, now() + ${r.at} * interval '1 minute', '{${r.names.map(id).join(",")}}')`).join(",\n")};
+    set local session_replication_role = origin; ${block}
+    select json_object_agg(right(id::text, 12)::int, array(select right(x::text, 12)::int from unnest(staged_supersedes) x)) from public.memories where owner_id = '${u.id}'; rollback;` })) as Record<string, number[]>;
+  let x = 7;
+  const rnd = () => (x = (x * 48271) % 2147483647) / 2147483647;
+  for (let n = 0; n < 12; n++) {
+    const summaries = [25, 40, 50][n % 3], taken = new Set<number>(), rows: Old[] = [];
+    for (let i = 1; i <= 50; i++) {
+      const summary = i % summaries; let status: Old["status"] = rnd() < 0.6 ? "staged" : rnd() < 0.5 ? "active" : "archived";
+      if (status === "active" && taken.has(summary)) status = "staged";
+      if (status === "active") taken.add(summary);
+      // Mostly earlier ones, now and then a later one, itself or one that is gone (51 to 53).
+      const names = status === "staged" ? [...new Set(Array.from({ length: Math.floor(rnd() * 4) }, () => rnd() < 0.15 ? 1 + Math.floor(rnd() * 53) : Math.max(1, i - 1 - Math.floor(rnd() * 8))))] : [];
+      rows.push({ i, summary, status, names, at: rnd() < 0.2 ? Math.floor(rnd() * 50) : i });
+    }
+    const by = new Map(rows.map(r => [r.i, r]));
+    const direct = (r: Old) => r.names.flatMap(x => { const o = by.get(x); return !o ? [] : [x, ...(o.status === "archived" ? [] : rows.filter(t => t.summary === o.summary && t.status !== "archived").map(t => t.i))]; });
+    const got = lists(rows);
+    for (const r of rows) {
+      const all = new Set<number>(), next = direct(r);
+      for (let o = next.pop(); o !== undefined; o = next.pop()) if (!all.has(o)) { all.add(o); if (by.get(o)!.status === "staged") next.push(...direct(by.get(o)!)); }
+      all.delete(r.i);
+      assert.deepEqual([...got[r.i]].sort((a, b) => a - b), all.size ? [...all].sort((a, b) => a - b) : [...r.names].sort((a, b) => a - b), `${n}: ${JSON.stringify(r)}`);
+    }
+  }
+  // One line of 300, each saved before the one it names.
+  const long = lists(Array.from({ length: 300 }, (_, k) => ({ i: k + 1, summary: k + 1, status: "staged", names: k ? [k] : [], at: -k })));
+  for (const i of [1, 150, 201, 202, 300]) assert.deepEqual([long[i].length, long[i][0] ?? 0], [Math.min(i - 1, 200), i - 1], String(i));
+});

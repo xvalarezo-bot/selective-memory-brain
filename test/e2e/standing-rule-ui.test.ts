@@ -381,6 +381,72 @@ test("an update shows the details it replaces, as they are now, and only when th
   assert.deepEqual([(await full(old.id)).body, await full(update.id)], ["Synthetic: moved to Monday at 4", null]);
 });
 
+test("Review says what approving leaves, a rule or not, and that is when the password is asked for", async () => {
+  // Every kind over every kind, with details there or not; beside one the owner approved, one they didn't, and none.
+  const KINDS = ["semantic", "episodic", "procedural"] as const, a = await account(), wrong: string[] = [];
+  const cases = KINDS.flatMap(type => [{ type, there: null, approved: false, body: null }, ...KINDS.flatMap(there => [true, false].flatMap(approved => ["Synthetic: old", null].map(body => ({ type, there, approved, body }))))])
+    .map(c => ({ ...c, mine: "Synthetic: new" })).concat({ type: "semantic", there: "semantic", approved: true, body: "Synthetic: old", mine: " \n " } as any);
+  const note = (id: string) => document.querySelector(`[data-testid="${id}"]`)?.textContent ?? "";
+  await signInApp(a);
+  const rows = [];
+  for (const c of cases) {
+    const m = await seed(a.id, { type: c.type, body: c.mine });
+    const other = c.there && await seed(a.id, { type: c.there, status: "active", owner_approved: c.approved, body: c.body, summary: m.summary, summary_norm: normalizeText(m.summary) });
+    rows.push({ ...c, m, other });
+  }
+  // All on one page, and what it says about each.
+  const said = new Map<string, string[]>();
+  await go("/review");
+  await until("them all", () => picks() === cases.length);
+  for (const { m } of rows) {
+    await act(async () => { [...document.querySelectorAll<HTMLButtonElement>('[data-testid="review-pick"]')].find(x => x.textContent?.includes(m.summary))!.click(); });
+    await until("the memory", () => document.querySelector("#proposed-title")?.textContent === m.summary);
+    said.set(m.id, [note("review-rule-note"), note("review-kind-note"), note("review-update")]);
+  }
+  await goStale();
+  for (const { m, other, type, there, approved, body, mine } of rows) {
+    const more = await (await nodeFetch(`${h.base}/api/memories/review-duplicates`, { headers: { Authorization: `Bearer ${(await appSupabase.auth.getSession()).data.session.access_token}` } })).json();
+    const { version } = (await admin().from("memories").select("version").eq("id", m.id).single()).data!;
+    const press = (headers = {}) => nodeFetch(`${h.base}/api/memories/${m.id}/approve`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: token, ...headers },
+      body: JSON.stringify({ replace: !!other && !approved, seen: [{ id: m.id, version, status: "staged" }, ...(more.touches[m.id] ?? [])] }) });
+    const token = `Bearer ${(await appSupabase.auth.getSession()).data.session.access_token}`, first = await press(), asked = first.status === 403;
+    if (asked) assert.equal((await press({ "X-Reauth": await freshToken(a) })).status, 200); else assert.equal(first.status, 200, JSON.stringify(await first.json()));
+    const { data: left } = await admin().from("memories").select("type").eq("owner_id", a.id).eq("summary", m.summary).eq("status", "active").single();
+    const [rule, kind, old] = said.get(m.id)!, folded = !!other && approved, is = left!.type as keyof typeof TYPES;
+    const want = is === "procedural" ? [folded ? "You already have this as a standing rule." : "This is a rule.", ""] : ["", folded && is !== type ? `You already have this memory as "${TYPES[is]}".` : ""];
+    if (is !== (folded ? there : type) || asked !== (is === "procedural") || !rule.startsWith(want[0]) || !kind.startsWith(want[1]) || !!rule !== !!want[0] || !!kind !== !!want[1] || !!old !== (folded && !!body && !!mine.trim()))
+      wrong.push(`${type} over ${approved ? "an approved" : "an app's"} ${there} ${body ? "with" : "without"} details: is ${is}, password ${asked}, "${rule}" "${kind}" "${old}"`);
+  }
+  assert.deepEqual(wrong, []);
+});
+const TYPES = { semantic: "Fact or preference", episodic: "Something that happened", procedural: "Standing rule" };
+/** A sign-in of this moment, as the page sends it for a protected step. */
+async function freshToken(a: { email: string; password: string }) {
+  const { createClient } = await import("@supabase/supabase-js");
+  const { data } = await createClient(h.cfg.supabaseUrl, h.cfg.supabaseAnonKey, { auth: { persistSession: false } }).auth.signInWithPassword({ email: a.email, password: a.password });
+  return data.session!.access_token;
+}
+
+test("the kind it will be is the one on screen: changed in another tab, the approval is refused and the note follows", async () => {
+  const a = await account();
+  const live = await seed(a.id, { ...plain, body: null }), m = await seed(a.id, { type: "semantic", summary: live.summary, summary_norm: normalizeText(live.summary), body: "Synthetic: new" });
+  await signInApp(a);
+  await go("/review");
+  await until("it", () => document.querySelector("#proposed-title")?.textContent === m.summary);
+  assert.equal(byId("review-rule-note"), null);
+  await setMemory(live.id, { type: "procedural", salience: 0.9 });
+  await click("Approve");
+  await until("the note", () => byId("review-rule-note")?.textContent?.startsWith("You already have this as a standing rule."));
+  assert.deepEqual([(await full(live.id)).body, (await full(m.id)).status], [null, "staged"]);
+  // And its own words edited before it is approved: the note stays true.
+  await click("Edit");
+  await until("the form", () => document.querySelector('form[aria-label="Edit"] input'));
+  await click("Save");
+  await until("back", () => byId("review-rule-note") && !document.querySelector('form[aria-label="Edit"]'));
+  await click("ES");
+  try { await until("in Spanish", () => byId("review-rule-note")?.textContent?.startsWith("Ya tienes esto como regla permanente.")); } finally { await click("EN"); }
+});
+
 test("approving a correction takes the one it corrects out of Review, and says how many it replaces", async () => {
   const a = await account();
   const first = await seed(a.id, { type: "semantic" }), fix = await seed(a.id, { type: "semantic", staged_supersedes: [first.id], staged_reason: "SUPERSEDED" });

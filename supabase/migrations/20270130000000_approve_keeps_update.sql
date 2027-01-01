@@ -43,7 +43,11 @@
 
 -- A list was 20 at most, as many as an app can name. All that follows from
 -- them can be more, and one left out would stay active beside its correction.
-alter table public.memories drop constraint memories_staged_supersedes_check;
+-- So none is left out, and a save that would make a list longer than 200 is
+-- refused whole (src/brain-write.ts says so). Without an end, a line of n
+-- corrections holds n * n / 2 ids: 801 MB at 10,000.
+alter table public.memories drop constraint memories_staged_supersedes_check,
+  add constraint memories_staged_supersedes_check check (cardinality(staged_supersedes) <= 200);
 
 -- As before, a list only ever takes in this account's memories that exist, each
 -- locked as a foreign key would lock it. Now an update checks only the ids that
@@ -94,7 +98,10 @@ begin
   update public.memories set staged_supersedes = array_remove(staged_supersedes, p_id)
    where owner_id = p_owner and status = 'staged' and id = any (v_all) and p_id = any (staged_supersedes);
   update public.memories set staged_supersedes = array(
-      select x from unnest(staged_supersedes || p_id || v_all) with ordinality u(x, o) group by x order by min(o))
+      select x from unnest(staged_supersedes || p_id || v_all) with ordinality u(x, o)
+       -- Near the end of what a list holds, ids of memories that are gone make room.
+       where cardinality(staged_supersedes) + cardinality(v_all) < 200 or exists (select 1 from public.memories g where g.id = x)
+       group by x order by min(o))
    where owner_id = p_owner and status = 'staged' and id <> p_id and id <> all (v_all)
      and staged_supersedes && (p_as || p_id) and not staged_supersedes @> (v_all || p_id);
 end;
@@ -114,20 +121,50 @@ create trigger memories_staged_new after insert on public.memories
 revoke execute on function public.memory_staged_said(uuid, uuid, uuid[], uuid[]), public.memories_staged_new() from public, anon, authenticated;
 grant execute on function public.memory_staged_said(uuid, uuid, uuid[], uuid[]) to service_role;
 
--- The ones that already wait get their whole list. The order they were saved in
--- wasn't kept, so two that name each other still do until one is saved again.
-with recursive says as (
-  select m.id, m.owner_id, o.id as other, o.status, o.summary_norm from public.memories m
-   cross join unnest(m.staged_supersedes) n(id) join public.memories o on o.id = n.id and o.owner_id = m.owner_id where m.status = 'staged'),
-pairs as (
-  select id, other from says
-  union select s.id, t.id from says s join public.memories t on t.owner_id = s.owner_id and t.summary_norm = s.summary_norm
-   where s.status in ('active', 'staged') and t.status in ('active', 'staged')),
-r as (select id, other from pairs union select r.id, p.other from r join pairs p on p.id = r.other)
-update public.memories m set staged_supersedes = n.list
-  from (select w.id, array_agg(r.other order by array_position(w.staged_supersedes, r.other), r.other) as list
-          from r join public.memories w on w.id = r.id where r.other <> r.id group by w.id) n
- where m.id = n.id and m.staged_supersedes is distinct from n.list;
+-- The ones that already wait get their whole list, 200 at most: first what they
+-- name and the others with the same summary, then what the waiting ones among
+-- those replace, oldest first and then back again, until nothing is added. The order they were saved
+-- in wasn't kept, so two that name each other still do until one is saved again.
+do $$
+declare
+  v_row record;
+  v_list uuid[];
+  v_more boolean := true;
+  v_way integer := 1;
+begin
+  create temporary table staged_named on commit drop as
+  with says as (
+    select m.id, m.owner_id, n.ord, o.id as other, o.status, o.summary_norm from public.memories m
+     cross join unnest(m.staged_supersedes) with ordinality n(id, ord) join public.memories o on o.id = n.id and o.owner_id = m.owner_id where m.status = 'staged'),
+  pairs as (
+    select id, other, 0 as part, ord from says
+    union all select s.id, t.id, 1, s.ord from says s join public.memories t on t.owner_id = s.owner_id and t.summary_norm = s.summary_norm
+     where s.status in ('active', 'staged') and t.status in ('active', 'staged')),
+  once as (select id, other, min(part) as part, min(ord) as ord from pairs where other <> id group by id, other)
+  select id, array_agg(other order by part, ord, other) as named from once group by id;
+  analyze staged_named;
+  update public.memories m set staged_supersedes = n.named[1:200] from staged_named n
+   where n.id = m.id and m.staged_supersedes is distinct from n.named[1:200];
+  while v_more loop
+    v_more := false;
+    for v_row in select n.id, n.named from staged_named n join public.memories m on m.id = n.id order by v_way * extract(epoch from m.created_at), m.id loop
+      select (array(select u.x from (
+          select z.x, min(z.at) as at from (
+            select a.x, array[0, a.i, 0] as at from unnest(m.staged_supersedes) with ordinality a(x, i)
+            union all select y.x, array[1, b.i, y.k] from unnest(v_row.named) with ordinality b(id, i)
+              join public.memories o on o.id = b.id and o.status = 'staged' cross join unnest(o.staged_supersedes) with ordinality y(x, k)) z
+           where z.x <> m.id group by z.x) u
+         where exists (select 1 from public.memories g where g.id = u.x and g.owner_id = m.owner_id) order by u.at))[1:200]
+        into v_list from public.memories m where m.id = v_row.id and cardinality(m.staged_supersedes) < 200;
+      if cardinality(v_list) > 0 then
+        update public.memories set staged_supersedes = v_list where id = v_row.id and cardinality(staged_supersedes) < cardinality(v_list);
+        v_more := v_more or found;
+      end if;
+    end loop;
+    v_way := -v_way;
+  end loop;
+end;
+$$;
 
 -- Unchanged but for the names of a memory that already waits (memory_staged_said).
 create or replace function public.memory_write_batch(
@@ -383,7 +420,8 @@ begin
   update public.memories
      set status = 'active', archive_reason = null, archived_at = null, superseded_by = null, staged_reason = null
    where owner_id = p_owner and id = p_id;
-  update public.memories set staged_supersedes = staged_supersedes || p_id
+  update public.memories set staged_supersedes = array(select x from unnest(staged_supersedes) with ordinality u(x, o)
+       where cardinality(staged_supersedes) < 200 or exists (select 1 from public.memories g where g.id = x) order by o) || p_id
    where owner_id = p_owner and status = 'staged' and p_id <> all (staged_supersedes)
      and staged_supersedes && array(select w.id from public.memories w join public.memories m on m.id = p_id
        where w.owner_id = p_owner and w.status = 'staged' and w.summary_norm = m.summary_norm);

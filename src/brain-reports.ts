@@ -117,8 +117,10 @@ export class BrainReports {
         .eq("owner_id", this.ownerId).eq("id", m.superseded_by).maybeSingle();
       if (s) supersededBy = { id: s.id, summary: s.summary };
     }
-    const { data: replaces, error: rErr } = await this.db.from("memories").select("id, summary, archive_reason, status, staged_reason")
-      .eq("owner_id", this.ownerId).eq("superseded_by", id).order("created_at").limit(50);
+    let before = this.db.from("memories").select("id, summary, archive_reason").eq("owner_id", this.ownerId).eq("superseded_by", id);
+    // Left out before they are counted to 50, or they could hide the ones an app may read. As neverApproved.
+    if (opts.forApp) before = before.neq("status", "staged").or("status.neq.archived,staged_reason.is.null");
+    const { data: replaces, error: rErr } = await before.order("created_at").order("id").limit(50);
     fail("read replaced memories", rErr);
     return {
       id: m.id, summary: m.summary, type: m.type, status: m.status, actor: m.actor, body: m.body,
@@ -128,7 +130,7 @@ export class BrainReports {
       created_at: m.created_at, last_fired_at: m.last_fired_at,
       cues: (m.cues ?? []).filter(c => c.kind === "semantic" && !c.auto).map(c => c.cue_text),
       superseded_by: supersededBy,
-      replaces: (replaces ?? []).filter(r => !opts.forApp || !neverApproved(r)).map(r => ({ id: r.id, summary: r.summary, reason: r.archive_reason })),
+      replaces: (replaces ?? []).map(r => ({ id: r.id, summary: r.summary, reason: r.archive_reason })),
     };
   }
 

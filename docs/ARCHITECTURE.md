@@ -309,13 +309,17 @@ calls a tool or you press a button.
   web app. Approving applies what it replaces; rejecting deletes it, since it never woke. An update,
   saved under the summary of a memory the owner approved, is folded into that one as it is approved:
   its details replace the old ones, which Review shows beside them, unless it came with none (empty or
-  only spaces); its cues and evidence are added, and the summary, kind and importance stay. A
+  only spaces); its cues and evidence are added, and the summary, kind and importance stay. So the
+  page says what it will be once approved, a standing rule or not, and the fresh sign-in is asked for
+  when that is a standing rule, whatever kind the app sent. A
   correction also takes the waiting memory it names out of Review, with everything that one waited to
   replace or update, and so on to the end. What is left active follows the order things were saved in,
   not the order you decide in: the last word counts when an app goes back on a correction, and a name
   added late counts for the ones already waiting. `staged_supersedes` holds all of it, worked out as
   memories are saved (`memory_staged_said`); a decision works nothing out again, so approving changes
-  only what the page listed, and Review counts the ones in the list that are still there. An update
+  only what the page listed, and Review counts the ones in the list that are still there. A list holds
+  200 at most (`MAX_REPLACED`): a save or a restore that would need more is refused whole, and says so,
+  until the owner decides some of them. Review reads the lists and versions of the 200 it shows, not of all that wait. An update
   without details has none of its own if the memory it updates left before it was approved. This
   covers saves made while review is on; one saved after you turn it off replaces what it names at
   once, and leaves what waits in Review. If you write a summary yourself after an app's correction of
@@ -734,7 +738,7 @@ file from the old brain (phase 2) and the cutover are not part of it.
   ids with no foreign key, so the trigger `memories_staged_targets` does a foreign key's work on every
   write path (insert, a merge into a staged memory, any update): it locks the memories it names
   `FOR KEY SHARE` and keeps only ids that are memories of the same account and exist, once each, then
-  a new one that waits also gets all that follows from them (see Staged review), however many. A
+  a new one that waits also gets all that follows from them (see Staged review), 200 in all. A
   staged write that names a run memory while a cleanup holds it waits, then drops the removed id; one
   that commits first is counted as a blocker.
 - **Lock order.** The account's advisory locks (migration, memories, memory_links, todos) always
