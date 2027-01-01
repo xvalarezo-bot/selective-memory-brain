@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { approach, breath, clearOfControls, DEPTH, dragGain, heavens, paintHaze, PLANE, scatter, SHARE, skyHash, skyLayer, starLook, starSprite, waking, advance, newCamera, IDLE_MS, LOOP_MS, project, frameSky, restLines, linesCapped, REST_LINKS, cacheSleepers, bufferScale, SKY_BUFFER_PIXELS } from "../../web/src/memorySky.js";
+import { approach, breath, clearOfControls, DEPTH, dragGain, heavens, paintHaze, PLANE, scatter, SHARE, skyHash, skyLayer, starLook, starSprite, waking, advance, newCamera, pan, starNear, IDLE_MS, LOOP_MS, project, frameSky, restLines, linesCapped, REST_LINKS, cacheSleepers, bufferScale, SKY_BUFFER_PIXELS } from "../../web/src/memorySky.js";
 
 test("memory depth survives reordering and uses every parallax plane", () => {
   const ids = Array.from({ length: 1000 }, (_, i) => `memory-${i}`);
@@ -168,6 +168,31 @@ test("near stars move about five times as far as far ones, on a drag and in flig
   assert.ok(DEPTH.every((d, k) => !k || dragGain(d) > dragGain(DEPTH[k - 1])));
   const reach = (depth: number) => Math.max(...Array.from({ length: 200 }, (_, i) => Math.abs(project(i / 200 * LOOP_MS, depth, 390, 420).x)));
   assert.ok(reach(near) > reach(far) * 10 && reach(near) > 20, `near ${reach(near)}, far ${reach(far)}`);
+});
+
+test("a drag stops at the edge, and turning Motion off and on can't pull the planes apart", () => {
+  const z = Object.assign(newCamera(), { w: 400, h: 300 });
+  pan(z, 50, -20, true);
+  assert.deepEqual([z.x, z.y, z.tx, z.ty], [50, -20, 50, -20]);
+  pan(z, 30, 10, false);
+  assert.deepEqual([z.x, z.y, z.tx, z.ty], [80, -10, 50, -20], "Motion off moves one flat sheet");
+  for (let i = 0; i < 20; i++) { pan(z, 200, 200, true); pan(z, -200, -200, false); }
+  const endX = 400 * .7, endY = 300 * .7;
+  assert.ok(Math.abs(z.x) <= endX && Math.abs(z.y) <= endY, `${z.x}, ${z.y}`);
+  assert.ok(Math.abs(z.tx) <= endX && Math.abs(z.ty) <= endY, `the planes stay together: ${z.tx}, ${z.ty}`);
+  pan(z, -1e6, -1e6, true);
+  assert.deepEqual([Math.round(z.x), Math.round(z.y)], [Math.round(-endX), Math.round(-endY)]);
+});
+
+test("a press means the woken star it lands on, else the closest star, whichever target is on top", () => {
+  const px = [100, 106, 112, 300], py = [100, 100, 100, 100], all = [0, 1, 2, 3], layers = [0, 4, 0, 2];
+  const near = (x: number, woken: number[], there = all) => starNear(x, 100, px, py, there, new Set(woken), layers);
+  assert.equal(near(102, []), 1, "a near star reaches 4px farther than a far one");
+  assert.equal(near(99, [], [0, 2]), 0);
+  assert.equal(near(106, [0]), 0, "a woken star under a sleeping one's target");
+  assert.equal(near(110, [0, 2]), 2, "the closer of two woken ones");
+  assert.equal(near(116, [0]), 2, "a woken star out of reach does not pull the press in");
+  assert.equal(near(106, [], []), undefined);
 });
 
 test("breathing follows the flight, so it freezes with it and loops without a skip", () => {

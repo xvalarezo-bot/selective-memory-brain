@@ -310,6 +310,18 @@ export const LOOP_MS = 48_000;
 // (x, y) moves every plane alike; (tx, ty) is how far drags have travelled,
 // which each plane follows by its own dragGain.
 export const newCamera = () => ({ s: 1, x: 0, y: 0, tx: 0, ty: 0, w: 0, h: 0, phase: 0, resume: 0 });
+
+/** Moves the camera by a drag, and stops before the last plane could leave the
+ * picture. (x, y) moves every plane alike; (tx, ty) is the part that near planes
+ * run ahead of, so it grows only with Motion on. It has the same limit of its
+ * own: drags with Motion on, undone with Motion off, can't pull the planes apart. */
+export function pan(z: ReturnType<typeof newCamera>, dx: number, dy: number, parallax: boolean) {
+  const stop = (at: number, by: number, size: number) => { const end = size * (z.s * .5 + .2); return Math.max(-end, Math.min(end, at + by)); };
+  const x = stop(z.x, dx, z.w), y = stop(z.y, dy, z.h);
+  dx = x - z.x; dy = y - z.y;
+  z.x = x; z.y = y;
+  if (parallax) { z.tx = stop(z.tx, dx, z.w); z.ty = stop(z.ty, dy, z.h); }
+}
 export type Camera = ReturnType<typeof newCamera>;
 
 export function smooth(n: number) {
@@ -342,4 +354,20 @@ export function frameSky(x: Float64Array, y: Float64Array, matches: Set<number>,
   }
   const scale = Math.max(.6, Math.min(1.6, (w - 88) / Math.max(1, right - left), (h - 150) / Math.max(1, bottom - top)));
   return { scale, x: (w - left - right) * scale / 2, y: (h - top - bottom) * scale / 2 };
+}
+
+/** Half a woken star's target, in px (styles.css .mgraph-dot.woken). */
+const WOKEN_REACH = 15;
+/** The star a press at (x, y) means, of those on screen: a woken one it lands on,
+ * even under another star's target (an open card lifts its star's whole plane
+ * above them), else the closest, with a little more reach for near planes. */
+export function starNear(x: number, y: number, px: ArrayLike<number>, py: ArrayLike<number>, there: number[], woken: { has(i: number): boolean }, layers: ArrayLike<number>): number | undefined {
+  let best: number | undefined, least = Infinity, gold = false;
+  for (const i of there) {
+    const d = Math.hypot(px[i] - x, py[i] - y), hit = d <= WOKEN_REACH && woken.has(i);
+    if (gold && !hit) continue;
+    const far = hit ? d : d - layers[i];
+    if (hit !== gold || far < least) { least = far; best = i; gold = hit; }
+  }
+  return best;
 }

@@ -4,7 +4,7 @@ import { cueLinks, degrees, fit, layoutEdges, realLinks, settle, startLayout, fr
 import { GRAPH_SIZES, linkBatches, type GraphSize } from "./memoryPages";
 import { driveSky, SkyCameras, useSkyLines, useSkyMotion } from "./skyCamera";
 import { approach, breath, bufferScale, cacheSleepers, clearOfControls, DEPTH, dragGain, HAZE_DEPTH, HAZE_MARGIN, heavens, linesCapped, LIVE_STARS, paintHaze, PLANE,
-  restLines, scatter, skyHash, skyLayer, starLook, starSprite, project, frameSky, smooth, newCamera, waking } from "./memorySky";
+  restLines, scatter, skyHash, skyLayer, starLook, starSprite, project, frameSky, smooth, newCamera, pan, starNear, waking } from "./memorySky";
 import type { Strings } from "./i18n";
 
 // Canvas and accessible targets share the same camera and depth planes.
@@ -147,7 +147,10 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
     }
     setOnlyHits(value);
   }
-  useEffect(() => { if (haze.current) haze.current.style.backgroundImage = `url(${paintHaze(heaven)})`; }, [heaven]);
+  useEffect(() => {
+    const picture = paintHaze(heaven);      // empty where there is no canvas to paint on
+    if (haze.current) haze.current.style.backgroundImage = picture && `url(${picture})`;
+  }, [heaven]);
   const expandButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -163,13 +166,9 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
   }
   /** Moves the sky by a drag. With Motion on, near stars run ahead of the finger
    * and far ones lag; with it off (or reduced motion) the whole sky moves as one
-   * sheet. It stops before the last plane could leave the picture. */
+   * sheet. */
   function panBy(dx: number, dy: number) {
-    const z = zoom.current;
-    const stop = (at: number, by: number, size: number) => { const end = size * (z.s * .5 + .2); return Math.max(-end, Math.min(end, at + by)) - at; };
-    dx = stop(z.x, dx, z.w); dy = stop(z.y, dy, z.h);
-    z.x += dx; z.y += dy;
-    if (motion.enabled) { z.tx += dx; z.ty += dy; }
+    pan(zoom.current, dx, dy, motion.enabled);
     kick.current();
   }
   function resetZoom() {
@@ -695,7 +694,10 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
       return;
     }
     const dx = now.x - was.x, dy = now.y - was.y;
-    if (!d.moved && Math.hypot(dx, dy) < 4) { d.pointers.set(e.pointerId, was); return; }   // not a drag yet
+    // Not a drag yet. On the page an up or down swipe is the page's to scroll, so
+    // the sky waits for a sideways one and never twitches as the page starts to move.
+    const page = e.pointerType === "touch" && !expanded && Math.abs(dy) >= Math.abs(dx);
+    if (!d.moved && (page || Math.hypot(dx, dy) < 4)) { d.pointers.set(e.pointerId, was); return; }
     d.moved = true;
     const g = glide.current, dt = Math.max(4, e.timeStamp - g.at);
     if (motion.enabled) {
@@ -716,7 +718,8 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
       kick.current();
     }
     flick.current = { x: 0, y: 0 };
-    if (d.pointers.size === 0 && !d.moved && e.target === canvas.current) hide();
+    // A cancelled press was the page scrolling, not a tap beside the card.
+    if (d.pointers.size === 0 && !d.moved && e.type === "pointerup" && e.target === canvas.current) hide();
     if (d.pointers.size < 2) d.pinch = 0;
   }
 
@@ -784,13 +787,8 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
     const on = dotIndex(e);
     if ((pinned && on === focus) || lit.nodes.has(on)) return on;
     const { x, y } = local(e), { px, py } = view.current.pos;
-    let best = on, least = Infinity;
-    for (let i = 0; i < ids.length; i++) {
-      if (!shown(i) || !dots.current[i]) continue;
-      const d = Math.hypot(px[i] - x, py[i] - y) - layers[i];
-      if (d < least) { least = d; best = i; }
-    }
-    return best;
+    const there = ids.map((_, i) => i).filter(i => shown(i) && dots.current[i]);
+    return starNear(x, y, px, py, there, lit.nodes, layers) ?? on;
   }
   useLayoutEffect(() => {
     const stop = dots.current[tabStop];

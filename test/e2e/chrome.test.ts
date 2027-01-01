@@ -1522,8 +1522,8 @@ test("the natural sky: near stars outrun far ones on a drag, a flick coasts to r
         // A finger on the page turns the sky sideways and leaves up and down to the page.
         assert.equal(await stage.evaluate(el => getComputedStyle(el).touchAction), "pan-y pinch-zoom");
         const cdp = await ctx.newCDPSession(p);
-        const touch = (type: "touchStart" | "touchMove" | "touchEnd", x = 0) =>
-          cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: area.x + x, y: area.y + area.height / 2 }] });
+        const touch = (type: "touchStart" | "touchMove" | "touchEnd", x = 0, y = 0) =>
+          cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: area.x + x, y: area.y + area.height / 2 + y }] });
         const before = await planes(), scroll = await p.evaluate(() => scrollY);
         await touch("touchStart", 90);
         for (let x = 95; x <= 190; x += 5) await touch("touchMove", x);
@@ -1532,6 +1532,33 @@ test("the natural sky: near stars outrun far ones on a drag, a flick coasts to r
         await touch("touchEnd");
         assert.ok(by[4] > 60 && by[4] > by[0] * 3.5, `a sideways swipe moved the planes by ${by.map(Math.round)}`);
         assert.equal(await p.evaluate(() => scrollY), scroll, "the page itself stays put");
+        // An up swipe, a little crooked, scrolls the page and never nudges the sky, not even as it starts.
+        await p.getByTestId("graph-fit").click();
+        await p.waitForTimeout(300);
+        await p.evaluate(`{
+          const at = () => [...document.querySelectorAll(".sky-plane")].slice(0, 5).map(el => new DOMMatrix(getComputedStyle(el).transform));
+          const from = at();
+          window.__nudge = 0; window.__watch = true;
+          const look = () => {
+            at().forEach((m, k) => { window.__nudge = Math.max(window.__nudge, Math.abs(m.e - from[k].e), Math.abs(m.f - from[k].f)); });
+            if (window.__watch) requestAnimationFrame(look);
+          };
+          requestAnimationFrame(look);
+        }`);
+        await touch("touchStart", 180);
+        for (let y = 5; y <= 100; y += 5) { await touch("touchMove", 180 + y * .3, -y); await p.waitForTimeout(16); }
+        await touch("touchEnd");
+        await p.waitForTimeout(150);
+        const nudge = await p.evaluate("window.__watch = false; window.__nudge") as number;
+        assert.ok(await p.evaluate(() => scrollY) > scroll + 40, "an up swipe scrolls the page");
+        assert.ok(nudge < 1, `and the sky stays still (${nudge.toFixed(1)}px)`);
+        await p.evaluate(y => scrollTo(0, y), scroll);
+        await p.waitForTimeout(150);
+        // Full screen has no page to scroll: every touch is the sky's.
+        await p.getByTestId("graph-expand").click();
+        assert.equal(await stage.evaluate(el => getComputedStyle(el).touchAction), "none");
+        await p.getByTestId("graph-close").click();
+        await p.waitForTimeout(300);
         await p.getByTestId("graph-fit").click();
         await p.getByTestId("sky-motion").click();
         await p.waitForTimeout(200);
