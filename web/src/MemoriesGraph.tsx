@@ -4,7 +4,7 @@ import { cueLinks, degrees, fit, layoutEdges, realLinks, settle, startLayout, fr
 import { GRAPH_SIZES, linkBatches, type GraphSize } from "./memoryPages";
 import { driveSky, SkyCameras, useSkyLines, useSkyMotion } from "./skyCamera";
 import { approach, breath, bufferScale, cacheSleepers, clearOfControls, DEPTH, dragGain, HAZE_DEPTH, HAZE_MARGIN, heavens, linesCapped, LIVE_STARS, paintHaze, PLANE,
-  restLines, scatter, skyHash, skyLayer, starLook, starSprite, project, frameSky, smooth, newCamera, pan, starNear, waking } from "./memorySky";
+  restLines, scatter, skyHash, skyLayers, starLook, starSprite, project, frameSky, smooth, newCamera, pan, starNear, waking } from "./memorySky";
 import type { Strings } from "./i18n";
 
 // Canvas and accessible targets share the same camera and depth planes.
@@ -61,7 +61,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
   }, [missing, scene]);
   const memories = useMemo(() => extra?.source === missing ? background.concat(extra.nodes) : background, [background, missing, extra]);
   const ids = useMemo(() => memories.map(m => m.id), [memories]);
-  const layers = useMemo(() => ids.map(skyLayer), [ids]);
+  const layers = useMemo(() => skyLayers(ids), [ids]);
   const links = useMemo(() => cueLinks(memories.map(m => ({ id: m.id, cues: userCues(m) }))), [memories]);
   const degree = useMemo(() => degrees(memories.length, links), [memories, links]);
   // Batch sequentially. A superseded view should stop asking for more rows.
@@ -240,7 +240,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
       near: { semantic: starSprite(COLOR.semantic, "near"), episodic: starSprite(COLOR.episodic, "near"), procedural: starSprite(COLOR.procedural, "near") },
       awake: starSprite(LIT, "awake"),
     };
-    const sky = memories.map(m => starLook(m.id, weight(m), strengthAlpha(m.strength)));
+    const sky = memories.map((m, i) => starLook(m.id, layers[i], weight(m), strengthAlpha(m.strength)));
     const sprite = (i: number) => stars![PLANE[layers[i]].halo > 5 ? "near" : "far"][memories[i].type];
     // A few of the nearest stars draw on their own each frame, so they can breathe.
     const nearest = DEPTH.length - 1;

@@ -77,11 +77,24 @@ export function skyLayer(id: string): number {
   return 0;
 }
 
+/** The plane of every star in a sky. A deep sky needs many stars: with a few, most
+ * of them far and dim would read as an empty one. So up to 24 memories all stand
+ * two planes nearer, and as a brain grows to 200 they step back one by one. From
+ * 200 on a star's plane is its own. Any sky this small has one star up close. */
+export function skyLayers(ids: string[]): number[] {
+  const near = DEPTH.length - 1, lift = (200 - ids.length) / 176;
+  const layers = ids.map(id => unit(id, 5) < lift ? Math.min(near, skyLayer(id) + 2) : skyLayer(id));
+  if (lift > 0 && ids.length && !layers.includes(near)) {
+    layers[ids.reduce((best, id, i) => unit(id, 1) > unit(ids[best], 1) ? i : best, 0)] = near;
+  }
+  return layers;
+}
+
 /** Core radius and brightness of a sleeping star. The plane decides most of it;
  * within a plane a few are brighter than the rest. `weight` (0 to 1, how much the
  * memory is used) and `strength` nudge it, never enough to hide a memory. */
-export function starLook(id: string, weight: number, strength: number) {
-  const layer = skyLayer(id), plane = PLANE[layer], magnitude = unit(id, 2) ** 3;
+export function starLook(id: string, layer: number, weight: number, strength: number) {
+  const plane = PLANE[layer], magnitude = unit(id, 2) ** 3;
   const faded = .3 * (1 - strength) * (1 - .7 * DEPTH[layer]);
   return {
     core: plane.core * (.84 + .4 * magnitude + .16 * weight),

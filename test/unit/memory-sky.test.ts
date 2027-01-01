@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { approach, breath, clearOfControls, DEPTH, dragGain, heavens, paintHaze, PLANE, scatter, SHARE, skyHash, skyLayer, starLook, starSprite, waking, advance, newCamera, pan, starNear, IDLE_MS, LOOP_MS, project, frameSky, restLines, linesCapped, REST_LINKS, cacheSleepers, bufferScale, SKY_BUFFER_PIXELS } from "../../web/src/memorySky.js";
+import { approach, breath, clearOfControls, DEPTH, dragGain, heavens, paintHaze, PLANE, scatter, SHARE, skyHash, skyLayer, skyLayers, starLook, starSprite, waking, advance, newCamera, pan, starNear, IDLE_MS, LOOP_MS, project, frameSky, restLines, linesCapped, REST_LINKS, cacheSleepers, bufferScale, SKY_BUFFER_PIXELS } from "../../web/src/memorySky.js";
 
 test("memory depth survives reordering and uses every parallax plane", () => {
   const ids = Array.from({ length: 1000 }, (_, i) => `memory-${i}`);
@@ -104,14 +104,35 @@ test("most stars are far, small and dim; a few are near, big and bright", () => 
   assert.ok(count.every((c, k) => !k || c < count[k - 1]), "each nearer plane holds fewer stars");
   assert.ok(count[0] + count[1] > ids.length * .65 && count[4] < ids.length * .04);
 
-  const looks = ids.map(id => ({ k: skyLayer(id), ...starLook(id, .5, .6) }));
+  const looks = ids.map(id => ({ k: skyLayer(id), ...starLook(id, skyLayer(id), .5, .6) }));
   const mean = (k: number, of: "core" | "alpha") => { const l = looks.filter(x => x.k === k); return l.reduce((t, x) => t + x[of], 0) / l.length; };
   for (let k = 1; k < DEPTH.length; k++) assert.ok(mean(k, "core") > mean(k - 1, "core") * 1.15 && mean(k, "alpha") > mean(k - 1, "alpha"), `plane ${k}`);
   assert.ok(mean(4, "core") > mean(0, "core") * 3);
   const sizes = looks.map(x => x.core).sort((a, b) => a - b);
   assert.ok(sizes[sizes.length / 2] < sizes[sizes.length - 1] * .35, "the usual star is far smaller than the largest");
   // A faded, unused memory is still a star that can be seen.
-  assert.ok(ids.every(id => starLook(id, 0, 0).alpha >= .25 && starLook(id, 0, 0).core > .4));
+  assert.ok(ids.every(id => starLook(id, skyLayer(id), 0, 0).alpha >= .25 && starLook(id, skyLayer(id), 0, 0).core > .4));
+});
+
+test("a young brain's sky is never near empty, and it deepens one star at a time as it grows", () => {
+  const ids = made(200), far = (layers: number[]) => layers.filter(k => k < 2).length;
+  // Any one to five memories, whatever their ids: one star up close, none on the two far planes.
+  for (let size = 1; size <= 5; size++) for (let at = 0; at + size <= ids.length; at++) {
+    const few = ids.slice(at, at + size), layers = skyLayers(few);
+    assert.ok(layers.includes(4) && !far(layers), `${few}: ${layers}`);
+    assert.deepEqual(skyLayers(few.slice().reverse()), layers.slice().reverse(), "in any order");
+    const lit = few.reduce((t, id, i) => t + Math.PI * (starLook(id, layers[i], 0, 0).core * PLANE[layers[i]].halo) ** 2, 0);
+    assert.ok(lit > 400, `${size} light ${Math.round(lit)}px`);
+  }
+  assert.equal(far(skyLayers(ids.slice(0, 24))), 0);
+  let before = skyLayers(ids.slice(0, 24));
+  for (let n = 25; n <= 200; n++) {
+    const now = skyLayers(ids.slice(0, n)), stepped = before.filter((k, i) => k !== now[i]).length;
+    assert.ok(stepped <= 8, `${stepped} of ${n} stars changed plane at once`);
+    before = now;
+  }
+  assert.deepEqual(before, ids.map(skyLayer), "from 200 on, every star has its own plane");
+  assert.deepEqual(skyLayers(made(500)).slice(0, 200), before);
 });
 
 test("stars gather in a band and clusters and leave voids, in every account's sky, the same way each time", () => {
