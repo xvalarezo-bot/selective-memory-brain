@@ -606,7 +606,7 @@ test("what Review reads and is sent has an end, however many wait", async () => 
   // 300 more, newer, each replacing all it can: what the line above gives each.
   const rows = Array.from({ length: 300 }, (_, k) => ({ owner_id: a.u.id, actor: "Synthetic one", type: "semantic", summary: `Synthetic wide ${k}`, summary_norm: `synthetic wide ${k}`, salience: 0.5, strength: 0.5, status: "staged",
     staged_supersedes: ids.slice(0, 200), staged_reason: "SUPERSEDED", created_at: new Date(Date.now() + k * 1000).toISOString() }));
-  for (let i = 0; i < rows.length; i += 20) assert.ifError((await admin().from("memories").insert(rows.slice(i, i + 20))).error);
+  for (let i = 0; i < rows.length; i += 5) assert.ifError((await admin().from("memories").insert(rows.slice(i, i + 5))).error);
   const p = await page(a.u);
   assert.equal(p.waiting.length, 200);
   // All the page shows can be decided, and it is told of no other.
