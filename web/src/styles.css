@@ -859,10 +859,11 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
 .mgraph-stage {
   aspect-ratio: auto; height: clamp(395px, 60dvh, 720px); box-shadow: inset 0 0 0 1px #344360;
   background:
-    radial-gradient(ellipse at 29% 68%, #13295463, transparent 49%),
-    radial-gradient(ellipse at 83% 36%, #24205255, transparent 47%),
-    linear-gradient(155deg, #02040c 5%, #070f22 54%, #02050d 91%);
+    radial-gradient(ellipse at 50% 46%, #0c1733 0, #070d20 46%, #03060f 82%, #02040b 100%);
+  /* Up and down still scrolls the page; sideways turns the sky. */
+  touch-action: pan-y pinch-zoom;
 }
+.sky-haze { position: absolute; background-size: 100% 100%; pointer-events: none; will-change: transform; }
 .sky-toggles { position: absolute; bottom: .7rem; left: .7rem; z-index: 3; display: flex; gap: .25rem; }
 /* A narrow Sky keeps the bottom row clear of the zoom buttons: Motion, then
    Lines, drop their words but keep them as the button's name, and stay 44px. */

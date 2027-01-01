@@ -1,8 +1,9 @@
 import { createContext, useEffect, useState } from "react";
-import { newCamera, advance, IDLE_MS, type Camera } from "./memorySky";
+import { newCamera, advance, IDLE_MS, skyHash, type Camera } from "./memorySky";
 
-// One set per signed-in session. Contains only camera coordinates, no memory data.
-export const newCameras = () => ({ active: newCamera(), archived: newCamera(), recall: newCamera() });
+// One set per signed-in session. Contains only camera coordinates and the number
+// that shapes this account's own sky, no memory data.
+export const newCameras = (account = "") => ({ seed: skyHash(account), active: newCamera(), archived: newCamera(), recall: newCamera() });
 export const SkyCameras = createContext<ReturnType<typeof newCameras> | null>(null);
 
 const KEY = "memorySkyMotion";
