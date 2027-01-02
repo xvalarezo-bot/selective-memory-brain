@@ -3,8 +3,10 @@ import { useApi, type Hit, type Memory, type MemoryLink } from "./api";
 import { cueLinks, degrees, fit, layoutEdges, realLinks, settle, startLayout, frameMatches, pinBox, strengthAlpha, woken } from "./graphLayout";
 import { GRAPH_SIZES, linkBatches, type GraphSize } from "./memoryPages";
 import { driveSky, SkyCameras, useSkyLines, useSkyMotion } from "./skyCamera";
-import { approach, breath, bufferScale, cacheSleepers, clearOfControls, DEPTH, dragGain, HAZE_DEPTH, HAZE_MARGIN, heavens, linesCapped, LIVE_STARS, paintHaze, PLANE,
+import { approach, BLOOM_MS, breath, bufferScale, cacheSleepers, clearOfControls, DEPTH, dragGain, flare, FLARE_MS, HAZE_DEPTH, HAZE_MARGIN, heavens, linesCapped, LIVE_STARS, paintHaze, PLANE,
   restLines, scatter, skyHash, skyLayers, starLook, starSprite, project, frameSky, smooth, newCamera, pan, starNear, waking } from "./memorySky";
+import { SkyShare } from "./SkyShare";
+import { CARD, onCard, type CardStar } from "./skyCard";
 import type { Strings } from "./i18n";
 
 // Canvas and accessible targets share the same camera and depth planes.
@@ -132,7 +134,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
   const parallax = useRef({ x: 0, y: 0 });
   const previous = useRef(FITTED);
   const glide = useRef({ x: 0, y: 0, at: 0 });     // px per ms, after a flick
-  const bloom = useRef(1);                         // how far a wake has played, 0 to 1
+  const played = useRef(FLARE_MS);                 // ms of the last wake that have played
   const haze = useRef<HTMLDivElement>(null);
   function isolate(value: boolean) {
     hide();
@@ -211,7 +213,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
     exploring.current = false;
     framing.current = !!hits?.length;
     arrival.current = 0;
-    bloom.current = 0;
+    played.current = 0;
     if (hits) hold.current();
   }, [hits]);
 
@@ -407,8 +409,10 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
       }
       if (!ctx || !stars) return;
       const quiet = wake.nodes.size > 0 || selected >= 0;    // something is lit: the rest goes dim
-      const dusk = 1 - .46 * (selected >= 0 ? 1 : smooth(bloom.current * 1.6));
-      const order = new Map(Array.from(wake.nodes, (i, place) => [i, waking(bloom.current, place, wake.nodes.size)]));
+      const bloom = Math.min(1, played.current / BLOOM_MS);
+      const dusk = 1 - .46 * (selected >= 0 ? 1 : smooth(bloom * 1.6));
+      const order = new Map(Array.from(wake.nodes, (i, place) => [i, waking(bloom, place, wake.nodes.size)]));
+      const swells = new Map(Array.from(wake.nodes, (i, place) => [i, flare(played.current, place, wake.nodes.size)]));
       ctx.clearRect(0, 0, w, h);
 
       // The haze is the farthest plane of all. Only light, never a point. It has a
@@ -483,10 +487,12 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
       for (const p of leaders) {
         ctx.beginPath(); ctx.moveTo(px[p.i], py[p.i]); ctx.lineTo(p.x, p.y); ctx.stroke();
       }
-      // A waking star throws one ring of light, then keeps a warm glow around it.
+      // A waking star throws one ring of light, flares, and settles into a warm
+      // glow. Many at once share the light, so the sky and the numbers stay clear.
+      const share = 1 / Math.sqrt(Math.max(1, order.size / 3));
       for (const [i, up] of order) {
-        const R = Math.min(78, 46 + w * .03) * up;
-        ctx.globalAlpha = .3 * up;
+        const swell = swells.get(i)!, R = Math.min(78, 46 + w * .03) * up * (1 + .7 * swell);
+        ctx.globalAlpha = .3 * up + .42 * share * swell;
         ctx.drawImage(stars.awake, px[i] - R, py[i] - R, 2 * R, 2 * R);
         if (up > 0 && up < 1) {
           ctx.globalAlpha = .7 * (1 - up) ** 1.5;
@@ -498,7 +504,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
       function drawDot(i: number) {
         if (!ctx || !stars || px[i] < -40 || py[i] < -40 || px[i] > w + 40 || py[i] > h + 40) return;
         const awake = wake.nodes.has(i), up = order.get(i) ?? 0;
-        const r = awake ? dotRadius(i) * up * (1 + .8 * Math.sin(Math.PI * up)) : dotRadius(i);
+        const r = awake ? dotRadius(i) * up * (1 + .8 * Math.sin(Math.PI * up)) * (1 + .22 * (swells.get(i) ?? 0)) : dotRadius(i);
         const dim = quiet && !awake && i !== selected && !near.has(i);
         if (!awake || up < 1) {
           const swell = live.has(i) ? breath(camera.phase, ids[i]) : 0;
@@ -542,7 +548,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
         if (Math.hypot(coast.x, coast.y) < .012) coast.x = coast.y = 0;
       }
       // A wake always plays to its end, and is over at once where nothing may move.
-      bloom.current = !animate || !view.current.lit.nodes.size ? 1 : Math.min(1, bloom.current + dt / 1300);
+      played.current = !animate || !view.current.lit.nodes.size ? FLARE_MS : Math.min(FLARE_MS, played.current + dt);
       if (animate && view.current.focus === null) {
         offset.x = approach(offset.x, targetX, dt || 16);
         offset.y = approach(offset.y, targetY, dt || 16);
@@ -553,7 +559,7 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
       }
       place();
       paint();
-      return offset.x !== targetX || offset.y !== targetY || coast.x !== 0 || coast.y !== 0 || bloom.current < 1 ||
+      return offset.x !== targetX || offset.y !== targetY || coast.x !== 0 || coast.y !== 0 || played.current < FLARE_MS ||
         (animate && !flying && framing.current && !exploring.current && !isolated && view.current.lit.nodes.size > 0 && arrival.current < 1);
     };
     const driver = driveSky(box, camera, animate && !isolated, render, () => {
@@ -801,6 +807,19 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
     };
   }, [targets, tabStop, focus]);
 
+  /** The loaded memories as bare stars for the card: always the whole sky at
+   * rest, without what is picked, awake, zoomed or joined by lines. */
+  function cardStars(): CardStar[] {
+    const n = background.length, tall = CARD.h - CARD.foot;
+    const fitted = web && fit(web, CARD.w, tall, 46);
+    const room = .62 + .95 * Math.min(1.3, Math.sqrt(CARD.w * tall / (Math.max(n, 1) * 2300)));
+    return background.map((m, i) => {
+      const look = starLook(m.id, layers[i], weight(m), strengthAlpha(m.strength));
+      const at = fitted ? { x: fitted.px[i], y: fitted.py[i] } : onCard(field!.u[i], field!.v[i]);
+      return { ...at, layer: layers[i], core: look.core * room, alpha: look.alpha, rgb: COLOR[m.type] };
+    });
+  }
+
   return (
     <div ref={root} className={`mgraph${expanded ? " expanded" : ""}`} data-testid="memory-graph"
       {...(expanded ? { role: "dialog", "aria-modal": true, "aria-label": t.graph.expanded } : {})}>
@@ -904,6 +923,8 @@ export const MemoriesGraph = memo(function MemoriesGraph({ scene, held, memories
         {outside.length > 0 && <span data-testid="woke-outside">{" "}{t.graph.wokeOutside(outside.length)}
           {size !== "all" && <> <button type="button" className="linklike" onClick={() => onSize("all")}>{t.graph.showAll}</button></>}</span>}
       </div>
+      {scene === "active" && background.length > 0 &&
+        <SkyShare stars={cardStars} heaven={heaven} count={t.graph.share.count(background.length, Math.max(total, background.length))} disabled={loading} t={t} />}
       {!isolated && memories.length > 1 && links.length === 0 && real.length === 0 && <p className="muted small">{t.graph.noLinks}</p>}
       {linesCapped(lines.shown, isolated, links.length + real.length) &&
         <p className="muted small" data-testid="lines-capped">{t.graph.linesCapped(links.length + real.length)}</p>}

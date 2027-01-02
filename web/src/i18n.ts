@@ -786,6 +786,18 @@ const en = {
     zoomReset: "Fit",
     zoomHint: "Scroll or pinch to zoom, drag to move. Esc closes.",
     expanded: "Graph of your memories, full screen",
+    share: {
+      button: "Share my sky",
+      making: "Painting your sky…",
+      note: "Only stars, a count and our address. No names and nothing you saved. The picture is made on this device.",
+      send: "Share", save: "Download PNG", close: "Close",
+      count: (shown: number, total: number) => shown < total
+        ? `${shown.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} memories`
+        : `${total.toLocaleString("en-US")} memor${total === 1 ? "y" : "ies"}`,
+      alt: (count: string) => `A night sky of stars. Under it: ${count}, selectivememorybrain.com.`,
+      failed: "The picture couldn't be made in this browser. Close this and try again.",
+      notShared: "Sharing didn't work. You can download the picture instead.",
+    },
   },
   recall: {
     title: "Try recall",
@@ -2000,6 +2012,18 @@ const es: Strings = {
     zoomReset: "Ajustar",
     zoomHint: "Desplaza o pellizca para acercar, arrastra para mover. Esc cierra.",
     expanded: "Red de tus recuerdos, a pantalla completa",
+    share: {
+      button: "Compartir mi cielo",
+      making: "Pintando tu cielo…",
+      note: "Solo estrellas, un número y nuestra dirección. Sin nombres ni nada de lo que guardaste. La imagen se crea en este dispositivo.",
+      send: "Compartir", save: "Descargar PNG", close: "Cerrar",
+      count: (shown, total) => shown < total
+        ? `${shown.toLocaleString("es-ES")} de ${total.toLocaleString("es-ES")} recuerdos`
+        : `${total.toLocaleString("es-ES")} recuerdo${total === 1 ? "" : "s"}`,
+      alt: count => `Un cielo nocturno con estrellas. Debajo: ${count}, selectivememorybrain.com.`,
+      failed: "No se pudo crear la imagen en este navegador. Cierra esto e inténtalo de nuevo.",
+      notShared: "No se pudo compartir. Puedes descargar la imagen.",
+    },
   },
   recall: {
     title: "Probar memoria",
