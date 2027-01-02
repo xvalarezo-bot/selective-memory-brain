@@ -63,6 +63,10 @@ Format 5 adds the record of who accepted the Terms and the Privacy Policy (`lega
 the address they accepted from). Rebuild the backup job after applying migration `20270121000000`.
 Someone who accepted after the backup was made is asked again after a rebuild.
 
+Format 6 adds the first 10 accounts (`billing_places`) and the copy of each paid plan (`billing_accounts`). Rebuild the backup job
+after applying migration `20270202000000`. The places come back as they were. A plan may have changed since the backup: see
+"After a rebuild" under [Charging for a plan](DEPLOY.md#charging-for-a-plan).
+
 The file holds every email address, hashed password and memory in the brain. Treat it like the
 database itself: keep it in the bucket and in Cloud Shell only, never on a laptop or in a chat, and
 delete any copy you download once you're done.

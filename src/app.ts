@@ -17,6 +17,8 @@ import { OPENAI_CONSENT_VERSION, answerProblem, checkAnswers, clearOpenAIVectors
 import { DEFAULT_RATE_LIMITS, type AppConfig } from "./config.js";
 import { createEmbedder, createRecallEmbedder, type Embedder, type RecallEmbedder } from "./embeddings.js";
 import { Brain, BrainError } from "./brain.js";
+import { Billing, plainly } from "./billing.js";
+import { signatureHeader, verifiedEvent } from "./stripe.js";
 import { MAX_REPLACED, MemoryChanged, ReauthRequired, isUuid, type Seen } from "./brain-core.js";
 import { reviewBulk } from "./review.js";
 import { SignInLookups, addressKey } from "./limiter.js";
@@ -90,14 +92,17 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   const recallNotice = () => cfg.recall?.provider === "openai-large" && Date.now() < cfg.recall.startsAt + 30 * 86_400_000
     ? { provider: "openai", from: new Date(cfg.recall.startsAt).toISOString() } : null;
   const opts = { semanticThreshold: cfg.semanticThreshold, sweepLimit: cfg.sweepLimit, maxMemories: cfg.maxMemories };
-  const brainFor = (ownerId: string) => new Brain(db, ownerId, embedder, opts);
+  const billing = cfg.billing ? new Billing(db, cfg.billing, cfg.maxMemories, cfg.publicUrl) : null;
+  /** The same for every account, but for how many memories its plan lets it hold. */
+  const optsFor = (ownerId: string) => billing ? { ...opts, planLimit: () => billing.limitFor(ownerId) } : opts;
+  const brainFor = (ownerId: string) => new Brain(db, ownerId, embedder, optsFor(ownerId));
   // Resolve once for this request, before either query embedding or cue
   // backfill. Other operations never receive the paid embedder. Whether this
   // account has agreed to OpenAI is the brain's own check, at each request it
   // would send (openai-consent.ts), so it holds whoever makes the brain.
   const recallBrain = async (ownerId: string) => {
     if (!recall || Date.now() < recall.startsAt || !(await recallSetting(db))?.enabled) return brainFor(ownerId);
-    return new Brain(db, ownerId, embedder, { ...opts, recall });
+    return new Brain(db, ownerId, embedder, { ...optsFor(ownerId), recall });
   };
   const roomsFor = (ownerId: string, brain = brainFor(ownerId)) => new Rooms(db, ownerId, brain);
   const todosFor = (ownerId: string, brain = brainFor(ownerId)) => new TodoList(db, ownerId, brain, { maxOpen: cfg.maxOpenTodos });
@@ -106,7 +111,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   const libraryFor = (ownerId: string, connection?: Connection) => new Library(db, ownerId, connection);
   const dreamsFor = (ownerId: string, brain = brainFor(ownerId)) => new Dreams(db, ownerId, brain, cfg.dreams, cfg.maxLinks);
   const socialFor = (ownerId: string) => new Social(db, ownerId);
-  const sharesFor = (ownerId: string) => new Shares(db, ownerId, embedder, socialFor(ownerId), brainFor(ownerId), opts);
+  const sharesFor = (ownerId: string) => new Shares(db, ownerId, embedder, socialFor(ownerId), brainFor(ownerId), optsFor(ownerId));
   /** Sharing is off unless the server turns it on. */
   const sharing = (_req: unknown, res: express.Response, next: express.NextFunction) => {
     if (cfg.sharing) next(); else res.status(404).json({ error: SHARING_OFF });
@@ -179,16 +184,18 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   // answers /healthz with its own 404, so /healthz stays only for hosts already set up with it.
   // Public liveness stays up during fallback. Only readiness is public, never
   // the owner's switch position. Coalesce public probes, never sweep reads.
-  let probe: { until: number; ready: Promise<boolean>; legal: Promise<boolean> } | undefined;
+  let probe: { until: number; ready: Promise<boolean>; legal: Promise<boolean>; billing?: Promise<boolean> } | undefined;
   app.get(["/health", "/healthz"], async (_req, res) => {
     if (!probe || Date.now() >= probe.until) {
       probe = { until: Date.now() + 5000, ready: Promise.all([recallSetting(db), consentReadable(db), spendToday(db)]).then(([row, consent, today]) => row !== null && consent && today !== null),
+        ...(billing ? { billing: billing.readable() } : {}),
         legal: legalStatus(db, "00000000-0000-0000-0000-000000000000").then(() => true, () => false) };
     }
     const ready = await probe.ready;
     res.set("Cache-Control", "no-store").json({
       ok: true, version: SERVER_VERSION, embeddings: embedder.name, recall_ready: ready, legal_ready: await probe.legal,
       recall_embeddings: ready ? recallEmbedder?.name ?? "off" : "off",
+      billing: cfg.billing?.on ? "on" : "off", ...(probe.billing ? { billing_ready: await probe.billing } : {}),
     });
   });
 
@@ -206,7 +213,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     if (!Object.hasOwn(LEGAL_DOCS, doc)) return void res.status(404).type("text/plain").send("not found");
     const lang = legalLang(req.query.lang, req.get("accept-language"));
     let html: string;
-    try { html = legalPage(docsDir, doc as LegalDoc, lang, legalTheme(req.query.theme)); } catch { return void res.status(404).type("text/plain").send("not found"); }
+    try { html = legalPage(docsDir, doc as LegalDoc, lang, legalTheme(req.query.theme), cfg.billing?.on ? { free: cfg.billing.freeMemories, full: cfg.maxMemories, refundDays: cfg.billing.refundDays } : null); } catch { return void res.status(404).type("text/plain").send("not found"); }
     res.type("html").set({ "Content-Language": lang, "Cache-Control": "public, max-age=300", Vary: "Accept-Language" }).send(html);
   });
 
@@ -239,6 +246,25 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   });
 
   app.use(oauthRouter(db, cfg));
+
+  // Stripe's events. Who sends one is known only by its signature, over the
+  // exact bytes, so nothing is believed or even parsed before that. A body is
+  // read only behind a header that could be Stripe's. What isn't handled to the
+  // end gets a 500, and Stripe sends it again, for up to three days.
+  if (billing && cfg.billing?.stripe) {
+    const secret = cfg.billing.stripe.webhookSecret;
+    app.post("/stripe/webhook", (req, res, next) => {
+      if (!signatureHeader(req.get("stripe-signature"))) return void res.status(400).json({ error: "not signed" });
+      next();
+    }, express.raw({ type: () => true, limit: 512 * 1024 }), (req, res) => {
+      const event = Buffer.isBuffer(req.body) ? verifiedEvent(req.body, req.get("stripe-signature"), secret) : null;
+      if (!event) return void res.status(400).json({ error: "not signed" });
+      billing.event(event).then(read => {
+        if (!read) { console.error("an event from Stripe isn't a snapshot: the endpoint must send snapshot events (docs/DEPLOY.md)"); return res.status(400).json({ error: "send snapshot events" }); }
+        res.json({ received: true });
+      }, (e: unknown) => { console.error("an event from Stripe wasn't handled; it comes again:", e instanceof Error ? e.message : e); res.status(500).json({ error: "try again" }); });
+    });
+  }
 
   // ---------------------------------------------------------------- MCP
   const unauthorized = (res: Response, message = "Unauthorized: connect with OAuth or a brain token") => {
@@ -413,7 +439,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   };
   /** The signed-in person's brain, for the steps that can make or change a
    *  standing rule: only then does it ask for a recent sign-in. */
-  const ownerBrain = (req: Authed) => new Brain(db, req.ownerId!, embedder, { ...opts, confirmRule: () => confirmed(req) });
+  const ownerBrain = (req: Authed) => new Brain(db, req.ownerId!, embedder, { ...optsFor(req.ownerId!), confirmRule: () => confirmed(req) });
   /** A password change ends the account's tokens and its other sessions, in
    *  the database (20270117000000). A token or an approval on its way at that
    *  moment could be saved just after, so it is handed over only if the
@@ -476,13 +502,16 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     // Only a server that can use OpenAI asks about it.
     const openai = cfg.recall ? await consentStatus(db, req.ownerId!) : null;
     const library = await libraryFor(req.ownerId!).open();
+    // Shown, never decided on: the app opens without it, and each save reads the limit itself.
+    const plan = await planOf(req).catch((e: unknown) => { console.error("plan not shown:", e instanceof Error ? e.message : e); return null; });
     res.json({
       ...(isAdmin(req.ownerId) ? { is_admin: true } : {}),
       id: req.ownerId, email: req.userEmail, mcp_url: `${cfg.publicUrl}/mcp`, embeddings: embedder.name,
       ...(openai ? { openai } : {}),
       // Whoever hasn't agreed is asked instead: nothing of theirs is sent.
       ...(openai?.allowed && recallNotice() ? { recall_notice: recallNotice() } : {}),
-      settings: await brain.settings(), tour_done: await brain.tourDone(), memory_count: count ?? 0, memory_limit: cfg.maxMemories || null,
+      settings: await brain.settings(), tour_done: await brain.tourDone(), memory_count: count ?? 0, memory_limit: plan ? plan.limit : cfg.maxMemories || null,
+      ...(plan ? { plan } : {}),
       staged_count: await brain.stagedCount(),
       todo_open_count: await todos.openCount(), todo_staged_count: await todos.stagedCount(),
       project_active_count: await projects.activeCount(), project_staged_count: await projects.stagedCount(),
@@ -502,6 +531,40 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
       legal: await legalStatus(db, req.ownerId!),
     });
   }));
+  /** The account's plan as the app shows it; null when this server has none to show. */
+  async function planOf(req: Authed) {
+    if (!billing) return null;
+    const { count, error } = await db.from("memories").select("id", { count: "exact", head: true }).eq("owner_id", req.ownerId!).in("status", ["active", "staged"]);
+    if (error) throw new Error(`count memories: ${error.message}`);
+    return billing.view(req.ownerId!, count ?? 0);
+  }
+  // The paid plan. Only here, by the signed-in person: no app's token reaches
+  // this router, so no app can buy, change or end anything. Every answer is the
+  // plan as it is now, or the address of a page at Stripe.
+  if (billing) {
+    const some = counts.guard(each("billing", 20), ownerKey);
+    const b = (fn: (req: Authed) => Promise<unknown>) => h(async (req, res) => {
+      let out: unknown;
+      try { out = await fn(req); } catch (e) { throw plainly(e); }
+      res.set("Cache-Control", "no-store").json(out);
+    });
+    // Back from paying, or to look again: asks Stripe, without waiting for its event.
+    api.post("/billing/check", some, b(async req => { await billing.refresh(req.ownerId!); return { plan: await planOf(req) }; }));
+    api.post("/billing/checkout", some, b(async req => {
+      const { every, amount, account } = req.body ?? {};
+      if (every !== "month" && every !== "year") throw new BrainError("every must be month or year");
+      // The page names the account it showed: nobody pays for the one that signed in meanwhile.
+      if (account !== req.ownerId) throw new BrainError("This page shows another account. Reload it and try again.", 409);
+      return { url: await billing.checkout(req.ownerId!, req.userEmail ?? null, every, amount) };
+    }));
+    api.post("/billing/cancel", some, b(async req => {
+      if (req.body?.account !== req.ownerId) throw new BrainError("This page shows another account. Reload it and try again.", 409);
+      await billing.cancel(req.ownerId!);
+      return { plan: await planOf(req) };
+    }));
+    // Shows receipts and the card's last digits, so it asks who it is first.
+    api.post("/billing/portal", some, reauth, b(async req => ({ url: await billing.portal(req.ownerId!) })));
+  }
   // The owner accepts the beta disclaimer: on the sign-in screen (sent right
   // after the session starts) or on the main screen. Each accept is a new row.
   api.post("/disclaimer/accept", h(async (req, res) => {
@@ -673,7 +736,10 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   // Delete the account and, through the foreign keys, every row it owns.
   api.delete("/account", reauth, h(async (req, res) => {
     if (req.body?.confirm !== "delete my brain") return void res.status(400).json({ error: 'send {"confirm":"delete my brain"}' });
+    // A plan ends first. If that can't be done, nothing is deleted.
+    const ended = billing ? await billing.endForDeletion(req.ownerId!) : false;
     const { error } = await db.auth.admin.deleteUser(req.ownerId!);
+    if (error && ended) { console.error("delete account", error.message); throw new BrainError("Your plan has ended and nothing more will be charged, but your account couldn't be deleted. Try again in a moment.", 503); }
     if (error) throw new Error(error.message);
     res.status(204).end();
   }));

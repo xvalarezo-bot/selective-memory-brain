@@ -54,6 +54,7 @@ read on 2027-01-01. Read them again before sending: they change.
 | No tool named that isn't offered | Friend and share tools are left out, with every mention, while `MEMORY_SHARING` is off |
 | Only the conversation data the tool needs | `brain_sweep` takes the current message, matches it and doesn't store it |
 | Public documentation, troubleshooting, three examples | `/docs`, English and Spanish |
+| Money | The directory policy has no rule against a paid plan; the submission form asks what people need first, accounts and plans included. No tool sells, pays or mentions a plan |
 | Sign-in discovery | `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`, both pointing at the guide, the policy and the terms |
 
 ## To settle before sending
@@ -64,5 +65,12 @@ read on 2027-01-01. Read them again before sending: they change.
 4. **A test account with made-up memories**, for the verified review. Its password never goes in this repo or in the form.
 5. **The business name and postal address** on the legal pages still say "not published yet".
 6. **The address name in the directory** can't be changed once published. Choose it with care.
+
+**With the paid plan on** ([DEPLOY.md](DEPLOY.md#charging-for-a-plan)), read on 2027-01-02:
+
+- **Claude**: say in the form that an account is free up to its limit, and that a paid plan raises it.
+- **ChatGPT**: OpenAI's [app guidelines](https://developers.openai.com/apps-sdk/app-submission-guidelines) don't allow an app to sell a subscription, show plans or
+  promote an upgrade, or link to where one is bought. People may sign in to an account they already pay for. So no tool, answer or listing text may
+  name the plan, its price or the page; `test/unit/billing.test.ts` and `test/e2e/billing-stripe.test.ts` hold the tools and the words at the limit to that.
 
 Left out on purpose: an MCP server card. It is still in beta, and Claude doesn't ask for one.

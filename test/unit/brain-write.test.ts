@@ -255,7 +255,7 @@ test("what the save answers becomes the same refusal or error as today", async (
   };
   const full = await outcome({ maxMemories: 3, rpc: [{ data: { outcome: "full" } }] }) as BrainError;
   assert.equal(full.status, 403);
-  assert.equal(full.message, "this brain holds at most 3 active memories, so nothing in this write was saved; archive some first");
+  assert.equal(full.message, "this brain holds at most 3 active memories, so nothing in this write was saved; archive some first (ones that wait for review count too)");
   assert.equal((await outcome({ rpc: [{ data: { outcome: "paused" } }] }) as BrainError).status, 423);
   const busy = await outcome({ rpc: [{ data: { outcome: "retry" } }] }) as BrainError;
   assert.equal(busy.status, 409);

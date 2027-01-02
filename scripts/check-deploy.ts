@@ -30,6 +30,8 @@ async function main() {
   ok("meaning-based recall uses a real model", typeof h.embeddings === "string" && h.embeddings !== "hash", h.embeddings ?? "unknown");
   ok("recall setting and answers about OpenAI readable (migrations 20270111000000, 20270120000000)", h.recall_ready === true);
   ok("legal acceptances readable (migration 20270121000000)", h.legal_ready === true);
+  // "billing" is missing from a server older than the plan.
+  ok("the paid plan is off, or its tables are readable (migration 20270202000000)", h.billing !== "on" || h.billing_ready === true, h.billing ?? "unknown");
   ok("configured recall space", h.recall_embeddings !== "hash-large", h.recall_embeddings ?? "off");
 
   const home = await get("/");

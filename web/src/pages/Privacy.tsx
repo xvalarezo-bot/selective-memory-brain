@@ -45,7 +45,7 @@ export function PrivacyPage({ me, as, onChange }: { me: Me; as: AnswerAs | null;
       <PauseCard me={me} onChange={onChange} />
       {as && <OpenAICard key={`${as.as.userId}:${as.as.sessionId}`} as={as} onChange={onChange} />}
       <DataCard onChange={onChange} />
-      <DeleteCard email={me.email} />
+      <DeleteCard email={me.email} plan={!!me.plan?.subscription} />
       <LegalLinks />
     </section>
   );
@@ -84,7 +84,7 @@ async function downloadExport(run: ReturnType<typeof useReauth>["run"]) {
 
 /** On the accept screen: taking a copy and deleting the account never wait for
  *  an accept (the server lets both through), and pressing them accepts nothing. */
-export function WaysOut({ email }: { email: string | null }) {
+export function WaysOut({ email, plan }: { email: string | null; plan?: boolean }) {
   const { t } = useT();
   const [error, setError] = useState<string | null>(null);
   const reauth = useReauth();
@@ -99,7 +99,7 @@ export function WaysOut({ email }: { email: string | null }) {
         try { await downloadExport(reauth.run); } catch (e: any) { setError(e?.message ?? t.failed); }
       }}>{t.privacy.export}</button></div>
     </section>
-    <DeleteCard email={email} />
+    <DeleteCard email={email} plan={plan} />
   </>;
 }
 
@@ -185,7 +185,7 @@ export function DataCard({ onChange }: { onChange: () => void }) {
 }
 
 /** Delete the account, after typing the phrase. */
-export function DeleteCard({ email }: { email: string | null }) {
+export function DeleteCard({ email, plan = false }: { email: string | null; plan?: boolean }) {
   const { t } = useT();
   const [error, setError] = useState<string | null>(null);
   const [confirmText, setConfirmText] = useState("");
@@ -206,6 +206,7 @@ export function DeleteCard({ email }: { email: string | null }) {
     <div className="card stack danger-zone">
       <h2>{t.privacy.deleteTitle}</h2>
       <p>{t.privacy.deleteBody}</p>
+      {plan && <p>{t.plan.deleteNote}</p>}
       <ErrorNote error={error} />
       <label>{t.privacy.typeBefore} <code>{t.privacy.phrase}</code> {t.privacy.typeAfter}
         <input value={confirmText} onChange={e => setConfirmText(e.target.value)} aria-label={t.privacy.confirmLabel} /></label>

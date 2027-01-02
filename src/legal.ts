@@ -7,6 +7,7 @@
 // document can never put markup or script on the page.
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { KEPT_FREE, PLAN } from "./billing.js";
 import { logoSvg } from "./logo.js";
 
 export const LEGAL_DOCS = {
@@ -39,6 +40,36 @@ export function legalMarkdown(docsDir: string, doc: LegalDoc, lang: LegalLang): 
   const file = path.join(docsDir, `${LEGAL_DOCS[doc].file}${lang === "es" ? ".es" : ""}.md`);
   if (!cache.has(file)) cache.set(file, readFileSync(file, "utf8"));
   return cache.get(file)!;
+}
+
+/** The plan this server sells, for the refunds page; null while it sells none. */
+export interface PlanOnSale { free: number; full: number; refundDays: number }
+
+/** The part of docs/REFUNDS.md that depends on the server. As written, it is
+ *  the page of a server that sells nothing. */
+export const PLANS_TODAY = { en: "## The plans today", es: "## Los planes hoy" } as const;
+export function refundsMarkdown(docsDir: string, lang: LegalLang, sale: PlanOnSale | null): string {
+  const md = legalMarkdown(docsDir, "refunds", lang).replace(/\r\n/g, "\n");
+  const from = md.indexOf(`${PLANS_TODAY[lang]}\n`), to = md.indexOf("\n## ", from);
+  if (from < 0 || to < 0) throw new Error("docs/REFUNDS: the part on today's plans isn't where it should be");
+  if (!sale) return md;
+  const n = (v: number) => v.toLocaleString("en-US"), usd = (cents: number) => `$${n(cents / 100)}`;
+  const lines = lang === "en" ? [
+    `- **Free**: up to ${n(sale.free)} memories, counting the ones that wait for your review. No card needed.`,
+    `- **Paid**: ${usd(PLAN.month)} (US dollars) a month, or ${usd(PLAN.year)} a year, for ${sale.full ? `up to ${n(sale.full)} memories` : "as many memories as you like"}. Everything else is the same. It renews by itself at the same price until you cancel.`,
+    `- **The first ${KEPT_FREE} accounts**: free for good, with the paid plan's limit.`,
+    sale.refundDays
+      ? `- **Refunds**: write to us within ${sale.refundDays} ${sale.refundDays === 1 ? "day" : "days"} of a payment, the first or a renewal, and we give all of it back. The plan then ends at once. After that we don't refund the rest of a period, and you keep the plan until it ends.`
+      : "- **Refunds**: we don't refund a period that has started. Cancel any time and you keep the plan until that period ends.",
+  ] : [
+    `- **Gratis**: hasta ${n(sale.free)} recuerdos, contando los que esperan tu revisión. Sin tarjeta.`,
+    `- **De pago**: ${usd(PLAN.month)} (dólares estadounidenses) al mes, o ${usd(PLAN.year)} al año, para ${sale.full ? `hasta ${n(sale.full)} recuerdos` : "todos los recuerdos que quieras"}. Todo lo demás es igual. Se renueva solo, al mismo precio, hasta que canceles.`,
+    `- **Las primeras ${KEPT_FREE} cuentas**: gratis para siempre, con el límite del plan de pago.`,
+    sale.refundDays
+      ? `- **Reembolsos**: escríbenos en ${sale.refundDays === 1 ? "el día siguiente" : `los ${sale.refundDays} días siguientes`} a un pago, el primero o una renovación, y te lo devolvemos entero. El plan termina entonces en ese momento. Después no devolvemos el resto de un período, y conservas el plan hasta que termine.`
+      : "- **Reembolsos**: no devolvemos un período que ya empezó. Cancela cuando quieras y conservas el plan hasta que termine ese período.",
+  ];
+  return `${md.slice(0, from)}${PLANS_TODAY[lang]}\n\n${lines.join("\n")}\n${md.slice(to)}`;
 }
 
 /** The public guide to connecting an app and to every tool, at /docs. */
@@ -170,8 +201,9 @@ ${["docs", ...Object.keys(LEGAL_DOCS).map(d => `legal/${d}`)].flatMap(d => [entr
 `;
 }
 
-export function legalPage(docsDir: string, doc: LegalDoc, lang: LegalLang, theme: LegalTheme = null): string {
-  return publicPage(`/legal/${doc}`, LEGAL_DOCS[doc].title[lang], legalMarkdown(docsDir, doc, lang), lang, theme);
+export function legalPage(docsDir: string, doc: LegalDoc, lang: LegalLang, theme: LegalTheme = null, sale: PlanOnSale | null = null): string {
+  const md = doc === "refunds" ? refundsMarkdown(docsDir, lang, sale) : legalMarkdown(docsDir, doc, lang);
+  return publicPage(`/legal/${doc}`, LEGAL_DOCS[doc].title[lang], md, lang, theme);
 }
 
 export function guidePage(docsDir: string, lang: LegalLang, sharing: boolean, theme: LegalTheme = null): string {

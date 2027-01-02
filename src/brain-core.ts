@@ -142,6 +142,14 @@ export class BrainError extends Error {
   constructor(message: string, readonly status = 400) { super(message); this.name = "BrainError"; }
 }
 
+/** The most active and waiting memories the account may hold now; 0 = no limit. */
+export async function memoryLimit(o: { maxMemories?: number; planLimit?: () => Promise<number> }): Promise<number> {
+  return o.planLimit ? o.planLimit() : o.maxMemories ?? 0;
+}
+/** Apps show this in their chats, so it never speaks of plans or prices (docs/STORE-LISTING.md). */
+export const brainFull = (max: number, what = "") =>
+  `this brain holds at most ${max} active memories${what}; archive some first (ones that wait for review count too)`;
+
 /** The step needs a recent sign-in, and this request has none. */
 export class ReauthRequired extends BrainError {
   readonly code = "reauth_required";

@@ -625,6 +625,8 @@ export interface Me {
   /** The short tour was finished or skipped; it isn't shown again to this account. */
   tour_done?: boolean;
   settings: { paused: boolean; onboarded: boolean; review_writes: boolean }; memory_count: number; memory_limit: number | null;
+  /** Left out while this server has no plan to show. */
+  plan?: Plan;
   staged_count: number;
   todo_open_count: number; todo_staged_count: number;
   project_active_count: number; project_staged_count: number;
@@ -637,6 +639,14 @@ export interface Me {
   disclaimer?: { version: string; accepted: boolean; accepted_at: string | null };
   /** Whether the Terms and the Privacy Policy still have to be accepted (blocked), or are only asked for (ask). */
   legal?: { blocked: boolean; ask: boolean; terms: string; privacy: string };
+}
+/** What the account may hold and, if it pays, what for. `used` counts active and waiting memories. */
+export interface Plan {
+  kind: "free" | "paid" | "kept_free"; used: number; limit: number | null; free_limit: number; paid_limit: number | null;
+  offer: { month: number; year: number; currency: string } | null; refund_days: number;
+  subscription: { status: string; paid: boolean; money_back: boolean; amount: number | null; currency: string | null;
+    every: string | null; every_count: number | null; period_end: string | null; ends_at: string | null } | null;
+  customer: boolean;
 }
 /** Another account, named only by its handle: the server never sends their account id. */
 export interface Person { username: string | null; previous_username: string | null }
