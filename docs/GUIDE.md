@@ -30,7 +30,9 @@ the Connect apps screen.
 
 Claude picks these itself; you never have to name one. **Reads** changes nothing you saved.
 **Adds** puts in something new. **Changes** can replace, archive, close or delete something that was
-there. A read-only connection gets only the tools that read.
+there. Tools that keep track of the chat note when it started and what it was shown, and your next
+app is told when the last chat was and with which app. A read-only connection gets the tools that
+read, and can ask you for the list of your whole library. It never changes a memory.
 
 ### Memories
 

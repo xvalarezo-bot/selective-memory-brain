@@ -36,9 +36,13 @@ test("the tools that read, add and change are these, so a new or moved one is lo
   // The only ones with another person on the other side.
   assert.deepEqual(LISTS.write_sharing_admin.filter(t => t.annotations!.openWorldHint).map(t => t.name).sort(),
     ["brain_friend_request", "brain_share_accept", "brain_share_decline", "brain_share_preview", "brain_share_send"]);
+  // Safe to send twice, besides the reads. The end-to-end test sends each twice.
+  assert.deepEqual(LISTS.write_sharing_admin.filter(t => t.annotations!.idempotentHint && !t.annotations!.readOnlyHint).map(t => t.name).sort(),
+    ["brain_consolidate_commit", "brain_friend_request", "brain_link_add", "brain_link_remove", "brain_memory_archive", "brain_memory_cues_commit",
+      "brain_project_close", "brain_room_close", "brain_share_accept", "brain_share_decline", "brain_share_undo", "brain_todo_complete"]);
   // What a read-only connection is offered besides reads: nothing that changes what was there.
   for (const list of ["read_only", "read_only_sharing"] as const)
-    assert.deepEqual(LISTS[list].filter(t => kind(t) !== "reads").map(t => [t.name, kind(t)]), [["brain_library_list", "adds"]], list);
+    assert.deepEqual(LISTS[list].filter(t => kind(t) !== "reads").map(t => [t.name, kind(t)]).sort(), [["brain_library_list", "adds"], ["brain_sweep", "adds"], ["brain_wake", "adds"]], list);
 });
 
 test("descriptions say what a tool does and when it fits, and give no standing orders", () => {

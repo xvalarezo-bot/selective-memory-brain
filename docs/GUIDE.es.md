@@ -30,7 +30,9 @@ cualquier app en la pantalla Conectar apps.
 
 Claude las elige solo; nunca tienes que nombrar una. **Lee** no cambia nada de lo que guardaste.
 **Añade** pone algo nuevo. **Cambia** puede reemplazar, archivar, cerrar o borrar algo que ya
-estaba. Una conexión de solo lectura recibe solo las herramientas que leen.
+estaba. Las que llevan la cuenta del chat anotan cuándo empezó y qué se le mostró, y a tu próxima
+app se le dice cuándo fue el último chat y con qué app. Una conexión de solo lectura recibe las
+herramientas que leen, y puede pedirte la lista de toda tu biblioteca. Nunca cambia un recuerdo.
 
 ### Recuerdos
 

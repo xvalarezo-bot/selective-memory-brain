@@ -48,7 +48,7 @@ read on 2027-01-01. Read them again before sending: they change.
 
 | Rule | Here |
 |---|---|
-| A title, `readOnlyHint` and `destructiveHint` on every tool | `src/mcp-hints.ts`. A tool without a line doesn't compile; `test/e2e/tool-hints.test.ts` calls every read and compares the database before and after |
+| A title, `readOnlyHint` and `destructiveHint` on every tool | `src/mcp-hints.ts`. A tool without a line doesn't compile; `test/e2e/tool-hints.test.ts` calls every read once, and every tool marked as safe to repeat twice, and compares the account's tables before and after |
 | Reads and writes in separate tools | Yes. `brain_project_update` makes several kinds of change to one board, all of them writes |
 | Descriptions say what a tool does, and don't tell Claude how to behave | Reworded, with the server instructions; `test/unit/store.test.ts` |
 | No tool named that isn't offered | Friend and share tools are left out, with every mention, while `MEMORY_SHARING` is off |

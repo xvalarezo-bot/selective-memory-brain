@@ -42,7 +42,9 @@ Read-only connections only get `brain_wake`, `brain_sweep`, `brain_recall`, `bra
 `brain_project_read`, `brain_link_list`, `brain_library_list` and `brain_room_read`. While the server has
 sharing on, they also get `brain_friends_list`, `brain_shares_list` and `brain_share_preview`.
 They change nothing of yours: recalling doesn't strengthen a memory, reminders aren't used up, and reading a
-meeting room leaves no trace in it. The one thing such a connection can leave is a request for you to answer (next).
+meeting room leaves no trace in it. Such a connection leaves two things: a note that its chat started and which memories
+that chat was shown, so your next app can say when the last chat was and nothing is repeated, and a request for you to
+answer (next).
 
 **Listing your whole library.** An app can go through every active and archived memory with `brain_library_list`, but
 only after you say yes, each time. It asks, and the request waits for you on the **Review** screen for 24 hours. Your yes is for that

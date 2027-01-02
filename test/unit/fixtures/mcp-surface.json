@@ -742,7 +742,7 @@
           "title": "Forget a memory",
           "readOnlyHint": false,
           "destructiveHint": true,
-          "idempotentHint": true,
+          "idempotentHint": false,
           "openWorldHint": false
         },
         "execution": {
@@ -776,7 +776,7 @@
           "title": "Open or join the meeting room",
           "readOnlyHint": false,
           "destructiveHint": false,
-          "idempotentHint": true,
+          "idempotentHint": false,
           "openWorldHint": false
         },
         "execution": {
@@ -857,7 +857,7 @@
           "title": "Read the meeting room",
           "readOnlyHint": false,
           "destructiveHint": false,
-          "idempotentHint": true,
+          "idempotentHint": false,
           "openWorldHint": false
         },
         "execution": {
@@ -2425,7 +2425,7 @@
           "title": "Forget a memory",
           "readOnlyHint": false,
           "destructiveHint": true,
-          "idempotentHint": true,
+          "idempotentHint": false,
           "openWorldHint": false
         },
         "execution": {
@@ -2459,7 +2459,7 @@
           "title": "Open or join the meeting room",
           "readOnlyHint": false,
           "destructiveHint": false,
-          "idempotentHint": true,
+          "idempotentHint": false,
           "openWorldHint": false
         },
         "execution": {
@@ -2540,7 +2540,7 @@
           "title": "Read the meeting room",
           "readOnlyHint": false,
           "destructiveHint": false,
-          "idempotentHint": true,
+          "idempotentHint": false,
           "openWorldHint": false
         },
         "execution": {
@@ -3128,9 +3128,9 @@
         },
         "annotations": {
           "title": "Wake the brain",
-          "readOnlyHint": true,
+          "readOnlyHint": false,
           "destructiveHint": false,
-          "idempotentHint": true,
+          "idempotentHint": false,
           "openWorldHint": false
         },
         "execution": {
@@ -3170,9 +3170,9 @@
         },
         "annotations": {
           "title": "Sweep a message for cues",
-          "readOnlyHint": true,
+          "readOnlyHint": false,
           "destructiveHint": false,
-          "idempotentHint": true,
+          "idempotentHint": false,
           "openWorldHint": false
         },
         "execution": {
@@ -3638,9 +3638,9 @@
         },
         "annotations": {
           "title": "Wake the brain",
-          "readOnlyHint": true,
+          "readOnlyHint": false,
           "destructiveHint": false,
-          "idempotentHint": true,
+          "idempotentHint": false,
           "openWorldHint": false
         },
         "execution": {
@@ -3680,9 +3680,9 @@
         },
         "annotations": {
           "title": "Sweep a message for cues",
-          "readOnlyHint": true,
+          "readOnlyHint": false,
           "destructiveHint": false,
-          "idempotentHint": true,
+          "idempotentHint": false,
           "openWorldHint": false
         },
         "execution": {

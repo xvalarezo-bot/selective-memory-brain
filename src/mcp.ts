@@ -77,7 +77,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
   }, null)); // A report should not count its own read.
 
   server.registerTool("brain_wake", {
-    ...about("brain_wake", "Wake the brain", { readOnly }),
+    ...about("brain_wake", "Wake the brain"),
     description: "Opens the user's memory for a conversation; use it once, at the start. Returns the current time, time since the last session, standing rules, due reminders, open to-dos (overdue or due within two days first, soonest due; then the order the owner set in the web app; then the rest, soonest due, then oldest), active projects with their next step, any open meeting room, " +
       (ctx.shares ? "friend requests and shared memories waiting for the user (who sent them and what kind only)" : "friend requests waiting for the user (who sent them only)") +
       ", and a session_id to pass to brain_sweep.",
@@ -93,7 +93,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
   }));
 
   server.registerTool("brain_sweep", {
-    ...about("brain_sweep", "Sweep a message for cues", { readOnly }),
+    ...about("brain_sweep", "Sweep a message for cues"),
     description: "Finds the saved memories that matter to the user's current message: only those whose cues it touches (an exact cue phrase, or close meaning), plus due reminders. Use it when a message comes in, before answering. Returns '(nothing woke)' when nothing matches. The message is used for matching and is not saved.",
     inputSchema: {
       message: z.string().max(20000).describe("The user's current message, in their own words: cues match phrases, so a rewording finds less. This message only, none from earlier in the chat."),
