@@ -265,7 +265,8 @@ app before it applies.
 
 ## Security details
 
-- OAuth 2.1 with PKCE (S256 only), exact redirect matching, single-use codes that expire in
+- OAuth 2.1 with PKCE (S256 only), exact redirect matching except for the port of an `http` address
+  on your own computer (`localhost`, `127.0.0.1` or `[::1]`), single-use codes that expire in
   minutes, hour-long access tokens, refresh token rotation. Reusing an old refresh token ends the
   whole connection, which stops a stolen token from being used quietly. Two refreshes of one token
   at the same moment count as reuse too, so an app that double-refreshes ends its own connection.

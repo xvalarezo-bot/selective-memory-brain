@@ -196,8 +196,9 @@ An app registers at `POST /oauth/register` with 1 to 10 return addresses in `red
 People are only ever sent back to an address on that list, written exactly the same way. The one
 exception is the port of an `http://` address on `localhost`, `127.0.0.1` or `[::1]`: it can change
 from one sign-in to the next, because apps such as Claude Code listen on whichever port is free. The
-host and everything after the port still have to match, and the code can only be exchanged with the
-full address it was asked for.
+host and everything after the port still have to match. If the app supplies a redirect address when
+exchanging the code, it must match the full address used during authorization, including the port.
+The app's PKCE verifier is always required.
 
 ## Writing good cues
 

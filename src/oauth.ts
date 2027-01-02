@@ -96,8 +96,9 @@ const LOOPBACK = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?((?:[/?
  *  computer: a desktop or terminal app (Claude Code) listens on whichever port
  *  is free, so it can't know it when it registers. RFC 8252 (7.3) asks for that
  *  with 127.0.0.1 and [::1], and Claude Code needs it for localhost too. The
- *  host and the rest must still match. The code stays bound to the address
- *  asked for, port included, and to the app's PKCE verifier. */
+ *  host and the rest must still match. The code is saved with the address
+ *  asked for, port included: an address sent to exchange it must be that one,
+ *  and the app's PKCE verifier is always needed. */
 export function isRegistered(registered: string[], asked: string): boolean {
   if (registered.includes(asked)) return true;
   const a = LOOPBACK.exec(asked);
