@@ -459,7 +459,7 @@ function Shell() {
   if (path !== "/add" && (path === "/" || !(NAV.some(n => under(path, n.to)) || EXTRA.includes(path)))) { navigate("/memories", { replace: true }); return null; }
 
   const liveCount = activeCount && activeCount.uid === session.user.id ? activeCount : null;
-  const waiting = me.staged_count + me.todo_staged_count + me.project_staged_count + (me.link_staged_count ?? 0) + (me.dream_pending_count ?? 0);
+  const waiting = me.staged_count + me.todo_staged_count + me.project_staged_count + (me.link_staged_count ?? 0) + (me.dream_pending_count ?? 0) + (me.library_waiting_count ?? 0);
   const screens = NAV.filter(n => (n.key !== "shared" || me.sharing) && (n.key !== "admin" || me.is_admin));
   const here = screens.find(n => under(path, n.to));
   const who = path === "/admin" ? t.shell.profile : profile?.username ? `@${profile.username}` : me.email ?? "";

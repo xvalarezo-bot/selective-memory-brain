@@ -35,7 +35,7 @@ export const WORDS_GO: Record<string, Record<string, string>> = {
     brain_consolidate_commit: "cycle_id merges[].ids[] contradictions[].keep_id contradictions[].drop_id", brain_memory_cues_commit: "updates[].memory_id",
     brain_memory_archive: "id superseded_by_id", brain_forget: "id", brain_room_post: "room_id", brain_room_read: "room_id", brain_room_close: "room_id",
     brain_todo_complete: "id", brain_project_read: "id", brain_project_update: "id", brain_project_close: "id", brain_link_add: "from to", brain_link_list: "id",
-    brain_link_remove: "id", brain_share_preview: "id", brain_share_send: "memory_id", brain_share_accept: "id", brain_share_decline: "id", brain_share_undo: "id",
+    brain_link_remove: "id", brain_library_list: "request_id", brain_share_preview: "id", brain_share_send: "memory_id", brain_share_accept: "id", brain_share_decline: "id", brain_share_undo: "id",
   },
 };
 /** "tool path" for each input in these groups. */

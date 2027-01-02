@@ -1,6 +1,6 @@
 # Política de privacidad
 
-Última actualización: 2026-12-31
+Última actualización: 2027-01-02
 
 Selective Memory es un servicio de memoria para tus apps de IA, ahora en beta. Esta política
 explica qué guardamos, para qué, quién más lo trata, cuánto tiempo lo conservamos y qué puedes
@@ -53,6 +53,7 @@ no coincidieran, escríbenos y lo corregimos.
 | Cada vez que aceptaste el aviso de beta: qué versión, cuándo, en qué pantalla y en qué idioma | |
 | Tu aceptación de los Términos y de esta política: qué versiones, cuándo, que dijiste cumplir la edad mínima que piden (18 años o más en las actuales), en qué pantalla, en qué idioma y la dirección desde la que te conectaste | Tu fecha de nacimiento, que nunca pedimos |
 | Cada respuesta que diste sobre OpenAI: sí o no, a qué texto, cuándo y en qué idioma | |
+| Cada vez que una app pidió la lista de toda tu biblioteca: qué app, cuándo, qué respondiste y hasta dónde llegó | |
 | Registros del servidor: la dirección desde la que te conectas, la hora y la página o herramienta pedida | |
 | Límites de uso: cuántas solicitudes hizo tu cuenta en el minuto o la hora actual, y cuánto texto envió a OpenAI en un día, en números. Los últimos se quedan hasta que otros los reemplazan. Nunca qué decía el texto | |
 
@@ -66,9 +67,13 @@ no coincidieran, escríbenos y lo corregimos.
 - **El servidor** usa la clave secreta de Supabase y filtra los registros privados por la cuenta
   que los solicita. El panel del servicio solo muestra totales. Esa clave se queda en el servidor y nunca se envía al navegador.
 - **Las apps de IA conectadas** ven lo que las herramientas devuelven para tu cuenta: recuerdos
-  despertados, resultados de búsqueda, turnos de las salas, tu lista de pendientes y tus tableros
-  de proyecto. Una conexión de solo lectura no puede guardar ni archivar nada, agregar ni completar
-  un pendiente, ni abrir, cambiar o cerrar un proyecto.
+  despertados, resultados de búsqueda, recuerdos activos hechos alrededor de una fecha, turnos de las
+  salas, tu lista de pendientes y tus tableros de proyecto. Una conexión de solo lectura no puede guardar
+  ni archivar nada, agregar ni completar un pendiente, ni abrir, cambiar o cerrar un proyecto.
+  Una app también puede pedir la lista de toda tu biblioteca: el resumen, el tipo y la fecha de cada recuerdo
+  activo y archivado. Recibe esa lista solo después de que digas que sí a esa solicitud en la pantalla Revisar. Tu sí vale
+  para esa conexión, para recorrer la lista una vez y durante una hora; no hay un "permitir siempre". Los
+  recuerdos que esperan tu revisión nunca están en ella. Lo que una app haga con lo que leyó sigue sus propias condiciones.
 - **Tus amigos** ven tu @usuario (y el apodo que ellos te pusieron), nunca tu correo. Cuando les
   envías un recuerdo, el aviso solo dice que es tuyo, de qué tipo es y cuándo caduca; pueden abrirlo y
   leer su texto antes de aceptarlo. Nunca ven un recuerdo que no les enviaste. Cuando aceptan uno, la copia es suya: no puedes
@@ -160,6 +165,8 @@ condiciones y tu configuración en ellas.
 - **Registros del servidor** (en Google Cloud): hasta 30 días.
 - **Límites de uso**: los últimos números de tu cuenta, hasta que otros los reemplazan o eliminas la cuenta.
 - **Turnos de las salas de reunión**: hasta que la sala se cierra.
+- **Las solicitudes de la lista de toda tu biblioteca**: hasta que elimines tu cuenta. Las de más de 30 días se borran
+  la próxima vez que una app la pida.
 - **Tu aceptación de los Términos y de esta política, con su dirección**: mientras exista tu cuenta.
 - **Aceptaciones del aviso de beta y tus respuestas sobre OpenAI**: mientras exista tu cuenta.
 
@@ -235,7 +242,8 @@ decimos en la app antes de que se aplique.
 - **Revisión**: mientras está activada, lo que guarda una app te espera hasta que lo apruebes, edites
   o rechaces. Mientras está desactivada, entra directo a tu memoria. La pantalla Revisar muestra cómo
   está, y ahí la cambias. En los dos casos te esperan los sueños, y las solicitudes de amistad y lo que
-  comparte una app, y una regla que guarda una app no es una regla permanente hasta que la apruebas. Las apps no pueden
+  comparte una app, y una regla que guarda una app no es una regla permanente hasta que la apruebas. Cuando una app
+  pide la lista de toda tu biblioteca, también te espera en los dos casos. Las apps no pueden
   cerrar una sala de reunión mientras la revisión está activada; la cierras tú en la pantalla de
   la sala. Cuando guardas, o apruebas, un recuerdo con el mismo resumen que uno que guardó una app
   y que nunca aprobaste, el recuerdo de la app no se aprueba con él: Revisar muestra los dos, y tú
@@ -263,7 +271,7 @@ decimos en la app antes de que se aplique.
   recuerdos y sus pistas, pendientes, tableros de proyecto, enlaces entre recuerdos, sueños, salas
   de reunión y sus turnos, tus ajustes, tu nombre de usuario, cada vez que aceptaste el aviso de
   beta, los Términos y esta política, y cada respuesta sobre OpenAI. Deja fuera lo técnico del inicio de sesión y del mantenimiento (los hashes de tus tokens
-  de acceso, los códigos de corta duración, las sesiones y los ciclos de sueño) y, por ahora, tus
+  de acceso, los códigos de corta duración, las sesiones, los ciclos de sueño y las solicitudes de las apps de ver la lista de tu biblioteca) y, por ahora, tus
   amigos, solicitudes de amistad, bloqueos y lo compartido que está en camino, porque eso también
   guarda datos de otras personas. Todo eso lo ves en la app. La importación trae de vuelta los recuerdos,
   los enlaces entre los recuerdos que trae y los sueños que rechazaste entre ellos, y enumera lo que
@@ -290,7 +298,7 @@ decimos en la app antes de que se aplique.
   enviar en una URL, porque las URL acaban en los registros del servidor; los más largos se
   rechazan ahí y solo funcionan en el encabezado.
 - Las conexiones de solo lectura no pueden cambiar recuerdos, gastar recordatorios ni dejar rastro
-  en una sala.
+  en una sala. Sí pueden pedir la lista de toda tu biblioteca, y esa solicitud se guarda para que puedas responderla.
 - Los límites de uso usan la dirección del visitante tal como la indica el proxy del servidor
   (`TRUST_PROXY`), así que no se pueden esquivar enviando un encabezado de reenvío inventado.
 - La página de consentimiento empieza por adónde te enviará la app, muestra el nombre que la app

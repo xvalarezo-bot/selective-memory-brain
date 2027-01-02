@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-12-31
+Last updated: 2027-01-02
 
 Selective Memory is a memory service for your AI apps, now in beta. This policy says what we keep,
 why, who else handles it, how long we keep it and what you can do about it. "We" means the people
@@ -47,6 +47,7 @@ cued, and easy to take with you or delete.
 | Each time you accepted the beta notice: which version, when, on which screen and in which language | |
 | Your acceptance of the Terms and this policy: which versions, when, that you said you met the minimum age in them (18 or older in the current ones), on which screen, in which language, and the address you connected from | Your birthdate, which we never ask |
 | Each answer you gave about OpenAI: yes or no, to which wording, when and in which language | |
+| Each time an app asked for the list of your whole library: which app, when, what you answered and how far it got | |
 | Server logs: the address you connect from, the time and the page or tool asked for | |
 | Use limits: how many requests your account made in the current minute or hour, and how much text it sent to OpenAI in a day, as numbers. The last ones stay until new ones replace them. Never what the text was | |
 
@@ -59,8 +60,12 @@ cued, and easy to take with you or delete.
 - **The server** uses the Supabase secret key and filters private records by the requesting account.
   Only aggregate totals are available in the service dashboard. That key stays on the server and is never sent to the browser.
 - **Connected AI apps** see what the tools return for your account: woken memories, recall results,
-  room turns, your to-do list and your project boards. A read-only connection can't save or
-  archive anything, add or complete a to-do, or open, change or close a project.
+  active memories made around a date, room turns, your to-do list and your project boards. A read-only
+  connection can't save or archive anything, add or complete a to-do, or open, change or close a project.
+  An app can also ask for the list of your whole library: the summary, kind and date of every active and
+  archived memory. It gets that list only after you say yes to that one request on the Review screen. Your yes is for
+  that connection, for one pass through the list and for one hour; there is no always-allow. Memories waiting
+  for your review are never in it. What an app does with what it read follows its own terms.
 - **Friends** see your @username (and their own nickname for you), never your email. When you
   send them a memory, the notice says only that it is from you, what kind it is and when it runs out;
   they can open it and read its text before they accept it. They never see a memory you didn't send. Once they accept one, the copy is
@@ -146,6 +151,8 @@ let them read; whether they train on it is set by their own terms and your setti
 - **Server logs** (at Google Cloud): up to 30 days.
 - **Use limits**: your account's last counts, until the next ones replace them or you delete your account.
 - **Meeting room turns**: until the room closes.
+- **Requests for the list of your whole library**: until you delete your account. Ones older than 30 days go
+  the next time an app asks.
 - **Your acceptance of the Terms and this policy, with its address**: as long as your account exists.
 - **Beta notice accepts and your answers about OpenAI**: as long as your account exists.
 
@@ -220,7 +227,8 @@ app before it applies.
 - **Review**: while it is on, what an app saves waits for you until you approve, edit or reject it.
   While it is off, it goes straight into your memory. The Review screen shows which it is, and you
   switch it there. Either way, dreams, and friend requests and shares an app sends, wait for you, and a
-  rule an app saves is not a standing rule until you approve it. Apps can't close a meeting room while review
+  rule an app saves is not a standing rule until you approve it. An app's request for the list of your whole
+  library waits for you either way too. Apps can't close a meeting room while review
   is on; you close it on the Meeting room screen. When you save, or approve, a memory with the same
   summary as one an app saved and you never approved, the app's memory is never approved along with
   it: Review shows both, and you choose whether yours replaces it.
@@ -243,7 +251,7 @@ app before it applies.
   memories and their cues, to-dos, project boards, links between memories, dreams, meeting rooms
   and their turns, your settings, your username, each time you accepted the beta notice, the Terms and this policy, and each answer about OpenAI.
   It leaves out sign-in and upkeep bookkeeping (hashes of your access tokens, short-lived codes,
-  sessions and sleep runs) and, for now, your friends, friend requests, blocks and shares on their
+  sessions, sleep runs and apps' requests for the list of your library) and, for now, your friends, friend requests, blocks and shares on their
   way, because those also hold other people's details. You see all of these in the app. Import brings back memories, the links between the memories it brings back,
   and the dreams you rejected between them; it lists what it doesn't bring back. It never copies a
   username, settings, an accept or an answer about OpenAI: the new account sets its own.
@@ -264,7 +272,8 @@ app before it applies.
 - Tokens are random 256-bit values, stored only as hashes. Personal tokens expire after 90 days
   unless you choose otherwise. Only a token that lasts 30 days or less may be sent in a URL,
   because URLs end up in server logs; longer ones are refused there and only work in the header.
-- Read-only connections can't change memories, use up reminders or leave a trace in a room.
+- Read-only connections can't change memories, use up reminders or leave a trace in a room. They can ask for
+  the list of your whole library, and that request is saved so that you can answer it.
 - Rate limits use the visitor's address as your host's proxy reports it (`TRUST_PROXY`), so they
   can't be dodged by sending a made-up forwarding header.
 - The consent page leads with where the app will send you, shows the app's self-chosen name as

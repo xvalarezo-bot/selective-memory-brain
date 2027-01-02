@@ -41,7 +41,7 @@ const CONFIGS = {
 async function connect(cfg: { canWrite: boolean; sharing: boolean; admin: boolean }, recordCall?: (op: string) => void) {
   const server = createMcpServer({
     social: refusing() as any, shares: cfg.sharing ? refusing() as any : undefined, brain: refusing() as any,
-    rooms: refusing() as any, todos: refusing() as any, projects: refusing() as any, links: refusing() as any,
+    rooms: refusing() as any, todos: refusing() as any, projects: refusing() as any, links: refusing() as any, library: refusing() as any,
     dreams: refusing() as any, dreamConfig, defaultActor: "surface-test", canWrite: cfg.canWrite,
     ...(cfg.admin ? { adminTelemetry: async () => { throw new BrainError("stub refusal", 409); } } : {}),
     ...(recordCall ? { recordCall: (op: string) => recordCall(op) } : {}),

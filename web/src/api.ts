@@ -630,6 +630,8 @@ export interface Me {
   project_active_count: number; project_staged_count: number;
   link_staged_count: number;
   dream_pending_count?: number;
+  /** Apps that asked to read the whole library: waiting for an answer, and all that show on Review. */
+  library_waiting_count?: number; library_open_count?: number;
   sharing?: boolean; friend_request_count?: number; share_waiting_count?: number;
   friend_held_count?: number; share_held_count?: number;
   disclaimer?: { version: string; accepted: boolean; accepted_at: string | null };
@@ -644,6 +646,10 @@ export interface IncomingRequest { id: string; from: Person; via: "username" | "
 export interface OutgoingRequest { id: string; to: { username: string | null }; via: "username" | "link"; status: "pending"; created_at: string; expires_at: string }
 /** A friend request an app asked to send. Nothing has gone until the owner approves it once. */
 export interface HeldRequest { id: string; to: { username: string }; asked_by: string; created_at: string; expires_at: string }
+/** An app asked to read the whole library. Nothing is given until the owner says yes to this one request; then it has an hour. */
+export interface LibraryRequest { id: string; app: string; status: "waiting" | "approved" | "done"; created_at: string; expires_at: string; total: number | null; given: number }
+/** size: what a yes given now would be over. */
+export interface LibraryListing { requests: LibraryRequest[]; size: { active: number; archived: number } }
 export interface FriendListing { friends: Friend[]; incoming: IncomingRequest[]; outgoing: OutgoingRequest[]; held?: HeldRequest[] }
 export type InviteKind = "in_person" | "link";
 export interface Invite { id: string; kind: InviteKind; created_at: string; expires_at: string; used_at: string | null }

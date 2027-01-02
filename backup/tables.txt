@@ -66,6 +66,8 @@ public.openai_spend_accounts skip
 public.import_runs           skip
 public.import_run_pieces     skip
 public.import_run_chunks     skip
+# apps that asked to read the whole library: a yes never returns after a rebuild
+public.library_requests      skip
 # who may have text sent to OpenAI now: after a rebuild everyone is asked again,
 # so a yes taken back since the backup never returns (the log above is kept)
 public.openai_consent        skip

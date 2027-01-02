@@ -9,6 +9,7 @@ import type { Brain } from "./brain.js";
 import type { Rooms } from "./rooms.js";
 import type { TodoList } from "./todos.js";
 import type { Projects } from "./projects.js";
+import type { Library } from "./library.js";
 import type { Links } from "./links.js";
 import type { Dreams } from "./dreams.js";
 import type { Social } from "./social.js";
@@ -23,7 +24,7 @@ export interface Ctx {
   social: Social;
   /** Present only while the server has memory sharing on. */
   shares?: Shares;
-  brain: Brain; rooms: Rooms; todos: TodoList; projects: Projects; links: Links; dreams: Dreams; dreamConfig: DreamConfig;
+  brain: Brain; rooms: Rooms; todos: TodoList; projects: Projects; links: Links; library: Library; dreams: Dreams; dreamConfig: DreamConfig;
   defaultActor: string; canWrite?: boolean;
   /** The connection took a well-known AI name its addresses don't back up. */
   unverifiedName?: boolean;
