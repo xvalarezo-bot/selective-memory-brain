@@ -41,6 +41,7 @@ there. A read-only connection gets only the tools that read.
 | `brain_recall` | Searches your memories, or reads one in full | Reads |
 | `brain_recall_deep` | Reads one memory with its history: first version, strength, and what replaced it | Reads |
 | `brain_timeline` | Lists the memories made around a date | Reads |
+| `brain_library_list` | Lists every active and archived memory, a page at a time. You say yes each time, in Review | Asks you first |
 | `brain_write` | Saves memories, one per fact. It can add to a memory you already have, or archive one it corrects | Changes |
 | `brain_checkpoint` | Saves where a long chat stands, after you say yes | Changes |
 | `brain_forget` | Archives a memory. You can restore it in the web app | Changes |

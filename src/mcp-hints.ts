@@ -52,6 +52,8 @@ const TOOLS = {
   brain_link_add: line("add", "once"),
   brain_link_list: line("read"),
   brain_link_remove: line("change", "once"),
+  // Asking saves a request the owner sees, and a page read moves it on.
+  brain_library_list: line("add"),
   brain_dream: line("add"),
   brain_friends_list: line("read"),
   brain_friend_request: line("add", "once", "people"),

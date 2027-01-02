@@ -13,6 +13,8 @@ const PREFIX: Record<TokenKind, string> = { personal: "smb_pat_", oauth: "smb_oa
 export interface Caller {
   ownerId: string;
   tokenId: string;
+  /** The connection: one for a personal token, and one for an app's sign-in, however often it refreshes its tokens. */
+  grantId: string;
   label: string;      // token or connector name, used as the default actor
   expiresAt: string | null;
   canWrite: boolean;  // false for read-only connections
@@ -77,7 +79,7 @@ export function isBrainToken(token: string | null): token is string {
 export async function resolveBrainToken(db: SupabaseClient, token: string | null): Promise<Caller | null> {
   if (!isBrainToken(token)) return null;
   const { data, error } = await db.from("access_tokens")
-    .select("id, owner_id, kind, name, scope, client_id, created_at, expires_at, revoked_at, last_used_at")
+    .select("id, owner_id, kind, name, scope, client_id, grant_id, created_at, expires_at, revoked_at, last_used_at")
     .eq("token_hash", hashToken(token)).maybeSingle();
   if (error || !data) return null;
   if (data.kind === "refresh" || data.revoked_at) return null;
@@ -90,7 +92,7 @@ export async function resolveBrainToken(db: SupabaseClient, token: string | null
     await db.from("access_tokens").update({ last_used_at: new Date().toISOString() }).eq("id", data.id);
   }
   return {
-    ownerId: data.owner_id, tokenId: data.id, label: data.name, canWrite: scope === "write", expiresAt: data.expires_at ?? null,
+    ownerId: data.owner_id, tokenId: data.id, grantId: data.grant_id, label: data.name, canWrite: scope === "write", expiresAt: data.expires_at ?? null,
     clientId: data.client_id ?? null, urlAllowed: urlTokenAllowed(data.created_at, data.expires_at),
   };
 }

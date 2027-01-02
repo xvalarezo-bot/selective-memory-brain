@@ -39,10 +39,19 @@ you have before you save. Connect the apps you use again afterwards.
 
 Read-only connections only get `brain_wake`, `brain_sweep`, `brain_recall`, `brain_recall_deep`,
 `brain_timeline`, `brain_status`, `brain_memory_cue_audit`, `brain_todo_list`, `brain_project_list`,
-`brain_project_read`, `brain_link_list` and `brain_room_read`. While the server has sharing on, they
-also get `brain_friends_list`, `brain_shares_list` and `brain_share_preview`.
-They change nothing: recalling doesn't strengthen a memory, reminders aren't used up, and reading a
-meeting room leaves no trace in it.
+`brain_project_read`, `brain_link_list`, `brain_library_list` and `brain_room_read`. While the server has
+sharing on, they also get `brain_friends_list`, `brain_shares_list` and `brain_share_preview`.
+They change nothing of yours: recalling doesn't strengthen a memory, reminders aren't used up, and reading a
+meeting room leaves no trace in it. The one thing such a connection can leave is a request for you to answer (next).
+
+**Listing your whole library.** An app can go through every active and archived memory with `brain_library_list`, but
+only after you say yes, each time. It asks, and the request waits for you on the **Review** screen for 24 hours. Your yes is for that
+connection only, for one pass through the library as it is at that moment, and for one hour. **Stop** there ends it sooner; so do
+disconnecting the app and a new password, and while memory is paused it gets nothing. Within the hour the app can ask again for the
+page it got last, in case it was lost, also after the pass is over; **Stop** ends that too. Each page has up to 50 memories: id, summary,
+kind, date and whether it is archived. Memories waiting for review are left out. There is no always-allow, and an app can ask at most 10
+times in 24 hours. Everyday recall never needs this: apps can search your memories, and read one by its id or the active ones
+made around a date, without asking you each time.
 
 Each connection has a name (the app's name, or the name you gave a token). An app may name itself in
 the `actor` field, but the name stays tied to its connection: if your ChatGPT connection says it is

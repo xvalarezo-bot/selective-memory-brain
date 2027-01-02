@@ -426,6 +426,15 @@ it ran finds its request gone and changes nothing. Putting the migration in agai
 marked a step in progress, or put one back that wasn't done, become notes that say so. A backup made while this migration was in goes
 into a database that has it; then run the undo script there.
 
+`20270201000000_library_requests` goes in before the server. It adds one empty table and three functions, and changes no row; the server
+already running never uses them. In the other order, `brain_library_list` answers that it can't take requests yet, no request shows in Review,
+and everything else works. Backups leave the table out on purpose and their format stays the same, so the backup job needs no rebuild.
+
+To undo it, put the server before this one back, then run `supabase/rollback/20270201000000_library_requests_down.sql`. With that server
+the tool is gone, and a yes being used just runs out within its hour. With the script, every request and yes is gone at once, and putting the
+migration in again brings none back. A page on its way when the script runs is finished first; the next one is refused. An answer pressed in
+Review at that moment says that the request isn't waiting any more.
+
 ## Limits for a shared server
 
 `MAX_MEMORIES_PER_ACCOUNT` caps active memories per account. It defaults to 10000; only an explicit

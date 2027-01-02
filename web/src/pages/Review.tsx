@@ -6,6 +6,7 @@ import { useT } from "../i18n";
 import { useReauth } from "../reauth";
 import { ChangedNote, changedMemory, seenOf } from "../changed";
 import { DreamsSection } from "./Dreams";
+import { LibraryAsks } from "./LibraryAsks";
 
 type Edit = { id: string; summary: string; body: string; cues: string[]; seen: Seen };
 
@@ -47,6 +48,8 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
   const [selection, setSelection] = useState<string[]>([]);
   const [individual, setIndividual] = useState(new Set<string>());
   const [dreamReload, setDreamReload] = useState(0);
+  /** How many apps' requests to read the library show above the rest. */
+  const [asks, setAsks] = useState(0);
   const kinds = { ...t.typesShort, ...t.review.kinds };
   const apps = [
     ...allItems.map(m => m.actor), ...allTodos.map(d => d.added_by), ...allProjects.map(p => p.opened_by),
@@ -245,6 +248,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
       {notice && <p className="ok" role="status">{notice}</p>}
       {changed && <ChangedNote says={changed.says} m={changed.m} />}
 
+      <LibraryAsks me={me} onChange={onChange} onShown={setAsks} />
       {loading && <Loading />}
       {!loading && (apps.length > 0 || app || kind) && (
         <div className="card review-tools">
@@ -269,7 +273,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
           </div>}
         </div>
       )}
-      {!loading && !loadFailed && !visible && (app || kind ? <p role="status">{t.review.noMatch}</p>
+      {!loading && !loadFailed && !visible && (app || kind || !asks) && (app || kind ? <p role="status">{t.review.noMatch}</p>
         : <Empty title={t.review.emptyTitle}>{on ? t.review.emptyOn : t.review.emptyOff}</Empty>)}
       {items.length > 0 && (
         <div className="review-split">

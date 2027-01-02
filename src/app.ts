@@ -26,6 +26,7 @@ import { BUSY_RETRY_SECONDS, BodyBudget, jsonBody, type WithBody } from "./bodie
 import { Rooms } from "./rooms.js";
 import { TodoList } from "./todos.js";
 import { Projects } from "./projects.js";
+import { LIBRARY_GONE, Library, type Connection } from "./library.js";
 import { Links } from "./links.js";
 import { Dreams } from "./dreams.js";
 import { Social } from "./social.js";
@@ -102,6 +103,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   const todosFor = (ownerId: string, brain = brainFor(ownerId)) => new TodoList(db, ownerId, brain, { maxOpen: cfg.maxOpenTodos });
   const projectsFor = (ownerId: string, brain = brainFor(ownerId)) => new Projects(db, ownerId, brain, { maxActive: cfg.maxActiveProjects });
   const linksFor = (ownerId: string, brain = brainFor(ownerId)) => new Links(db, ownerId, brain, { maxPerAccount: cfg.maxLinks });
+  const libraryFor = (ownerId: string, connection?: Connection) => new Library(db, ownerId, connection);
   const dreamsFor = (ownerId: string, brain = brainFor(ownerId)) => new Dreams(db, ownerId, brain, cfg.dreams, cfg.maxLinks);
   const socialFor = (ownerId: string) => new Social(db, ownerId);
   const sharesFor = (ownerId: string) => new Shares(db, ownerId, embedder, socialFor(ownerId), brainFor(ownerId), opts);
@@ -312,7 +314,10 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
       } : undefined,
       social: socialFor(caller.ownerId), shares: cfg.sharing ? sharesFor(caller.ownerId) : undefined,
       brain, rooms: roomsFor(caller.ownerId, brain), todos: todosFor(caller.ownerId, brain),
-      projects: projectsFor(caller.ownerId, brain), links: linksFor(caller.ownerId, brain), dreams: dreamsFor(caller.ownerId, brain), dreamConfig: cfg.dreams, defaultActor: actorFromLabel(caller.label), unverifiedName, canWrite: caller.canWrite, publicUrl: cfg.publicUrl,
+      projects: projectsFor(caller.ownerId, brain), links: linksFor(caller.ownerId, brain),
+      // Named for the owner by the connection, never by what the app calls itself in this call.
+      library: libraryFor(caller.ownerId, { grantId: caller.grantId, tokenId: caller.tokenId, name: boundActor(undefined, actorFromLabel(caller.label), unverifiedName) }),
+      dreams: dreamsFor(caller.ownerId, brain), dreamConfig: cfg.dreams, defaultActor: actorFromLabel(caller.label), unverifiedName, canWrite: caller.canWrite, publicUrl: cfg.publicUrl,
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => { void transport.close(); void server.close(); });
@@ -470,6 +475,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
       .eq("owner_id", req.ownerId!).eq("status", "active");
     // Only a server that can use OpenAI asks about it.
     const openai = cfg.recall ? await consentStatus(db, req.ownerId!) : null;
+    const library = await libraryFor(req.ownerId!).open();
     res.json({
       ...(isAdmin(req.ownerId) ? { is_admin: true } : {}),
       id: req.ownerId, email: req.userEmail, mcp_url: `${cfg.publicUrl}/mcp`, embeddings: embedder.name,
@@ -482,6 +488,8 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
       project_active_count: await projects.activeCount(), project_staged_count: await projects.stagedCount(),
       link_staged_count: await links.stagedCount(),
       dream_pending_count: await brain.dreamsPending(),
+      // Apps that asked to read the whole library: how many wait for an answer, and how many show on Review (a yes in use too).
+      library_waiting_count: library.filter(r => r.status === "waiting").length, library_open_count: library.length,
       // Omega: what waits on the Friends and Shared screens, and whether sharing is on.
       sharing: !!cfg.sharing,
       friend_request_count: (await socialFor(req.ownerId!).incoming()).length,
@@ -724,6 +732,27 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
   api.post("/memories/:id/reject", h(async (req, res) => {
     const ok = await brainFor(req.ownerId!).reject(String(req.params.id), seenOne(req));
     res.status(ok ? 204 : 404).end();
+  }));
+
+  // An app asked to read the whole library. Each request is answered here, by
+  // the signed-in owner, once: no AI app token reaches this router, and there
+  // is no always-allow.
+  api.get("/library", h(async (req, res) => {
+    const l = libraryFor(req.ownerId!);
+    const [requests, size] = await Promise.all([l.open(), l.size()]);
+    res.json({ requests, size });
+  }));
+  api.post("/library/:id/approve", h(async (req, res) => {
+    await libraryFor(req.ownerId!).approve(String(req.params.id));
+    res.status(204).end();
+  }));
+  api.post("/library/:id/deny", h(async (req, res) => {
+    if (!(await libraryFor(req.ownerId!).deny(String(req.params.id)))) throw new BrainError(LIBRARY_GONE, 404);
+    res.status(204).end();
+  }));
+  api.post("/library/:id/stop", h(async (req, res) => {
+    if (!(await libraryFor(req.ownerId!).stop(String(req.params.id)))) throw new BrainError(LIBRARY_GONE, 404);
+    res.status(204).end();
   }));
 
   // Upkeep: brain status, a sleep run by hand (decay only), cue audit and timeline.

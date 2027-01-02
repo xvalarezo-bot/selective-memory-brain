@@ -41,6 +41,7 @@ estaba. Una conexión de solo lectura recibe solo las herramientas que leen.
 | `brain_recall` | Busca en tus recuerdos, o lee uno completo | Lee |
 | `brain_recall_deep` | Lee un recuerdo con su historia: primera versión, fuerza y qué lo reemplazó | Lee |
 | `brain_timeline` | Lista los recuerdos hechos cerca de una fecha | Lee |
+| `brain_library_list` | Lista todos los recuerdos activos y archivados, por páginas. Dices que sí cada vez, en Revisar | Te pide permiso antes |
 | `brain_write` | Guarda recuerdos, uno por dato. Puede sumar a un recuerdo que ya tienes, o archivar uno que corrige | Cambia |
 | `brain_checkpoint` | Guarda en qué punto va un chat largo, cuando dices que sí | Cambia |
 | `brain_forget` | Archiva un recuerdo. Puedes restaurarlo en la app web | Cambia |

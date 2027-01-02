@@ -31,13 +31,14 @@ test("the tools that read, add and change are these, so a new or moved one is lo
   const by = (k: string) => LISTS.write_sharing_admin.filter(t => kind(t) === k).map(t => t.name).sort();
   assert.deepEqual(by("reads"), ["brain_admin_telemetry", "brain_friends_list", "brain_link_list", "brain_memory_cue_audit", "brain_project_list", "brain_project_read",
     "brain_recall", "brain_recall_deep", "brain_share_preview", "brain_shares_list", "brain_status", "brain_timeline", "brain_todo_list"]);
-  assert.deepEqual(by("adds"), ["brain_dream", "brain_friend_request", "brain_link_add", "brain_memory_cues_commit", "brain_project_open", "brain_room_open", "brain_room_post",
+  assert.deepEqual(by("adds"), ["brain_dream", "brain_friend_request", "brain_library_list", "brain_link_add", "brain_memory_cues_commit", "brain_project_open", "brain_room_open", "brain_room_post",
     "brain_room_read", "brain_share_accept", "brain_share_send", "brain_sweep", "brain_todo_add", "brain_wake"]);
   // The only ones with another person on the other side.
   assert.deepEqual(LISTS.write_sharing_admin.filter(t => t.annotations!.openWorldHint).map(t => t.name).sort(),
     ["brain_friend_request", "brain_share_accept", "brain_share_decline", "brain_share_preview", "brain_share_send"]);
-  // A read-only connection is offered nothing but reads.
-  for (const list of ["read_only", "read_only_sharing"] as const) for (const t of LISTS[list]) assert.equal(kind(t), "reads", `${list} ${t.name}`);
+  // What a read-only connection is offered besides reads: nothing that changes what was there.
+  for (const list of ["read_only", "read_only_sharing"] as const)
+    assert.deepEqual(LISTS[list].filter(t => kind(t) !== "reads").map(t => [t.name, kind(t)]), [["brain_library_list", "adds"]], list);
 });
 
 test("descriptions say what a tool does and when it fits, and give no standing orders", () => {
@@ -67,12 +68,12 @@ test("with sharing off, no text an app is sent names a tool it doesn't have", ()
 });
 
 test("the public guide lists exactly the tools on offer, with the access their hints give, in both languages", () => {
-  const WORDS = { en: { reads: "Reads", chat: "Reads, and keeps track of the chat", adds: "Adds", changes: "Changes" }, es: { reads: "Lee", chat: "Lee, y lleva la cuenta del chat", adds: "Añade", changes: "Cambia" } };
+  const WORDS = { en: { reads: "Reads", chat: "Reads, and keeps track of the chat", adds: "Adds", changes: "Changes", asks: "Asks you first" }, es: { reads: "Lee", chat: "Lee, y lleva la cuenta del chat", adds: "Añade", changes: "Cambia", asks: "Te pide permiso antes" } };
   const chat = new Set(["brain_wake", "brain_sweep", "brain_room_read"]);
   for (const lang of ["en", "es"] as const) for (const sharing of [true, false]) {
     const rows = [...guideMarkdown("docs", lang, sharing).matchAll(/^\| `(brain_\w+)` \| ([^|]+) \| ([^|]+) \|$/gm)].map(m => [m[1], m[3]]);
     const offered = (sharing ? LISTS.write_sharing_admin : LISTS.write).filter(t => t.name !== "brain_admin_telemetry");
-    const want = offered.map(t => [t.name, WORDS[lang][chat.has(t.name) ? "chat" : t.annotations!.readOnlyHint ? "reads" : t.annotations!.destructiveHint ? "changes" : "adds"]]);
+    const want = offered.map(t => [t.name, WORDS[lang][t.name === "brain_library_list" ? "asks" : chat.has(t.name) ? "chat" : t.annotations!.readOnlyHint ? "reads" : t.annotations!.destructiveHint ? "changes" : "adds"]]);
     assert.deepEqual(rows.sort(), want.sort(), `${lang}, sharing ${sharing}`);
     const html = guidePage("docs", lang, sharing);
     assert.equal(/brain_(friend|share)/.test(html), sharing, lang);
@@ -80,8 +81,8 @@ test("the public guide lists exactly the tools on offer, with the access their h
     assert.ok(html.includes(`href="/legal/privacy?lang=${lang}"`) && html.includes(`href="/legal/support?lang=${lang}"`), lang);
     assert.ok(html.includes(`<a href="/docs?lang=${lang === "en" ? "es" : "en"}"`), lang);
   }
-  // A read-only connection gets the ones that say they read, and only those.
-  const reads = [...guideMarkdown("docs", "en", true).matchAll(/^\| `(brain_\w+)` \| [^|]+ \| Reads/gm)].map(m => m[1]).sort();
+  // A read-only connection gets the ones that say they read, the one that asks first, and only those.
+  const reads = [...guideMarkdown("docs", "en", true).matchAll(/^\| `(brain_\w+)` \| [^|]+ \| (?:Reads|Asks you first)/gm)].map(m => m[1]).sort();
   assert.deepEqual(reads, [...READ_ONLY_TOOL_NAMES, ...READ_ONLY_SHARE_TOOL_NAMES].sort());
 });
 
