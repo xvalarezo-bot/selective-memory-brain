@@ -205,8 +205,10 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
     setBusy(c.id);
     const what2 = t.projects.entry(c.kind, c.text, c.n);
     try {
-      await api(`/projects/changes/${c.id}/${what}`, { method: "POST" });
-      setNotice(what === "approve" ? t.review.changeApproved(what2) : t.review.changeRejected(what2));
+      const r = await api<{ entry: LogEntry } | undefined>(`/projects/changes/${c.id}/${what}`, { method: "POST" });
+      // Logged as another kind: the step was in that state already.
+      const same = r?.entry && r.entry.kind !== c.kind ? t.projects.entry(r.entry.kind, r.entry.text, r.entry.n) : null;
+      setNotice(what === "reject" ? t.review.changeRejected(what2) : same ? t.review.changeSame(same) : t.review.changeApproved(what2));
       setError(null); await load(); onChange();
     } catch (e: any) { setError(e.message); }
     finally { setBusy(null); }

@@ -161,6 +161,7 @@ test("a brain full of synthetic accounts: memories, cues, links, friends, projec
   assert.equal((await c.call("brain_todo_add", { text: "Synthetic: oil the shed hinge" })).isError, false);
   const project = /\[([0-9a-f-]{36})\]/.exec((await c.call("brain_project_open", { title: "Synthetic: shed", goal: "Synthetic: a dry shed" })).text)![1];
   await c.call("brain_project_update", { id: project, change: "add_step", text: "Synthetic: patch the roof" });
+  await c.call("brain_project_update", { id: project, change: "step_in_progress", step: 1 });
   const room = /room ([0-9a-f-]{36})/.exec((await c.call("brain_room_open", { topic: `Synthetic meeting ${word}` })).text)![1];
   assert.match((await c.call("brain_room_post", { room_id: room, content: "My turn\nSynthetic turn\nInput\nnone\nReady: no\nHandoff: none", prompt: "synthetic" })).text, /posted turn #1/);
   await c.close();

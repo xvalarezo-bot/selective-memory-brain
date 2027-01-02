@@ -41,13 +41,40 @@ export const PROJECT_LIMITS = {
   logShown: 20,
 } as const;
 
-export const UPDATE_KINDS = ["note", "add_step", "step_done", "next_step", "add_blocker", "clear_blocker", "decision"] as const;
+export const UPDATE_KINDS = ["note", "add_step", "step_in_progress", "step_done", "reopen_step", "next_step", "add_blocker", "clear_blocker", "decision"] as const;
 /** Fixes only the owner can make, from the web app. Apps keep UPDATE_KINDS. */
-export const OWNER_KINDS = ["reopen_step", "edit_step", "delete_step", "rename"] as const;
+export const OWNER_KINDS = ["edit_step", "delete_step", "rename"] as const;
 export type AppKind = (typeof UPDATE_KINDS)[number];
 export type UpdateKind = AppKind | (typeof OWNER_KINDS)[number];
 
-export interface Step { n: number; text: string; done: boolean; done_by: string | null; done_at: string | null }
+/** A step in progress also says who set it and when. No other step has these
+ *  two fields, so a step that is to do or done looks as it did before they existed. */
+export interface Step {
+  n: number; text: string; done: boolean; done_by: string | null; done_at: string | null;
+  started_by?: string; started_at?: string;
+}
+export const STEP_STATES = ["todo", "in_progress", "done"] as const;
+export type StepState = (typeof STEP_STATES)[number];
+/** The changes that set a step's state. Each names the state it wants, never
+ *  "the next one", so sending it twice can't move a step two states on. */
+export const STATE_KINDS = ["reopen_step", "step_in_progress", "step_done"] as const;
+type StateKind = (typeof STATE_KINDS)[number];
+const KIND_STATE: Record<StateKind, StepState> = { reopen_step: "todo", step_in_progress: "in_progress", step_done: "done" };
+export const isStateKind = (kind: string): kind is StateKind => (STATE_KINDS as readonly string[]).includes(kind);
+
+export function stepState(s: Step): StepState {
+  return s.done ? "done" : s.started_at ? "in_progress" : "todo";
+}
+
+function withState(s: Step, state: StepState, actor: string, at: string): Step {
+  const step: Step = { n: s.n, text: s.text, done: false, done_by: null, done_at: null };
+  if (state === "done") return { ...step, done: true, done_by: actor, done_at: at };
+  return state === "in_progress" ? { ...step, started_by: actor, started_at: at } : step;
+}
+
+/** How a step's state reads to an app. */
+const mark = (s: Step) => ({ todo: "[ ]", in_progress: "[~]", done: "[x]" })[stepState(s)];
+
 export interface Blocker { n: number; text: string; by: string; at: string }
 export interface Decision { text: string; by: string; at: string }
 
@@ -87,9 +114,9 @@ export interface LogEntry {
   applied_at: string | null;
 }
 
-/** `expect` (owner's edit or delete of a step) is the step's text as the
- *  owner saw it: if another tab or app changed the step since, nothing
- *  changes and the answer is 409. */
+/** `expect` is what the owner saw on the step: its text for an edit or a
+ *  delete, its state (STEP_STATES) for a change of state. If another tab or
+ *  app changed that since, nothing changes and the answer is 409. */
 export interface ProjectChange { kind: UpdateKind; text?: unknown; n?: unknown; expect?: unknown }
 
 export interface ProjectListing {
@@ -113,9 +140,9 @@ export interface ProjectBoard {
   pending: number;
 }
 
-/** entry is null when the change left the board as it was (a step already
- *  done): nothing is logged or staged then. */
-export interface UpdateResult { project: Project; entry: LogEntry | null; staged: boolean }
+/** entry is null when the change left the board as it was (a step already in
+ *  that state): nothing is logged or staged then. `same` is that step. */
+export interface UpdateResult { project: Project; entry: LogEntry | null; staged: boolean; same?: Step }
 
 export interface CloseReceipt {
   project: Project;
@@ -165,15 +192,19 @@ export function parseChange(c: ProjectChange): { kind: UpdateKind; text: string 
     const base = parseChange({ kind: c.kind, text: c.text, n: c.n });
     return { ...base, expect: c.expect };
   }
+  if (c.expect !== undefined && c.expect !== null && isStateKind(c.kind)) {
+    if (!(STEP_STATES as readonly unknown[]).includes(c.expect)) throw new BrainError(`expect must be the step's state as you saw it: ${STEP_STATES.join(", ")}`);
+    return { ...parseChange({ kind: c.kind, n: c.n }), expect: c.expect as StepState };
+  }
   switch (c.kind) {
     case "note": return { kind: c.kind, text: cleanText(c.text, "a note", L.note), n: null };
     case "add_step": return { kind: c.kind, text: cleanLine(c.text, "a step", L.step), n: null };
     case "next_step": return { kind: c.kind, text: cleanLine(c.text, "the next step", L.nextStep), n: null };
     case "add_blocker": return { kind: c.kind, text: cleanLine(c.text, "a blocker", L.blocker), n: null };
     case "decision": return { kind: c.kind, text: cleanText(c.text, "a decision", L.decision), n: null };
-    case "step_done": return { kind: c.kind, text: null, n: cleanNumber(c.n, "step") };
+    case "step_in_progress": case "step_done": case "reopen_step":
+      return { kind: c.kind, text: null, n: cleanNumber(c.n, "step") };
     case "clear_blocker": return { kind: c.kind, text: null, n: cleanNumber(c.n, "blocker") };
-    case "reopen_step": return { kind: c.kind, text: null, n: cleanNumber(c.n, "step") };
     case "delete_step": return { kind: c.kind, text: null, n: cleanNumber(c.n, "step") };
     case "edit_step": return { kind: c.kind, text: cleanLine(c.text, "a step", L.step), n: cleanNumber(c.n, "step") };
     case "rename": return { kind: c.kind, text: cleanLine(c.text, "a title", L.title), n: null };
@@ -183,7 +214,7 @@ export function parseChange(c: ProjectChange): { kind: UpdateKind; text: string 
 }
 
 /** Apply one change to a board. Returns the fields to save, or null when the
- *  change leaves the board as it is (a note, or a step already done). */
+ *  change leaves the board as it is (a note, or a step already in that state). */
 export function applyChange(p: Project, ch: { kind: UpdateKind; text: string | null; n: number | null; expect?: string }, actor: string, at: string):
   Partial<Pick<Project, "title" | "steps" | "next_step" | "blockers" | "decisions" | "last_step_n" | "last_blocker_n">> | null {
   const L = PROJECT_LIMITS;
@@ -195,11 +226,13 @@ export function applyChange(p: Project, ch: { kind: UpdateKind; text: string | n
       const n = p.last_step_n + 1;
       return { steps: [...p.steps, { n, text: ch.text!, done: false, done_by: null, done_at: null }], last_step_n: n };
     }
-    case "step_done": {
+    case "step_in_progress": case "step_done": case "reopen_step": {
       const step = p.steps.find(s => s.n === ch.n);
       if (!step) throw new BrainError(`there is no step ${ch.n} on this board`, 404);
-      if (step.done) return null;
-      return { steps: p.steps.map(s => s.n === ch.n ? { ...s, done: true, done_by: actor, done_at: at } : s) };
+      const want = KIND_STATE[ch.kind], now = stepState(step);
+      if (now === want) return null;
+      if (ch.expect !== undefined && ch.expect !== now) throw staleStep(ch.n!);
+      return { steps: p.steps.map(s => s.n === ch.n ? withState(s, want, actor, at) : s) };
     }
     case "next_step": return { next_step: ch.text! };
     case "add_blocker": {
@@ -216,12 +249,6 @@ export function applyChange(p: Project, ch: { kind: UpdateKind; text: string | n
       if (p.decisions.length >= L.decisions)
         throw new BrainError(`a board holds at most ${L.decisions} decisions; close this project and open a new one`, 403);
       return { decisions: [...p.decisions, { text: ch.text!, by: actor, at }] };
-    }
-    case "reopen_step": {
-      const step = p.steps.find(s => s.n === ch.n);
-      if (!step) throw new BrainError(`there is no step ${ch.n} on this board`, 404);
-      if (!step.done) return null;
-      return { steps: p.steps.map(s => s.n === ch.n ? { ...s, done: false, done_by: null, done_at: null } : s) };
     }
     case "edit_step": {
       const step = p.steps.find(s => s.n === ch.n);
@@ -242,13 +269,25 @@ export function applyChange(p: Project, ch: { kind: UpdateKind; text: string | n
   }
 }
 
-function staleStep(n: number) {
-  return new BrainError(`step ${n} was changed somewhere else since you saw it; nothing was changed. Look at it again first.`, 409);
+function unchanged(p: Project, n: number | null): UpdateResult {
+  return { project: p, entry: null, staged: false, same: p.steps.find(s => s.n === n) };
 }
 
-/** The step an app is on: the first one not done. */
+function staleStep(n: number) {
+  return new BrainError(`step ${n} was changed somewhere else since you saw it; nothing was changed. Reload the page and look at it again first.`, 409);
+}
+
+/** The step an app is on: the first one in progress, or else the first to do. */
 export function currentStep(p: Project): Step | null {
-  return p.steps.find(s => !s.done) ?? null;
+  return p.steps.find(s => stepState(s) === "in_progress") ?? p.steps.find(s => !s.done) ?? null;
+}
+
+/** project_apply refused a waiting change because a change of the same step
+ *  that was sent after it is on the board already: which step, and of which
+ *  project. Null for any other error. */
+export function overtaken(error: { code?: string; message: string; details?: string | null } | null): { step: string; title: string } | null {
+  const m = error?.code === "PT409" ? /^(step \d+) was changed again after this was sent$/.exec(error.message) : null;
+  return m && { step: m[1], title: error!.details ?? "" };
 }
 
 export class Projects {
@@ -382,57 +421,77 @@ export class Projects {
   /** Apply one change to an active board and log it, in one transaction.
    *  Two apps changing the same board at once both land: a change made
    *  against an old copy of the board is worked out again on the new one.
-   *  With logId, the change is a staged one the owner approved: it is marked
-   *  applied in the same transaction, so it can never be applied twice. */
-  private async applyNow(id: string, actor: string, ch: ReturnType<typeof parseChange>, logId: string | null = null): Promise<{ project: Project; entry: LogEntry }> {
+   *  `waiting` is the staged change the owner approved, if it is one: it is marked
+   *  applied in the same transaction, so it can never be applied twice.
+   *  entry is null when another change had already set the step to that state. */
+  private async applyNow(id: string, actor: string, ch: ReturnType<typeof parseChange>, waiting?: LogEntry): Promise<UpdateResult> {
     for (let attempt = 0; attempt < 6; attempt++) {
       const p = await this.active(id);
-      // A note and a step that was already done still count as an update, so
-      // the board shows it changed.
-      const fields = applyChange(p, ch, actor, new Date().toISOString()) ?? {};
+      const changed = applyChange(p, ch, actor, new Date().toISOString());
+      if (!changed && !waiting && isStateKind(ch.kind)) return unchanged(p, ch.n);
+      // A note, and a waiting change the board already shows, still count as
+      // an update. The log says of the second only that it was asked.
+      const fields = changed ?? {};
       const { data, error } = await this.db.rpc("project_apply", {
         p_owner: this.ownerId, p_id: id, p_version: p.version, p_fields: fields,
-        p_actor: actor.slice(0, 64) || "unknown", p_kind: ch.kind, p_text: ch.text, p_n: ch.n, p_log_id: logId,
+        p_actor: actor.slice(0, 64) || "unknown", p_kind: ch.kind, p_text: ch.text, p_n: ch.n, p_log_id: waiting?.id ?? null,
       });
       if (error && /no change waiting/.test(error.message)) throw new BrainError("no change waiting for review with that id", 404);
+      const newer = overtaken(error);
+      if (newer) throw new BrainError(`${newer.step} was changed again after this was sent`, 409);
       fail("update project", error);
       if (data) {
         const project = await this.get(id);
         if (!project) throw new BrainError("no project with that id", 404);
-        return { project, entry: data as LogEntry };
+        return { project, entry: data as LogEntry, staged: false };
       }
     }
     throw new BrainError("the board kept changing while saving; try again", 409);
   }
 
-  /** One change per call: a note, a step, a step done, the next step, a
+  /** Does the newest change waiting for this step ask for another state than
+   *  this one? Then this one takes it back, even if the board is already there. */
+  private async takesBack(id: string, ch: { kind: UpdateKind; n: number | null }): Promise<boolean> {
+    const { data, error } = await this.db.from("project_log").select("kind").eq("owner_id", this.ownerId).eq("project_id", id)
+      .eq("status", "staged").eq("n", ch.n!).in("kind", STATE_KINDS).order("created_at", { ascending: false }).order("id", { ascending: false }).limit(1);
+    fail("read waiting changes", error);
+    return !!data!.length && data![0].kind !== ch.kind;
+  }
+
+  /** One change per call: a note, a step, a step's state, the next step, a
    *  blocker added or cleared, or a decision. From an AI app while review is
    *  on, the change waits for the owner and the board stays as it is. */
   async update(actor: string, id: string, change: ProjectChange, opts: { fromApp?: boolean } = {}): Promise<UpdateResult> {
     await this.assertNotPaused("the board was not changed");
     if (opts.fromApp && (OWNER_KINDS as readonly string[]).includes(String(change.kind)))
-      throw new BrainError(`change must be one of ${UPDATE_KINDS.join(", ")}; only the owner can rename a project or reopen, edit or delete a step, in the web app`);
+      throw new BrainError(`change must be one of ${UPDATE_KINDS.join(", ")}; only the owner can rename a project or edit or delete a step, in the web app`);
     const ch = parseChange(change);
+    // A page from before there was an "in progress" says nothing of what it
+    // showed. Its tick showed done or not done, and only a ticked step can be
+    // unticked: a step in progress is not what it saw.
+    if (!opts.fromApp && ch.kind === "reopen_step") ch.expect ??= "done";
     const settings = await this.brain.settings();
     const p = await this.active(id);
     if ((await this.logCount(id)) >= PROJECT_LIMITS.logEntries)
       throw new BrainError(`this project's log is full (${PROJECT_LIMITS.logEntries} entries); close it and open a new one`, 403);
-    // Marking a step done twice is harmless: nothing changes, nothing is logged.
-    if (ch.kind === "step_done" && p.steps.some(st => st.n === ch.n && st.done))
-      return { project: p, entry: null, staged: false };
-    // The owner's fixes that change nothing (reopening an open step, saving
-    // the same words) aren't logged either.
+    // Setting a step to the state it is in is harmless: nothing changes,
+    // nothing is logged. But with a change waiting that the app now takes
+    // back, this one waits after it.
+    const review = !!opts.fromApp && settings.review_writes;
+    if (isStateKind(ch.kind) && p.steps.some(st => st.n === ch.n && stepState(st) === KIND_STATE[ch.kind as StateKind])
+      && !(review && await this.takesBack(id, ch))) return unchanged(p, ch.n);
+    // The owner's fixes that change nothing (saving the same words) aren't
+    // logged either.
     if ((OWNER_KINDS as readonly string[]).includes(ch.kind) && applyChange(p, ch, actor, new Date().toISOString()) === null)
       return { project: p, entry: null, staged: false };
-    if (opts.fromApp && settings.review_writes) {
+    if (review) {
       // Check it against the board now, so a change that can't apply is refused
       // at once instead of waiting for review.
       applyChange(p, ch, actor, new Date().toISOString());
       const entry = await this.log(id, actor, ch.kind, ch.text, ch.n, true);
       return { project: p, entry, staged: true };
     }
-    const { project, entry } = await this.applyNow(id, actor, ch);
-    return { project, entry, staged: false };
+    return this.applyNow(id, actor, ch);
   }
 
   /** Close a project with an outcome. Saves ONE summary memory with the given
@@ -617,15 +676,15 @@ export class Projects {
   }
 
   /** The owner lets a change an app sent onto the board. It is applied to the
-   *  board as it is now; if it no longer fits (its blocker was cleared, say),
-   *  it is refused and stays waiting so the owner can turn it down. */
+   *  board as it is now; if it no longer fits (its blocker was cleared, say,
+   *  or a change of the same step sent after it is on already), it is refused and
+   *  stays waiting so the owner can turn it down. */
   async approveChange(logId: string): Promise<UpdateResult> {
     const entry = await this.stagedChange(logId);
     await this.assertNotPaused("the board was not changed");
     const ch = { kind: entry.kind as UpdateKind, text: entry.text, n: entry.n };
     try {
-      const { project, entry: applied } = await this.applyNow(entry.project_id, entry.actor, ch, entry.id);
-      return { project, entry: applied, staged: false };
+      return await this.applyNow(entry.project_id, entry.actor, ch, entry);
     } catch (err) {
       if (err instanceof BrainError && err.status !== 423 && err.status !== 404)
         throw new BrainError(`this change no longer fits the board (${err.message}); turn it down instead`, 409);
@@ -686,7 +745,7 @@ export class Projects {
     lines.push(`next step: ${p.next_step ? safeLine(p.next_step) : "(not set)"}`);
     if (p.steps.length) {
       lines.push(`steps (${p.steps.filter(s => s.done).length} of ${p.steps.length} done):`);
-      for (const s of p.steps) lines.push(`${s.n}. [${s.done ? "x" : " "}] ${safeLine(s.text)}${s.done ? ` (done by ${safeLine(s.done_by)})` : ""}`);
+      for (const s of p.steps) lines.push(`${s.n}. ${mark(s)} ${safeLine(s.text)}${stateNote(s)}`);
     } else lines.push("steps: none yet");
     if (p.blockers.length) {
       lines.push("blockers:");
@@ -699,7 +758,7 @@ export class Projects {
     lines.push("");
     lines.push(`log (newest last${b.log_earlier ? `; ${b.log_earlier} earlier entr${b.log_earlier === 1 ? "y" : "ies"} not shown` : ""}):`);
     for (const e of b.log) {
-      if (e.kind === "note" || e.kind === "decision") lines.push(`- ${e.applied_at} ${safeLine(e.actor)}: ${e.kind}:`, ...quoteBody(e.text));
+      if ((e.kind === "note" && !e.n) || e.kind === "decision") lines.push(`- ${e.applied_at} ${safeLine(e.actor)}: ${e.kind}:`, ...quoteBody(e.text));
       else lines.push(`- ${e.applied_at} ${safeLine(e.actor)}: ${describeEntry(e)}`);
     }
     const out = [head, ...PROJECT_FENCE.wrap(lines)];
@@ -714,7 +773,7 @@ export class Projects {
   }
 
   static formatUpdate(r: UpdateResult): string {
-    if (!r.entry) return `nothing changed on [${r.project.id}] ${safeLine(r.project.title)}: that step is already done\n${Projects.stateLine(r.project)}`;
+    if (!r.entry) return `nothing changed on [${r.project.id}] ${safeLine(r.project.title)}: that step is already ${r.same ? sameState(r.same) : "done"}\n${Projects.stateLine(r.project)}`;
     if (r.staged)
       return `staged for review: ${describeEntry(r.entry)}\nThe owner reviews what apps change: the board stays as it is until they approve it in the web app.`;
     return `updated [${r.project.id}] ${safeLine(r.project.title)}: ${describeEntry(r.entry)}\n${Projects.stateLine(r.project)}`;
@@ -728,6 +787,19 @@ export class Projects {
   }
 }
 
+/** After a step's text on the board an app reads: who set its state. */
+function stateNote(s: Step): string {
+  if (stepState(s) === "todo") return "";
+  return s.done ? ` (done by ${safeLine(s.done_by)})` : ` (in progress, ${safeLine(s.started_by)} since ${s.started_at})`;
+}
+
+/** For the receipt of a change that changed nothing. An app that wanted to
+ *  start a step learns here that another one already has. */
+function sameState(s: Step): string {
+  const state = stepState(s);
+  return state === "done" ? "done" : state === "todo" ? "to do" : `in progress, marked by ${safeLine(s.started_by)} at ${s.started_at}`;
+}
+
 /** Why an app can't close a project while the owner has review on. */
 function reviewRefusesProjectClose() {
   return new BrainError("the owner has review on, so apps can't close projects: the closing summary would be a memory they haven't approved. " +
@@ -739,14 +811,17 @@ export function describeEntry(e: Pick<LogEntry, "kind" | "text" | "n">): string 
   const text = safeLine(e.text);
   switch (e.kind) {
     case "opened": return `opened "${text}"`;
-    case "note": return `note: ${text}`;
+    // The one note that names a step is the log's own: an approved change that
+    // found the step in that state already (project_apply).
+    case "note": return e.n ? text : `note: ${text}`;
     case "add_step": return `added step: ${text}`;
+    case "step_in_progress": return `marked step ${e.n} in progress`;
     case "step_done": return `marked step ${e.n} done`;
     case "next_step": return `next step: ${text}`;
     case "add_blocker": return `blocker: ${text}`;
     case "clear_blocker": return `cleared blocker b${e.n}`;
     case "decision": return `decision: ${text}`;
-    case "reopen_step": return `reopened step ${e.n}`;
+    case "reopen_step": return `put step ${e.n} back to to do`;
     case "edit_step": return `changed step ${e.n} to: ${text}`;
     case "delete_step": return `deleted step ${e.n}`;
     case "rename": return `renamed the project to "${text}"`;
@@ -778,7 +853,7 @@ export function closingBodies(p: Project, outcome: string, saved?: { id: string;
     { head: "", items: [`Outcome: ${outcome}`] },
     { head: "", items: [`Goal: ${p.goal ?? ""}`] },
   ];
-  if (p.steps.length) blocks.push({ head: "Steps:", items: p.steps.map(s => `${s.n}. [${s.done ? "x" : " "}] ${s.text}`) });
+  if (p.steps.length) blocks.push({ head: "Steps:", items: p.steps.map(s => `${s.n}. ${mark(s)} ${s.text}${stepState(s) === "in_progress" ? " (in progress)" : ""}`) });
   if (p.decisions.length) blocks.push({ head: "Decisions:", items: p.decisions.map(d => `- ${d.text} (${d.by})`) });
   if (p.blockers.length) blocks.push({ head: "Open blockers at close:", items: p.blockers.map(b => `- ${b.text}`) });
 

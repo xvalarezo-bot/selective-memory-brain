@@ -1,6 +1,6 @@
 // Batch E, whiteboard: the owner reopens, edits and deletes steps and renames
 // a project in the web app, against the real server and local Supabase. Apps
-// get no new changes: these are web-only. All data is synthetic.
+// can reopen a step too; the rest is web-only. All data is synthetic.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
@@ -76,7 +76,7 @@ test("the owner reopens, edits and deletes steps and renames the project, and ea
   const c = await mcp(h, (await personalToken(h, u, "read", "Claude")).token);
   const board = (await c.call("brain_project_read", { id })).text;
   assert.match(board, /Synthetic: tool shed/);
-  assert.match(board, /web: reopened step 2/);
+  assert.match(board, /web: put step 2 back to to do/);
   assert.match(board, /web: changed step 3 to: Synthetic: fit the felt roof/);
   assert.match(board, /web: deleted step 1/);
   assert.match(board, /web: renamed the project to "Synthetic: tool shed"/);
@@ -127,7 +127,6 @@ test("apps can't send the owner's fixes, through the tool or around it", async (
   await change(u, id, { kind: "step_done", n: 1 });
   const c = await mcp(h, (await personalToken(h, u, "write", "Claude")).token);
   for (const args of [
-    { id, change: "reopen_step", step: 1 },
     { id, change: "delete_step", step: 1 },
     { id, change: "edit_step", step: 1, text: "Synthetic: x" },
     { id, change: "rename", text: "Synthetic: x" },

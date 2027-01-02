@@ -1,4 +1,5 @@
-// Batch E, whiteboard screen: untick a done step to reopen it, Edit a step
+// Batch E, whiteboard screen: tap a step to take it from to do to in progress
+// to done and back, Edit a step
 // (Esc asks before dropping a change), Delete with a confirm, Rename the
 // project, and the log newest first with Show all and a search, in English
 // and Spanish. Runs against a made-up backend (fake-app.ts): every board here
@@ -13,6 +14,7 @@ interface Entry { id: string; project_id: string; actor: string; kind: string; t
 let project: any;
 let log: Entry[];
 let calls: { kind: string; text: unknown; n: unknown }[];
+let expected: unknown[];
 let confirmAnswer = true;
 let confirmAsked: string[] = [];
 let paused = false;
@@ -22,19 +24,28 @@ function entry(i: number, actor: string, kind: string, text: string | null, n: n
   return { id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, project_id: PID, actor, kind, text, n, status: "applied", created_at: at, applied_at: at };
 }
 
+const stateOf = (s: any) => s.done ? "done" : s.started_at ? "in_progress" : "todo";
+function setState(s: any, to: string, by: string) {
+  delete s.started_by; delete s.started_at;
+  const at = "2026-12-18T12:00:00Z", done = to === "done";
+  Object.assign(s, { done, done_by: done ? by : null, done_at: done ? at : null }, to === "in_progress" ? { started_by: by, started_at: at } : {});
+}
+
 function projectApi(path: string, init: RequestInit & { method: string }): Response | undefined {
   const p = path.split("?")[0];
   if (p === "/me") return json(fakeMe({ settings: { paused, onboarded: true, review_writes: false }, project_active_count: 1 }));
   if (p === `/projects/${PID}` && init.method === "GET") return json({ project, log, log_earlier: 0, pending: 0 });
   if (p === `/projects/${PID}/update` && init.method === "POST") {
     const b = JSON.parse(String(init.body));
-    calls.push({ kind: b.kind, text: b.text, n: b.n });
+    calls.push({ kind: b.kind, text: b.text, n: b.n }); expected.push(b.expect);
     const s = project.steps.find((x: any) => x.n === b.n);
-    // Like the server: an edit or delete made against an older step text is refused.
-    if (b.expect !== undefined && s && s.text !== b.expect)
+    // Like the server: an edit or delete made against an older step text, or a
+    // tap against an older state, is refused, unless the step is already there.
+    const to = ({ reopen_step: "todo", step_in_progress: "in_progress", step_done: "done" } as Record<string, string>)[b.kind];
+    if (to && stateOf(s) === to) return json({ project, entry: null, staged: false });
+    if (b.expect !== undefined && s && (to ? stateOf(s) : s.text) !== b.expect)
       return json({ error: "step was changed somewhere else since you saw it; nothing was changed." }, 409);
-    if (b.kind === "reopen_step") Object.assign(s, { done: false, done_by: null, done_at: null });
-    if (b.kind === "step_done") Object.assign(s, { done: true, done_by: "web", done_at: "2026-12-18T12:00:00Z" });
+    if (to) setState(s, to, "web");
     if (b.kind === "edit_step") s.text = String(b.text).trim();
     if (b.kind === "delete_step") project.steps = project.steps.filter((x: any) => x !== s);
     if (b.kind === "rename") project.title = String(b.text).trim();
@@ -65,13 +76,17 @@ beforeEach(() => {
   };
   log = [entry(1, "Claude", "opened", "Synthetic: garden shed")];
   for (let i = 2; i <= 11; i++) log.push(entry(i, i % 2 ? "ChatGPT" : "Claude", "note", `Synthetic: note number ${i}`));
-  calls = []; confirmAsked = []; confirmAnswer = true; paused = false;
+  calls = []; expected = []; confirmAsked = []; confirmAnswer = true; paused = false;
   fake.api = projectApi;
 });
 
 const settle = async () => { await act(async () => { await sleep(60); }); };
 async function open() { await go("/memories"); await settle(); await go(`/projects/${PID}`); await until("the board", () => byTest("project-board")); }
 const step = (text: string) => [...byTest("project-steps")!.querySelectorAll("li")].find(e => e.textContent?.includes(text)) as HTMLElement | undefined;
+const tapOn = (text: string) => step(text)?.querySelector(".step-tap") as HTMLButtonElement;
+/** The state a step shows, read from its icon. */
+const shown = (text: string) => step(text)?.querySelector(".step-mark")?.getAttribute("class")?.replace("step-mark ", "");
+const shape = (svg: Element) => [...svg.children].map(c => `${c.tagName} ${c.getAttribute("d")} ${c.getAttribute("fill")}`).join();
 const logLines = () => [...byTest("project-log")!.querySelectorAll("li")].map(l => l.textContent ?? "");
 async function type(el: HTMLInputElement, value: string) {
   await act(async () => {
@@ -86,26 +101,56 @@ async function setLang(l: "EN" | "ES") { await click(button(l)); await settle();
 
 for (const lang of ["EN", "ES"] as const) {
   const w = lang === "EN"
-    ? { edit: "Edit", del: "Delete", save: "Save", cancel: "Cancel", rename: "Rename", reopen: "Reopen step: ", markDone: "Mark step done: ",
+    ? { edit: "Edit", del: "Delete", save: "Save", cancel: "Cancel", rename: "Rename", states: ["To do", "In progress", "Done"], hint: "Tap a step to move it on.",
+        todo: ": to do. Press to mark it in progress.", doing: ": in progress. Press to mark it done.", done: ": done. Press to put it back to to do.",
+        said: [": now to do", ": now in progress", ": now done"], by: "in progress · web · ", logged: ["put step 1 back to to do", "marked step 1 in progress", "marked step 1 done"],
         discard: "Throw away", search: "Search the log", showAll: "Show all 11", fewer: "Show fewer", noMatch: "Nothing in the log matches.",
         renamed: 'renamed the project to "Synthetic: tool shed"', deleted: "deleted step 3", newest: "Newest first." }
-    : { edit: "Editar", del: "Eliminar", save: "Guardar", cancel: "Cancelar", rename: "Renombrar", reopen: "Reabrir paso: ", markDone: "Marcar paso como hecho: ",
+    : { edit: "Editar", del: "Eliminar", save: "Guardar", cancel: "Cancelar", rename: "Renombrar", states: ["Por hacer", "En curso", "Hecho"], hint: "Toca un paso para avanzarlo.",
+        todo: ": por hacer. Pulsa para marcarlo en curso.", doing: ": en curso. Pulsa para marcarlo como hecho.", done: ": hecho. Pulsa para volver a dejarlo por hacer.",
+        said: [": ahora por hacer", ": ahora en curso", ": ahora hecho"], by: "en curso · web · ", logged: ["volvió a dejar el paso 1 por hacer", "marcó el paso 1 en curso", "marcó el paso 1 como hecho"],
         discard: "Descartar", search: "Buscar en el registro", showAll: "Mostrar las 11", fewer: "Mostrar menos", noMatch: "Nada del registro coincide.",
         renamed: 'renombró el proyecto a "Synthetic: tool shed"', deleted: "eliminó el paso 3", newest: "Lo más reciente primero." };
 
-  test(`${lang}: unticking a done step reopens it, and ticking an open one marks it done`, async () => {
+  test(`${lang}: a tap takes a step from to do to in progress to done and back, one state a tap, and says so without color`, async () => {
+    await setLang(lang);
+    setState(project.steps[0], "todo", "web");
+    await open();
+    assert.deepEqual([...byTest("step-legend")!.querySelectorAll("li")].map(l => [l.textContent?.trim(), l.querySelector(".step-mark")!.getAttribute("class")]),
+      [[w.states[0], "step-mark todo"], [w.states[1], "step-mark in_progress"], [w.states[2], "step-mark done"]]);
+    const shapes = [...byTest("step-legend")!.querySelectorAll("svg")].map(shape);
+    assert.equal(new Set(shapes).size, 3, "three shapes");
+    assert.ok(byTest("project-board")!.textContent!.includes(w.hint));
+    const text = "Synthetic: pour the base", names = { todo: w.todo, in_progress: w.doing, done: w.done };
+    for (const [from, to, i] of [["todo", "in_progress", 1], ["in_progress", "done", 2], ["done", "todo", 0]] as const) {
+      const b = tapOn(text);
+      assert.deepEqual([shown(text), b.getAttribute("aria-label"), b.disabled], [from, text + names[from], false]);
+      b.focus();
+      await click(b);
+      await until(to, () => shown(text) === to);
+      assert.equal(document.activeElement, tapOn(text), "the keyboard stays on the step");
+      assert.equal(byTest("step-said")!.textContent, text + w.said[i]);
+      assert.equal(shape(step(text)!.querySelector("svg")!), shapes[i], "the legend's shape");
+      assert.ok(logLines()[0].endsWith(w.logged[i]), logLines()[0]);
+      assert.equal(step(text)!.textContent!.includes(w.by), to === "in_progress", "who and since when, while it is in progress");
+      assert.equal(step(text)!.className, to);
+    }
+    assert.deepEqual(calls.map((c, i) => [c.kind, c.n, expected[i]]), [["step_in_progress", 1, "todo"], ["step_done", 1, "in_progress"], ["reopen_step", 1, "done"]]);
+    await setLang("EN");
+  });
+
+  test(`${lang}: a tap on a step another app just changed changes nothing, shows the change and says so`, async () => {
     await setLang(lang);
     await open();
-    const box = step("pour the base")!.querySelector("input[type=checkbox]") as HTMLInputElement;
-    assert.equal(box.checked, true);
-    assert.equal(box.disabled, false, "a done step can be unticked");
-    assert.equal(box.getAttribute("aria-label"), w.reopen + "Synthetic: pour the base");
-    await click(box);
-    await until("reopened", () => !(step("pour the base")!.querySelector("input") as HTMLInputElement).checked);
-    assert.equal(step("pour the base")!.querySelector("input")!.getAttribute("aria-label"), w.markDone + "Synthetic: pour the base");
-    await click(step("build the frame")!.querySelector("input"));
-    await until("done", () => (step("build the frame")!.querySelector("input") as HTMLInputElement).checked);
-    assert.deepEqual(calls.map(c => [c.kind, c.n]), [["reopen_step", 1], ["step_done", 2]]);
+    setState(project.steps[1], "done", "Blue");
+    await click(tapOn("build the frame"));
+    await until("told", () => document.querySelector("[role=alert]")?.textContent?.includes(lang === "EN" ? "your tap changed nothing" : "tu toque no cambió nada"));
+    assert.deepEqual([shown("build the frame"), project.steps[1].done_by, calls.length], ["done", "Blue", 1], "the board shows Blue's change, and nothing more was sent");
+    assert.equal(byTest("step-said")!.textContent, "", "no state is announced");
+    // The next tap is made on what the board shows now.
+    await click(tapOn("build the frame"));
+    await until("reopened", () => shown("build the frame") === "todo");
+    assert.equal(document.querySelector("[role=alert]"), null);
     await setLang("EN");
   });
 
@@ -197,12 +242,107 @@ for (const lang of ["EN", "ES"] as const) {
   });
 }
 
-test("while paused, ticking, Edit, Delete and Rename are all turned off", async () => {
+test("while paused, tapping, Edit, Delete and Rename are all turned off", async () => {
   paused = true;
   await open();
   await settle();
-  for (const el of [step("pour the base")!.querySelector("input"), button("Edit", step("pour the base")!), button("Delete", step("pour the base")!), byTest("project-rename-open")])
+  for (const el of [tapOn("pour the base"), button("Edit", step("pour the base")!), button("Delete", step("pour the base")!), byTest("project-rename-open")])
     assert.equal((el as HTMLButtonElement | null)?.disabled, true, el?.outerHTML ?? "missing");
+});
+
+for (const lang of ["EN", "ES"] as const) {
+  const now = lang === "EN" ? { todo: ": now to do", in_progress: ": now in progress", done: ": now done" } : { todo: ": ahora por hacer", in_progress: ": ahora en curso", done: ": ahora hecho" };
+  const text = "Synthetic: build the frame", said = () => byTest("step-said")!.textContent;
+  test(`${lang}: what is announced after a tap is the state the board shows, whatever happened before it was read again`, async () => {
+    await setLang(lang);
+    for (const from of ["todo", "in_progress", "done"] as const) for (const other of ["todo", "in_progress", "done", "gone"] as const) {
+      setState(project.steps[1], from, "web");
+      fake.api = projectApi;
+      await open();
+      // Saved, and then another writer gets in before the page reads the board.
+      fake.api = (path, init) => {
+        const r = projectApi(path, init);
+        if (init.method === "POST") { if (other === "gone") project.steps = project.steps.filter((s: any) => s.n !== 2); else setState(project.steps[1], other, "Blue"); }
+        return r;
+      };
+      const kept = project.steps;
+      await click(tapOn(text));
+      await settle();
+      assert.equal(said(), other === "gone" ? "" : text + now[other], `${from}, then ${other}`);
+      assert.equal(shown(text), other === "gone" ? undefined : other);
+      // It is never left standing beside a board that says otherwise.
+      if (other !== "gone") {
+        fake.api = (path, init) => { if (init.method === "POST") setState(project.steps[1], "todo", "Blue"); return projectApi(path, init); };
+        await click(tapOn("fit the roof"));
+        await settle();
+        assert.ok(!said()!.startsWith(text), said()!);
+      }
+      project.steps = kept;
+    }
+    await setLang("EN");
+  });
+
+  test(`${lang}: a tap that was saved while the board can't be read says so, announces nothing, and Try again shows and announces what is there`, async () => {
+    await setLang(lang);
+    await open();
+    let down = true;
+    fake.api = (path, init) => down && init.method === "GET" && path.startsWith("/projects/") ? json({ error: "Synthetic: offline" }, 503) : projectApi(path, init);
+    await click(tapOn(text));
+    await until("told", () => document.querySelector("[role=alert]")?.textContent?.includes(lang === "EN" ? "Your tap was saved, but the board couldn't be refreshed" : "Tu toque se guardó, pero el tablero no se pudo actualizar"));
+    assert.deepEqual([said(), shown(text), stateOf(project.steps[1])], ["", "todo", "in_progress"]);
+    setState(project.steps[1], "done", "Blue");
+    down = false;
+    await click(byTest("error-retry"));
+    await until("refreshed", () => shown(text) === "done");
+    assert.equal(said(), text + now.done);
+    assert.equal(document.querySelector("[role=alert]"), null);
+    assert.equal(calls.length, 1, "Try again only reads");
+    await setLang("EN");
+  });
+}
+
+test("the announcement goes when the board is read again for anything else", async () => {
+  await open();
+  await click(tapOn("build the frame"));
+  await until("announced", () => byTest("step-said")!.textContent === "Synthetic: build the frame: now in progress");
+  setState(project.steps[1], "done", "Blue");
+  confirmAnswer = true;
+  await click(button("Delete", step("fit the roof")!));
+  await until("deleted", () => !step("fit the roof"));
+  assert.deepEqual([shown("build the frame"), byTest("step-said")!.textContent], ["done", ""]);
+});
+
+test("a tap refused for another reason than a change of that step gives the server's reason", async () => {
+  await open();
+  const busy = "the board kept changing while saving; try again";
+  fake.api = (path, init) => init.method === "POST" ? json({ error: busy }, 409) : projectApi(path, init);
+  await click(tapOn("build the frame"));
+  await until("told", () => document.querySelector("[role=alert]")?.textContent?.includes(busy));
+  assert.ok(!document.querySelector("[role=alert]")!.textContent!.includes("another tab"));
+  assert.equal(byTest("step-said")!.textContent, "");
+});
+
+test("taps while one is being saved send nothing more, and the step is not turned off meanwhile", async () => {
+  await open();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  fake.api = async (path, init) => { if (init.method === "POST") await gate; return projectApi(path, init); };
+  await click(tapOn("fit the roof"));
+  assert.deepEqual([tapOn("fit the roof").disabled, tapOn("fit the roof").getAttribute("aria-busy")], [false, "true"], "turning it off would take the keyboard's place");
+  await click(tapOn("fit the roof")); await click(tapOn("build the frame"));
+  release();
+  await until("saved", () => shown("fit the roof") === "in_progress");
+  await settle();
+  assert.deepEqual(calls.map(c => [c.kind, c.n]), [["step_in_progress", 3]]);
+});
+
+test("a tap on a step deleted somewhere else refreshes the board and gives the reason", async () => {
+  await open();
+  fake.api = async (path, init) => init.method === "POST" ? json({ error: "there is no step 3 on this board" }, 404) : projectApi(path, init);
+  project.steps = project.steps.filter((s: any) => s.n !== 3);
+  await click(tapOn("fit the roof"));
+  await until("told", () => document.querySelector("[role=alert]")?.textContent?.includes("no step 3"));
+  assert.equal(step("fit the roof"), undefined);
 });
 
 test("review69: changing a step in another tab invalidates a stale delete confirmation", async () => {
@@ -222,9 +362,9 @@ test("round2: updating another step cannot silently rebase an open draft", async
   await type(input, "Synthetic: local draft");
   project.steps[1].text = "Synthetic: remote draft";
   project.version++;
-  await click(step("fit the roof")!.querySelector("input[type=checkbox]") as HTMLInputElement);
+  await click(tapOn("fit the roof"));
   await settle();
-  assert.equal(project.steps[2].done, true);
+  assert.equal(stateOf(project.steps[2]), "in_progress");
   assert.equal(input.value, "Synthetic: local draft");
   await click(button("Save", byTest("step-edit")!));
   await settle();
@@ -261,7 +401,7 @@ test("round3: a remote deletion during a board refresh cannot silently lose a dr
   await type(byTest("step-edit")!.querySelector("input") as HTMLInputElement, draft);
   project.steps = project.steps.filter((s: { n: number }) => s.n !== 2);
   project.version++;
-  await click(step("fit the roof")!.querySelector("input[type=checkbox]") as HTMLInputElement);
+  await click(tapOn("fit the roof"));
   await until("refreshed without the deleted step", () => byTest("project-steps")!.querySelectorAll("li").length === 2);
   await settle();
   const other = button("Edit", step("fit the roof")!)!;
@@ -445,19 +585,19 @@ for (const late of ["success", "error"] as const) test(`round5: late Try again $
     if (init.method === "POST" && result?.ok) project.version++;
     return result;
   };
-  const roof = () => step("fit the roof")!.querySelector("input[type=checkbox]") as HTMLInputElement;
+  const roof = () => tapOn("fit the roof");
   try {
     await click(remove);
     await click(await until("retry", () => byTest("error-retry")));
     await until("retry started", () => reads === 2);
     if (roof().disabled) return; // Serializing retry and edits is also safe.
     await click(roof());
-    await until("newer board", () => reads >= 3 && roof().checked && !roof().disabled);
-    assert.equal(project.steps[2].done, true);
+    await until("newer board", () => reads >= 3 && shown("fit the roof") === "in_progress" && !roof().disabled);
+    assert.equal(stateOf(project.steps[2]), "in_progress");
   } finally {
     release();
     await settle();
   }
-  assert.equal(roof().checked, project.steps[2].done, "a late read reverted the displayed checkbox");
+  assert.equal(shown("fit the roof"), stateOf(project.steps[2]), "a late read reverted the displayed state");
   assert.equal(document.querySelector('[role="alert"]')?.textContent ?? "", "", "an older retry replaced a successful refresh with an error");
 });

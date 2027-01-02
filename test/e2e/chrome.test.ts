@@ -1750,7 +1750,63 @@ test("on a phone: Back skips an address the app sent you away from, and a server
   assert.deepEqual(unexpected, []);
 });
 
-test("on a phone: a whiteboard's step Edit and Delete, Rename and the log search fit 320 to 390px and reach 44px, and unticking reopens a step, in English and Spanish", { skip, timeout: 120_000 }, async () => {
+test("a board's three step states: told apart by shape, readable in light and dark and on a tablet, and moved on with the keyboard alone", { skip, timeout: 120_000 }, async () => {
+  const axeSource = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
+  const u = await signUp();
+  await admin().from("brain_settings").upsert({ owner_id: u.id, onboarded: true, review_writes: false });
+  const id = (await web(h, u, "/projects", { body: { title: "Synthetic: garden shed", goal: "Synthetic: a dry shed" } })).body.id;
+  for (const text of ["Synthetic: pour the base", "Synthetic: build the frame", "Synthetic: fit the roof"]) await web(h, u, `/projects/${id}/update`, { body: { kind: "add_step", text } });
+  await web(h, u, `/projects/${id}/update`, { body: { kind: "step_done", n: 1 } });
+  await web(h, u, `/projects/${id}/update`, { body: { kind: "step_in_progress", n: 2 } });
+  for (const colorScheme of ["light", "dark"] as const) {
+    const ctx = await browser.newContext({ viewport: { width: 768, height: 1024 }, colorScheme });
+    const p = await ctx.newPage();
+    watch(p);
+    try {
+      await p.goto(`${h.base}/`);
+      const tab = p.getByRole("tab", { name: "Sign in" });
+      if (await tab.count()) await tab.click();
+      await p.getByLabel("Email").first().fill(u.email);
+      await p.getByLabel("Password").first().fill(u.password!);
+      await p.getByTestId("beta-accept").check();
+      await p.locator('form button[type="submit"]').first().click();
+      await p.waitForURL(/\/memories$/, { timeout: 15_000 });
+      await p.goto(`${h.base}/projects/${id}`);
+      await p.getByTestId("project-steps").waitFor({ timeout: 10_000 });
+      const look = await p.evaluate(() => ({
+        wide: document.documentElement.scrollWidth, covered: [...document.querySelectorAll(".project-steps li > .muted")].filter(m =>
+          m.getBoundingClientRect().top < m.parentElement!.querySelector(".step-actions")!.getBoundingClientRect().bottom).map(m => m.textContent), card: getComputedStyle(document.querySelector(".project-board .card")!).backgroundColor,
+        marks: [...document.querySelectorAll(".project-steps .step-mark")].map(m => ({
+          shape: m.innerHTML, color: getComputedStyle(m).color, tick: m.querySelector(".tick") ? getComputedStyle(m.querySelector(".tick")!).stroke : null })),
+      }));
+      const rgb = (c: string) => c.match(/[\d.]+/g)!.slice(0, 3).map(Number);
+      const light = (c: string) => rgb(c).map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
+      const contrast = (c: string, d: string) => (Math.max(light(c), light(d)) + .05) / (Math.min(light(c), light(d)) + .05);
+      assert.ok(look.wide <= 769, `${colorScheme}: the board scrolls sideways (${look.wide}px)`);
+      assert.deepEqual(look.covered, [], "who set a step stands clear of its buttons");
+      assert.equal(new Set(look.marks.map(m => m.shape)).size, 3, "three shapes");
+      for (const m of look.marks) assert.ok(contrast(m.color, look.card) >= 3 && (!m.tick || contrast(m.tick, m.color) >= 3), `${colorScheme}: ${JSON.stringify(m)} on ${look.card}`);
+      const [green, orange, gray] = look.marks.map(m => rgb(m.color));
+      assert.ok(green[1] > green[0] && green[1] > green[2], `${colorScheme}: done is green, ${green}`);
+      assert.ok(orange[0] > orange[1] && orange[1] > orange[2], `${colorScheme}: in progress is orange, ${orange}`);
+      assert.ok(Math.max(...gray) - Math.min(...gray) < 40, `${colorScheme}: to do is gray, ${gray}`);
+      await p.evaluate(axeSource);
+      assert.deepEqual(await p.evaluate(async () => (await (window as any).axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] }, resultTypes: ["violations"] }))
+        .violations.map((v: any) => `${v.id}: ${v.nodes.map((n: any) => n.target).join(", ")}`)), [], colorScheme);
+      // Three presses of Enter on the same step, never losing the place: all the way round.
+      await p.locator(".step-tap").nth(2).focus();
+      for (const next of ["in_progress", "done", "todo"]) {
+        await p.keyboard.press("Enter");
+        await p.locator(`.project-steps li:nth-child(3).${next}`).waitFor({ timeout: 10_000 });
+        await p.waitForFunction(() => document.activeElement?.getAttribute("aria-busy") === "false");
+        assert.equal(await p.evaluate(() => [...document.querySelectorAll(".step-tap")].indexOf(document.activeElement as HTMLElement)), 2, `${colorScheme}: the keyboard stays on the step`);
+      }
+    } finally { await ctx.close(); }
+  }
+  assert.deepEqual(problems, []);
+});
+
+test("on a phone: a whiteboard's step Edit and Delete, Rename and the log search fit 320 to 390px and reach 44px, and a tap reopens a done step, in English and Spanish", { skip, timeout: 120_000 }, async () => {
   const u = await signUp();
   const { error: oErr } = await admin().from("brain_settings").upsert({ owner_id: u.id, onboarded: true, review_writes: false });
   if (oErr) throw new Error(`settings: ${oErr.message}`);
@@ -1783,17 +1839,18 @@ test("on a phone: a whiteboard's step Edit and Delete, Rename and the log search
       for (const width of [320, 375, 390]) {
         await p.setViewportSize({ width, height: 760 });
         await p.waitForTimeout(80);
-        for (const [what, loc] of [["Edit", edit], ["Delete", del], ["Rename", p.getByTestId("project-rename-open")],
+        for (const [what, loc] of [["the step", p.locator(".step-tap").first()], ["the legend", p.getByTestId("step-legend")], ["Edit", edit], ["Delete", del], ["Rename", p.getByTestId("project-rename-open")],
           ["log search", p.getByTestId("project-log-search")], ["Show all", p.getByTestId("project-log-toggle")]] as const) {
           const box = await loc.boundingBox();
           if (!box || box.x < 0 || box.x + box.width > width + 0.5) misses.push(`${lang} ${width}px: ${what} is off screen`);
-          else if (box.height < 43.5) misses.push(`${lang} ${width}px: ${what} is ${box.height}px tall`);
+          else if (box.height < 43.5 && what !== "the legend") misses.push(`${lang} ${width}px: ${what} is ${box.height}px tall`);
         }
         const wide = await p.evaluate(() => document.documentElement.scrollWidth);
         if (wide > width + 1) misses.push(`${lang} ${width}px: the board scrolls sideways (${wide}px)`);
       }
-      await p.getByRole("checkbox", { name: lang === "EN" ? /^Reopen step: Synthetic: pour/ : /^Reabrir paso: Synthetic: pour/ }).tap();
-      await p.getByRole("checkbox", { name: lang === "EN" ? /^Mark step done: Synthetic: pour/ : /^Marcar paso como hecho: Synthetic: pour/ }).waitFor({ timeout: 10_000 });
+      const pour = (now: RegExp) => p.getByRole("button", { name: new RegExp(`^Synthetic: pour .*: ${now.source}`) });
+      await pour(lang === "EN" ? /done\. Press/ : /hecho\. Pulsa/).tap();
+      await pour(lang === "EN" ? /to do\. Press/ : /por hacer\. Pulsa/).waitFor({ timeout: 10_000 });
       const board = (await web(h, u, `/projects/${id}`)).body;
       assert.equal(board.project.steps[0].done, false, `${lang}: the step was reopened`);
     } finally { await ctx.close(); }
