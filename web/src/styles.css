@@ -1096,3 +1096,6 @@ h2 .count, h3 .count { font-weight: 600; font-size: .875rem; }
   .admin-usage td::before { content: attr(data-label); display: block; color: var(--muted); font-weight: 400; font-size: .8rem; }
   .admin-usage td:nth-child(odd) { text-align: right; }
 }
+
+/* An app's request to read the whole library, on Review. */
+.library-asks .row-title, .library-asks .row-meta, .library-asks p { overflow-wrap: anywhere; min-width: 0; margin: 0; }

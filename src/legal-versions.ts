@@ -7,6 +7,6 @@
  *  them equal). Changing one asks everyone again, with a note nobody has to
  *  answer; it blocks no account that accepted an earlier version. */
 export const TERMS_VERSION = "2026-12-31";
-export const PRIVACY_VERSION = "2026-12-31";
+export const PRIVACY_VERSION = "2027-01-02";
 /** The age the Terms box says (a test holds the words equal, in both languages). */
 export const MIN_AGE = 18;

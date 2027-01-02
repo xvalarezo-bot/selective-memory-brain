@@ -16,6 +16,7 @@ import { registerRoomTools } from "./mcp-tools-rooms.js";
 import { registerTodoTools } from "./mcp-tools-todos.js";
 import { registerProjectTools } from "./mcp-tools-projects.js";
 import { registerLinkTools } from "./mcp-tools-links.js";
+import { registerLibraryTools } from "./mcp-tools-library.js";
 import { formatFriends, formatPreview, formatSaved, formatShares, personLabel, wakeNotices } from "./mcp-format.js";
 import {
   PlanError, TOOL_ARCHIVE_REASONS, formatConsolidation, formatCueAudit, formatDeep, formatSleep,
@@ -277,6 +278,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
   registerTodoTools(kit);
   registerProjectTools(kit);
   registerLinkTools(kit);
+  registerLibraryTools(kit);
 
 
   // ------------------------------------------------------------ friends

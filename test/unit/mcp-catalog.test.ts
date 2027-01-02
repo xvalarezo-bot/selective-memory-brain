@@ -19,6 +19,7 @@ test("the tool name lists keep their entries and their order", () => {
     "brain_todo_add", "brain_todo_list", "brain_todo_complete",
     "brain_project_open", "brain_project_list", "brain_project_read", "brain_project_update", "brain_project_close",
     "brain_link_add", "brain_link_list", "brain_link_remove",
+    "brain_library_list",
     "brain_dream",
     "brain_friends_list", "brain_friend_request",
   ]);
@@ -30,6 +31,7 @@ test("the tool name lists keep their entries and their order", () => {
     "brain_wake", "brain_sweep", "brain_recall", "brain_room_read",
     "brain_recall_deep", "brain_timeline", "brain_status", "brain_memory_cue_audit",
     "brain_todo_list", "brain_project_list", "brain_project_read", "brain_link_list",
+    "brain_library_list",
     "brain_friends_list",
   ]);
 });

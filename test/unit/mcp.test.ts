@@ -5,7 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer, READ_ONLY_SHARE_TOOL_NAMES, READ_ONLY_TOOL_NAMES, SHARE_TOOL_NAMES, TOOL_NAMES, formatWakeNotices, personLabel } from "../../src/mcp.js";
 
 async function toolsFor(canWrite: boolean, sharing = false) {
-  const server = createMcpServer({ social: {} as any, shares: sharing ? {} as any : undefined, brain: {} as any, rooms: {} as any, todos: {} as any, projects: {} as any, links: {} as any, dreams: {} as any,
+  const server = createMcpServer({ social: {} as any, shares: sharing ? {} as any : undefined, brain: {} as any, rooms: {} as any, todos: {} as any, projects: {} as any, links: {} as any, library: {} as any, dreams: {} as any,
     dreamConfig: { threshold: 0.6, duplicateThreshold: 0.9, maxScan: 500, maxNew: 10, maxPending: 50, minMemories: 5 }, defaultActor: "test", canWrite });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(a);
@@ -16,10 +16,10 @@ async function toolsFor(canWrite: boolean, sharing = false) {
   return tools.map(t => t.name).sort();
 }
 
-test("exactly the thirty-two brain tools are offered, and no operator tools", async () => {
+test("exactly the thirty-three brain tools are offered, and no operator tools", async () => {
   const names = await toolsFor(true);
   assert.deepEqual(names, [...TOOL_NAMES].sort());
-  assert.equal(names.length, 32);
+  assert.equal(names.length, 33);
   // Backups, migrations, session scopes and the regular brain's self-model and
   // dream commit step stay out of the public brain. Its one dream tool only
   // stages guesses for the owner; nothing approves them from an app.
@@ -133,7 +133,7 @@ test("MCP counts a refused recall separately from an internal failure, even when
     brain: { assertAwake: async () => {
       throw calls.length ? new BrainError("synthetic failure", 502) : new BrainError("paused", 423);
     } } as any,
-    rooms: {} as any, todos: {} as any, projects: {} as any, social: {} as any, links: {} as any,
+    rooms: {} as any, todos: {} as any, projects: {} as any, social: {} as any, links: {} as any, library: {} as any,
     dreams: {} as any, dreamConfig: {} as any, defaultActor: "synthetic",
     recordCall: (op, outcome) => { calls.push(op + "/" + outcome); },
   });
