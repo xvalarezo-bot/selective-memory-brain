@@ -64,7 +64,8 @@ cued, and easy to take with you or delete.
   connection can't save or archive anything, add or complete a to-do, or open, change or close a project.
   An app can also ask for the list of your whole library: the summary, kind and date of every active and
   archived memory. It gets that list only after you say yes to that one request on the Review screen. Your yes is for
-  that connection, for one pass through the list and for one hour; there is no always-allow. Memories waiting
+  that connection, for one pass through the list and for one hour; there is no always-allow. Within that hour it can
+  get its last page again, and you can stop it on the Review screen at any time. Memories waiting
   for your review are never in it. What an app does with what it read follows its own terms.
 - **Friends** see your @username (and their own nickname for you), never your email. When you
   send them a memory, the notice says only that it is from you, what kind it is and when it runs out;

@@ -43,7 +43,8 @@ meeting room leaves no trace in it. The one thing such a connection can leave is
 **Listing your whole library.** An app can go through every active and archived memory with `brain_library_list`, but
 only after you say yes, each time. It asks, and the request waits for you on the **Review** screen for 24 hours. Your yes is for that
 connection only, for one pass through the library as it is at that moment, and for one hour. **Stop** there ends it sooner; so do
-disconnecting the app and a new password, and while memory is paused it gets nothing. Each page has up to 50 memories: id, summary,
+disconnecting the app and a new password, and while memory is paused it gets nothing. Within the hour the app can ask again for the
+page it got last, in case it was lost, also after the pass is over; **Stop** ends that too. Each page has up to 50 memories: id, summary,
 kind, date and whether it is archived. Memories waiting for review are left out. There is no always-allow, and an app can ask at most 10
 times in 24 hours. Everyday recall never needs this: apps can search your memories, and read one by its id or the active ones
 made around a date, without asking you each time.

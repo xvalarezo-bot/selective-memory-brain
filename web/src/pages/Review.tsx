@@ -248,7 +248,7 @@ export function ReviewPage({ me, onChange }: { me: Me; onChange: () => void }) {
       {notice && <p className="ok" role="status">{notice}</p>}
       {changed && <ChangedNote says={changed.says} m={changed.m} />}
 
-      <LibraryAsks open={me.library_open_count ?? 0} paused={me.settings.paused} onChange={onChange} onShown={setAsks} />
+      <LibraryAsks me={me} onChange={onChange} onShown={setAsks} />
       {loading && <Loading />}
       {!loading && (apps.length > 0 || app || kind) && (
         <div className="card review-tools">

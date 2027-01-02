@@ -549,8 +549,11 @@ act on their own.
   its page is given, one deleted meanwhile is left out and counted, and one that came later isn't in it.
 - **A page** is given by one database function (`library_page`), which holds the row and checks the yes, the hour, that the token is
   still live, and that memory isn't paused, in the step that reads the memories. Pages go in order; the last one given can be given
-  again, in case its answer got lost. After the last page the yes is used up.
+  again, in case its answer got lost. That holds for the last page too, until the hour is over, and a library of one page is all
+  on it. So Review lists a finished pass until then, with Stop.
 - **What ends it sooner:** Stop, a disconnect, a new password. A pause holds it, and the hour runs on.
+- **What Review says of it** is how far down the list the app got, not how many memories it was given: one deleted since the yes is
+  passed over. The list there is read again with every newer `/me`, when the tab is looked at again and when a request runs out.
 - **A refusal** says the same whatever the reason (waiting, denied, run out, stopped, another connection's, another account's, no such
   request), so an app learns only that it has no yes.
 - **Never in it:** what waits for review, and what was replaced while it waited.

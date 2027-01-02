@@ -91,11 +91,11 @@ test("the owner reads what is asked, says yes by keyboard, watches it, and stops
       assert.equal(await p.evaluate(() => document.activeElement?.id), "library-asks", "the keyboard's place is kept when its button goes");
       await p.keyboard.press("Tab");
       assert.equal(await p.evaluate(() => (document.activeElement as HTMLElement).dataset.testid), "library-stop");
-      assert.ok((await text(p, "library-approved")).includes(t.given(0, LIBRARY_PAGE_SIZE + 2)));
+      assert.ok((await text(p, "library-approved")).includes(t.reached(0, LIBRARY_PAGE_SIZE + 2)));
       await p.getByTestId("review-badge").waitFor({ state: "detached" });
       assert.equal((await c.call("brain_library_list", { request_id: id, page: 1 })).isError, false);
       await p.reload();
-      await p.getByText(t.given(LIBRARY_PAGE_SIZE, LIBRARY_PAGE_SIZE + 2)).waitFor();
+      await p.getByText(t.reached(LIBRARY_PAGE_SIZE, LIBRARY_PAGE_SIZE + 2)).waitFor();
       await p.getByTestId("library-stop").click();
       await p.getByText(t.stopped("ChatGPT")).waitFor();
       assert.equal(await p.getByTestId("library-approved").count(), 0);
@@ -119,7 +119,8 @@ test("read to the end it says so, and a request answered elsewhere, run out or b
     try {
       await p.getByTestId("library-waiting").waitFor();
       assert.ok((await text(p, "library-waiting")).includes(t.what(1, 1, 0)));
-      // Answered in another tab: this one learns it, and shows how it stands.
+      // Answered in another tab: this one learns it, and shows how it stands. Everything it reads on its own is in first.
+      await p.waitForLoadState("networkidle");
       assert.equal((await web(h, u, `/library/${id}/deny`, { body: {} })).status, 204);
       await p.getByTestId("library-approve").click();
       await p.getByText(serverError(LIBRARY_GONE, 404, lang)).waitFor();
@@ -132,11 +133,22 @@ test("read to the end it says so, and a request answered elsewhere, run out or b
       assert.equal(await p.getByTestId("library-deny").isDisabled(), false);
       await web(h, u, "/settings", { method: "PATCH", body: { paused: false } });
       await web(h, u, `/library/${next}/approve`, { body: {} });
-      await c.call("brain_library_list", { request_id: next, page: 1 });
       await p.reload();
+      await p.getByText(t.mayRead("Claude")).waitFor();
+      // The app reads while this tab is out of sight: no count changes, and the screen is right once it is back.
+      const back = (now: string) => p.evaluate(v => { Object.defineProperty(document, "visibilityState", { configurable: true, value: v }); document.dispatchEvent(new Event("visibilitychange")); }, now);
+      await back("hidden");
+      assert.equal((await c.call("brain_library_list", { request_id: next, page: 1 })).isError, false);
+      await back("visible");
       await p.getByText(t.hasRead("Claude")).waitFor();
-      assert.ok((await text(p, "library-done")).includes(t.given(1, 1)));
-      assert.equal(await p.getByTestId("library-stop").count(), 0);
+      const done = await text(p, "library-done");
+      for (const want of [t.reached(1, 1), t.again, t.stop]) assert.ok(done.includes(want), `${lang}: ${want}\n${done}`);
+      // The whole library was that page, and it can be given again: Stop is still there, and ends it.
+      assert.equal((await c.call("brain_library_list", { request_id: next, page: 1 })).isError, false);
+      await p.getByTestId("library-stop").click();
+      await p.getByText(t.stopped("Claude")).waitFor();
+      assert.equal(await p.getByTestId("library-done").count(), 0);
+      assert.equal((await c.call("brain_library_list", { request_id: next, page: 1 })).isError, true);
       assert.deepEqual(problems, []);
     } finally { await ctx.close(); await c.close(); }
   }
@@ -145,13 +157,16 @@ test("read to the end it says so, and a request answered elsewhere, run out or b
 test("on a 320 px phone and a desktop, light and dark, English and Spanish: it fits, 44 px buttons, and axe finds nothing", { skip, timeout: 120_000 }, async () => {
   const u = await person(3, 1), wrong: string[] = [];
   // The longest name a connection can have, with no space to break at.
-  const long = await app(u, "W".repeat(64)), short = await app(u, "Claude");
+  const long = await app(u, "W".repeat(64)), short = await app(u, "Claude"), through = await app(u, "Gemini");
+  const done = await ask(through);
+  await web(h, u, `/library/${done}/approve`, { body: {} });
+  assert.equal((await through.call("brain_library_list", { request_id: done, page: 1 })).isError, false);
   await ask(long);
   await web(h, u, `/library/${await ask(short)}/approve`, { body: {} });
   for (const lang of ["en", "es"] as const) for (const colorScheme of ["light", "dark"] as const) {
     const { p, ctx, problems } = await review(u, lang, { colorScheme, viewport: { width: 320, height: 760 }, isMobile: true, hasTouch: true });
     try {
-      for (const id of ["library-waiting", "library-approved"]) await p.getByTestId(id).waitFor();
+      for (const id of ["library-waiting", "library-approved", "library-done"]) await p.getByTestId(id).waitFor();
       for (const width of [320, 390, 1280]) {
         const at = `${lang} ${colorScheme} ${width}px`;
         await p.setViewportSize({ width, height: 760 });
@@ -162,9 +177,9 @@ test("on a 320 px phone and a desktop, light and dark, English and Spanish: it f
           return out;
         });
         wrong.push(...over.map(o => `${at}: ${o}`));
-        if (width < 600) for (const id of ["library-approve", "library-deny", "library-stop"]) {
-          const b = (await p.getByTestId(id).boundingBox())!;
-          if (b.height < 44 || b.width < 44) wrong.push(`${at}: ${id} is ${b.width}x${b.height}`);
+        if (width < 600) for (const id of ["library-approve", "library-deny", "library-stop"]) for (const at of await p.getByTestId(id).all()) {
+          const b = (await at.boundingBox())!;
+          if (b.height < 44 || b.width < 44) wrong.push(`${lang} ${width}px: ${id} is ${b.width}x${b.height}`);
         }
         wrong.push(...await axe(p, at));
         if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/library-${lang}-${colorScheme}-${width}.png`, fullPage: false });
@@ -173,5 +188,5 @@ test("on a 320 px phone and a desktop, light and dark, English and Spanish: it f
     } finally { await ctx.close(); }
   }
   assert.deepEqual(wrong, []);
-  await long.close(); await short.close();
+  await long.close(); await short.close(); await through.close();
 });

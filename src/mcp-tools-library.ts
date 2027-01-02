@@ -13,7 +13,7 @@ export function registerLibraryTools(kit: ToolKit): void {
     title: "List the whole library",
     description: `List every active and archived memory, ${LIBRARY_PAGE_SIZE} to a page, newest first: id, summary, kind, date and whether it is archived. Only when the user asks for all of their memories; to find some, use brain_recall. ` +
       "The owner has to say yes each time. Call it with no request_id to ask: nothing is read, and the request waits for them on the Review screen of the web app, so tell the user. " +
-      "After their yes, call it with that request_id and page 1, then 2, and so on. A yes lasts one hour, for this connection and one pass; there is no always-allow. " +
+      "After their yes, call it with that request_id and page 1, then 2, and so on. A yes lasts one hour, for this connection and one pass, and only the page given last can be given again; there is no always-allow. " +
       `It changes no memory: asking only saves the request, at most ${LIBRARY_ASKS_PER_DAY} in 24 hours. Memories waiting for review are left out.`,
     inputSchema: {
       request_id: z.string().optional().describe("The request's id, from the answer to asking. Leave it out to ask."),

@@ -647,7 +647,9 @@ export interface OutgoingRequest { id: string; to: { username: string | null }; 
 /** A friend request an app asked to send. Nothing has gone until the owner approves it once. */
 export interface HeldRequest { id: string; to: { username: string }; asked_by: string; created_at: string; expires_at: string }
 /** An app asked to read the whole library. Nothing is given until the owner says yes to this one request; then it has an hour. */
-export interface LibraryRequest { id: string; app: string; status: "waiting" | "approved" | "done"; created_at: string; expires_at: string; total: number | null; given: number }
+export interface LibraryRequest { id: string; app: string; status: "waiting" | "approved" | "done"; created_at: string; expires_at: string;
+  /** After a yes: how many memories are on its list, and how far down the list the app got. Ones deleted since the yes count as passed, not as given. */
+  total: number | null; reached: number }
 /** size: what a yes given now would be over. */
 export interface LibraryListing { requests: LibraryRequest[]; size: { active: number; archived: number } }
 export interface FriendListing { friends: Friend[]; incoming: IncomingRequest[]; outgoing: OutgoingRequest[]; held?: HeldRequest[] }

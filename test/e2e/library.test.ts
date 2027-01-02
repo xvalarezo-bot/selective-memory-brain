@@ -90,7 +90,7 @@ test("asking reads nothing and waits for the owner; a yes gives every active and
   const shown = await open(u);
   const n = 2 * SIZE + 7, archived = Math.ceil(n / 3);
   assert.deepEqual(shown.size, { active: n - archived, archived });
-  assert.deepEqual(shown.requests.map(r => [r.id, r.app, r.status, r.total, r.given]), [[id, "ChatGPT", "waiting", null, 0]]);
+  assert.deepEqual(shown.requests.map(r => [r.id, r.app, r.status, r.total, r.reached]), [[id, "ChatGPT", "waiting", null, 0]]);
   assert.ok(Math.abs(Date.parse(shown.requests[0].expires_at) - Date.parse(shown.requests[0].created_at) - 86_400_000) < 1000, "it waits a day");
   const me = (await web(h, u, "/me")).body;
   assert.deepEqual([me.library_waiting_count, me.library_open_count], [1, 1]);
@@ -108,11 +108,11 @@ test("asking reads nothing and waits for the owner; a yes gives every active and
   for (const gone of [...waiting, ...never, "secret of another"]) assert.ok(!all.includes(gone), gone);
   assert.match(pages[0].text, new RegExp(`^library page 1 of 3: memories 1 to ${SIZE} of ${n}, newest first, active and archived, as it was when the owner said yes at `));
   assert.match(pages[1].text, new RegExp(`request_id ${id} and page 3, before `));
-  assert.match(pages[2].text, new RegExp(`memories ${2 * SIZE + 1} to ${n} of ${n},[^]*That was the last page, and this yes is used up`));
+  assert.match(pages[2].text, new RegExp(`memories ${2 * SIZE + 1} to ${n} of ${n},[^]*That was the last page\\. Until \\S+ this page can be given again`));
   assert.equal((all.match(/; has details\)$/gm) ?? []).length, 1, "only the one that says more");
   assert.equal((all.match(/\(semantic; archived, forgotten; 2026-03-01/g) ?? []).length, archived);
   assert.equal(psql(`select md5(string_agg(m::text, '|' order by id)) from public.memories m where owner_id = '${u.id}'`), was, "no memory changed");
-  assert.deepEqual((await open(u)).requests.map(r => [r.status, r.total, r.given]), [["done", n, n]]);
+  assert.deepEqual((await open(u)).requests.map(r => [r.status, r.total, r.reached]), [["done", n, n]]);
   assert.deepEqual([(await web(h, u, "/me")).body.library_waiting_count, (await web(h, u, "/me")).body.library_open_count], [0, 1]);
   await c.close();
 });
@@ -199,7 +199,7 @@ test("every way a yes is missing answers the same words, and nothing else", asyn
   assert.equal((await list(mine, id, 1)).isError, false);
   refused(await list(second, id, 2), "another app of the same account");
   refused(await list(hers, id, 2), "another account's app");
-  for (const no of [randomUUID(), "not-an-id", "", "' or true --", id.toUpperCase().replace(/^./, "0")].filter(Boolean)) refused(await list(mine, no, 1), no);
+  for (const no of [randomUUID(), "not-an-id", "", "' or true --", id.replace(/^./, x => x === "0" ? "1" : "0")].filter(Boolean)) refused(await list(mine, no, 1), no);
   assert.equal((await list(mine, id.toUpperCase(), 2)).isError, false, "an id reads the same in capitals");
 
   const ends: [string, (u: User, id: string, c: App) => Promise<unknown>][] = [
@@ -337,7 +337,7 @@ test("things done at the same moment: one request, one yes, each page counted on
   assert.deepEqual((await Promise.all([answer(u, id, "approve"), answer(u, id, "approve"), answer(u, id, "approve")])).map(r => r.status).sort(), [204, 404, 404]);
   const twice = await Promise.all([list(c, id, 1), list(c, id, 1), list(c, id, 1)]);
   assert.equal(new Set(twice.map(r => r.text)).size, 1);
-  assert.equal((await open(u)).requests[0].given, SIZE);
+  assert.equal((await open(u)).requests[0].reached, SIZE);
   // A stop waits for the page under way, and nothing follows it.
   const [, stopped, late] = await Promise.all([list(c, id, 2), answer(u, id, "stop"), list(c, id, 2)]);
   assert.equal(stopped.status, 204);
@@ -381,6 +381,40 @@ test("a second ask waits for the first and finds it, and a page waits for a stop
   await c.close();
 });
 
+test("a library of one page can be given again until the hour is over, as it reads by then, and a stop after that page ends it", async () => {
+  for (const n of [1, SIZE - 1, SIZE]) {
+    const u = await signUp(), c = await app(u), [first] = await put(u, n), id = await yes(u, c);
+    assert.equal(ids((await list(c, id, 1)).text).length, n);
+    assert.ifError((await admin().from("memories").update({ summary: "Synthetic newer words" }).eq("id", first)).error);
+    const replay = await list(c, id, 1);
+    assert.equal(ids(replay.text).length, n);
+    assert.match(replay.text, /Synthetic newer words/);
+    assert.match(replay.text, /\nThat was the last page\. Until \S+ this page can be given again, in case it got lost; nothing else can\./);
+    // So the owner still has it on the screen, and can end it there.
+    assert.deepEqual((await open(u)).requests.map(r => [r.id, r.status]), [[id, "done"]]);
+    assert.equal((await answer(u, id, "stop")).status, 204);
+    refused(await list(c, id, 1), `${n}: after the stop`);
+    assert.deepEqual((await open(u)).requests, []);
+    await c.close();
+  }
+});
+
+test("what the owner is told is how far down the list the app got, and the app how many were missing", async () => {
+  const u = await signUp(), c = await app(u), made = await put(u, SIZE + 1), id = await yes(u, c);
+  const at = async () => (await open(u)).requests.map(r => ({ ...r, id: undefined, app: undefined, created_at: undefined, expires_at: undefined }));
+  const row = (status: string, reached: number) => [{ id: undefined, app: undefined, created_at: undefined, expires_at: undefined, status, total: SIZE + 1, reached }];
+  assert.deepEqual(await at(), row("approved", 0));
+  // The oldest is the only one on page 2, and goes before it is read.
+  assert.equal((await web(h, u, `/memories/${made[0]}`, { method: "DELETE" })).status, 204);
+  assert.equal(ids((await list(c, id, 1)).text).length, SIZE);
+  assert.deepEqual(await at(), row("approved", SIZE));
+  const two = await list(c, id, 2);
+  assert.deepEqual(ids(two.text), []);
+  assert.match(two.text, /1 of this page's memories was deleted since\./);
+  assert.deepEqual(await at(), row("done", SIZE + 1));
+  await c.close();
+});
+
 test("an app can't wear the owner down: so many requests a day, each connection on its own", async () => {
   const u = await signUp(), c = await app(u), other = await app(u, "ChatGPT");
   for (let i = 0; i < LIBRARY_ASKS_PER_DAY; i++) assert.equal((await answer(u, await ask(c), "deny")).status, 204);
@@ -410,7 +444,7 @@ test("an empty library is one empty page", async () => {
   const u = await signUp(), c = await app(u), id = await yes(u, c);
   const r = await list(c, id, 1);
   assert.equal(r.isError, false);
-  assert.equal(r.text, "The library is empty: no active or archived memories when the owner said yes.\nThat was the last page, and this yes is used up. Another pass needs a new one.");
+  assert.match(r.text, /^The library is empty: no active or archived memories when the owner said yes\.\nThat was the last page\. Until \S+ this page can be given again, in case it got lost; nothing else can\. Another pass needs a new yes\.$/);
   await c.close();
 });
 

@@ -72,7 +72,8 @@ no coincidieran, escríbenos y lo corregimos.
   ni archivar nada, agregar ni completar un pendiente, ni abrir, cambiar o cerrar un proyecto.
   Una app también puede pedir la lista de toda tu biblioteca: el resumen, el tipo y la fecha de cada recuerdo
   activo y archivado. Recibe esa lista solo después de que digas que sí a esa solicitud en la pantalla Revisar. Tu sí vale
-  para esa conexión, para recorrer la lista una vez y durante una hora; no hay un "permitir siempre". Los
+  para esa conexión, para recorrer la lista una vez y durante una hora; no hay un "permitir siempre". Durante esa hora puede
+  volver a recibir su última página, y puedes detenerla en la pantalla Revisar en cualquier momento. Los
   recuerdos que esperan tu revisión nunca están en ella. Lo que una app haga con lo que leyó sigue sus propias condiciones.
 - **Tus amigos** ven tu @usuario (y el apodo que ellos te pusieron), nunca tu correo. Cuando les
   envías un recuerdo, el aviso solo dice que es tuyo, de qué tipo es y cuándo caduca; pueden abrirlo y

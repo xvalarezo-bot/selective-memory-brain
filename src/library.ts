@@ -52,8 +52,9 @@ export interface LibraryPage {
 /** A request on the owner's screen. */
 export interface LibraryRequest {
   id: string; app: string; status: "waiting" | "approved" | "done"; created_at: string; expires_at: string;
-  /** After a yes: how many memories it is over, and how many of them were given. */
-  total: number | null; given: number;
+  /** After a yes: how many memories are on its list, and how far down the list the app got.
+   *  Not how many it was given: one deleted since the yes is passed over. */
+  total: number | null; reached: number;
 }
 
 const code = (e: unknown) => (e as { code?: string } | null)?.code;
@@ -123,7 +124,7 @@ export class Library {
     const connected = new Set((live ?? []).map(t => t.grant_id));
     return data.filter(r => connected.has(r.grant_id)).map(r => ({
       id: r.id, app: oneLine(r.asked_by), status: r.status, created_at: r.created_at, expires_at: r.expires_at,
-      total: r.total, given: Math.min(r.total ?? 0, r.pages_read * (r.page_size ?? 0)),
+      total: r.total, reached: Math.min(r.total ?? 0, r.pages_read * (r.page_size ?? 0)),
     }));
   }
 
@@ -158,7 +159,7 @@ export class Library {
 
   /** The owner says no to a request that waits. */
   deny(id: string): Promise<boolean> { return this.end(id, ["waiting"], "denied"); }
-  /** The owner takes a yes back. Once this is answered, no page follows. */
+  /** The owner takes a yes back, also after the last page, which can be given again until the hour is over. Once this is answered, no page follows. */
   stop(id: string): Promise<boolean> { return this.end(id, ["approved", "done"], "stopped"); }
 
   private async end(id: string, was: string[], status: "denied" | "stopped"): Promise<boolean> {
@@ -188,7 +189,7 @@ export class Library {
       ...(gone ? [`${gone} of this page's memories ${gone === 1 ? "was" : "were"} deleted since.`] : []),
       p.page < p.pages
         ? `Next: call brain_library_list with request_id ${p.id} and page ${p.page + 1}, before ${p.until}.`
-        : "That was the last page, and this yes is used up. Another pass needs a new one.",
+        : `That was the last page. Until ${p.until} this page can be given again, in case it got lost; nothing else can. Another pass needs a new yes.`,
       ...(p.memories.some(m => m.details) ? ["brain_recall reads one memory's details by its id."] : []),
     ].join("\n");
   }
