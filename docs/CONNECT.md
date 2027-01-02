@@ -193,7 +193,12 @@ An app registers at `POST /oauth/register` with 1 to 10 return addresses in `red
 - If none is left, or the request is wrong in another way (`http://` on another host, a `#` part,
   something that isn't an address), nothing is registered and the answer is `invalid_redirect_uri`.
 
-People are only ever sent back to an address on that list, written exactly the same way.
+People are only ever sent back to an address on that list, written exactly the same way. The one
+exception is the port of an `http://` address on `localhost`, `127.0.0.1` or `[::1]`: it can change
+from one sign-in to the next, because apps such as Claude Code listen on whichever port is free. The
+host and everything after the port still have to match. If the app supplies a redirect address when
+exchanging the code, it must match the full address used during authorization, including the port.
+The app's PKCE verifier is always required.
 
 ## Writing good cues
 

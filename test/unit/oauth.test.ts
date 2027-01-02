@@ -1,9 +1,34 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { authorizationServerMetadata, grantForCode, keptRedirects, pkceChallenge, protectedResourceMetadata, validRedirectUri } from "../../src/oauth.js";
+import { authorizationServerMetadata, grantForCode, isRegistered, keptRedirects, pkceChallenge, protectedResourceMetadata, validRedirectUri } from "../../src/oauth.js";
 import { bearerFrom, hashToken, newToken, safeEqual, actorFromLabel, urlTokenAllowed } from "../../src/auth.js";
 import { testConfig } from "./helpers.js";
+
+test("a registered address matches exactly, but for the port of an http address on this computer", () => {
+  const LOCAL = "http://localhost/callback", IP = "http://127.0.0.1:3118/callback", V6 = "http://[::1]/cb?a=1", WEB = "https://app.example.com:8443/cb";
+  const all = [LOCAL, IP, V6, WEB, "http://localhost"];
+  const yes = [...all, "http://localhost:3118/callback", "http://localhost:65535/callback", "http://LOCALHOST:80/callback", "http://127.0.0.1/callback", "http://127.0.0.1:49152/callback",
+    "http://[::1]:5000/cb?a=1", "http://localhost:3118"];
+  for (const a of yes) assert.equal(isRegistered(all, a), true, a);
+  const no = [
+    // Another path, query or fragment.
+    "http://localhost:3118/callback/", "http://localhost:3118/Callback", "http://localhost:3118/callback?x=1", "http://localhost:3118/callback#x", "http://localhost:3118/a/../callback",
+    "http://localhost:3118/%63allback", "http://[::1]:5000/cb", "http://[::1]:5000/cb?a=2", "http://localhost:3118/",
+    // Another host, or one that only looks like this computer.
+    "http://127.0.0.2:3118/callback", "http://0.0.0.0:3118/callback", "http://127.1:3118/callback", "http://2130706433/callback", "http://localhost.:3118/callback", "http://localhost.example.com:3118/callback",
+    "http://localhost:3118@app.example.com/callback", "http://localhost@app.example.com/callback", "http://user@localhost:3118/callback", "http://app.example.com/callback",
+    "http://localhost:3118\\@app.example.com/callback", "http://local\nhost:3118/callback", " http://localhost:3118/callback", "http:/localhost:3118/callback", "http://[0:0:0:0:0:0:0:1]:5000/cb?a=1",
+    // Not a port.
+    "http://localhost:/callback", "http://localhost:65536/callback", "http://localhost:+80/callback", "http://localhost:3118:1/callback", "http://localhost:3118x/callback",
+    // https keeps its port, on this computer too.
+    "https://localhost:3118/callback", "https://app.example.com/cb", "https://app.example.com:8444/cb", "https://app.example.com:443/cb", "", "nope"];
+  for (const a of no) assert.equal(isRegistered(all, a), false, JSON.stringify(a));
+  // One host never stands in for another, and https on this computer is no exception.
+  for (const [r, a] of [[LOCAL, "http://127.0.0.1:3118/callback"], [IP, "http://localhost:3118/callback"], ["http://[::1]/callback", "http://127.0.0.1/callback"],
+    ["https://localhost:1/callback", "https://localhost:2/callback"], ["https://localhost/callback", "http://localhost:2/callback"]]) assert.equal(isRegistered([r], a), false, `${r} ${a}`);
+  assert.equal(isRegistered([], "http://localhost:3118/callback"), false);
+});
 
 test("redirect URIs must be https or loopback http, with no fragment", () => {
   assert.ok(validRedirectUri("https://claude.ai/api/mcp/auth_callback"));

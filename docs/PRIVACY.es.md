@@ -288,7 +288,8 @@ decimos en la app antes de que se aplique.
 
 ## Detalles de seguridad
 
-- OAuth 2.1 con PKCE (solo S256), coincidencia exacta de la dirección de vuelta, códigos de un
+- OAuth 2.1 con PKCE (solo S256), coincidencia exacta de la dirección de vuelta salvo el puerto
+  de una dirección `http` en tu propia computadora (`localhost`, `127.0.0.1` o `[::1]`), códigos de un
   solo uso que caducan en minutos, tokens de acceso de una hora y rotación de los tokens de
   renovación. Reusar un token de renovación antiguo termina toda la conexión, lo que impide que un
   token robado se use sin que se note. Dos renovaciones del mismo token en el mismo momento también
