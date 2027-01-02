@@ -1,5 +1,5 @@
 // Giving cues their vector in the larger recall space (embedding_large), the
-// one way both the server (a sweep or search) and `npm run reembed:large` do it.
+// one way both the server (a sweep, or a search in the web app) and `npm run reembed:large` do it.
 //
 // - Only cues of active memories: never archived ones or ones waiting for the
 //   owner's review, which recall can't wake anyway.

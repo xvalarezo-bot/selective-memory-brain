@@ -32,7 +32,9 @@ test("the tools that read, add and change are these, so a new or moved one is lo
   assert.deepEqual(by("reads"), ["brain_admin_telemetry", "brain_friends_list", "brain_link_list", "brain_memory_cue_audit", "brain_project_list", "brain_project_read",
     "brain_recall", "brain_recall_deep", "brain_share_preview", "brain_shares_list", "brain_status", "brain_timeline", "brain_todo_list"]);
   assert.deepEqual(by("adds"), ["brain_dream", "brain_friend_request", "brain_library_list", "brain_link_add", "brain_memory_cues_commit", "brain_project_open", "brain_room_open", "brain_room_post",
-    "brain_room_read", "brain_share_accept", "brain_share_send", "brain_sweep", "brain_todo_add", "brain_wake"]);
+    "brain_room_read", "brain_share_send", "brain_todo_add"]);
+  assert.deepEqual(by("changes"), ["brain_checkpoint", "brain_consolidate_commit", "brain_forget", "brain_link_remove", "brain_memory_archive", "brain_project_close",
+    "brain_project_update", "brain_room_close", "brain_share_accept", "brain_share_decline", "brain_share_undo", "brain_sleep", "brain_sweep", "brain_todo_complete", "brain_wake", "brain_write"]);
   // The only ones with another person on the other side.
   assert.deepEqual(LISTS.write_sharing_admin.filter(t => t.annotations!.openWorldHint).map(t => t.name).sort(),
     ["brain_friend_request", "brain_share_accept", "brain_share_decline", "brain_share_preview", "brain_share_send"]);

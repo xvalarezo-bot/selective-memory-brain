@@ -52,7 +52,7 @@
         "annotations": {
           "title": "Wake the brain",
           "readOnlyHint": false,
-          "destructiveHint": false,
+          "destructiveHint": true,
           "idempotentHint": false,
           "openWorldHint": false
         },
@@ -94,7 +94,7 @@
         "annotations": {
           "title": "Sweep a message for cues",
           "readOnlyHint": false,
-          "destructiveHint": false,
+          "destructiveHint": true,
           "idempotentHint": false,
           "openWorldHint": false
         },
@@ -1603,7 +1603,7 @@
         "annotations": {
           "title": "Accept one shared memory",
           "readOnlyHint": false,
-          "destructiveHint": false,
+          "destructiveHint": true,
           "idempotentHint": true,
           "openWorldHint": true
         },
@@ -1735,7 +1735,7 @@
         "annotations": {
           "title": "Wake the brain",
           "readOnlyHint": false,
-          "destructiveHint": false,
+          "destructiveHint": true,
           "idempotentHint": false,
           "openWorldHint": false
         },
@@ -1777,7 +1777,7 @@
         "annotations": {
           "title": "Sweep a message for cues",
           "readOnlyHint": false,
-          "destructiveHint": false,
+          "destructiveHint": true,
           "idempotentHint": false,
           "openWorldHint": false
         },

@@ -4,22 +4,27 @@
 // does. Every tool has a line here; a tool without one doesn't compile.
 //
 // The rules behind the lines:
-// - read: the call saves and changes nothing of the user's.
+// - read: the call saves and changes nothing of the user's. What calls cost is
+//   counted, as for every tool: how many there are, and a search's share of the
+//   day's allowance for the larger recall model.
 // - chat: it answers, and keeps track of the chat: that one started, which the
 //   next app is told at its wake, and what it was shown, so a second sweep
 //   leaves that out. That holds on a read-only connection too, so it is never
-//   a read. With write access it also strengthens what wakes and uses up
-//   reminders.
+//   a read; there it only adds (a sweep also gives new cues their vector for the
+//   larger recall model). With write access it also uses up reminders
+//   and strengthens what wakes, so there it is a change.
 // - room: it answers, and notes how far this app has read the room. A
 //   read-only connection leaves no such note, so only there is it a read.
-// - add: it can add something, and changes nothing that was there.
-// - change: it can replace, archive, close, weaken or delete something that
-//   was there, even if the owner can bring it back in the web app.
+// - add: it can add something, and changes nothing that was there but the
+//   app's own marks: how far it has read a room, and how far its own request
+//   for the library has got.
+// - change: it can replace, archive, close, weaken, use up or delete something
+//   that was there, even if the owner can bring it back in the web app.
 // - once: calling it again with the same input writes nothing more, not even a
 //   new time on what is there already.
 //
-// test/e2e/tool-hints.test.ts calls every read, and every "once" tool twice,
-// and compares the account's tables before and after.
+// test/e2e/tool-hints.test.ts calls every read, every "add", and every
+// "once" tool twice, and compares the account's tables before and after.
 // - people: the words come from, or the answer goes to, another person.
 
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
@@ -69,7 +74,8 @@ const TOOLS = {
   brain_shares_list: line("read"),
   brain_share_preview: line("read", "people"),
   brain_share_send: line("add", "people"),
-  brain_share_accept: line("add", "once", "people"),
+  // It uses up the friend's offer.
+  brain_share_accept: line("change", "once", "people"),
   brain_share_decline: line("change", "once", "people"),
   brain_share_undo: line("change", "once"),
 } as const satisfies Record<string, ReturnType<typeof line>>;
@@ -80,9 +86,10 @@ export type ToolName = keyof typeof TOOLS;
  *  protocol reads as "may destroy things, may reach anywhere". */
 export function about(name: ToolName, title: string, connection: { readOnly?: boolean } = {}): { title: string; annotations: Required<ToolAnnotations> } {
   const { does, once, people } = TOOLS[name];
-  const reads = does === "read" || (does === "room" && connection.readOnly === true);
+  const readOnly = connection.readOnly === true;
+  const reads = does === "read" || (does === "room" && readOnly), changes = does === "change" || (does === "chat" && !readOnly);
   return {
     title,
-    annotations: { title, readOnlyHint: reads, destructiveHint: does === "change", idempotentHint: reads || once, openWorldHint: people },
+    annotations: { title, readOnlyHint: reads, destructiveHint: changes, idempotentHint: reads || once, openWorldHint: people },
   };
 }

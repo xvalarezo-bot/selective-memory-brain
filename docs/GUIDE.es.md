@@ -31,8 +31,10 @@ cualquier app en la pantalla Conectar apps.
 Claude las elige solo; nunca tienes que nombrar una. **Lee** no cambia nada de lo que guardaste.
 **Añade** pone algo nuevo. **Cambia** puede reemplazar, archivar, cerrar o borrar algo que ya
 estaba. Las que llevan la cuenta del chat anotan cuándo empezó y qué se le mostró, y a tu próxima
-app se le dice cuándo fue el último chat y con qué app. Una conexión de solo lectura recibe las
-herramientas que leen, y puede pedirte la lista de toda tu biblioteca. Nunca cambia un recuerdo.
+app se le dice cuándo fue el último chat y con qué app. Con acceso de escritura, también gastan un
+recordatorio cuando lo dan y hacen un poco más fuerte el recuerdo que vuelve. Una conexión de solo lectura recibe las
+herramientas que leen, y puede pedirte la lista de toda tu biblioteca. Nunca cambia un recuerdo ni
+gasta un recordatorio.
 
 ### Recuerdos
 
@@ -94,7 +96,7 @@ herramientas que leen, y puede pedirte la lista de toda tu biblioteca. Nunca cam
 | `brain_shares_list` | Lista los recuerdos que te enviaron y los que enviaste | Lee |
 | `brain_share_preview` | Muestra el texto de un recuerdo que te envió un amigo | Lee |
 | `brain_share_send` | Pide enviar a un amigo una copia de un recuerdo. Espera hasta que la apruebes en la app web | Añade |
-| `brain_share_accept` | Acepta un recuerdo de un amigo, cuando dices que sí | Añade |
+| `brain_share_accept` | Acepta un recuerdo de un amigo, cuando dices que sí | Cambia |
 | `brain_share_decline` | Rechaza uno | Cambia |
 | `brain_share_undo` | Quita un recuerdo que aceptaste en los últimos 7 días | Cambia |
 

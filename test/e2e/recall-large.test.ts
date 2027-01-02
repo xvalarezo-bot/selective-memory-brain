@@ -142,6 +142,21 @@ test("a deliberate search reaches further: a lower floor and no top cap", async 
   for (const id of [f.a, f.b, f.c, f.d]) assert.ok(hits.some(x => x.id === id), "every memory at or above 0.25 is found");
 });
 
+test("an app's search fills in no vector: while one is missing it runs on the 384-number vectors and sends nothing, and after a sweep on the larger ones", async () => {
+  const f = await fixture("reads"), lanes: string[] = [];
+  const counted = new Controlled(RECALL_DIM);
+  const embedder: RecallEmbedder = { name: "counted", dims: RECALL_DIM, embedMany: (texts, lane) => { lanes.push(lane); return counted.embedMany(texts); } };
+  const brain = largeBrain(f.u, embedder), found = async () => ids(await brain.search("q: anything", 10, { readOnly: true }));
+  for (let i = 0; i < 2; i++) assert.deepEqual(await found(), [f.a, f.b, f.c, f.d].sort());
+  assert.deepEqual(lanes, []);
+  assert.equal(await missingLarge(f.u), 5);
+  await brain.sweep("q: something else", null, new Date(), { dryRun: true });
+  assert.equal(await missingLarge(f.u), 0);
+  lanes.length = 0;
+  assert.deepEqual(await found(), [f.a, f.b, f.c, f.d].sort());
+  assert.deepEqual(lanes, ["recall"]);
+});
+
 test("a cue whose text or 384-number vector changes loses its larger vector, and the next sweep gives it a new one", async () => {
   const f = await fixture("six");
   await largeBrain(f.u).sweep("q: first", null, new Date(), { dryRun: true });

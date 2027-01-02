@@ -222,8 +222,9 @@ recall to them at once, with nothing to re-embed.
 - **Only active memories:** cues of archived memories and of memories waiting for review are never
   sent, by the server or the re-embed. Recall can't wake those memories anyway.
 - **Cues without a larger vector** (new since the last sweep, or made while the space was off)
-  get one at the start of the next sweep or search, up to 50 at a time, in a call made beside the
-  message's own; `npm run reembed:large` fills them in bulk. A cue whose text or 384-number vector
+  get one at the start of the next sweep, or of a search made in the web app, up to 50 at a time, in a call made beside the
+  message's own; `npm run reembed:large` fills them in bulk. `brain_recall` never does, because it is
+  a read: while a cue lacks one, its search isn't sent to OpenAI and runs on the 384-number vectors. A cue whose text or 384-number vector
   changes loses its larger vector (a trigger), so the two never disagree.
 - **Never forgetting on the way:** a message is matched in the larger space only if it embedded
   cleanly and every active cue of the account has a larger vector, checked after this request's

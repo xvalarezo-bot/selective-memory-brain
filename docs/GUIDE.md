@@ -31,8 +31,10 @@ the Connect apps screen.
 Claude picks these itself; you never have to name one. **Reads** changes nothing you saved.
 **Adds** puts in something new. **Changes** can replace, archive, close or delete something that was
 there. Tools that keep track of the chat note when it started and what it was shown, and your next
-app is told when the last chat was and with which app. A read-only connection gets the tools that
-read, and can ask you for the list of your whole library. It never changes a memory.
+app is told when the last chat was and with which app. With write access they also use up a
+reminder once it is given, and make a memory that comes back a little stronger. A read-only
+connection gets the tools that read, and can ask you for the list of your whole library. It never
+changes a memory or uses up a reminder.
 
 ### Memories
 
@@ -94,7 +96,7 @@ read, and can ask you for the list of your whole library. It never changes a mem
 | `brain_shares_list` | Lists memories sent to you and by you | Reads |
 | `brain_share_preview` | Shows the text of a memory a friend sent you | Reads |
 | `brain_share_send` | Asks to send a friend a copy of one memory. It waits until you approve it in the web app | Adds |
-| `brain_share_accept` | Accepts one memory from a friend, after you say yes | Adds |
+| `brain_share_accept` | Accepts one memory from a friend, after you say yes | Changes |
 | `brain_share_decline` | Turns one down | Changes |
 | `brain_share_undo` | Removes a memory you accepted in the last 7 days | Changes |
 
