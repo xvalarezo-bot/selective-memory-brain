@@ -3,7 +3,7 @@ import { z } from "zod";
 import { BrainError, isUuid } from "./brain.js";
 import { MemoryChanged, ReauthRequired } from "./brain-core.js";
 import { LINKS_PER_MEMORY } from "./neighbors.js";
-import { applyChange, PROJECT_COLUMNS, type Project, type LogEntry } from "./projects.js";
+import { applyChange, isStateKind, overtaken, PROJECT_COLUMNS, type Project, type LogEntry } from "./projects.js";
 
 const request = z.strictObject({
   action: z.enum(["approve", "reject"]),
@@ -17,12 +17,26 @@ const request = z.strictObject({
 
 const gone = () => new BrainError("An item is no longer waiting for review.", 404);
 
+/** Changes of a step's state go first, in the order they were sent, whatever
+ *  order they were picked in, so the last one sent is the one that stays, as
+ *  project_apply asks. They touch nothing the other changes do, which keep
+ *  their order. */
+function inOrderSent(ids: string[], entries: Map<string, LogEntry>): string[] {
+  const sent = (id: string) => entries.get(id)!.created_at;
+  const isState = (id: string) => isStateKind(entries.get(id)!.kind);
+  return [
+    ...ids.filter(isState).sort((a, b) => Date.parse(sent(a)) - Date.parse(sent(b)) || (sent(a) + a < sent(b) + b ? -1 : 1)),
+    ...ids.filter(id => !isState(id)),
+  ];
+}
+
 /** Reuse the single-change board rules. These are reads only. Never take a
- * board patch from the browser. The RPC checks versions before applying it. */
+ * board patch from the browser. The RPC checks versions before applying it,
+ * and must get the changes in the order of the map this returns. */
 async function prepareChanges(db: SupabaseClient, owner: string, ids: string[]) {
   const patches = new Map<string, { version: number; fields: Partial<Project> }>();
   if (!ids.length) return patches;
-  const { data: logs, error } = await db.from("project_log").select("id, project_id, actor, kind, text, n")
+  const { data: logs, error } = await db.from("project_log").select("id, project_id, actor, kind, text, n, created_at")
     .eq("owner_id", owner).eq("status", "staged").in("id", ids);
   if (error) throw new Error("read pending changes");
   if (logs?.length !== ids.length) throw gone();
@@ -31,7 +45,7 @@ async function prepareChanges(db: SupabaseClient, owner: string, ids: string[]) 
     .eq("owner_id", owner).eq("status", "active").in("id", [...new Set(logs.map(e => e.project_id))]);
   if (boardError) throw new Error("read pending boards");
   const boards = new Map((data as Project[]).map(p => [p.id, p]));
-  for (const id of ids) {
+  for (const id of inOrderSent(ids, entries)) {
     const e = entries.get(id)!;
     const p = boards.get(e.project_id);
     if (!p || e.kind === "opened") throw gone();
@@ -50,6 +64,7 @@ export async function reviewBulk(db: SupabaseClient, owner: string, body: unknow
   const { action, items } = parsed.data;
   if (new Set(items.map(i => i.id)).size !== items.length) throw new BrainError("Repeated review item.");
   const changes = await prepareChanges(db, owner, items.filter(i => action === "approve" && i.kind === "change").map(i => i.id));
+  const inOrder = [...changes.keys()];
   const memories = items.filter(i => i.kind === "memory");
   const at = new Map(memories.flatMap(i => i.seen === undefined ? [] : [[i.id, i.seen] as const]));
   let rules = false;
@@ -71,10 +86,13 @@ export async function reviewBulk(db: SupabaseClient, owner: string, body: unknow
   // one changed since it was read here refuses the whole selection (PT410).
   const { data, error } = await db.rpc("review_bulk_rules", {
     p_rules: rules,
-    p_owner: owner, p_action: action, p_items: items.map(({ kind, id }) => ({ kind, id, ...changes.get(id), ...(at.has(id) ? { seen: at.get(id) } : {}) })),
+    p_owner: owner, p_action: action, p_items: items.map(i => ({ ...i, id: changes.has(i.id) ? inOrder.shift()! : i.id }))
+      .map(({ kind, id }) => ({ kind, id, ...changes.get(id), ...(at.has(id) ? { seen: at.get(id) } : {}) })),
     p_max_per_memory: LINKS_PER_MEMORY, p_max_links: maxLinks,
   });
   if (error) {
+    const newer = overtaken(error);
+    if (newer) throw new BrainError(`nothing was approved: ${newer.step} of "${newer.title}" was changed again after a change you picked was sent. Turn that one down, then approve the rest.`, 409);
     if (error.code === "PT410" && isUuid(error.details)) throw new MemoryChanged(error.details);
     if (error.code === "P0002") throw gone();
     if (error.code === "PT423") throw new BrainError("Memory is paused.", 423);

@@ -378,22 +378,33 @@ Whiteboards for work that spans apps: where a piece of work stands, so a second 
 without re-reading the history. Memory is what happened, a meeting room is talking it through, a
 board is where things are.
 
-- **Own tables.** `projects` holds the title, goal, an ordered list of steps (text and a done mark),
-  the next step, open blockers, decisions, status (`active`, `staged` while it waits for review,
+- **Own tables.** `projects` holds the title, goal, an ordered list of steps (text, and whether each is to do, in
+  progress or done, with who set it and when), the next step, open blockers, decisions, status (`active`, `staged` while it waits for review,
   `closing` while a close is under way, `closed`) and when it was opened, changed and closed. `project_log` is append-only: one row per
   change, with the actor and the time. Neither table has cues, so sweep, recall and search never
   return a board, and sleep, decay, consolidation and archive never read or change one.
 - **Five tools.** `brain_project_open` (title and goal), `brain_project_list` (up to 50 active with a
   one-line state, then the 10 most recently closed, with a note when there are more),
   `brain_project_read` (the board first, then the last 20 log entries), `brain_project_update` (one
-  change per call: note, add_step, step_done, next_step, add_blocker, clear_blocker, decision;
-  steps and blockers keep their numbers; marking a done step again changes nothing) and
+  change per call: note, add_step, step_in_progress, step_done, reopen_step, next_step, add_blocker,
+  clear_blocker, decision; steps and blockers keep their numbers) and
   `brain_project_close` (outcome and cues). `brain_wake` lists up to 10 active projects with their
   next step, most recently changed first, with how many more are active.
+- **A step's state.** Three changes set it, for apps and for the owner alike: `reopen_step` (to do),
+  `step_in_progress` and `step_done`. Each names the state it wants, never the next one, so sending
+  one twice changes nothing the second time, and an app that starts a step another one already has
+  is told who has it and since when. A tap in the web app goes from to do to in progress to done and
+  back; it also sends the state it was made on (`expect`), and is refused (409) when the step has
+  moved since. A page from before sends no state, so its untick counts as made on a step it saw done.
+  `project_apply` refuses a change of state that the board it ends on doesn't show. A step in progress carries `started_by` and `started_at`; no other step has them, so
+  boards from before look and read the same.
 - **Changes are all-or-nothing.** A board change and its log row are written in one database
   function (`project_apply`), checked against the board's version, so two apps changing the same
   board can't overwrite each other, a board never changes without its log row, and a waiting change
-  approved twice at once is applied once (the second approval gets 404).
+  approved twice at once is applied once (the second approval gets 404). An approved change of a
+  step's state that finds the step there already is logged as a note of what was asked ("asked to
+  mark step 1 done; it was already done"), the only note with a step number: it still counts as
+  sent after older changes of that step. Each entry gets its own `applied_at`, also in a selection.
 - **Closing.** Close moves the project to `closing` and stores the outcome and cues, saves ONE
   episodic memory (summary `Project "<title>" closed: <first line of the outcome>`, the outcome,
   goal, steps, decisions and open blockers as its body, the cues given at close), then in one
@@ -418,7 +429,10 @@ board is where things are.
 - **Review.** With review on, a project an app opens waits as `staged` and an app's change waits
   as a `staged` log row; the board stays as it is until the owner approves. A waiting change is
   checked against the board when it is sent, and again when approved: one that no longer fits is
-  refused and stays waiting for the owner to turn down. Apps can't close a project while review is
+  refused and stays waiting for the owner to turn down. So is one that would change
+  a step's state after a change sent later is on already (`project_apply` checks it, so one by one
+  and in a selection agree); picked together, a step's changes go on in the order they were sent. An
+  app can take back a change that waits: the one that says so waits after it. Apps can't close a project while review is
   on (409 with a message saying so), because the closing summary is a memory the owner hasn't
   approved; the owner closes it in the web app. What the owner does in the web app never waits.
 - **Export and import.** Export includes `projects` and `project_log`. Import restores memories

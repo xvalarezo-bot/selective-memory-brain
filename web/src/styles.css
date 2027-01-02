@@ -32,7 +32,7 @@
   --app-claude: #d97757; --app-chatgpt: #10a37f; --app-gemini: #4285f4; --app-grok: #6b7280; --app-you: var(--select); --app-other: #8a94a6;
   /* Waking: the woken memory, and what waits for you */
   --wake: #f2a93b; --wake-ink: #8c5200; --wake-soft: #fbebcb;
-  --ok: #1d6b45; --ok-soft: #ddefe4; --warn: #9a4512; --warn-soft: #f9e6d8; --danger: #b3243a; --danger-soft: #f8e1e4;
+  --ok: #1d6b45; --ok-soft: #ddefe4; --warn: #9a4512; --warn-soft: #f9e6d8; --doing: #b94d00; --danger: #b3243a; --danger-soft: #f8e1e4;
   --focus: #b26a00;
   /* Night: the stages where memories sleep and wake, the same in both modes */
   --night: #0e192c; --night-2: #16263f; --night-line: #2a3d5c; --silk: #8da2c0; --glow: #ffc45c; --night-text: #e8eef7; --night-muted: #a9b8ce;
@@ -58,7 +58,7 @@
     --action: #e8edf4; --action-ink: #111b2b;
     --link: #9db8ea;
     --wake-ink: #ffc46b; --wake-soft: #3a2e17;
-    --ok: #6fd3a0; --ok-soft: #173327; --warn: #f2a271; --warn-soft: #3b2618; --danger: #ff8a9a; --danger-soft: #3d1c24;
+    --ok: #6fd3a0; --ok-soft: #173327; --warn: #f2a271; --warn-soft: #3b2618; --doing: #ff9d4d; --danger: #ff8a9a; --danger-soft: #3d1c24;
     --focus: #ffc46b;
     --shadow: none;
     --select: #a898ff; --select-ink: #15112e; --select-soft: #2a2550; --select-strong: #cfc6ff;
@@ -73,7 +73,7 @@
   --action: #e8edf4; --action-ink: #111b2b;
   --link: #9db8ea;
   --wake-ink: #ffc46b; --wake-soft: #3a2e17;
-  --ok: #6fd3a0; --ok-soft: #173327; --warn: #f2a271; --warn-soft: #3b2618; --danger: #ff8a9a; --danger-soft: #3d1c24;
+  --ok: #6fd3a0; --ok-soft: #173327; --warn: #f2a271; --warn-soft: #3b2618; --doing: #ff9d4d; --danger: #ff8a9a; --danger-soft: #3d1c24;
   --focus: #ffc46b;
   --shadow: none;
   --select: #a898ff; --select-ink: #15112e; --select-soft: #2a2550; --select-strong: #cfc6ff;
@@ -469,16 +469,28 @@ section[inert] { opacity: .6; transition: opacity .2s .4s; }
 .project-steps { padding-left: 1.4rem; }
 .project-steps li::marker { color: var(--muted); font-weight: 600; }
 /* Baseline alignment keeps the step number level with its text; the box centres on the row. */
-.project-steps label { display: flex; flex-direction: row; gap: .6rem; align-items: baseline; padding-block: .65rem; font-weight: 500; min-height: var(--tap); overflow-wrap: anywhere; cursor: pointer; }
-.project-steps input { width: 1.15rem; flex: none; margin: 0; align-self: center; }
-.project-steps li.done label span { text-decoration: line-through; color: var(--muted); }
-.project-steps li > .muted { display: block; margin: -.5rem 0 .2rem 1.75rem; }
+.step-tap { display: flex; flex: 1 1 12rem; min-width: 0; gap: .6rem; align-items: baseline; padding: .65rem 0; font: inherit; font-weight: 500; text-align: left;
+  color: inherit; background: none; border: 0; border-radius: var(--r-control); min-height: var(--tap); overflow-wrap: anywhere; cursor: pointer; }
+.step-tap > span { min-width: 0; }
+.step-tap:disabled { cursor: not-allowed; opacity: .55; }
+.step-tap[aria-busy="true"] { opacity: .6; transition: opacity .2s .4s; }
+.project-steps li.done .step-tap span { text-decoration: line-through; color: var(--muted); }
+/* A step's state has a shape of its own as well as a color. */
+.step-mark { width: 1.35rem; height: 1.35rem; flex: none; align-self: center; stroke-width: 2.2; }
+.step-mark.todo { color: var(--muted); }
+.step-mark.in_progress { color: var(--doing); }
+.step-mark.done { color: var(--ok); }
+.step-mark .tick { stroke: var(--panel); }
+@media (forced-colors: active) { .step-mark .tick { stroke: Canvas; } }
+.step-legend, .step-legend ul { display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: center; }
+.step-legend ul { list-style: none; margin: 0; padding: 0; }
+.step-legend li { display: inline-flex; align-items: center; gap: .35rem; }
+.project-steps li > .muted { display: block; margin: 0 0 .2rem 1.95rem; }
 .project-list li { display: flex; gap: .5rem; align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
 .project-log li { overflow-wrap: anywhere; font-size: .9375rem; }
 .project-log { max-height: 24rem; overflow-y: auto; }
 .project-item .row-title, .project-closed .row-title { overflow-wrap: anywhere; }
 .step-row { display: flex; gap: .5rem; align-items: center; justify-content: space-between; flex-wrap: wrap; }
-.step-row label { flex: 1 1 12rem; min-width: 0; }
 .step-actions { display: flex; gap: .4rem; flex: none; }
 .inline-edit { flex-wrap: wrap; }
 .inline-edit input { flex: 1 1 12rem; min-width: 0; }

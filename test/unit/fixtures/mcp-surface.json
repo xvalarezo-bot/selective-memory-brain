@@ -931,7 +931,7 @@
       {
         "name": "brain_project_read",
         "title": "Read a project board",
-        "description": "Read-only. One project's board first (goal, steps with done marks, next step, blockers, decisions), then its last 20 log entries with who changed what and when. Read it before carrying on with a project another app worked on.",
+        "description": "Read-only. One project's board first (goal, steps marked [ ] to do, [~] in progress or [x] done, next step, blockers, decisions), then its last 20 log entries with who changed what and when. Read it before carrying on with a project another app worked on.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -957,7 +957,7 @@
       {
         "name": "brain_project_update",
         "title": "Update a project board",
-        "description": "Make one change to an active board, logged with your name and the time. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. change is one of: note (text; log only), add_step (text), step_done (step: its number), next_step (text), add_blocker (text), clear_blocker (blocker: its number), decision (text). Steps are an ordered list and keep their numbers. While the owner has review on, the change waits for their approval and the board stays as it is.",
+        "description": "Make one change to an active board, logged with your name and the time. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. change is one of: note (text; log only), add_step (text), step_in_progress, step_done or reopen_step, which puts it back to to do (step: its number), next_step (text), add_blocker (text), clear_blocker (blocker: its number), decision (text). Steps are an ordered list and keep their numbers. Mark a step in progress when you start it, so other apps see who is on it and since when. While the owner has review on, the change waits for their approval and the board stays as it is.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -970,7 +970,9 @@
               "enum": [
                 "note",
                 "add_step",
+                "step_in_progress",
                 "step_done",
+                "reopen_step",
                 "next_step",
                 "add_blocker",
                 "clear_blocker",
@@ -983,7 +985,7 @@
               "maxLength": 4000
             },
             "step": {
-              "description": "For step_done: the step's number.",
+              "description": "For step_in_progress, step_done and reopen_step: the step's number.",
               "type": "integer",
               "minimum": 1,
               "maximum": 50
@@ -2310,7 +2312,7 @@
       {
         "name": "brain_project_read",
         "title": "Read a project board",
-        "description": "Read-only. One project's board first (goal, steps with done marks, next step, blockers, decisions), then its last 20 log entries with who changed what and when. Read it before carrying on with a project another app worked on.",
+        "description": "Read-only. One project's board first (goal, steps marked [ ] to do, [~] in progress or [x] done, next step, blockers, decisions), then its last 20 log entries with who changed what and when. Read it before carrying on with a project another app worked on.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -2336,7 +2338,7 @@
       {
         "name": "brain_project_update",
         "title": "Update a project board",
-        "description": "Make one change to an active board, logged with your name and the time. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. change is one of: note (text; log only), add_step (text), step_done (step: its number), next_step (text), add_blocker (text), clear_blocker (blocker: its number), decision (text). Steps are an ordered list and keep their numbers. While the owner has review on, the change waits for their approval and the board stays as it is.",
+        "description": "Make one change to an active board, logged with your name and the time. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. change is one of: note (text; log only), add_step (text), step_in_progress, step_done or reopen_step, which puts it back to to do (step: its number), next_step (text), add_blocker (text), clear_blocker (blocker: its number), decision (text). Steps are an ordered list and keep their numbers. Mark a step in progress when you start it, so other apps see who is on it and since when. While the owner has review on, the change waits for their approval and the board stays as it is.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -2349,7 +2351,9 @@
               "enum": [
                 "note",
                 "add_step",
+                "step_in_progress",
                 "step_done",
+                "reopen_step",
                 "next_step",
                 "add_blocker",
                 "clear_blocker",
@@ -2362,7 +2366,7 @@
               "maxLength": 4000
             },
             "step": {
-              "description": "For step_done: the step's number.",
+              "description": "For step_in_progress, step_done and reopen_step: the step's number.",
               "type": "integer",
               "minimum": 1,
               "maximum": 50
@@ -2862,7 +2866,7 @@
       {
         "name": "brain_project_read",
         "title": "Read a project board",
-        "description": "Read-only. One project's board first (goal, steps with done marks, next step, blockers, decisions), then its last 20 log entries with who changed what and when. Read it before carrying on with a project another app worked on.",
+        "description": "Read-only. One project's board first (goal, steps marked [ ] to do, [~] in progress or [x] done, next step, blockers, decisions), then its last 20 log entries with who changed what and when. Read it before carrying on with a project another app worked on.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -3231,7 +3235,7 @@
       {
         "name": "brain_project_read",
         "title": "Read a project board",
-        "description": "Read-only. One project's board first (goal, steps with done marks, next step, blockers, decisions), then its last 20 log entries with who changed what and when. Read it before carrying on with a project another app worked on.",
+        "description": "Read-only. One project's board first (goal, steps marked [ ] to do, [~] in progress or [x] done, next step, blockers, decisions), then its last 20 log entries with who changed what and when. Read it before carrying on with a project another app worked on.",
         "inputSchema": {
           "type": "object",
           "properties": {

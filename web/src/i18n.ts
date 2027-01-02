@@ -435,6 +435,7 @@ const en = {
     changeOn: (title: string) => `on ${title}`,
     changeRejectConfirm: "Reject this change? The board stays as it is.",
     changeApproved: (what: string) => `Applied: ${what}`,
+    changeSame: (what: string) => `Nothing on the board changed: ${what}`,
     changeRejected: (what: string) => `Rejected: ${what}`,
     linksTitle: "Links from your apps",
     linkCount: (n: number) => `${n} link${n === 1 ? "" : "s"} waiting`,
@@ -515,8 +516,16 @@ const en = {
     noSteps: "No steps yet.",
     stepLabel: "New step",
     addStep: "Add step",
-    markDone: (text: string) => `Mark step done: ${text}`,
-    markOpen: (text: string) => `Reopen step: ${text}`,
+    stepStates: { todo: "To do", in_progress: "In progress", done: "Done" },
+    stepLegend: "What the marks mean",
+    stepHint: "Tap a step to move it on.",
+    stepTap: (text: string, state: "todo" | "in_progress" | "done") =>
+      `${text}: ${state === "done" ? "done. Press to put it back to to do." : state === "in_progress" ? "in progress. Press to mark it done." : "to do. Press to mark it in progress."}`,
+    stepNow: (text: string, state: "todo" | "in_progress" | "done") =>
+      `${text}: now ${state === "done" ? "done" : state === "in_progress" ? "in progress" : "to do"}`,
+    stepMoved: "That step was changed in another tab or app before you tapped it, so your tap changed nothing. The board now shows where it stands.",
+    stepSavedUnseen: "Your tap was saved, but the board couldn't be refreshed, so what you see may be out of date. Try again refreshes it.",
+    startedBy: (actor: string, when: string) => `in progress · ${actor} · ${when}`,
     edit: "Edit",
     editStep: (text: string) => `Edit step: ${text}`,
     stepTextLabel: "Step",
@@ -569,10 +578,10 @@ const en = {
     closeConfirm: "Close this project? The board and log are cleared and only the summary memory is kept.",
     closedBoard: "This project is closed. Its board and log were cleared, and the outcome is saved as a memory.",
     entry: (kind: string, text: string | null, n: number | null) =>
-      kind === "opened" ? `opened "${text}"` : kind === "note" ? `note: ${text}` : kind === "add_step" ? `added step: ${text}`
-        : kind === "step_done" ? `marked step ${n} done` : kind === "next_step" ? `next step: ${text}`
+      kind === "opened" ? `opened "${text}"` : kind === "note" ? (n ? text ?? "" : `note: ${text}`) : kind === "add_step" ? `added step: ${text}`
+        : kind === "step_in_progress" ? `marked step ${n} in progress` : kind === "step_done" ? `marked step ${n} done` : kind === "next_step" ? `next step: ${text}`
         : kind === "add_blocker" ? `blocker: ${text}` : kind === "clear_blocker" ? `cleared blocker ${n}`
-        : kind === "decision" ? `decision: ${text}` : kind === "reopen_step" ? `reopened step ${n}`
+        : kind === "decision" ? `decision: ${text}` : kind === "reopen_step" ? `put step ${n} back to to do`
         : kind === "edit_step" ? `changed step ${n} to: ${text}` : kind === "delete_step" ? `deleted step ${n}`
         : kind === "rename" ? `renamed the project to "${text}"` : `changed: ${text ?? ""}`,
   },
@@ -1278,6 +1287,14 @@ If Brain isn't available, just carry on normally.`,
 
 export type Strings = typeof en;
 
+/** The log's own line on an approved change that found the step in that state
+ *  already; the server writes it in English (project_apply). */
+function askedEs(text: string, n: number): string {
+  return text.endsWith("already done") ? `pidió marcar el paso ${n} como hecho; ya estaba hecho`
+    : text.endsWith("already in progress") ? `pidió marcar el paso ${n} en curso; ya estaba en curso`
+    : text.endsWith("already to do") ? `pidió volver a dejar el paso ${n} por hacer; ya estaba por hacer` : text;
+}
+
 const es: Strings = {
   admin: {
     title: "Resumen del servicio", lead: "Todas las cuentas · Totales diarios en UTC", failed: "No se pudieron cargar los totales del servicio.",
@@ -1645,6 +1662,7 @@ const es: Strings = {
     changeOn: title => `en ${title}`,
     changeRejectConfirm: "¿Rechazar este cambio? El tablero queda como está.",
     changeApproved: what => `Aplicado: ${what}`,
+    changeSame: what => `Nada cambió en el tablero: ${what}`,
     changeRejected: what => `Rechazado: ${what}`,
     linksTitle: "Enlaces de tus apps",
     linkCount: n => `${n} enlace${n === 1 ? "" : "s"} por revisar`,
@@ -1725,8 +1743,16 @@ const es: Strings = {
     noSteps: "Todavía no hay pasos.",
     stepLabel: "Nuevo paso",
     addStep: "Agregar paso",
-    markDone: text => `Marcar paso como hecho: ${text}`,
-    markOpen: text => `Reabrir paso: ${text}`,
+    stepStates: { todo: "Por hacer", in_progress: "En curso", done: "Hecho" },
+    stepLegend: "Qué significan las marcas",
+    stepHint: "Toca un paso para avanzarlo.",
+    stepTap: (text, state) =>
+      `${text}: ${state === "done" ? "hecho. Pulsa para volver a dejarlo por hacer." : state === "in_progress" ? "en curso. Pulsa para marcarlo como hecho." : "por hacer. Pulsa para marcarlo en curso."}`,
+    stepNow: (text, state) =>
+      `${text}: ahora ${state === "done" ? "hecho" : state === "in_progress" ? "en curso" : "por hacer"}`,
+    stepMoved: "Ese paso cambió en otra pestaña o app antes de que lo tocaras, así que tu toque no cambió nada. El tablero ya muestra cómo está.",
+    stepSavedUnseen: "Tu toque se guardó, pero el tablero no se pudo actualizar, así que lo que ves puede estar desactualizado. Reintentar lo actualiza.",
+    startedBy: (actor, when) => `en curso · ${actor} · ${when}`,
     edit: "Editar",
     editStep: text => `Editar paso: ${text}`,
     stepTextLabel: "Paso",
@@ -1779,10 +1805,10 @@ const es: Strings = {
     closeConfirm: "¿Cerrar este proyecto? Se borran el tablero y el registro y solo queda el recuerdo de resumen.",
     closedBoard: "Este proyecto está cerrado. Su tablero y su registro se borraron, y el resultado quedó guardado como recuerdo.",
     entry: (kind, text, n) =>
-      kind === "opened" ? `abrió "${text}"` : kind === "note" ? `nota: ${text}` : kind === "add_step" ? `agregó el paso: ${text}`
-        : kind === "step_done" ? `marcó el paso ${n} como hecho` : kind === "next_step" ? `siguiente paso: ${text}`
+      kind === "opened" ? `abrió "${text}"` : kind === "note" ? (n ? askedEs(text ?? "", n) : `nota: ${text}`) : kind === "add_step" ? `agregó el paso: ${text}`
+        : kind === "step_in_progress" ? `marcó el paso ${n} en curso` : kind === "step_done" ? `marcó el paso ${n} como hecho` : kind === "next_step" ? `siguiente paso: ${text}`
         : kind === "add_blocker" ? `bloqueo: ${text}` : kind === "clear_blocker" ? `quitó el bloqueo ${n}`
-        : kind === "decision" ? `decisión: ${text}` : kind === "reopen_step" ? `reabrió el paso ${n}`
+        : kind === "decision" ? `decisión: ${text}` : kind === "reopen_step" ? `volvió a dejar el paso ${n} por hacer`
         : kind === "edit_step" ? `cambió el paso ${n} a: ${text}` : kind === "delete_step" ? `eliminó el paso ${n}`
         : kind === "rename" ? `renombró el proyecto a "${text}"` : `cambió: ${text ?? ""}`,
   },
