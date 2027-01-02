@@ -5,13 +5,14 @@
 import { z } from "zod";
 import { PROJECT_LIMITS, Projects, UPDATE_KINDS, isStateKind } from "./projects.js";
 import { KEEP_OUT, actorField, type ToolKit } from "./mcp-fields.js";
+import { about } from "./mcp-hints.js";
 
 export function registerProjectTools(kit: ToolKit): void {
   const { server, ctx, guard, who, canWrite, awake } = kit;
   // ----------------------------------------------------------- projects
   const L = PROJECT_LIMITS;
   if (canWrite) server.registerTool("brain_project_open", {
-    title: "Open a project",
+    ...about("brain_project_open", "Open a project"),
     description: `Open a project whiteboard for work that will span chats or apps: a title and a goal. ${KEEP_OUT} Every app connected to this brain sees the board and can carry on. At most ${L.steps} steps per board. While the owner has review on, it waits for their approval before it is on the board.`,
     inputSchema: {
       title: z.string().min(1).max(L.title).describe("A short name for the project."),
@@ -24,7 +25,7 @@ export function registerProjectTools(kit: ToolKit): void {
   }));
 
   server.registerTool("brain_project_list", {
-    title: "List projects",
+    ...about("brain_project_list", "List projects"),
     description: "Read-only. Active projects first, each with one line on where it stands (next step, current step, blockers), then the most recently closed with the id of their outcome memory. Long lists are cut and say how many more there are.",
     inputSchema: { actor: actorField },
   }, guard(async () => {
@@ -33,7 +34,7 @@ export function registerProjectTools(kit: ToolKit): void {
   }));
 
   server.registerTool("brain_project_read", {
-    title: "Read a project board",
+    ...about("brain_project_read", "Read a project board"),
     description: `Read-only. One project's board first (goal, steps marked [ ] to do, [~] in progress or [x] done, next step, blockers, decisions), then its last ${L.logShown} log entries with who changed what and when. Read it before carrying on with a project another app worked on.`,
     inputSchema: { id: z.string().describe("The project's id from brain_wake or brain_project_list."), actor: actorField },
   }, guard(async ({ id }) => {
@@ -42,7 +43,7 @@ export function registerProjectTools(kit: ToolKit): void {
   }));
 
   if (canWrite) server.registerTool("brain_project_update", {
-    title: "Update a project board",
+    ...about("brain_project_update", "Update a project board"),
     description: `Make one change to an active board, logged with your name and the time. ${KEEP_OUT} change is one of: note (text; log only), add_step (text), step_in_progress, step_done or reopen_step, which puts it back to to do (step: its number), next_step (text), add_blocker (text), clear_blocker (blocker: its number), decision (text). Steps are an ordered list and keep their numbers. Mark a step in progress when you start it, so other apps see who is on it and since when. While the owner has review on, the change waits for their approval and the board stays as it is.`,
     inputSchema: {
       id: z.string().describe("The project's id."),
@@ -59,7 +60,7 @@ export function registerProjectTools(kit: ToolKit): void {
   }));
 
   if (canWrite) server.registerTool("brain_project_close", {
-    title: "Close a project",
+    ...about("brain_project_close", "Close a project"),
     description: `Close a finished project with its outcome. ${KEEP_OUT} Saves ONE summary memory (the outcome plus the board's goal, steps and decisions) with the cues you give, then clears the board and its log; a board too large for one memory goes on in numbered parts saved with it, so nothing is cut. The project stays listed as closed with the id of that memory. Closing again changes nothing. While the owner has review on, apps can't close projects: tell the user, who closes it in the web app.`,
     inputSchema: {
       id: z.string().describe("The project's id."),

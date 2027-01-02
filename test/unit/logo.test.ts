@@ -24,7 +24,7 @@ test("the page and the legal pages name icons that exist, and the phone icons ha
     assert.deepEqual(icons, ["favicon.svg", "icon-192.png", "apple-touch-icon.png"]);
     for (const f of icons) assert.ok(existsSync(`web/public/${f}`), f);
   }
-  for (const [f, size] of [["apple-touch-icon", 180], ["icon-192", 192]] as const) {
+  for (const [f, size] of [["apple-touch-icon", 180], ["icon-192", 192], ["icon-512", 512]] as const) {
     const png = readFileSync(`web/public/${f}.png`);
     assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [size, size], f);
     assert.equal(png[25], 2, `${f}: plain color, no transparency`);

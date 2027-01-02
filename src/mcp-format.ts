@@ -35,13 +35,14 @@ export function formatFriends(friends: Friend[], waiting: number): string {
  *  kind, until when. Never a summary, body, cue or count of memories, and no
  *  text a sender typed. At most WAKE_ITEMS lines for what waits on the user,
  *  then a count. Shares an app accepted straight away are said once, loudly,
- *  with their undo; a read-only wake says them without marking them said. */
+ *  with their undo; a read-only wake says them without marking them said.
+ *  With sharing off no friend tool is offered, so none is named. */
 export async function wakeNotices(social: Social, shares: Shares | undefined, readOnly: boolean): Promise<string[]> {
   const requests = await social.incoming();
   const waiting = shares ? await shares.incoming() : [];
   const added = shares ? await shares.announcements() : { items: [], more: 0 };
   const held = { friendRequests: (await social.held()).length, shares: shares ? await shares.heldCount() : 0 };
-  const lines = formatWakeNotices(requests, waiting, added, held);
+  const lines = formatWakeNotices(requests, waiting, added, held, !!shares);
   // Counted as told only once the text that tells them exists; a read-only
   // wake leaves them for the next one. If counting them fails they are told
   // again, never left out: it may have been counted.
@@ -54,7 +55,7 @@ export async function wakeNotices(social: Social, shares: Shares | undefined, re
 export interface HeldOutbound { friendRequests: number; shares: number }
 
 export function formatWakeNotices(requests: IncomingRequest[], waiting: IncomingShare[], added: { items: AppAccepted[]; more: number },
-  held: HeldOutbound = { friendRequests: 0, shares: 0 }): string[] {
+  held: HeldOutbound = { friendRequests: 0, shares: 0 }, sharing = true): string[] {
   const lines: string[] = [];
   if (added.items.length) {
     lines.push("TELL THE USER NOW: an app accepted a friend's shared memory for them. Ask if they want to keep it; brain_share_undo removes it.");
@@ -75,7 +76,7 @@ export function formatWakeNotices(requests: IncomingRequest[], waiting: Incoming
       (waiting.length ? "; brain_share_preview shows a shared memory's text, fenced as data):" : "):"));
     lines.push(...items.slice(0, WAKE_ITEMS).map(i => i.line));
     if (items.length > WAKE_ITEMS)
-      lines.push(`- and ${items.length - WAKE_ITEMS} more (${waiting.length ? "brain_friends_list and brain_shares_list" : "brain_friends_list"})`);
+      lines.push(`- and ${items.length - WAKE_ITEMS} more (${!sharing ? "on the Friends screen of the web app" : waiting.length ? "brain_friends_list and brain_shares_list" : "brain_friends_list"})`);
   }
   const asks = [
     held.friendRequests ? `${held.friendRequests} friend request${held.friendRequests === 1 ? "" : "s"}` : "",

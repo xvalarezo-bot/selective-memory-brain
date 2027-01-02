@@ -222,8 +222,9 @@ recall to them at once, with nothing to re-embed.
 - **Only active memories:** cues of archived memories and of memories waiting for review are never
   sent, by the server or the re-embed. Recall can't wake those memories anyway.
 - **Cues without a larger vector** (new since the last sweep, or made while the space was off)
-  get one at the start of the next sweep or search, up to 50 at a time, in a call made beside the
-  message's own; `npm run reembed:large` fills them in bulk. A cue whose text or 384-number vector
+  get one at the start of the next sweep, or of a search made in the web app, up to 50 at a time, in a call made beside the
+  message's own; `npm run reembed:large` fills them in bulk. `brain_recall` never does, because it is
+  a read: while a cue lacks one, its search isn't sent to OpenAI and runs on the 384-number vectors. A cue whose text or 384-number vector
   changes loses its larger vector (a trigger), so the two never disagree.
 - **Never forgetting on the way:** a message is matched in the larger space only if it embedded
   cleanly and every active cue of the account has a larger vector, checked after this request's
@@ -645,7 +646,7 @@ An accept the app then undid is still told ("added, then removed"). With review 
 for the owner's approval, and an app can't decline or undo either.
 
 **Outbound hold.** Nothing an app sends to another person goes on the app's word. Every friend
-request an app asks for (`brain_friend_request`) becomes a row in `friend_holds`, and every memory
+request an app asks for (`brain_friend_request`, offered only while sharing is on) becomes a row in `friend_holds`, and every memory
 share an app sends is a `held` row of `memory_shares`, whatever the review setting. The owner
 approves each one once, or denies it, in the web app (Friends and Shared screens); approving a
 friend request sends it through the same path as typing the username, with the same daily limit
@@ -925,6 +926,7 @@ test/e2e/         real server + real local Supabase, including the web pages; CI
 | `/api/*` | the web app | Supabase session (JWT) |
 | `/.well-known/oauth-*`, `/oauth/*` | AI apps during sign-in | OAuth |
 | `/.well-known/mcp-registry-auth` | the official MCP Registry | none; a 404 unless `MCP_REGISTRY_PUBLIC_KEY` is set |
+| `/docs`, `/legal/*` | anyone | none: the guide with every tool (docs/GUIDE.md), and the legal pages |
 | `/connect` | you, during sign-in | the consent page |
 | `/add` | someone opening a friend's QR code or link | none to look; a session to accept |
 | `/health` | your host | none |

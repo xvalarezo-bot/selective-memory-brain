@@ -44,6 +44,21 @@ test("discovery is public", async () => {
   assert.equal((await pr.json()).resource, "http://localhost:3999/mcp");
 });
 
+test("both sign-in documents point at the guide, the privacy policy and the terms, and each opens", async () => {
+  const at = async (p: string) => (await fetch(`${base}/.well-known/${p}`)).json();
+  const [resource, server] = [await at("oauth-protected-resource"), await at("oauth-authorization-server")];
+  const pages = ["/docs", "/legal/privacy", "/legal/terms"];
+  assert.deepEqual([resource.resource_documentation, resource.resource_policy_uri, resource.resource_tos_uri], pages.map(p => `http://localhost:3999${p}`));
+  assert.deepEqual([server.service_documentation, server.op_policy_uri, server.op_tos_uri], pages.map(p => `http://localhost:3999${p}`));
+  for (const p of pages) {
+    const r = await fetch(`${base}${p}`);
+    assert.equal(r.status, 200, p);
+    assert.match(r.headers.get("content-type") ?? "", /text\/html/, p);
+  }
+  // An address nobody serves says so, and never answers with the app's own page.
+  assert.equal((await fetch(`${base}/.well-known/something-else`)).status, 404);
+});
+
 test("config.js exposes only public settings", async () => {
   const text = await (await fetch(`${base}/config.js`)).text();
   assert.match(text, /supabaseAnonKey/);

@@ -26,6 +26,8 @@ export interface Ctx {
   shares?: Shares;
   brain: Brain; rooms: Rooms; todos: TodoList; projects: Projects; links: Links; library: Library; dreams: Dreams; dreamConfig: DreamConfig;
   defaultActor: string; canWrite?: boolean;
+  /** This server's own address, for its site and icons. */
+  publicUrl?: string;
   /** The connection took a well-known AI name its addresses don't back up. */
   unverifiedName?: boolean;
   recordCall?: (operation: Operation, outcome: Outcome, ms: number) => void;

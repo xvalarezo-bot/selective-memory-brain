@@ -67,7 +67,7 @@ Set these environment variables on your host (see `.env.example` for all of them
 | `TRUST_PROXY` | `1` on Render, Fly.io, Cloud Run, Railway and other hosts that put a proxy in front of your container. Leave it unset (0) only if people reach the server directly |
 | `EMBED_PROVIDER` | `local` (default). `openai` is refused: it would send every account's text, agreed or not |
 | `RECALL_EMBEDDER` | leave unset (off), or `openai-large` for recall with text-embedding-3-large (below); needs `OPENAI_API_KEY` from a secret |
-| `MEMORY_SHARING` | leave unset (off) to keep shared memories off; `on` lets friends send each other memories. Usernames, friends and QR codes work either way |
+| `MEMORY_SHARING` | leave unset (off) to keep shared memories off; `on` lets friends send each other memories, and gives AI apps the friend and share tools. In the web app, usernames, friends and QR codes work either way |
 
 Give the container at least **1 GB of memory** with `EMBED_PROVIDER=local`; the model needs it.
 

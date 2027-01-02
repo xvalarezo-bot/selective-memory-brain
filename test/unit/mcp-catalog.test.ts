@@ -21,18 +21,17 @@ test("the tool name lists keep their entries and their order", () => {
     "brain_link_add", "brain_link_list", "brain_link_remove",
     "brain_library_list",
     "brain_dream",
-    "brain_friends_list", "brain_friend_request",
   ]);
   assert.deepEqual([...SHARE_TOOL_NAMES], [
+    "brain_friends_list", "brain_friend_request",
     "brain_shares_list", "brain_share_preview", "brain_share_send", "brain_share_accept", "brain_share_decline", "brain_share_undo",
   ]);
-  assert.deepEqual([...READ_ONLY_SHARE_TOOL_NAMES], ["brain_shares_list", "brain_share_preview"]);
+  assert.deepEqual([...READ_ONLY_SHARE_TOOL_NAMES], ["brain_friends_list", "brain_shares_list", "brain_share_preview"]);
   assert.deepEqual([...READ_ONLY_TOOL_NAMES], [
     "brain_wake", "brain_sweep", "brain_recall", "brain_room_read",
     "brain_recall_deep", "brain_timeline", "brain_status", "brain_memory_cue_audit",
     "brain_todo_list", "brain_project_list", "brain_project_read", "brain_link_list",
     "brain_library_list",
-    "brain_friends_list",
   ]);
 });
 

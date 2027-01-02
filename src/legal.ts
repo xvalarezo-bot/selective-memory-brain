@@ -41,10 +41,25 @@ export function legalMarkdown(docsDir: string, doc: LegalDoc, lang: LegalLang): 
   return cache.get(file)!;
 }
 
-/** Links between the legal documents point at their pages here. */
-const DOC_LINKS: Record<string, string> = Object.fromEntries((Object.keys(LEGAL_DOCS) as LegalDoc[]).flatMap(d => [
+/** The public guide to connecting an app and to every tool, at /docs. */
+export const GUIDE = { file: "GUIDE", title: { en: "Guide and tools", es: "Guía y herramientas" }, friends: { en: "### Friends and shared memories", es: "### Amigos y recuerdos compartidos" } } as const;
+
+/** The guide as this server works: the part on friends and sharing is there
+ *  only while the server offers those tools. */
+export function guideMarkdown(docsDir: string, lang: LegalLang, sharing: boolean): string {
+  const file = path.join(docsDir, `${GUIDE.file}${lang === "es" ? ".es" : ""}.md`);
+  if (!cache.has(file)) cache.set(file, readFileSync(file, "utf8").replace(/\r\n/g, "\n"));
+  const md = cache.get(file)!;
+  if (sharing) return md;
+  const from = md.indexOf(`${GUIDE.friends[lang]}\n`), to = md.indexOf("\n## ", from);
+  if (from < 0 || to < 0) throw new Error(`docs/${GUIDE.file}: the part on friends isn't where it should be`);
+  return md.slice(0, from) + md.slice(to + 1);
+}
+
+/** Links between the public documents point at their pages here. */
+const DOC_LINKS: Record<string, string> = Object.fromEntries([...(Object.keys(LEGAL_DOCS) as LegalDoc[]).flatMap(d => [
   [`${LEGAL_DOCS[d].file}.md`, `/legal/${d}?lang=en`], [`${LEGAL_DOCS[d].file}.es.md`, `/legal/${d}?lang=es`],
-]));
+]), [`${GUIDE.file}.md`, "/docs?lang=en"], [`${GUIDE.file}.es.md`, "/docs?lang=es"]]);
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
@@ -129,6 +144,7 @@ main{background:var(--panel);border:1px solid var(--line);border-radius:12px;ove
 h1{font-size:1.75rem;line-height:1.25}h2{font-size:1.25rem;margin-top:2rem}h3{font-size:1.05rem}
 table{border-collapse:collapse;width:100%;font-size:.9375rem;table-layout:fixed}
 th,td{border:1px solid var(--line);padding:.4rem .5rem;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+.guide th:first-child{width:36%}.guide th:last-child{width:22%}
 code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9em;overflow-wrap:anywhere}
 footer{color:var(--muted);font-size:.875rem}
 `;
@@ -138,37 +154,45 @@ const UI = {
   es: { back: "Inicio", other: "Read in English", docs: "Páginas legales" },
 } as const;
 
-/** The public pages, for search engines: the front page and each legal page in
- *  both languages. Nothing that needs a sign-in is listed. */
+/** The public pages, for search engines: the front page, and the guide and each
+ *  legal page in both languages. Nothing that needs a sign-in is listed. */
 export function sitemapXml(publicUrl: string): string {
   const base = publicUrl.replace(/\/+$/, "");
-  const url = (d: string, l: LegalLang) => esc(`${base}/legal/${d}?lang=${l}`);
+  const url = (at: string, l: LegalLang) => esc(`${base}/${at}?lang=${l}`);
   const entry = (d: string, l: LegalLang) => `<url><loc>${url(d, l)}</loc>${(["en", "es"] as const).map(x =>
     `<xhtml:link rel="alternate" hreflang="${x}" href="${url(d, x)}"/>`).join("")}</url>`;
   return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
 <url><loc>${esc(base)}/</loc></url>
 <url><loc>${esc(base)}/demo</loc></url>
-${Object.keys(LEGAL_DOCS).flatMap(d => [entry(d, "en"), entry(d, "es")]).join("\n")}
+${["docs", ...Object.keys(LEGAL_DOCS).map(d => `legal/${d}`)].flatMap(d => [entry(d, "en"), entry(d, "es")]).join("\n")}
 </urlset>
 `;
 }
 
 export function legalPage(docsDir: string, doc: LegalDoc, lang: LegalLang, theme: LegalTheme = null): string {
+  return publicPage(`/legal/${doc}`, LEGAL_DOCS[doc].title[lang], legalMarkdown(docsDir, doc, lang), lang, theme);
+}
+
+export function guidePage(docsDir: string, lang: LegalLang, sharing: boolean, theme: LegalTheme = null): string {
+  return publicPage("/docs", GUIDE.title[lang], guideMarkdown(docsDir, lang, sharing), lang, theme);
+}
+
+function publicPage(at: string, title: string, md: string, lang: LegalLang, theme: LegalTheme): string {
   const ui = UI[lang];
   const other: LegalLang = lang === "en" ? "es" : "en";
-  // Moving between the legal pages keeps the look the app passed in.
+  // Moving between these pages keeps the look the app passed in.
   const keep = theme ? `&amp;theme=${theme}` : "";
   const links = (Object.keys(LEGAL_DOCS) as LegalDoc[]).map(d =>
-    `<a href="/legal/${d}?lang=${lang}${keep}"${d === doc ? ' aria-current="page"' : ""}>${esc(LEGAL_DOCS[d].title[lang])}</a>`).join("");
-  const body = renderMarkdown(legalMarkdown(docsDir, doc, lang))
-    .replace(/href="(\/legal\/[a-z]+\?lang=(?:en|es))"/g, `href="$1${keep}"`);
+    `<a href="/legal/${d}?lang=${lang}${keep}"${at === `/legal/${d}` ? ' aria-current="page"' : ""}>${esc(LEGAL_DOCS[d].title[lang])}</a>`).join("");
+  const body = renderMarkdown(md)
+    .replace(/href="(\/(?:legal\/[a-z]+|docs)\?lang=(?:en|es))"/g, `href="$1${keep}"`);
   return `<!doctype html>
 <html lang="${lang}"${theme ? ` data-theme="${theme}"` : ""}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(LEGAL_DOCS[doc].title[lang])} · Selective Memory</title>
+<title>${esc(title)} · Selective Memory</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
 <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -177,9 +201,9 @@ export function legalPage(docsDir: string, doc: LegalDoc, lang: LegalLang, theme
 <body>
 <header>
 <a class="home" href="/">${logoSvg()}${esc(ui.back)}</a>
-<a href="/legal/${doc}?lang=${other}${keep}" lang="${other}" hreflang="${other}">${esc(ui.other)}</a>
+<a href="${at}?lang=${other}${keep}" lang="${other}" hreflang="${other}">${esc(ui.other)}</a>
 </header>
-<main>
+<main${at === "/docs" ? ' class="guide"' : ""}>
 ${body}
 </main>
 <footer><nav aria-label="${esc(ui.docs)}">${links}</nav></footer>

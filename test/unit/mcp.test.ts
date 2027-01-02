@@ -16,10 +16,10 @@ async function toolsFor(canWrite: boolean, sharing = false) {
   return tools.map(t => t.name).sort();
 }
 
-test("exactly the thirty-three brain tools are offered, and no operator tools", async () => {
+test("exactly the thirty-one brain tools are offered, and no operator tools", async () => {
   const names = await toolsFor(true);
   assert.deepEqual(names, [...TOOL_NAMES].sort());
-  assert.equal(names.length, 33);
+  assert.equal(names.length, 31);
   // Backups, migrations, session scopes and the regular brain's self-model and
   // dream commit step stay out of the public brain. Its one dream tool only
   // stages guesses for the owner; nothing approves them from an app.
@@ -43,10 +43,10 @@ test("a read-only connection gets no tools that change anything", async () => {
   assert.deepEqual(await toolsFor(false, true), [...READ_ONLY_TOOL_NAMES, ...READ_ONLY_SHARE_TOOL_NAMES].sort());
 });
 
-test("share tools appear only with sharing on, and no app can accept a friendship or accept everything", async () => {
+test("friend and share tools appear only with sharing on, and no app can accept a friendship or accept everything", async () => {
   const on = await toolsFor(true, true);
   assert.deepEqual(on, [...TOOL_NAMES, ...SHARE_TOOL_NAMES].sort());
-  assert.ok(!(await toolsFor(true)).some(n => n.includes("share")));
+  for (const canWrite of [true, false]) assert.deepEqual((await toolsFor(canWrite)).filter(n => /friend|share/.test(n)), []);
   for (const n of on) assert.ok(!/friend.*(accept|approve)|accept_all|share_all|accept_every/.test(n), n);
   assert.ok(on.every(n => !/omega/i.test(n)));
 });
@@ -71,6 +71,10 @@ test("wake lists at most three waiting items, newest first, then a count, in fix
   assert.match(lines[3], /^- shared memory \[sed\] from "@ed"/);
   assert.equal(lines[4], "- and 2 more (brain_friends_list and brain_shares_list)");
   assert.deepEqual(formatWakeNotices([], [], { items: [], more: 0 }), []);
+  // With sharing off an app has no friend tools, so the line names the web app instead of one.
+  const off = formatWakeNotices([1, 2, 3, 4].map(d => req(`u${d}`, d)), [], { items: [], more: 0 }, { friendRequests: 1, shares: 0 }, false);
+  assert.ok(off.includes("- and 1 more (on the Friends screen of the web app)"), off.join("\n"));
+  assert.doesNotMatch(off.join("\n"), /brain_/);
   const loud = formatWakeNotices([], [], { items: [
     { id: "s1", from: { ...person("ann"), nickname: "Mom" }, accepted_by: "Chat\n<<<x>>>", accepted_at: null, undone: false },
     { id: "s2", from: person("bo"), accepted_by: "Chat", accepted_at: null, undone: true },

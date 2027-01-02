@@ -350,17 +350,20 @@ export class Brain {
    *  vector once this request's backfill is done. Otherwise the 384-number
    *  vectors, which every cue always has, with the rule recall had before: a
    *  cue still waiting for its larger vector, or a failed backfill, never makes
-   *  a memory unrecallable. */
-  private async queryVector(text: string, lane: "sweep" | "recall"): Promise<QueryVector> {
+   *  a memory unrecallable. With readOnly nothing is backfilled: while a cue
+   *  waits, the text isn't sent at all and the 384-number vectors match it. */
+  private async queryVector(text: string, lane: "sweep" | "recall", readOnly = false): Promise<QueryVector> {
     const recall = this.opts.recall;
     if (recall && recallStarted(recall) && await mayUseOpenAI(this.db, this.ownerId)) {
       // The answer was read just now, so it covers the first request; a retry
       // reads it again.
       let fresh = true;
       const allowed = () => fresh ? !(fresh = false) : mayUseOpenAI(this.db, this.ownerId);
+      // Any doubt about what is missing counts as missing.
+      if (readOnly && await missingCues(this.db, { owner: this.ownerId, limit: 1 }).then(c => c.length > 0, () => true)) return this.baseVector(text);
       const [query, fill] = await Promise.allSettled([
         recall.embedder.embedMany([text], lane, { allowed, reserve: tokens => this.withinCeiling(tokens) }),
-        this.fillLargeVectors(BACKFILL_PER_SWEEP),
+        readOnly ? { saved: 0, remaining: false } : this.fillLargeVectors(BACKFILL_PER_SWEEP),
       ]);
       if (fill.status === "rejected")
         console.error(`recall backfill skipped: ${fill.reason instanceof Error ? fill.reason.message : String(fill.reason)}`);
@@ -605,12 +608,14 @@ export class Brain {
     return { ...rest, cues: memory_cues ?? [] } as Memory;
   }
 
-  /** Deliberate search: exact words in summaries or cues, plus meaning. */
-  async search(query: string, limit = 10): Promise<RecallHit[]> {
+  /** Deliberate search: exact words in summaries or cues, plus meaning. With
+   *  readOnly it writes nothing of the account's (queryVector), as brain_recall
+   *  says of itself: new cues get their larger vector at the next sweep. */
+  async search(query: string, limit = 10, opts: { readOnly?: boolean } = {}): Promise<RecallHit[]> {
     const q = query.trim().slice(0, 500);
     if (!q) return [];
     const byId = new Map<string, RecallHit>();
-    let qv = await this.queryVector(q, "recall");
+    let qv = await this.queryVector(q, "recall", opts.readOnly);
     const searchCues = (words: boolean) => this.db.rpc("brain_match_cues", {
       p_owner: this.ownerId, p_embedding: qv.vec ? toPgVector(qv.vec) : null,
       p_message_norm: normalizeText(q), p_threshold: Math.max(0.2, this.opts.semanticThreshold - 0.15), p_limit: limit,

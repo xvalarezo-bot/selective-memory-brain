@@ -10,7 +10,7 @@ import type { NextFunction, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { connect } from "./db.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { LEGAL_DOCS, legalLang, legalPage, legalTheme, sitemapXml, type LegalDoc } from "./legal.js";
+import { LEGAL_DOCS, guidePage, legalLang, legalPage, legalTheme, sitemapXml, type LegalDoc } from "./legal.js";
 import { AcceptCache, DISCLAIMER_REQUIRED, DISCLAIMER_VERSION, acceptProblem, acceptStatus, recordAccept, type DisclaimerLang, type DisclaimerScreen } from "./disclaimer.js";
 import { LEGAL_REQUIRED, LegalCache, legalProblem, legalStatus, recordLegal, type LegalScreen } from "./legal-consent.js";
 import { OPENAI_CONSENT_VERSION, answerProblem, checkAnswers, clearOpenAIVectors, consentReadable, consentStatus, lookAtAnswers, recordNo, recordYes } from "./openai-consent.js";
@@ -210,6 +210,13 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
     res.type("html").set({ "Content-Language": lang, "Cache-Control": "public, max-age=300", Vary: "Accept-Language" }).send(html);
   });
 
+  // How to connect an app, and every tool this server offers: public, like the pages above.
+  app.get("/docs", (req, res) => {
+    const lang = legalLang(req.query.lang, req.get("accept-language"));
+    res.type("html").set({ "Content-Language": lang, "Cache-Control": "public, max-age=300", Vary: "Accept-Language" })
+      .send(guidePage(docsDir, lang, !!cfg.sharing, legalTheme(req.query.theme)));
+  });
+
   // For search engines: the public pages, and where the list of them is.
   app.get("/sitemap.xml", (_req, res) => {
     res.type("application/xml").set("Cache-Control", "public, max-age=86400").send(sitemapXml(cfg.publicUrl));
@@ -310,7 +317,7 @@ export function createApp({ cfg, db: givenDb, embedder: givenEmbedder, recallEmb
       projects: projectsFor(caller.ownerId, brain), links: linksFor(caller.ownerId, brain),
       // Named for the owner by the connection, never by what the app calls itself in this call.
       library: libraryFor(caller.ownerId, { grantId: caller.grantId, tokenId: caller.tokenId, name: boundActor(undefined, actorFromLabel(caller.label), unverifiedName) }),
-      dreams: dreamsFor(caller.ownerId, brain), dreamConfig: cfg.dreams, defaultActor: actorFromLabel(caller.label), unverifiedName, canWrite: caller.canWrite,
+      dreams: dreamsFor(caller.ownerId, brain), dreamConfig: cfg.dreams, defaultActor: actorFromLabel(caller.label), unverifiedName, canWrite: caller.canWrite, publicUrl: cfg.publicUrl,
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => { void transport.close(); void server.close(); });

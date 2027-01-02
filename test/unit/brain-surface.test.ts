@@ -28,7 +28,7 @@ const BRAIN_EXPORTS = [
 ];
 const MCP_EXPORTS = [
   "INSTRUCTIONS", "READ_ONLY_SHARE_TOOL_NAMES", "READ_ONLY_TOOL_NAMES", "SERVER_NAME", "SERVER_VERSION",
-  "SHARE_TOOL_NAMES", "TOOL_NAMES", "boundActor", "createMcpServer", "formatWakeNotices", "personLabel", "wakeNotices",
+  "SHARE_TOOL_NAMES", "TOOL_NAMES", "boundActor", "createMcpServer", "formatWakeNotices", "instructionsFor", "personLabel", "wakeNotices",
 ];
 
 test("every public Brain method and static formatter is still on Brain", () => {

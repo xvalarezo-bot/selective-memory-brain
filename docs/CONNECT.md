@@ -1,5 +1,8 @@
 # Connecting AI apps
 
+The web app has a shorter guide for people who just want to connect, with every tool listed, at
+`/docs` ([GUIDE.md](GUIDE.md)). This page has the details.
+
 Your brain speaks the [Model Context Protocol](https://modelcontextprotocol.io) over HTTP at:
 
 ```
@@ -36,9 +39,12 @@ you have before you save. Connect the apps you use again afterwards.
 
 Read-only connections only get `brain_wake`, `brain_sweep`, `brain_recall`, `brain_recall_deep`,
 `brain_timeline`, `brain_status`, `brain_memory_cue_audit`, `brain_todo_list`, `brain_project_list`,
-`brain_project_read`, `brain_link_list`, `brain_library_list` and `brain_room_read`.
+`brain_project_read`, `brain_link_list`, `brain_library_list` and `brain_room_read`. While the server has
+sharing on, they also get `brain_friends_list`, `brain_shares_list` and `brain_share_preview`.
 They change nothing of yours: recalling doesn't strengthen a memory, reminders aren't used up, and reading a
-meeting room leaves no trace in it. The one thing such a connection can leave is a request for you to answer (next).
+meeting room leaves no trace in it. Such a connection leaves two things: a note that its chat started and which memories
+that chat was shown, so your next app can say when the last chat was and nothing is repeated, and a request for you to
+answer (next).
 
 **Listing your whole library.** An app can go through every active and archived memory with `brain_library_list`, but
 only after you say yes, each time. It asks, and the request waits for you on the **Review** screen for 24 hours. Your yes is for that
