@@ -239,7 +239,7 @@ export class BrainRestore {
   /** Keep the receipt of a chunk whose memories were all here already. */
   private async saveEmptyChunk(at: { run: string; piece: number; chunk: number; claim: string }, map: ChunkEntry[]) {
     const { data, error } = await this.db.rpc("import_chunk_write", {
-      p_owner: this.ownerId, p_max: this.opts.maxMemories ?? 0, p_actor: "import", p_ops: [],
+      p_owner: this.ownerId, p_max: 0, p_actor: "import", p_ops: [],   // adds no memory
       p_run: at.run, p_piece: at.piece, p_chunk: at.chunk, p_claim: at.claim, p_map: map,
     });
     fail("save restore receipt", error);
@@ -330,7 +330,7 @@ export class BrainRestore {
   private restoreFailure(piece: number, code: RestoreErrorCode): RestoreFailure {
     const at = `piece ${piece + 1}`;
     if (code === "cap_full") return { piece, code, final: true, message:
-      `this brain holds at most ${this.opts.maxMemories} active memories, so the restore stopped at ${at}. Archive some memories, then import the same file again to carry on.` };
+      `this brain was full, so the restore stopped at ${at}. Archive some memories, then import the same file again to carry on.` };
     if (code === "paused") return { piece, code, final: true, message:
       `memory is paused, so the restore stopped at ${at}. Resume it on this page, then import the same file again to carry on.` };
     return { piece, code, final: false, message: `${at} could not be saved this time; it is tried again` };
@@ -674,6 +674,13 @@ export class BrainRestore {
       .select("id, state, version, source, lang, decided_at")
       .eq("owner_id", this.ownerId).order("decided_at", { ascending: true }).order("id", { ascending: true })
       .range(from, to), "export answers about OpenAI");
+    // The plan, as this server has it. Nobody can import one.
+    const { data: bought, error: planErr } = await this.db.from("billing_accounts")
+      .select("customer_id, status, paid, amount, currency, every, every_count, period_end, ends_at, checked_at").eq("owner_id", this.ownerId);
+    fail("export plan", planErr);
+    const { data: place, error: placeErr } = await this.db.from("billing_places").select("n, given_at").eq("owner_id", this.ownerId);
+    fail("export plan", placeErr);
+    const plan = [...(place ?? []).map(p => ({ free_for_good: true, place: p.n, since: p.given_at })), ...(bought ?? [])];
     // Meeting rooms and every turn in them. Import does not restore them.
     const rooms = await pageAll<Record<string, unknown>>((from, to) => this.db.from("rooms")
       .select("id, topic, state, opened_by, opened_at, chair_approved_at, closed_at, closed_by, summary_memory_id, invited")
@@ -693,7 +700,7 @@ export class BrainRestore {
     fail("export profile", profileErr);
     return {
       exported_at: new Date().toISOString(), format: "selective-memory-brain/v2", count: memories.length, memories, todos, projects, project_log,
-      memory_links, dream_proposals, shared, disclaimer_acceptances, legal_acceptances, openai_consent_log, rooms, room_turns, brain_settings: settings ?? [], profiles: profile ?? [],
+      memory_links, dream_proposals, shared, disclaimer_acceptances, legal_acceptances, openai_consent_log, plan, rooms, room_turns, brain_settings: settings ?? [], profiles: profile ?? [],
     };
   }
 }

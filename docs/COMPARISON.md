@@ -11,7 +11,7 @@ December 2026 and change often, so check each product's own site.
 | Web app to browse and edit | Yes | Yes | Cloud plan | Dashboard | Desktop and mobile app |
 | Connect AI apps | MCP with OAuth, read-only option | Claude Code | MCP, read-only option | SDKs and MCP | Community plugins |
 | Self-host for free | Yes (MIT) | No | Yes (AGPL) | Open-source core | App is free, sync is paid |
-| Paid hosted plan | Not yet | Yes | Yes | Yes | Sync and Publish |
+| Paid hosted plan | Optional, off by default | Yes | Yes | Yes | Sync and Publish |
 
 Others we looked at: **Zep** and **Letta** (memory for agent developers), **Supermemory** (hosted
 memory, broad recall), **Alma** (a full memory app with quick setup).
@@ -43,8 +43,8 @@ a cue in words or in meaning.
 **Meeting rooms** let several AI apps work through one question with you as chair, and save the
 outcome as a memory. We didn't find this elsewhere.
 
-## Room for a paid tier later
+## A paid plan, if you run it for others
 
-The project is free to self-host. A hosted version could add a paid tier the way Obsidian and
-Basic Memory do (hosting, sync, higher limits). The server already has a per-account memory cap
-(`MAX_MEMORIES_PER_ACCOUNT`) for a free tier; there is no billing code.
+The project is free to self-host, with nothing held back. Whoever hosts it for other people can turn on a paid
+plan that raises one limit, how many memories an account holds ([DEPLOY.md](DEPLOY.md#charging-for-a-plan)). It is off
+unless the host sets it up.

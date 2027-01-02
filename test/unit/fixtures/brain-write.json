@@ -4074,7 +4074,7 @@
     ],
     "error": {
       "kind": "BrainError",
-      "message": "this brain holds at most 3 active memories, so nothing in this write was saved; archive some first",
+      "message": "this brain holds at most 3 active memories, so nothing in this write was saved; archive some first (ones that wait for review count too)",
       "status": 403
     }
   },

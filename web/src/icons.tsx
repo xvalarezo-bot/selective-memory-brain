@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 
 export type IconName =
   | "memories" | "recall" | "review" | "status" | "todos" | "projects" | "rooms" | "friends" | "shared"
-  | "connect" | "privacy" | "more" | "profile" | "search" | "link" | "lock" | "sun" | "moon" | "auto"
+  | "connect" | "plan" | "privacy" | "more" | "profile" | "search" | "link" | "lock" | "sun" | "moon" | "auto"
   | "back" | "expand" | "dots" | "open" | "chevron" | "plus"
   | "step_todo" | "step_in_progress" | "step_done";
 
@@ -19,6 +19,7 @@ const PATHS: Record<IconName, ReactNode> = {
   friends: <><circle cx="9" cy="8" r="3" /><path d="M3.5 19a5.5 5.5 0 0 1 11 0" /><circle cx="17" cy="9" r="2.3" /><path d="M15.5 14.2A4.5 4.5 0 0 1 21 18.5" /></>,
   shared: <><path d="M12 15V4M8 8l4-4 4 4" /><path d="M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" /></>,
   connect: <><path d="M9 7V3M15 7V3" /><path d="M6 7h12v3a6 6 0 0 1-12 0z" /><path d="M12 16v5" /></>,
+  plan: <><rect x="3.5" y="6" width="17" height="12" rx="2" /><path d="M3.5 10h17M7 14.5h4" /></>,
   privacy: <><path d="M12 3 5 6v5.5c0 4.2 3 7.8 7 9.5 4-1.7 7-5.3 7-9.5V6z" /><path d="m9 12 2.2 2.2L15.5 10" /></>,
   more: <><circle cx="5.5" cy="12" r="1.4" /><circle cx="12" cy="12" r="1.4" /><circle cx="18.5" cy="12" r="1.4" /></>,
   profile: <><circle cx="12" cy="8.5" r="3.5" /><path d="M5 20a7 7 0 0 1 14 0" /></>,

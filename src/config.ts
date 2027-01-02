@@ -2,6 +2,7 @@
 
 import type { RecallProvider } from "./embeddings.js";
 import { DEFAULT_SPEND, type SpendLimits } from "./openai-spend.js";
+import { billingConfig, type BillingConfig } from "./billing.js";
 
 export interface AppConfig {
   port: number;
@@ -20,6 +21,8 @@ export interface AppConfig {
   accessTokenTtlSeconds: number;
   refreshTokenTtlSeconds: number;
   maxMemories: number;          // 0 = unlimited
+  /** The paid plan (BILLING, STRIPE_*). Left out or null: there is none, and maxMemories is everyone's. */
+  billing?: BillingConfig | null;
   maxOpenTodos: number;         // open (and waiting) to-dos per account; 0 = unlimited
   maxActiveProjects: number;    // active (and waiting) projects per account; 0 = unlimited
   maxLinks: number;             // memory links per account (and waiting); 0 = unlimited
@@ -300,6 +303,7 @@ export function loadConfig(): AppConfig {
     accessTokenTtlSeconds: num("OAUTH_ACCESS_TOKEN_TTL", 3600, 60, 60 * 60 * 24 * 30),
     refreshTokenTtlSeconds: num("OAUTH_REFRESH_TOKEN_TTL", 60 * 60 * 24 * 90, 3600, 60 * 60 * 24 * 365),
     maxMemories: accountCaps().maxMemories,
+    billing: billingConfig(accountCaps().maxMemories),
     maxOpenTodos: num("MAX_OPEN_TODOS_PER_ACCOUNT", 500, 0, 1_000_000),
     maxActiveProjects: num("MAX_ACTIVE_PROJECTS_PER_ACCOUNT", 20, 0, 10_000),
     maxLinks: accountCaps().maxLinks,

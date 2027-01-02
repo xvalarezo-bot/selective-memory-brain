@@ -26,6 +26,7 @@ const OWNED: Record<string, string[]> = {
   friend_sent: ["sender_id", "target_id"], memory_shares: ["sender_id", "recipient_id"], social_attempts: ["owner_id"],
   import_runs: ["owner_id"], import_run_pieces: ["owner_id"], import_run_chunks: ["owner_id"],
   migration_runs: ["owner_id"], migration_map: ["owner_id"], migration_links: ["owner_id"], migration_todos: ["owner_id"],
+  billing_accounts: ["owner_id"], billing_places: ["owner_id"],
   legal_acceptances: ["owner_id"], disclaimer_acceptances: ["owner_id"], openai_consent: ["owner_id"], openai_consent_log: ["owner_id"], openai_consent_nos: ["owner_id"],
   oauth_codes: ["owner_id"],
 };

@@ -435,10 +435,83 @@ the tool is gone, and a yes being used just runs out within its hour. With the s
 migration in again brings none back. A page on its way when the script runs is finished first; the next one is refused. An answer pressed in
 Review at that moment says that the request isn't waiting any more.
 
+`20270202000000_billing` goes in before the server. It adds two tables for the paid plan, and gives the 10 earliest accounts with a
+confirmed email their places, which keep them free for good; the next accounts get what is left of the 10 as they confirm theirs. It
+limits nobody and sells nothing. It waits at most 5 seconds for sign-ups under way and stops with an error, changing nothing, if that
+is too short: run it again. The server already running never uses the tables. In the other order the app works, and only the export
+fails until the migration is there. Rebuild the backup job after it ([BACKUP.md](BACKUP.md), format 6), or the next backup stops.
+
+To undo it, put the server before this one back, then run `supabase/rollback/20270202000000_billing_down.sql`. It refuses while
+anyone has a plan that hasn't ended, and its first lines say how to keep the list of the first 10.
+
+## Charging for a plan
+
+Off until you set `BILLING=on`, and every account then keeps the full limit. What the plan is, once on:
+
+| | Free | Paid, $9 a month or $90 a year | The first 10 accounts |
+|---|---|---|---|
+| Active and waiting memories | `FREE_MAX_MEMORIES` (1,000) | `MAX_MEMORIES_PER_ACCOUNT` (10,000) | the same as paid, free for good |
+| Everything else | the same | the same | the same |
+
+The prices are in `src/billing.ts` (`PLAN`), because the app shows them; the server sells nothing if Stripe's price says otherwise.
+Who the first 10 are, in the SQL editor:
+`select p.n, u.email, u.created_at from public.billing_places p left join auth.users u on u.id = p.owner_id order by p.n`.
+A place whose account was deleted stays used, without an email.
+
+**Before you turn it on**
+
+1. Decide the refund rule. `BILLING_REFUND_DAYS` is what the refunds page and the plan page promise, in both languages, and you give
+   refunds by hand at Stripe. `0` says that a period that has started isn't refunded.
+2. Fill in the business name and address on the legal pages (see [above](#legal-pages-and-who-accepted-them)).
+3. Look into sales tax and VAT. Nothing here adds or collects any: people pay the price shown.
+4. Say it in the app first. Deploy this version with `BILLING` unset: the Terms and the Privacy Policy that come with it speak of the plan,
+   and everyone sees the note about them.
+
+**At Stripe**, first all of it in a sandbox, then again with the live account:
+
+1. One product with two prices in US dollars: $9 every month and $90 every year. Keep both ids (`price_...`).
+2. A restricted key that can **write** Customers, Subscriptions, Checkout Sessions and Customer portal, and **read** Prices, Charges and
+   Disputes. Nothing else.
+3. Settings > Billing > Customer portal: let people change their card, see invoices and cancel at the end of the period. Leave switching
+   plans off. Save it once, or the "Open at Stripe" button fails.
+4. Settings > Billing > Subscriptions and emails: when every retry of a payment has failed, cancel the subscription. Turn on the emails for
+   receipts, failed payments and renewals.
+5. A webhook endpoint at `https://your-server/stripe/webhook`, with **snapshot** events (not thin ones):
+   `customer.subscription.created`, `.updated`, `.deleted`, `.paused` and `.resumed`, `customer.deleted`, `invoice.paid`,
+   `invoice.payment_failed`, `charge.refunded`, `charge.dispute.created`, `.updated`, `.closed`, `.funds_withdrawn` and
+   `.funds_reinstated`. Keep its signing secret (`whsec_...`).
+
+**Turning it on** (Cloud Run; the two secrets go in Secret Manager first):
+
+```bash
+gcloud run services update <service> --region <region> \
+  --update-secrets STRIPE_SECRET_KEY=<secret-name>:latest,STRIPE_WEBHOOK_SECRET=<secret-name>:latest \
+  --update-env-vars BILLING=on,BILLING_REFUND_DAYS=<days>,STRIPE_PRICE_MONTHLY=<price id>,STRIPE_PRICE_YEARLY=<price id>
+npm run check:deploy -- https://your-server
+```
+
+A server with a setting missing or in the wrong shape doesn't start, so Cloud Run keeps the one before it, and the log names the
+setting. Then buy the plan once yourself, with an account that isn't one of the first 10, cancel it in the app and refund it at Stripe.
+
+**Afterwards**
+
+- **Turning it off**: `BILLING=off` and leave the `STRIPE_` settings in. Nobody new can buy and nobody is limited. Whoever pays goes on
+  paying until they cancel or you do it at Stripe, and can still see, cancel and delete in the app.
+- **A refund**: give back the whole payment at Stripe, and cancel the subscription there too; a refund alone turns the plan off here but
+  doesn't stop the next payment. Part of a payment given back changes nothing here.
+- **Deleting an account from the Supabase dashboard** doesn't end its plan. Delete its customer at Stripe first. In the app both happen
+  together. If one was missed, the log says so, with the customer's id, at Stripe's next event about it.
+- **After a rebuild from a backup**, the plans are as they were then. Each one is read from Stripe again at its next event, or
+  three days after the end of its period at the latest. Somebody who paid after the backup gets the plan back with Stripe's next event;
+  in the Stripe dashboard you can send an old event again.
+- **If the log says** that an account has a second customer, look at Stripe for two customers with the same `account` in their metadata, and
+  cancel and refund the one the app doesn't show.
+
 ## Limits for a shared server
 
 `MAX_MEMORIES_PER_ACCOUNT` caps active memories per account. It defaults to 10000; only an explicit
-0 means no cap. There is no billing in this project; the cap keeps one account from filling the database.
+0 means no cap. It keeps one account from filling the database. With the paid plan on, a free account has a smaller one:
+see [Charging for a plan](#charging-for-a-plan).
 Each account also has rate limits, counted across all of its tokens, sessions and server instances:
 `RATE_LIMIT_API_PER_MINUTE` (600 web API requests), `RATE_LIMIT_MCP_PER_MINUTE` (600 MCP messages; a batch counts
 each one in it, up to 100, and one larger than this limit never fits),

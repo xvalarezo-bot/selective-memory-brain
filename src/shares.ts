@@ -13,7 +13,8 @@
 // database, in one transaction, that the two are friends and neither has
 // blocked the other.
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { BrainError, isUuid, type Brain } from "./brain.js";
+import { BrainError, isUuid, type Brain, type BrainOptions } from "./brain.js";
+import { brainFull, memoryLimit } from "./brain-core.js";
 import { toPgVector, type Embedder } from "./embeddings.js";
 import { cueProblem, normalizeText, oneLine } from "./text.js";
 import type { Person, Social } from "./social.js";
@@ -95,7 +96,7 @@ export class Shares {
     private embedder: Embedder,
     private social: Social,
     private brain: Brain,
-    private opts: { maxMemories?: number } = {},
+    private opts: Pick<BrainOptions, "maxMemories" | "planLimit"> = {},
   ) {}
 
   /** These accounts as this one knows them: handle, and its own nickname for friends. */
@@ -330,10 +331,11 @@ export class Shares {
       cues = texts.map((t, i) => ({ text: t.text, norm: normalizeText(t.text), auto: t.auto, embedding: toPgVector(vectors[i]) }));
     }
 
+    const max = await memoryLimit(this.opts);
     const { data, error: accErr } = await this.db.rpc("share_accept", {
       p_owner: this.ownerId, p_share: id, p_actor: actor, p_stage: stage, p_announce: by.fromApp,
       p_summary: summary, p_summary_norm: summaryNorm, p_body: body, p_salience: Math.min(Number(row.salience), SHARE_SALIENCE_CAP),
-      p_cues: cues, p_max: this.opts.maxMemories ?? 0,
+      p_cues: cues, p_max: max,
     });
     // A plain memory written with the same summary at the same moment can still
     // meet the unique index first; that is the same answer as a duplicate.
@@ -346,7 +348,7 @@ export class Shares {
       case "staged": return { result: "staged" };
       case "paused": throw paused();
       case "duplicate": throw new BrainError(DUPLICATE, 409);
-      case "full": throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories; archive some first`, 403);
+      case "full": throw new BrainError(brainFull(max), 403);
       case "not_found": throw new BrainError(SHARE_NOT_FOUND, 404);
       default: throw new Error(`accept share: unexpected outcome ${out?.outcome}`);
     }

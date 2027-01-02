@@ -1,6 +1,6 @@
 # Términos
 
-Última actualización: 2026-12-31
+Última actualización: 2027-01-03
 
 Estos términos son el acuerdo entre tú y las personas que operan este servicio de Selective Memory
 ("nosotros"). Los aceptas al marcar su casilla cuando creas una cuenta; la
@@ -66,9 +66,17 @@ Cuando compartes un recuerdo con un amigo y lo acepta, su copia es suya. No pued
 
 ## Precio
 
-Selective Memory es gratis durante la beta. No hay plan de pago, no pedimos tarjeta y nada de lo que
-hagas en la app puede generarte un cobro. Si algún día ofrecemos un plan de pago, será tu decisión, y verás el
-precio, cada cuánto se renueva y cómo cancelar antes de pagar. Consulta [Reembolsos y cancelación](REFUNDS.es.md).
+Una cuenta es gratis y nunca se vuelve de pago por sí sola. Podemos ofrecer un plan de pago, y limitar cuántos
+recuerdos caben en una cuenta gratis mientras lo hacemos. [Reembolsos y cancelación](REFUNDS.es.md) dice qué vale hoy:
+si hay un plan de pago, su precio, el límite gratis y cómo funcionan los reembolsos. Las primeras 10 cuentas que
+confirmaron su correo son gratis para siempre, con el límite del plan de pago.
+
+En el límite gratis no se borra nada, y todo lo que tienes sigue funcionando. Los recuerdos nuevos se rechazan
+hasta que archives o borres algunos, o tomes el plan.
+
+Si compras el plan, pagas en una página de Stripe. Se renueva solo cada mes o cada año, según elegiste, al precio
+que viste, hasta que canceles. Cancelas en la app, en Tu plan, y conservas el plan hasta que termina el período que
+pagaste. Si un pago nunca se completa, el plan termina y la cuenta vuelve a ser gratis.
 
 ## Terminar
 

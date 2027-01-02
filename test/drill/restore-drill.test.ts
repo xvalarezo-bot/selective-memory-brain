@@ -84,6 +84,7 @@ let anaMemories: string[] = [];
 let before_: Map<string, string>;
 let backupFile = "";
 let resetLinkHash = "";
+let places = "";
 
 /** Asks Supabase Auth to accept an emailed password-reset link by its token. */
 const useResetLink = (tokenHash: string) => fetch(`${api}/auth/v1/verify`, {
@@ -179,6 +180,12 @@ test("a brain full of synthetic accounts: memories, cues, links, friends, projec
   // Cyd's account is from before sign-up wrote a settings row, so its Review is on: the restore must not give it one.
   cyd = (await signUp()).id;
   sql(`delete from public.brain_settings where owner_id = '${cyd}'`);
+  // Ben pays for the plan; ana and ben are among the first 10, and so was an account that is gone by now.
+  sql(`insert into public.billing_accounts (owner_id, customer_id, status, live, paid, amount, currency, every, every_count, period_end, asked, saved, checked_at)
+    values ('${ben.id}', 'cus_${word}', 'active', true, true, 900, 'usd', 'month', 1, now() + interval '20 days', 3, 3, now())`);
+  sql("delete from public.billing_places");
+  sql(`insert into public.billing_places (n, owner_id) values (1, '${ana.id}'), (2, null), (3, '${ben.id}')`);
+  places = sql("select string_agg(n || ':' || coalesce(owner_id::text, 'gone'), ' ' order by n) from public.billing_places");
   // Ana asks for a password reset and the link sits unused in her mail.
   const link = await admin().auth.admin.generateLink({ type: "recovery", email: ana.email });
   assert.equal(link.error, null);
@@ -186,7 +193,7 @@ test("a brain full of synthetic accounts: memories, cues, links, friends, projec
   assert.ok(resetLinkHash);
 
   for (const t of ["memories", "memory_cues", "memory_links", "friendships", "profiles", "todos", "projects", "project_log",
-                   "rooms", "room_turns", "access_tokens", "friend_invites", "brain_settings", "disclaimer_acceptances", "legal_acceptances", "openai_consent", "openai_consent_nos", "openai_consent_log", "brain_sessions", "session_recalls"])
+                   "rooms", "room_turns", "access_tokens", "friend_invites", "brain_settings", "disclaimer_acceptances", "legal_acceptances", "openai_consent", "openai_consent_nos", "openai_consent_log", "brain_sessions", "session_recalls", "billing_accounts", "billing_places"])
     assert.ok(rows(`public.${t}`) > 0, `seeded rows in ${t}`);
 });
 
@@ -292,6 +299,9 @@ test("a fresh project rebuilt from the backup has every kept row, and nothing of
   assert.equal(sql(`select paused from public.brain_settings where owner_id = '${ben.id}'`), "t", "ben's brain is still paused");
   assert.deepEqual([rows(`auth.users where id = '${cyd}'`), rows(`public.brain_settings where owner_id = '${cyd}'`)], [1, 0], "cyd is back, still without a settings row");
   assert.equal(rows("pg_trigger where tgname = 'settings_at_sign_up' and tgenabled = 'O'"), 1, "and sign-up writes one for new accounts");
+  // Loading the accounts gave nobody a place: the list is the one from before, and the next account gets the next one.
+  assert.equal(sql("select string_agg(n || ':' || coalesce(owner_id::text, 'gone'), ' ' order by n) from public.billing_places"), places);
+  assert.equal(rows("pg_trigger where tgname = 'billing_place_take' and tgenabled = 'O'"), 1);
   assert.equal(rows(`auth.users where coalesce(recovery_token, '') <> '' or coalesce(confirmation_token, '') <> ''
     or coalesce(email_change_token_new, '') <> '' or coalesce(email_change_token_current, '') <> ''
     or coalesce(reauthentication_token, '') <> ''`), 0, "every emailed link's token is cleared");

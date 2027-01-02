@@ -12,7 +12,7 @@ import type { BrainOptions } from "./brain.js";
 import { clampUnit, cueProblem, normalizeText, oneLine } from "./text.js";
 import { CLAIM_KINDS, clampSigned, type UnmergedStep } from "./maintenance.js";
 import {
-  BrainError, MAX_CUES, MemoryChanged, ReauthRequired, cleanCues, fail, isUuid, lineFull, pausedError,
+  BrainError, MAX_CUES, MemoryChanged, ReauthRequired, brainFull, cleanCues, fail, isUuid, lineFull, memoryLimit, pausedError,
   type BrainSettings, type MemoryInput, type MemoryType, type SavedMemory, type Seen,
 } from "./brain-core.js";
 import { ChunkStored, ClaimLost, type ChunkReceipt } from "./brain-restore.js";
@@ -141,7 +141,8 @@ export class BrainWrite {
       const isRepeat = (r: (typeof plan.results)[number]) =>
         !!plan.ops[r.op!] && r.fixed === undefined && plan.results.findIndex(x => x.op === r.op) !== plan.results.indexOf(r);
       if (plan.ops.length) {
-        const base = { p_owner: this.ownerId, p_max: this.opts.maxMemories ?? 0, p_actor: actor, p_ops: plan.ops };
+        const max = await memoryLimit(this.opts);
+        const base = { p_owner: this.ownerId, p_max: max, p_actor: actor, p_ops: plan.ops };
         const c = opts.chunk, m = opts.merge;
         const { data, error } = c
           ? await this.db.rpc("import_chunk_write", { ...base, p_run: c.run, p_piece: c.piece, p_chunk: c.chunk, p_claim: c.claim,
@@ -160,7 +161,7 @@ export class BrainWrite {
         if (m && outcome === "missed") { m.missed((data as { unmerged: UnmergedStep }).unmerged); return []; }
         if (outcome === "retry") continue;
         if (outcome === "full")
-          throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories, so nothing in this write was saved; archive some first`, 403);
+          throw new BrainError(brainFull(max, ", so nothing in this write was saved"), 403);
         if (outcome !== "saved") throw new BrainError("saving memories returned an unexpected answer", 502);
         saved = (data as { results: typeof saved }).results;
       }

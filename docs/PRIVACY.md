@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2027-01-02
+Last updated: 2027-01-03
 
 Selective Memory is a memory service for your AI apps, now in beta. This policy says what we keep,
 why, who else handles it, how long we keep it and what you can do about it. "We" means the people
@@ -24,8 +24,8 @@ cued, and easy to take with you or delete.
   lets us retry updates without counting them twice. Counters contain no account
   identifiers, email addresses, app names, messages or memory text. Each successful counter
   update removes totals outside the most recent 30 UTC days.
-- We ask only for what the service needs: an email address and a password. No name, birthdate,
-  phone number or payment details.
+- We ask only for what the service needs: an email address and a password. No name, birthdate
+  or phone number. Payment details come in only if you buy the paid plan, and you give those to Stripe, not to us.
 - Delete a memory or your whole account in the app and its text is gone from the live service at once. An
   account's @username stays held for 90 days after that, so nobody else can take it. The
   search index can keep some numbers made from it for a while (see "How long we keep it"). The database
@@ -48,6 +48,8 @@ cued, and easy to take with you or delete.
 | Your acceptance of the Terms and this policy: which versions, when, that you said you met the minimum age in them (18 or older in the current ones), on which screen, in which language, and the address you connected from | Your birthdate, which we never ask |
 | Each answer you gave about OpenAI: yes or no, to which wording, when and in which language | |
 | Each time an app asked for the list of your whole library: which app, when, what you answered and how far it got | |
+| Whether your account is one of the first 10, which stay free | |
+| If you go to buy the paid plan: your customer number at Stripe and a copy of the plan's state (its price, whether it is paid, and when it renews or ends) | Your card number, which you type on Stripe's own page and never reaches us. Stripe can show us its last four digits and your billing details; we don't keep those here |
 | Server logs: the address you connect from, the time and the page or tool asked for | |
 | Use limits: how many requests your account made in the current minute or hour, and how much text it sent to OpenAI in a day, as numbers. The last ones stay until new ones replace them. Never what the text was | |
 
@@ -82,7 +84,7 @@ cued, and easy to take with you or delete.
 
 - **To provide the service you signed up for** (performance of our contract with you): storing
   your memories, waking them for the apps you connect, your friends and shares, export and
-  deletion.
+  deletion, and taking the payment if you buy the paid plan.
 - **To keep it secure and working** (our legitimate interests): sign-in, rate limits, logs, and the
   record that you accepted the Terms and this policy, with the time and address, so we can show it if it is ever questioned.
   We keep these as short as we can and never use them to profile you.
@@ -100,6 +102,10 @@ country, including in the United States.
 | Google Cloud | Runs the server (Cloud Run), keeps its logs and holds our nightly backups | Requests while they are handled, server logs, and a copy of the database in each backup |
 | Resend | Sends the sign-in, confirmation and password emails | Your email address, and the email with its one-time link |
 | OpenAI | Turns text into embeddings for recall (text-embedding-3-large), through its API, only if you agreed to it, and from the date the app's notice gives | The text of the cues of your active memories, which includes each memory's summary (up to 200 characters, saved as a cue automatically), and the text of each message or search recall matches, to turn it into embeddings |
+| Stripe | Takes the payment for the paid plan, when there is one, and only if you go to buy it | Your email address and your account's id, which we send when you go to pay, and the card and billing details you type on its page |
+
+Stripe also handles payments under its own privacy policy, and keeps the records the law asks of it, also after
+you delete your account here.
 
 Cue and message text is sent to OpenAI only to be turned into embeddings; what comes back is
 the embedding, kept with the cue as listed under "What is stored", and messages are still not
@@ -156,6 +162,8 @@ let them read; whether they train on it is set by their own terms and your setti
   the next time an app asks.
 - **Your acceptance of the Terms and this policy, with its address**: as long as your account exists.
 - **Beta notice accepts and your answers about OpenAI**: as long as your account exists.
+- **Your plan**: our copy, as long as your account exists. When you delete your account we delete your customer
+  record at Stripe too, which ends the plan. Of a place among the first 10 accounts, the number and the day it was given stay, without your account.
 
 ## Cookies and browser storage
 
@@ -250,16 +258,17 @@ app before it applies.
 - **Archive, restore, delete** any memory.
 - **Export** your data as JSON, and **import** it into another server. Export includes your
   memories and their cues, to-dos, project boards, links between memories, dreams, meeting rooms
-  and their turns, your settings, your username, each time you accepted the beta notice, the Terms and this policy, and each answer about OpenAI.
+  and their turns, your settings, your username, each time you accepted the beta notice, the Terms and this policy, each answer about OpenAI, and your plan.
   It leaves out sign-in and upkeep bookkeeping (hashes of your access tokens, short-lived codes,
   sessions, sleep runs and apps' requests for the list of your library) and, for now, your friends, friend requests, blocks and shares on their
   way, because those also hold other people's details. You see all of these in the app. Import brings back memories, the links between the memories it brings back,
   and the dreams you rejected between them; it lists what it doesn't bring back. It never copies a
-  username, settings, an accept or an answer about OpenAI: the new account sets its own.
+  username, settings, an accept, an answer about OpenAI or a plan: the new account sets its own.
 - **Dreams** are guesses about which memories belong together. They stay in your review inbox
   until you approve or reject them, and no app can approve one.
 - **Delete account**: removes your account and, through database cascades, every memory, cue,
-  session, room, token, setting, accept and answer about OpenAI, and your friendships, requests and shares. Copies a friend
+  session, room, token, setting, accept, answer about OpenAI and our copy of your plan, and your friendships, requests and shares.
+  A plan you pay for ends first, and nothing more is charged; if that can't be made sure of, the account isn't deleted yet and the app says so. Copies a friend
   already accepted stay theirs, marked as from a deleted account. Your @username is held for 90 days, as
   "How long we keep it" says.
 

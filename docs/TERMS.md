@@ -1,6 +1,6 @@
 # Terms
 
-Last updated: 2026-12-31
+Last updated: 2027-01-03
 
 These terms are the agreement between you and the people who run this Selective Memory service
 ("we"). You accept them by ticking their box when you create an account; the
@@ -63,9 +63,17 @@ back.
 
 ## Price
 
-Selective Memory is free during the beta. There is no paid plan, we don't ask for a card, and nothing
-you do in the app can charge you. If we ever offer a paid plan, it will be your choice, and you will see the
-price, how often it renews and how to cancel before you pay. See [Refunds and cancelling](REFUNDS.md).
+An account is free and never turns into a paid one by itself. We may offer a paid plan, and limit how many
+memories a free account holds while we do. [Refunds and cancelling](REFUNDS.md) says what applies today: whether
+there is a paid plan, its price, the free limit and how refunds work. The first 10 accounts that confirmed their
+email stay free for good, with the paid plan's limit.
+
+At the free limit nothing is deleted, and everything you have goes on working. New memories are refused until
+you archive or delete some, or take the plan.
+
+If you buy the plan, you pay on a page run by Stripe. It renews by itself each month or each year, as you chose,
+at the price you saw, until you cancel. You cancel in the app, under Your plan, and keep the plan until the period you
+paid for ends. If a payment never goes through, the plan ends and the account is a free one again.
 
 ## Ending
 

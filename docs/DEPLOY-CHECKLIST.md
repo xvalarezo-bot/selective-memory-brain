@@ -50,6 +50,9 @@ for each step is in [DEPLOY.md](DEPLOY.md); this page is the list you tick off.
       if 20 active projects per account is not, and `MAX_LINKS_PER_ACCOUNT` if 5000 links per account
       is not.
 
+- [ ] `BILLING` unset until every step under [Charging for a plan](DEPLOY.md#charging-for-a-plan) is done. The Stripe key and the
+      webhook secret are stored as **secrets**.
+
 ## Right after the first deploy
 
 - [ ] `npm run check:deploy -- https://your-server` passes. It checks, from outside and without

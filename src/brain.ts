@@ -20,7 +20,7 @@ import { wakeOrder } from "./todo-order.js";
 import { counted, type Cue, type Match } from "./meaning-guard.js";
 import { openTodoIndex, openTodosById, savedTodoOrder } from "./todo-index.js";
 import {
-  BrainError, CUE_COLUMNS, MAX_CUES, MEMORY_COLUMNS, MemoryChanged, ReauthRequired, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, checkSeen, cleanCues, fail, isUuid, lineFull, pageAll, pausedError, REVIEW_SHOWN,
+  BrainError, CUE_COLUMNS, MAX_CUES, MEMORY_COLUMNS, MemoryChanged, ReauthRequired, WAKE_PROJECT_LIMIT, WAKE_TODO_LIMIT, brainFull, checkSeen, cleanCues, fail, isUuid, lineFull, memoryLimit, pageAll, pausedError, REVIEW_SHOWN,
   type BrainSettings, type Memory, type MemoryType, type RecallHit, type Reminder, type ReviewDuplicate, type ReviewTouches, type ReviewUpdate, type Seen,
   type WakeProject, type WakeResult, type WakeTodo,
 } from "./brain-core.js";
@@ -42,7 +42,10 @@ export {
 export interface BrainOptions {
   semanticThreshold: number;
   sweepLimit: number;
-  maxMemories?: number; // 0 or undefined = no limit (a hook for plan limits)
+  maxMemories?: number; // 0 or undefined = no limit
+  /** What this account's plan lets it hold (src/billing.ts), read at each step
+   *  that could add a memory. Left out: maxMemories, for everyone. */
+  planLimit?: () => Promise<number>;
   /** Recall in the larger space (RECALL_EMBEDDER). Left out: the 384-number
    *  vectors and semanticThreshold, as before. */
   recall?: LargeRecall | null;
@@ -724,14 +727,15 @@ export class Brain {
       // Every change to active goes through this one transaction: counted under
       // the same per-account lock new memories take, and made only while the
       // memory is still archived. A plain update never writes active.
+      const max = await memoryLimit(this.opts);
       const { data, error } = await this.db.rpc("memory_restore_capped", {
-        p_owner: this.ownerId, p_id: id, p_max: this.opts.maxMemories ?? 0, p_version: on.version,
+        p_owner: this.ownerId, p_id: id, p_max: max, p_version: on.version,
       });
       if (error?.code === "23505") throw new BrainError("another active memory already has this summary", 409);
       lineFull(error);
       fail("restore memory", error);
       if (data === "changed") throw new MemoryChanged(id);
-      if (data === "cap") throw new BrainError(`this brain holds at most ${this.opts.maxMemories} active memories; archive some first`, 403);
+      if (data === "cap") throw new BrainError(brainFull(max), 403);
       if (data !== "restored") throw new BrainError("that memory changed a moment ago; reload and try again", 409);
       return (await this.get(id))!;
     }

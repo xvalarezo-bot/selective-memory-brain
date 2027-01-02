@@ -23,6 +23,7 @@ import { StatusPage } from "./pages/Status";
 import { TodosPage } from "./pages/Todos";
 import { ProjectsPage } from "./pages/Projects";
 import { ConnectPage } from "./pages/Connect";
+import { PlanPage } from "./pages/Plan";
 import { PrivacyPage, WaysOut } from "./pages/Privacy";
 import { OnboardingPage } from "./pages/Onboarding";
 import { ConsentPage } from "./pages/Consent";
@@ -37,7 +38,7 @@ import { forgetTour, keepSavingTour } from "./tour";
 import { AnswerNotSaved, OpenAIQuestion, useConsent, useSettled, type AnswerAs } from "./openai";
 import { cameBack, readConsentWith, readFailed, readFinished, readStarted, startConsent } from "./openai-state";
 
-type NavKey = "memories" | "todos" | "projects" | "friends" | "shared" | "review" | "status" | "recall" | "rooms" | "connect" | "privacy" | "admin";
+type NavKey = "memories" | "todos" | "projects" | "friends" | "shared" | "review" | "status" | "recall" | "rooms" | "connect" | "plan" | "privacy" | "admin";
 type Group = "brain" | "workspace" | "settings";
 /** Every screen, in the sidebar's groups and order. */
 const NAV: { to: string; key: NavKey; group: Group; icon: IconName }[] = [
@@ -51,6 +52,7 @@ const NAV: { to: string; key: NavKey; group: Group; icon: IconName }[] = [
   { to: "/friends", key: "friends", group: "workspace", icon: "friends" },
   { to: "/shared", key: "shared", group: "workspace", icon: "shared" },
   { to: "/connect-apps", key: "connect", group: "settings", icon: "connect" },
+  { to: "/plan", key: "plan", group: "settings", icon: "plan" },
   { to: "/privacy", key: "privacy", group: "settings", icon: "privacy" },
   { to: "/admin", key: "admin", group: "settings", icon: "lock" },
 ];
@@ -460,7 +462,7 @@ function Shell() {
 
   const liveCount = activeCount && activeCount.uid === session.user.id ? activeCount : null;
   const waiting = me.staged_count + me.todo_staged_count + me.project_staged_count + (me.link_staged_count ?? 0) + (me.dream_pending_count ?? 0) + (me.library_waiting_count ?? 0);
-  const screens = NAV.filter(n => (n.key !== "shared" || me.sharing) && (n.key !== "admin" || me.is_admin));
+  const screens = NAV.filter(n => (n.key !== "shared" || me.sharing) && (n.key !== "admin" || me.is_admin) && (n.key !== "plan" || !!me.plan));
   const here = screens.find(n => under(path, n.to));
   const who = path === "/admin" ? t.shell.profile : profile?.username ? `@${profile.username}` : me.email ?? "";
   const avatar = <span className="avatar" aria-hidden="true">{path === "/admin" ? <Icon name="profile" /> : initials(profile?.username, me.email)}</span>;
@@ -534,6 +536,8 @@ function Shell() {
           {path !== "/admin" && me.legal?.ask && <LegalNote key={`legal ${signedInAs}`} account={me.id} onAccepted={() => changed()} />}
           {path !== "/admin" && question()}
           {path !== "/admin" && problem && me.email && <LinkProblemNote problem={problem} email={me.email} onDismiss={() => setProblem(null)} />}
+          {path !== "/plan" && me.plan?.kind === "free" && me.plan.limit !== null && me.plan.used >= me.plan.limit &&
+            <p className="notice warn" role="note" data-testid="brain-full">{t.plan.fullNote} <Link to="/plan">{t.plan.fullLink}</Link></p>}
           {path === "/add" && <AddFriendPage />}
           {under(path, "/memories") && <MemoriesPage onChange={changed} review={{ on: me.settings.review_writes, waiting: me.staged_count }} sharing={!!me.sharing}
             count={liveCount} onCountRead={countRead} onCountReadDone={countReadDone} />}
@@ -546,6 +550,7 @@ function Shell() {
           {under(path, "/recall") && <RecallPage />}
           {under(path, "/rooms") && <RoomsPage appBlocked={me.settings.paused || me.settings.review_writes} />}
           {under(path, "/connect-apps") && <ConnectPage me={me} />}
+          {under(path, "/plan") && <PlanPage key={me.id} me={me} onChange={changed} />}
           {under(path, "/privacy") && <PrivacyPage me={me} as={answerAs} onChange={changed} />}
           {path === "/admin" && me.is_admin && <AdminPage />}
           {path === "/profile" && <ProfilePage me={me} onChange={changed} />}
@@ -611,7 +616,7 @@ function AcceptGate({ me, beta, onAccepted }: { me: Me; beta: boolean; onAccepte
           <button className="btn ghost" disabled={busy} onClick={() => { void signOut(); }}>{t.shell.signOut}</button>
         </div>
       </div>
-      <WaysOut email={me.email} />
+      <WaysOut email={me.email} plan={!!me.plan?.subscription} />
       </div>
     </main>
   );

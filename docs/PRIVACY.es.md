@@ -1,6 +1,6 @@
 # Política de privacidad
 
-Última actualización: 2027-01-02
+Última actualización: 2027-01-03
 
 Selective Memory es un servicio de memoria para tus apps de IA, ahora en beta. Esta política
 explica qué guardamos, para qué, quién más lo trata, cuánto tiempo lo conservamos y qué puedes
@@ -30,7 +30,7 @@ no coincidieran, escríbenos y lo corregimos.
   mensajes ni texto de los recuerdos. Cada actualización correcta de los contadores
   elimina los totales anteriores a los últimos 30 días UTC.
 - Pedimos solo lo que el servicio necesita: un correo y una contraseña. Ni nombre, ni fecha de
-  nacimiento, ni teléfono, ni datos de pago.
+  nacimiento, ni teléfono. Los datos de pago entran solo si compras el plan de pago, y se los das a Stripe, no a nosotros.
 - Si borras un recuerdo o toda tu cuenta en la app, su texto desaparece del servicio en ese mismo momento.
   El @usuario de una cuenta queda reservado 90 días después, para que nadie más pueda tomarlo.
   El índice de búsqueda puede conservar por un tiempo algunos números hechos con él (mira "Cuánto tiempo lo
@@ -54,6 +54,8 @@ no coincidieran, escríbenos y lo corregimos.
 | Tu aceptación de los Términos y de esta política: qué versiones, cuándo, que dijiste cumplir la edad mínima que piden (18 años o más en las actuales), en qué pantalla, en qué idioma y la dirección desde la que te conectaste | Tu fecha de nacimiento, que nunca pedimos |
 | Cada respuesta que diste sobre OpenAI: sí o no, a qué texto, cuándo y en qué idioma | |
 | Cada vez que una app pidió la lista de toda tu biblioteca: qué app, cuándo, qué respondiste y hasta dónde llegó | |
+| Si tu cuenta es una de las primeras 10, que siguen gratis | |
+| Si vas a comprar el plan de pago: tu número de cliente en Stripe y una copia del estado del plan (su precio, si está pagado y cuándo se renueva o termina) | El número de tu tarjeta, que escribes en la página de Stripe y nunca nos llega. Stripe puede mostrarnos sus últimos cuatro dígitos y tus datos de facturación; aquí no los guardamos |
 | Registros del servidor: la dirección desde la que te conectas, la hora y la página o herramienta pedida | |
 | Límites de uso: cuántas solicitudes hizo tu cuenta en el minuto o la hora actual, y cuánto texto envió a OpenAI en un día, en números. Los últimos se quedan hasta que otros los reemplazan. Nunca qué decía el texto | |
 
@@ -90,7 +92,7 @@ no coincidieran, escríbenos y lo corregimos.
 
 - **Para darte el servicio que contrataste** (ejecución de nuestro contrato contigo): guardar tus
   recuerdos, despertarlos para las apps que conectes, tus amigos y lo que compartes, la exportación
-  y el borrado.
+  y el borrado, y cobrar el pago si compras el plan de pago.
 - **Para mantenerlo seguro y funcionando** (nuestro interés legítimo): el inicio de sesión, los
   límites de uso, los registros y la constancia de que aceptaste los Términos y esta política, con la hora y la
   dirección, para poder mostrarla si alguna vez se cuestiona. Los mantenemos lo más breves posible y nunca los usamos para
@@ -109,6 +111,10 @@ incluso en Estados Unidos.
 | Google Cloud | Ejecuta el servidor (Cloud Run), guarda sus registros y nuestras copias de cada noche | Las peticiones mientras se atienden, los registros del servidor y una copia de la base de datos en cada copia de seguridad |
 | Resend | Envía los correos de inicio de sesión, confirmación y contraseña | Tu correo, y el mensaje con su enlace de un solo uso |
 | OpenAI | Convierte texto en embeddings para recordar (text-embedding-3-large), a través de su API, solo si lo aceptaste y desde la fecha que indica el aviso de la app | El texto de las pistas de tus recuerdos activos, que incluye el resumen de cada recuerdo (hasta 200 caracteres, guardado como pista automáticamente), y el de cada mensaje o búsqueda con el que se busca, para convertirlo en embeddings |
+| Stripe | Cobra el pago del plan de pago, cuando lo hay, y solo si vas a comprarlo | Tu correo y el id de tu cuenta, que enviamos cuando vas a pagar, y los datos de tarjeta y facturación que escribes en su página |
+
+Stripe también trata los pagos según su propia política de privacidad, y conserva los registros que la ley le exige,
+también después de que borres tu cuenta aquí.
 
 El texto de pistas y mensajes se envía a OpenAI solo para convertirlo en embeddings; lo que
 vuelve es el embedding, que se guarda con la pista como dice "Qué se guarda", y los mensajes
@@ -170,6 +176,8 @@ condiciones y tu configuración en ellas.
   la próxima vez que una app la pida.
 - **Tu aceptación de los Términos y de esta política, con su dirección**: mientras exista tu cuenta.
 - **Aceptaciones del aviso de beta y tus respuestas sobre OpenAI**: mientras exista tu cuenta.
+- **Tu plan**: nuestra copia, mientras exista tu cuenta. Cuando borras tu cuenta borramos también tu ficha de
+  cliente en Stripe, y con eso termina el plan. De un lugar entre las primeras 10 cuentas quedan el número y el día en que se dio, sin tu cuenta.
 
 ## Cookies y almacenamiento del navegador
 
@@ -271,18 +279,19 @@ decimos en la app antes de que se aplique.
 - **Exportar** tus datos como JSON, e **importarlos** en otro servidor. La exportación incluye tus
   recuerdos y sus pistas, pendientes, tableros de proyecto, enlaces entre recuerdos, sueños, salas
   de reunión y sus turnos, tus ajustes, tu nombre de usuario, cada vez que aceptaste el aviso de
-  beta, los Términos y esta política, y cada respuesta sobre OpenAI. Deja fuera lo técnico del inicio de sesión y del mantenimiento (los hashes de tus tokens
+  beta, los Términos y esta política, cada respuesta sobre OpenAI y tu plan. Deja fuera lo técnico del inicio de sesión y del mantenimiento (los hashes de tus tokens
   de acceso, los códigos de corta duración, las sesiones, los ciclos de sueño y las solicitudes de las apps de ver la lista de tu biblioteca) y, por ahora, tus
   amigos, solicitudes de amistad, bloqueos y lo compartido que está en camino, porque eso también
   guarda datos de otras personas. Todo eso lo ves en la app. La importación trae de vuelta los recuerdos,
   los enlaces entre los recuerdos que trae y los sueños que rechazaste entre ellos, y enumera lo que
-  no trae. Nunca copia un nombre de usuario, los ajustes, una aceptación ni una respuesta sobre OpenAI: la
+  no trae. Nunca copia un nombre de usuario, los ajustes, una aceptación, una respuesta sobre OpenAI ni un plan: la
   cuenta nueva pone los suyos.
 - **Los sueños** son suposiciones sobre qué recuerdos van juntos. Se quedan en tu bandeja de
   revisión hasta que los apruebes o rechaces, y ninguna app puede aprobar uno.
 - **Borrar la cuenta**: elimina tu cuenta y, mediante borrados en cascada de la base de datos,
-  cada recuerdo, pista, sesión, sala, token, ajuste, aceptación y respuesta sobre OpenAI, y tus
-  amistades, solicitudes y lo que compartiste. Las copias que un amigo ya aceptó siguen siendo
+  cada recuerdo, pista, sesión, sala, token, ajuste, aceptación, respuesta sobre OpenAI y nuestra copia de tu plan, y tus
+  amistades, solicitudes y lo que compartiste. Un plan que pagas termina primero, y no se cobra nada más; si no podemos
+  asegurarnos de eso, la cuenta todavía no se borra y la app lo dice. Las copias que un amigo ya aceptó siguen siendo
   suyas, marcadas como de una cuenta eliminada. Tu @usuario queda reservado 90 días, como dice
   "Cuánto tiempo lo conservamos".
 

@@ -19,7 +19,7 @@ import { join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /** The only files beside the tests in test/e2e: what the tests import. */
-export const HELPERS = ["consent-model.ts", "fake-app.ts", "harness.ts", "in-flight.ts", "pr63-completion.scenario.ts"].map(f => `test/e2e/${f}`);
+export const HELPERS = ["consent-model.ts", "fake-app.ts", "fake-stripe.ts", "harness.ts", "in-flight.ts", "pr63-completion.scenario.ts"].map(f => `test/e2e/${f}`);
 /** And in the other test folders. Data belongs in a fixtures folder, as JSON, and needs no line here. */
 export const OTHER_HELPERS = ["test/unit/helpers.ts", "test/unit/migration-fixture.ts", "test/unit/minilm.ts"];
 /** The only tests that may be skipped, by file and exact name, each once and at the top of its file, never as a suite: they take pictures for design reviews and check nothing.

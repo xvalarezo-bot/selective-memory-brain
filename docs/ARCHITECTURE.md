@@ -673,6 +673,31 @@ no policies, and `anon` and `authenticated` can't touch them or run their functi
 server's service role can. Each row that points at a memory does so on (owner, id), like the rest
 of the schema.
 
+## The paid plan
+
+Off unless `BILLING=on` ([DEPLOY.md](DEPLOY.md#charging-for-a-plan)). It changes one thing: how many active and waiting memories an account may
+hold. `Billing.limitFor` reads it at each step that could add a memory and hands it to the same database functions that held the one limit
+before. If it can't be read, the save is refused and says so.
+
+- **Over the limit** (a plan that ended, or the plan being turned on) nothing is taken away. A write that leaves no more memories than it
+  found still goes through, so a memory can be replaced and sleep can merge; only one that adds is refused.
+- **The first 10 accounts** are rows in `billing_places`, numbered 1 to 10. An account gets the next one when its email is confirmed, in a
+  trigger that holds a lock, so two at the same moment get two places and only one gets the last. A deleted account's row stays, without the
+  account, so its place is never given again. The server can read the list and not change it.
+- **Stripe is the truth, and `billing_accounts` a copy.** An event is believed only if its exact bytes carry a signature made with our secret in the last
+  5 minutes, and even then only as a reason to read that customer from Stripe again. Each read takes a number first and is saved only if none that
+  started later was, so an event that comes twice, late or out of order can't bring back an older state. What can't be handled to the end
+  answers 500, and Stripe sends it again. If events stop coming, the server asks by itself three days after a period's end; while Stripe can't
+  be reached, the last answer stands.
+- **Whose payment it is** is the customer's, and a customer is tied to one account for good, when this server makes it. Nothing an event claims about
+  an account counts.
+- **Nobody pays twice**: one payment page is opened at a time, the one before it is closed first, and none is opened while there is a subscription that
+  hasn't ended.
+- **The plan is off** when its last payment was refunded in full or is disputed, and when Stripe has given up on a failed renewal. While Stripe still tries, it stays.
+- **Deleting an account** deletes its customer at Stripe first, which ends the plan and any open page. If that can't be done, the account isn't deleted.
+- **Apps are never told** of a plan or a price: at the limit they get the same words as on a server that sells nothing. Buying and
+  cancelling take the signed-in person in the web app; no app's token reaches them. Card numbers are typed on Stripe's pages only.
+
 ## Account limits and boundaries in the database
 
 - **Caps hold under load.** Memories, to-dos, projects and links are each capped per account
@@ -892,6 +917,8 @@ src/
   projects.ts     project whiteboards and their log
   links.ts        links between memories: add, list, remove, review
   library.ts      the whole library for an app, page by page, after the owner's yes
+  billing.ts      the paid plan: each account's limit, buying, ending, keeping up with Stripe
+  stripe.ts       the few calls to Stripe, the signature on its events, what a subscription comes to
   neighbors.ts    linked neighbors for include_linked, and how a link reads
   rooms.ts        meeting rooms
   dreams.ts       dream passes and the owner's approve and reject
@@ -928,6 +955,7 @@ test/e2e/         real server + real local Supabase, including the web pages; CI
 | `/.well-known/mcp-registry-auth` | the official MCP Registry | none; a 404 unless `MCP_REGISTRY_PUBLIC_KEY` is set |
 | `/docs`, `/legal/*` | anyone | none: the guide with every tool (docs/GUIDE.md), and the legal pages |
 | `/connect` | you, during sign-in | the consent page |
+| `POST /stripe/webhook` | Stripe | its signature; a 404 unless the plan is set up |
 | `/add` | someone opening a friend's QR code or link | none to look; a session to accept |
 | `/health` | your host | none |
 
