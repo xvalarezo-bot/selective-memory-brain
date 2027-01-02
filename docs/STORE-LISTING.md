@@ -14,7 +14,7 @@ read on 2027-01-01. Read them again before sending: they change.
 
 **One-liner** (200 at most)
 
-> A private memory you own, shared by the AI apps you connect. Memories stay asleep until something you say wakes them.
+> Memories that stay asleep until something you say wakes them. Private, yours, and shared by the AI apps you connect.
 
 **Description** (2,000 at most)
 
@@ -48,7 +48,7 @@ read on 2027-01-01. Read them again before sending: they change.
 
 | Rule | Here |
 |---|---|
-| A title, `readOnlyHint` and `destructiveHint` on every tool | `src/mcp-hints.ts`. A tool without a line doesn't compile; `test/e2e/tool-hints.test.ts` calls every read once, and every tool marked as safe to repeat twice, and compares the account's tables before and after |
+| A title, `readOnlyHint` and `destructiveHint` on every tool | `src/mcp-hints.ts`. A tool without a line doesn't compile; `test/e2e/tool-hints.test.ts` calls every read, every tool that says it only adds, and twice every tool marked as safe to repeat, and compares the account's tables before and after |
 | Reads and writes in separate tools | Yes. `brain_project_update` makes several kinds of change to one board, all of them writes |
 | Descriptions say what a tool does, and don't tell Claude how to behave | Reworded, with the server instructions; `test/unit/store.test.ts` |
 | No tool named that isn't offered | Friend and share tools are left out, with every mention, while `MEMORY_SHARING` is off |
@@ -58,8 +58,8 @@ read on 2027-01-01. Read them again before sending: they change.
 
 ## To settle before sending
 
-1. **Ask Anthropic whether a memory connector is allowed.** The policy (1.G) says software must not store conversation content to build user profiles, or change Claude's behavior across sessions. A memory the user owns and controls comes close to both, and nothing published says how the rule applies to one. Write to mcp-review@anthropic.com first. This is the one that could stop the listing.
-2. **Sweeping each message.** Rule 1.E allows only the data a tool needs. The case to make: a cue can only wake on words the tool sees, and the message isn't kept. With the user's yes, its text also goes to OpenAI to be turned into numbers, as the privacy policy says.
+1. **Ask Anthropic about sweeping each message.** This is the one most likely to hold up the listing. Rule 1.E allows only the data a tool needs, and `brain_sweep` takes every message. The case to make: a cue can only wake on words the tool sees, and the message isn't kept. With the user's yes, its text also goes to OpenAI to be turned into numbers, as the privacy policy says. Write to mcp-review@anthropic.com first.
+2. **Memory as a category.** The policy (1.G) says software must not store conversation content to build user profiles, or change Claude's behavior across sessions. Nothing published says how that applies to a memory the user owns, but the directory lists several, seen on 2027-01-02: [Mem0](https://claude.com/connectors/mem0), [Vertiso Memory](https://claude.com/connectors/vertiso-memory) and [Configure Memory](https://claude.com/connectors/configure). That makes a refusal on this ground less likely, not impossible. Ask in the same message.
 3. **Return addresses on a changing port.** Claude Code signs in through `localhost` on any port, and Anthropic asks servers to ignore the port there. This server wants the exact address that was registered. It is a change to sign-in, so it needs a pull request of its own.
 4. **A test account with made-up memories**, for the verified review. Its password never goes in this repo or in the form.
 5. **The business name and postal address** on the legal pages still say "not published yet".
