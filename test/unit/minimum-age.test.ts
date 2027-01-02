@@ -43,6 +43,7 @@ test("18 is the only age stated anywhere, in exactly these places", () => {
     "docs/CONNECT.md": [18],                     // Google's own rule for custom apps
     "docs/GUIDE.es.md": [18], "docs/GUIDE.md": [18], // the step that makes an account
     "docs/PRIVACY.es.md": [18, 18, 18], "docs/PRIVACY.md": [18, 18, 18],
+    "docs/STORE-LISTING.md": [18],               // the draft of what the directory shows
     "docs/TERMS.es.md": [18], "docs/TERMS.md": [18],
     "web/src/i18n.ts": [18, 18, 18, 18],         // the box and the note, English then Spanish
     "web/src/pages/Auth.tsx": [18],              // a comment

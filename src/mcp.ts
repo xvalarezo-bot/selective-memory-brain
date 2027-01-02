@@ -77,7 +77,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   server.registerTool("brain_wake", {
     ...about("brain_wake", "Wake the brain", { readOnly }),
-    description: "Call once at the start of each conversation. Returns the current time, time since the last session, standing rules, due reminders, open to-dos (overdue or due within two days first, soonest due; then the order the owner set in the web app; then the rest, soonest due, then oldest), active projects with their next step, any open meeting room, " +
+    description: "Opens the user's memory for a conversation; use it once, at the start. Returns the current time, time since the last session, standing rules, due reminders, open to-dos (overdue or due within two days first, soonest due; then the order the owner set in the web app; then the rest, soonest due, then oldest), active projects with their next step, any open meeting room, " +
       (ctx.shares ? "friend requests and shared memories waiting for the user (who sent them and what kind only)" : "friend requests waiting for the user (who sent them only)") +
       ", and a session_id to pass to brain_sweep.",
     inputSchema: { actor: actorField },
@@ -93,9 +93,9 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   server.registerTool("brain_sweep", {
     ...about("brain_sweep", "Sweep a message for cues", { readOnly }),
-    description: "Call with each user message. Wakes only the memories whose cues the message touches (an exact cue phrase, or close meaning), plus due reminders. Returns '(nothing woke)' when nothing matches.",
+    description: "Finds the saved memories that matter to the user's current message: only those whose cues it touches (an exact cue phrase, or close meaning), plus due reminders. Use it when a message comes in, before answering. Returns '(nothing woke)' when nothing matches. The message is used for matching and is not saved.",
     inputSchema: {
-      message: z.string().max(20000).describe("The user's message, exactly as written."),
+      message: z.string().max(20000).describe("The user's current message, in their own words: cues match phrases, so a rewording finds less. This message only, none from earlier in the chat."),
       session_id: z.string().optional().describe("The session_id from brain_wake."),
       include_linked: includeLinkedField,
       actor: actorField,
@@ -107,7 +107,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   server.registerTool("brain_recall", {
     ...about("brain_recall", "Recall on purpose"),
-    description: "Read one memory in full by id, or search memories by words and meaning with query.",
+    description: "Read one memory in full by id, or search memories by words and meaning with query. Use it when the user asks what is saved about something, or to read the details of a memory that came back as one line.",
     inputSchema: {
       id: z.string().optional().describe("A memory id from sweep or search results."),
       query: z.string().max(500).optional().describe("What to search for."),
@@ -136,7 +136,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_write", {
     ...about("brain_write", "Save memories"),
-    description: `Save one or more durable memories, one per fact, each with its own cues. Call it in the same reply in which the user shares something lasting, without being asked; if unsure, save. ${KEEP_OUT} A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.`,
+    description: `Save one or more durable memories, one per fact, each with its own cues, so the user's later chats and other AI apps can recall them. Use it when the user shares something lasting (a fact, preference, decision, plan, correction, name, date or result), in the reply where it comes up; it needs no separate request. ${KEEP_OUT} A memory whose summary matches an existing one is merged into it instead of duplicated, and supersedes archives the ones it corrects. While the owner has review on, a new memory waits for their approval. Memories are private to this account.`,
     inputSchema: { memories: z.array(memoryShape).min(1).max(25), actor: actorField },
   }, guard(async ({ memories, actor }) => {
     return formatSaved(await ctx.brain.write(who(actor), memories, { fromApp: true }));
@@ -144,7 +144,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_checkpoint", {
     ...about("brain_checkpoint", "Checkpoint mid-chat"),
-    description: `Save where a long chat stands. You choose the moment, such as when a topic ends or a decision lands, and ask the user once, in plain words, first. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. ${KEEP_OUT} Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).`,
+    description: `Save where a long chat stands, such as when a topic ends or a decision lands. Use it after the user has said yes to saving. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. ${KEEP_OUT} supersedes archives the memories a correction replaces, and claim_kind tags a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).`,
     inputSchema: { memories: z.array(memoryShape).min(1).max(25), actor: actorField },
   }, guard(async ({ memories, actor }) => {
     return formatSaved(await ctx.brain.write(who(actor), memories, { fromApp: true }), "checkpointed");
@@ -186,7 +186,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
 
   if (canWrite) server.registerTool("brain_sleep", {
     ...about("brain_sleep", "Sleep: decay and consolidate"),
-    description: "Run upkeep, only after the user says yes in this chat. Never on your own: brain_wake says when the last sleep was over a day ago, and then you suggest it once. Decay weakens memories unused for a week, by the real time since the last sleep. It never archives anything: strength stops at a floor (higher for painful lessons) and faded memories can still wake. Decay runs only here and from the owner's Run sleep, never on its own. Returns a sleep cycle id and the recent memories to review: send merges and contradictions back with brain_consolidate_commit.",
+    description: "Run upkeep on the user's memories. Use it only after the user says yes in this chat; brain_wake says when the last sleep was over a day ago. Decay weakens memories unused for a week, by the real time since the last sleep. It never archives anything: strength stops at a floor (higher for painful lessons) and faded memories can still wake. Decay runs only here and from the owner's Run sleep, never on its own. Returns a sleep cycle id and the recent memories to review; brain_consolidate_commit takes the merges and contradictions found in them.",
     inputSchema: { actor: actorField },
   }, guard(async ({ actor }) => {
     await awake();
@@ -385,7 +385,7 @@ export function createMcpServer(ctx: Ctx): McpServer {
   // ------------------------------------------------------------- dreams
   if (canWrite) server.registerTool("brain_dream", {
     ...about("brain_dream", "Dream: propose memories that may belong together"),
-    description: `Run one short dream pass. It compares up to ${ctx.dreamConfig.maxScan} active memories by meaning and stages, as guesses, at most ${ctx.dreamConfig.maxNew} pairs that are close in meaning but share no cue and have no link (a very close pair is asked about as a possible duplicate). Every dream waits in the owner's Review inbox: only the owner approves or rejects it, in the web app, and only an approval makes a link. A dream is never a fact: nothing is linked, merged, recalled or strengthened by this tool. Reports how many dreams it staged and how many were already waiting, or that there are not enough memories yet. Run it only when the user asks.`,
+    description: `Run one short dream pass. It compares up to ${ctx.dreamConfig.maxScan} active memories by meaning and stages, as guesses, at most ${ctx.dreamConfig.maxNew} pairs that are close in meaning but share no cue and have no link (a very close pair is asked about as a possible duplicate). Every dream waits in the owner's Review inbox: only the owner approves or rejects it, in the web app, and only an approval makes a link. A dream is never a fact: nothing is linked, merged, recalled or strengthened by this tool. Reports how many dreams it staged and how many were already waiting, or that there are not enough memories yet. Use it when the user asks for it.`,
     inputSchema: { actor: actorField },
   }, guard(async ({ actor }) => {
     await awake();

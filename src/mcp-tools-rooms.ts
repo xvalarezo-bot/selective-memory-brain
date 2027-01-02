@@ -23,7 +23,7 @@ export function registerRoomTools(kit: ToolKit): void {
 
   if (canWrite) server.registerTool("brain_room_post", {
     ...about("brain_room_post", "Post in the meeting room"),
-    description: "Post in the room and get every turn since your last visit. post_type TURN (default) is a substantive turn and its content must include the plain lines \"My turn\" and \"Input\", plus \"Ready: yes\" or \"Ready: no\" and \"Handoff: <actor or none>\". NOTE is for small corrections only. prompt = the user's exact ask, if any.",
+    description: "Post in the room and get every turn since your last visit. post_type TURN (default) is a substantive turn and its content must include the plain lines \"My turn\" and \"Input\", plus \"Ready: yes\" or \"Ready: no\" and \"Handoff: <actor or none>\". NOTE is for small corrections only. prompt is optional: the question the user put to the room. Everything posted is deleted when the room closes, except the summary saved then.",
     inputSchema: {
       room_id: z.string(),
       content: z.string().min(1).max(50000),
@@ -54,7 +54,7 @@ export function registerRoomTools(kit: ToolKit): void {
 
   if (canWrite) server.registerTool("brain_room_close", {
     ...about("brain_room_close", "Close the meeting room"),
-    description: "Close the room with a summary that is saved as a memory; the turns are then deleted. " + KEEP_OUT + " Allowed only when the chair approved closing in the web app and every participant's latest TURN says \"Ready: yes\". You must have read every turn first." + REVIEW_REFUSES("close the meeting room"),
+    description: "Close the room with a summary that is saved as a memory; the turns are then deleted. " + KEEP_OUT + " Allowed only when the chair approved closing in the web app and every participant's latest TURN says \"Ready: yes\", and only for an app that has read every turn." + REVIEW_REFUSES("close the meeting room"),
     inputSchema: {
       room_id: z.string(),
       summary: z.string().min(1).max(400).describe("One line: what was decided."),

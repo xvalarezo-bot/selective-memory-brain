@@ -1,6 +1,7 @@
 // What a connector directory checks before it lists a server: a title and
-// honest hints on every tool, a public page that lists the same tools, and nothing
-// named that isn't offered.
+// honest hints on every tool, descriptions that say what a tool does instead of
+// telling the app how to behave, a public page that lists the same tools, and
+// nothing named that isn't offered.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -37,6 +38,17 @@ test("the tools that read, add and change are these, so a new or moved one is lo
     ["brain_friend_request", "brain_share_accept", "brain_share_decline", "brain_share_preview", "brain_share_send"]);
   // A read-only connection is offered nothing but reads.
   for (const list of ["read_only", "read_only_sharing"] as const) for (const t of LISTS[list]) assert.equal(kind(t), "reads", `${list} ${t.name}`);
+});
+
+test("descriptions say what a tool does and when it fits, and give no standing orders", () => {
+  const orders = /not optional|without being asked|without asking|if (you're )?unsure|\bevery reply\b|\balways (call|use|save)|\bmust (call|always|save)|you choose the moment|on your own\b|ignore (all|any|previous)|exact message|exactly as written/i;
+  for (const { list, t } of all.filter(({ t }) => !SHARE_TOOL_NAMES.includes(t.name as any))) {
+    assert.ok(t.description.length > 40, `${list} ${t.name}`);
+    assert.doesNotMatch(JSON.stringify([t.description, t.inputSchema]), orders, `${list} ${t.name}`);
+  }
+  for (const text of [INSTRUCTIONS, instructionsFor(true)]) assert.doesNotMatch(text, orders);
+  // The pattern does catch the wording it is there for.
+  for (const old of ["Saving is not optional.", "without being asked; if unsure, save", "The user's message, exactly as written."]) assert.match(old, orders);
 });
 
 test("nothing an app is sent hides text from the person reading it", () => {
@@ -89,4 +101,12 @@ test("the server introduces itself with its name, its site and a 512 icon that e
   assert.deepEqual(info.icons!.map(i => [i.src, i.sizes[0]]), [["https://brain.example.com/icon-512.png", "512x512"], ["https://brain.example.com/favicon.svg", "any"]]);
   for (const i of info.icons!) readFileSync(`web/public/${i.src.split("/").pop()}`);
   assert.ok(!("icons" in serverInfo()), "no address, no icons that lead nowhere");
+});
+
+test("the listing draft fits the form", () => {
+  const md = readFileSync("docs/STORE-LISTING.md", "utf8");
+  const field = (name: string) => new RegExp(`\\*\\*${name}\\*\\*[^\\n]*\\n\\n((?:>.*\\n)+)`).exec(md)![1].replace(/^> ?/gm, "").trim();
+  for (const [name, most] of [["Server name", 100], ["One-liner", 200], ["Description", 2000]] as const) assert.ok(field(name).length > 10 && field(name).length <= most, `${name}: ${field(name).length}`);
+  // What isn't on offer isn't advertised.
+  assert.doesNotMatch(field("One-liner") + field("Description"), /friend|share a memor/i);
 });

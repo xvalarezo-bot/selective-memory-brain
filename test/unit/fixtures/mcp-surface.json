@@ -8,9 +8,9 @@
     "SERVER_NAME": "selective-memory-brain",
     "SERVER_VERSION": "2.0.0"
   },
-  "instructions_sha256": "0f6a7c8975a68786d71dba1b62b1f2c43f118af3b9ac7224abda344c60602582",
+  "instructions_sha256": "75b579201c044cd9ae0a82a6cdcf224ea061a4a19b734d80d9a1a24ae3a5cfb0",
   "instructions_match_export": true,
-  "instructions_sharing_sha256": "fa84bfe370fa8ba22c9ec1513aea99880f270dfd66d715b2d41fc0a82114edc2",
+  "instructions_sharing_sha256": "0c4ebfce1e4d3cc8c974ad2d7975af5dde901aaf430dc3954c3758f00ac9df2e",
   "tools": {
     "write_sharing_admin": [
       {
@@ -37,7 +37,7 @@
       {
         "name": "brain_wake",
         "title": "Wake the brain",
-        "description": "Call once at the start of each conversation. Returns the current time, time since the last session, standing rules, due reminders, open to-dos (overdue or due within two days first, soonest due; then the order the owner set in the web app; then the rest, soonest due, then oldest), active projects with their next step, any open meeting room, friend requests and shared memories waiting for the user (who sent them and what kind only), and a session_id to pass to brain_sweep.",
+        "description": "Opens the user's memory for a conversation; use it once, at the start. Returns the current time, time since the last session, standing rules, due reminders, open to-dos (overdue or due within two days first, soonest due; then the order the owner set in the web app; then the rest, soonest due, then oldest), active projects with their next step, any open meeting room, friend requests and shared memories waiting for the user (who sent them and what kind only), and a session_id to pass to brain_sweep.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -63,14 +63,14 @@
       {
         "name": "brain_sweep",
         "title": "Sweep a message for cues",
-        "description": "Call with each user message. Wakes only the memories whose cues the message touches (an exact cue phrase, or close meaning), plus due reminders. Returns '(nothing woke)' when nothing matches.",
+        "description": "Finds the saved memories that matter to the user's current message: only those whose cues it touches (an exact cue phrase, or close meaning), plus due reminders. Use it when a message comes in, before answering. Returns '(nothing woke)' when nothing matches. The message is used for matching and is not saved.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "message": {
               "type": "string",
               "maxLength": 20000,
-              "description": "The user's message, exactly as written."
+              "description": "The user's current message, in their own words: cues match phrases, so a rewording finds less. This message only, none from earlier in the chat."
             },
             "session_id": {
               "description": "The session_id from brain_wake.",
@@ -105,7 +105,7 @@
       {
         "name": "brain_recall",
         "title": "Recall on purpose",
-        "description": "Read one memory in full by id, or search memories by words and meaning with query.",
+        "description": "Read one memory in full by id, or search memories by words and meaning with query. Use it when the user asks what is saved about something, or to read the details of a memory that came back as one line.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -144,7 +144,7 @@
       {
         "name": "brain_write",
         "title": "Save memories",
-        "description": "Save one or more durable memories, one per fact, each with its own cues. Call it in the same reply in which the user shares something lasting, without being asked; if unsure, save. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.",
+        "description": "Save one or more durable memories, one per fact, each with its own cues, so the user's later chats and other AI apps can recall them. Use it when the user shares something lasting (a fact, preference, decision, plan, correction, name, date or result), in the reply where it comes up; it needs no separate request. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. A memory whose summary matches an existing one is merged into it instead of duplicated, and supersedes archives the ones it corrects. While the owner has review on, a new memory waits for their approval. Memories are private to this account.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -258,7 +258,7 @@
       {
         "name": "brain_checkpoint",
         "title": "Checkpoint mid-chat",
-        "description": "Save where a long chat stands. You choose the moment, such as when a topic ends or a decision lands, and ask the user once, in plain words, first. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
+        "description": "Save where a long chat stands, such as when a topic ends or a decision lands. Use it after the user has said yes to saving. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. supersedes archives the memories a correction replaces, and claim_kind tags a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -470,7 +470,7 @@
       {
         "name": "brain_sleep",
         "title": "Sleep: decay and consolidate",
-        "description": "Run upkeep, only after the user says yes in this chat. Never on your own: brain_wake says when the last sleep was over a day ago, and then you suggest it once. Decay weakens memories unused for a week, by the real time since the last sleep. It never archives anything: strength stops at a floor (higher for painful lessons) and faded memories can still wake. Decay runs only here and from the owner's Run sleep, never on its own. Returns a sleep cycle id and the recent memories to review: send merges and contradictions back with brain_consolidate_commit.",
+        "description": "Run upkeep on the user's memories. Use it only after the user says yes in this chat; brain_wake says when the last sleep was over a day ago. Decay weakens memories unused for a week, by the real time since the last sleep. It never archives anything: strength stops at a floor (higher for painful lessons) and faded memories can still wake. Decay runs only here and from the owner's Run sleep, never on its own. Returns a sleep cycle id and the recent memories to review; brain_consolidate_commit takes the merges and contradictions found in them.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -786,7 +786,7 @@
       {
         "name": "brain_room_post",
         "title": "Post in the meeting room",
-        "description": "Post in the room and get every turn since your last visit. post_type TURN (default) is a substantive turn and its content must include the plain lines \"My turn\" and \"Input\", plus \"Ready: yes\" or \"Ready: no\" and \"Handoff: <actor or none>\". NOTE is for small corrections only. prompt = the user's exact ask, if any.",
+        "description": "Post in the room and get every turn since your last visit. post_type TURN (default) is a substantive turn and its content must include the plain lines \"My turn\" and \"Input\", plus \"Ready: yes\" or \"Ready: no\" and \"Handoff: <actor or none>\". NOTE is for small corrections only. prompt is optional: the question the user put to the room. Everything posted is deleted when the room closes, except the summary saved then.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -867,7 +867,7 @@
       {
         "name": "brain_room_close",
         "title": "Close the meeting room",
-        "description": "Close the room with a summary that is saved as a memory; the turns are then deleted. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Allowed only when the chair approved closing in the web app and every participant's latest TURN says \"Ready: yes\". You must have read every turn first. While the owner has review on, apps can't close the meeting room: tell the user, who does it in the web app.",
+        "description": "Close the room with a summary that is saved as a memory; the turns are then deleted. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Allowed only when the chair approved closing in the web app and every participant's latest TURN says \"Ready: yes\", and only for an app that has read every turn. While the owner has review on, apps can't close the meeting room: tell the user, who does it in the web app.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1654,7 +1654,7 @@
       {
         "name": "brain_dream",
         "title": "Dream: propose memories that may belong together",
-        "description": "Run one short dream pass. It compares up to 500 active memories by meaning and stages, as guesses, at most 10 pairs that are close in meaning but share no cue and have no link (a very close pair is asked about as a possible duplicate). Every dream waits in the owner's Review inbox: only the owner approves or rejects it, in the web app, and only an approval makes a link. A dream is never a fact: nothing is linked, merged, recalled or strengthened by this tool. Reports how many dreams it staged and how many were already waiting, or that there are not enough memories yet. Run it only when the user asks.",
+        "description": "Run one short dream pass. It compares up to 500 active memories by meaning and stages, as guesses, at most 10 pairs that are close in meaning but share no cue and have no link (a very close pair is asked about as a possible duplicate). Every dream waits in the owner's Review inbox: only the owner approves or rejects it, in the web app, and only an approval makes a link. A dream is never a fact: nothing is linked, merged, recalled or strengthened by this tool. Reports how many dreams it staged and how many were already waiting, or that there are not enough memories yet. Use it when the user asks for it.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1682,7 +1682,7 @@
       {
         "name": "brain_wake",
         "title": "Wake the brain",
-        "description": "Call once at the start of each conversation. Returns the current time, time since the last session, standing rules, due reminders, open to-dos (overdue or due within two days first, soonest due; then the order the owner set in the web app; then the rest, soonest due, then oldest), active projects with their next step, any open meeting room, friend requests waiting for the user (who sent them only), and a session_id to pass to brain_sweep.",
+        "description": "Opens the user's memory for a conversation; use it once, at the start. Returns the current time, time since the last session, standing rules, due reminders, open to-dos (overdue or due within two days first, soonest due; then the order the owner set in the web app; then the rest, soonest due, then oldest), active projects with their next step, any open meeting room, friend requests waiting for the user (who sent them only), and a session_id to pass to brain_sweep.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1708,14 +1708,14 @@
       {
         "name": "brain_sweep",
         "title": "Sweep a message for cues",
-        "description": "Call with each user message. Wakes only the memories whose cues the message touches (an exact cue phrase, or close meaning), plus due reminders. Returns '(nothing woke)' when nothing matches.",
+        "description": "Finds the saved memories that matter to the user's current message: only those whose cues it touches (an exact cue phrase, or close meaning), plus due reminders. Use it when a message comes in, before answering. Returns '(nothing woke)' when nothing matches. The message is used for matching and is not saved.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "message": {
               "type": "string",
               "maxLength": 20000,
-              "description": "The user's message, exactly as written."
+              "description": "The user's current message, in their own words: cues match phrases, so a rewording finds less. This message only, none from earlier in the chat."
             },
             "session_id": {
               "description": "The session_id from brain_wake.",
@@ -1750,7 +1750,7 @@
       {
         "name": "brain_recall",
         "title": "Recall on purpose",
-        "description": "Read one memory in full by id, or search memories by words and meaning with query.",
+        "description": "Read one memory in full by id, or search memories by words and meaning with query. Use it when the user asks what is saved about something, or to read the details of a memory that came back as one line.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1789,7 +1789,7 @@
       {
         "name": "brain_write",
         "title": "Save memories",
-        "description": "Save one or more durable memories, one per fact, each with its own cues. Call it in the same reply in which the user shares something lasting, without being asked; if unsure, save. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. A memory whose summary matches an existing one is merged into it instead of duplicated. Memories are private to this account.",
+        "description": "Save one or more durable memories, one per fact, each with its own cues, so the user's later chats and other AI apps can recall them. Use it when the user shares something lasting (a fact, preference, decision, plan, correction, name, date or result), in the reply where it comes up; it needs no separate request. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. A memory whose summary matches an existing one is merged into it instead of duplicated, and supersedes archives the ones it corrects. While the owner has review on, a new memory waits for their approval. Memories are private to this account.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1903,7 +1903,7 @@
       {
         "name": "brain_checkpoint",
         "title": "Checkpoint mid-chat",
-        "description": "Save where a long chat stands. You choose the moment, such as when a topic ends or a decision lands, and ask the user once, in plain words, first. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Use supersedes to archive the memories a correction replaces, and claim_kind to tag a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
+        "description": "Save where a long chat stands, such as when a topic ends or a decision lands. Use it after the user has said yes to saving. Single facts don't wait for this: brain_write saves them as they come up. Same fields as brain_write. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. supersedes archives the memories a correction replaces, and claim_kind tags a DECISION (body: decision, why, what was rejected, when to revisit) or an ERROR (what was wrong and what is true, valence -0.7 or lower).",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -2115,7 +2115,7 @@
       {
         "name": "brain_sleep",
         "title": "Sleep: decay and consolidate",
-        "description": "Run upkeep, only after the user says yes in this chat. Never on your own: brain_wake says when the last sleep was over a day ago, and then you suggest it once. Decay weakens memories unused for a week, by the real time since the last sleep. It never archives anything: strength stops at a floor (higher for painful lessons) and faded memories can still wake. Decay runs only here and from the owner's Run sleep, never on its own. Returns a sleep cycle id and the recent memories to review: send merges and contradictions back with brain_consolidate_commit.",
+        "description": "Run upkeep on the user's memories. Use it only after the user says yes in this chat; brain_wake says when the last sleep was over a day ago. Decay weakens memories unused for a week, by the real time since the last sleep. It never archives anything: strength stops at a floor (higher for painful lessons) and faded memories can still wake. Decay runs only here and from the owner's Run sleep, never on its own. Returns a sleep cycle id and the recent memories to review; brain_consolidate_commit takes the merges and contradictions found in them.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -2431,7 +2431,7 @@
       {
         "name": "brain_room_post",
         "title": "Post in the meeting room",
-        "description": "Post in the room and get every turn since your last visit. post_type TURN (default) is a substantive turn and its content must include the plain lines \"My turn\" and \"Input\", plus \"Ready: yes\" or \"Ready: no\" and \"Handoff: <actor or none>\". NOTE is for small corrections only. prompt = the user's exact ask, if any.",
+        "description": "Post in the room and get every turn since your last visit. post_type TURN (default) is a substantive turn and its content must include the plain lines \"My turn\" and \"Input\", plus \"Ready: yes\" or \"Ready: no\" and \"Handoff: <actor or none>\". NOTE is for small corrections only. prompt is optional: the question the user put to the room. Everything posted is deleted when the room closes, except the summary saved then.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -2512,7 +2512,7 @@
       {
         "name": "brain_room_close",
         "title": "Close the meeting room",
-        "description": "Close the room with a summary that is saved as a memory; the turns are then deleted. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Allowed only when the chair approved closing in the web app and every participant's latest TURN says \"Ready: yes\". You must have read every turn first. While the owner has review on, apps can't close the meeting room: tell the user, who does it in the web app.",
+        "description": "Close the room with a summary that is saved as a memory; the turns are then deleted. Leave out passwords, sign-in codes and card numbers, and anything the user asks you to keep out. Allowed only when the chair approved closing in the web app and every participant's latest TURN says \"Ready: yes\", and only for an app that has read every turn. While the owner has review on, apps can't close the meeting room: tell the user, who does it in the web app.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -3010,7 +3010,7 @@
       {
         "name": "brain_dream",
         "title": "Dream: propose memories that may belong together",
-        "description": "Run one short dream pass. It compares up to 500 active memories by meaning and stages, as guesses, at most 10 pairs that are close in meaning but share no cue and have no link (a very close pair is asked about as a possible duplicate). Every dream waits in the owner's Review inbox: only the owner approves or rejects it, in the web app, and only an approval makes a link. A dream is never a fact: nothing is linked, merged, recalled or strengthened by this tool. Reports how many dreams it staged and how many were already waiting, or that there are not enough memories yet. Run it only when the user asks.",
+        "description": "Run one short dream pass. It compares up to 500 active memories by meaning and stages, as guesses, at most 10 pairs that are close in meaning but share no cue and have no link (a very close pair is asked about as a possible duplicate). Every dream waits in the owner's Review inbox: only the owner approves or rejects it, in the web app, and only an approval makes a link. A dream is never a fact: nothing is linked, merged, recalled or strengthened by this tool. Reports how many dreams it staged and how many were already waiting, or that there are not enough memories yet. Use it when the user asks for it.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -3038,7 +3038,7 @@
       {
         "name": "brain_wake",
         "title": "Wake the brain",
-        "description": "Call once at the start of each conversation. Returns the current time, time since the last session, standing rules, due reminders, open to-dos (overdue or due within two days first, soonest due; then the order the owner set in the web app; then the rest, soonest due, then oldest), active projects with their next step, any open meeting room, friend requests and shared memories waiting for the user (who sent them and what kind only), and a session_id to pass to brain_sweep.",
+        "description": "Opens the user's memory for a conversation; use it once, at the start. Returns the current time, time since the last session, standing rules, due reminders, open to-dos (overdue or due within two days first, soonest due; then the order the owner set in the web app; then the rest, soonest due, then oldest), active projects with their next step, any open meeting room, friend requests and shared memories waiting for the user (who sent them and what kind only), and a session_id to pass to brain_sweep.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -3064,14 +3064,14 @@
       {
         "name": "brain_sweep",
         "title": "Sweep a message for cues",
-        "description": "Call with each user message. Wakes only the memories whose cues the message touches (an exact cue phrase, or close meaning), plus due reminders. Returns '(nothing woke)' when nothing matches.",
+        "description": "Finds the saved memories that matter to the user's current message: only those whose cues it touches (an exact cue phrase, or close meaning), plus due reminders. Use it when a message comes in, before answering. Returns '(nothing woke)' when nothing matches. The message is used for matching and is not saved.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "message": {
               "type": "string",
               "maxLength": 20000,
-              "description": "The user's message, exactly as written."
+              "description": "The user's current message, in their own words: cues match phrases, so a rewording finds less. This message only, none from earlier in the chat."
             },
             "session_id": {
               "description": "The session_id from brain_wake.",
@@ -3106,7 +3106,7 @@
       {
         "name": "brain_recall",
         "title": "Recall on purpose",
-        "description": "Read one memory in full by id, or search memories by words and meaning with query.",
+        "description": "Read one memory in full by id, or search memories by words and meaning with query. Use it when the user asks what is saved about something, or to read the details of a memory that came back as one line.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -3512,7 +3512,7 @@
       {
         "name": "brain_wake",
         "title": "Wake the brain",
-        "description": "Call once at the start of each conversation. Returns the current time, time since the last session, standing rules, due reminders, open to-dos (overdue or due within two days first, soonest due; then the order the owner set in the web app; then the rest, soonest due, then oldest), active projects with their next step, any open meeting room, friend requests waiting for the user (who sent them only), and a session_id to pass to brain_sweep.",
+        "description": "Opens the user's memory for a conversation; use it once, at the start. Returns the current time, time since the last session, standing rules, due reminders, open to-dos (overdue or due within two days first, soonest due; then the order the owner set in the web app; then the rest, soonest due, then oldest), active projects with their next step, any open meeting room, friend requests waiting for the user (who sent them only), and a session_id to pass to brain_sweep.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -3538,14 +3538,14 @@
       {
         "name": "brain_sweep",
         "title": "Sweep a message for cues",
-        "description": "Call with each user message. Wakes only the memories whose cues the message touches (an exact cue phrase, or close meaning), plus due reminders. Returns '(nothing woke)' when nothing matches.",
+        "description": "Finds the saved memories that matter to the user's current message: only those whose cues it touches (an exact cue phrase, or close meaning), plus due reminders. Use it when a message comes in, before answering. Returns '(nothing woke)' when nothing matches. The message is used for matching and is not saved.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "message": {
               "type": "string",
               "maxLength": 20000,
-              "description": "The user's message, exactly as written."
+              "description": "The user's current message, in their own words: cues match phrases, so a rewording finds less. This message only, none from earlier in the chat."
             },
             "session_id": {
               "description": "The session_id from brain_wake.",
@@ -3580,7 +3580,7 @@
       {
         "name": "brain_recall",
         "title": "Recall on purpose",
-        "description": "Read one memory in full by id, or search memories by words and meaning with query.",
+        "description": "Read one memory in full by id, or search memories by words and meaning with query. Use it when the user asks what is saved about something, or to read the details of a memory that came back as one line.",
         "inputSchema": {
           "type": "object",
           "properties": {
