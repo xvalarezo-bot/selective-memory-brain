@@ -5,8 +5,10 @@
 // data is synthetic.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { admin, mcp, personalToken, signUp, startServer, web, type Harness, type User } from "./harness.js";
 
 const DB = process.env.LOCAL_DB_URL ?? "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
@@ -423,12 +425,27 @@ const DONE_AGAIN = `begin;\n${UP}\n${RECORD}\ncommit;`;
 /** The server before this one on the database before this one: what it sends to
  *  approve a change, or for a tap, and how it words a line of the log. */
 const older = {
-  async put(u: User, id: string, kind: string, text: string | null, log: string | null, actor: string) {
+  /** What it works out from the board as it reads it. */
+  async fields(id: string, kind: string, actor: string) {
     const p = await row(id), [s] = p.steps;
     const moves = kind === "step_done" ? !s.done : kind === "reopen_step" ? s.done : false;
     const steps = [{ ...s, ...(kind === "step_done" ? { done: true, done_by: actor, done_at: new Date().toISOString() } : { done: false, done_by: null, done_at: null }) }];
-    const { error } = await admin().rpc("project_apply", { p_owner: u.id, p_id: id, p_version: p.version, p_fields: moves ? { steps } : {}, p_actor: actor, p_kind: kind, p_text: text, p_n: 1, p_log_id: log });
-    assert.ifError(error);
+    return { version: p.version as number, fields: moves ? { steps } : {} };
+  },
+  /** Ready to send. Like that server, it works the change out again when the board's version has changed. */
+  async prepare(u: User, id: string, kind: string, text: string | null, log: string | null, actor: string) {
+    let now = await older.fields(id, kind, actor);
+    return async (): Promise<string> => {
+      for (;;) {
+        const { data, error } = await admin().rpc("project_apply", { p_owner: u.id, p_id: id, p_version: now.version, p_fields: now.fields, p_actor: actor, p_kind: kind, p_text: text, p_n: 1, p_log_id: log });
+        if (error) return error.code;
+        if (data) return "went on";
+        now = await older.fields(id, kind, actor);
+      }
+    };
+  },
+  async put(u: User, id: string, kind: string, text: string | null, log: string | null, actor: string) {
+    assert.equal(await (await older.prepare(u, id, kind, text, log, actor))(), "went on");
   },
   says: (e: any) => e.kind === "note" ? `note: ${e.text}` : e.kind === "step_done" ? "marked step 1 done" : e.kind === "reopen_step" ? "reopened step 1" : `?? ${e.kind}`,
 };
@@ -437,7 +454,7 @@ const applied = async (id: string) => (await logs(id)).filter(e => e.status === 
 test("undone, and put in again: no request from before goes on any more, what was refused stays off, and every line is true on both servers", async () => {
   const orders: Record<number, number[][]> = { 2: [[], [0], [1], [0, 1], [1, 0]],
     3: [[], [0], [1], [2], [0, 1], [0, 2], [1, 0], [1, 2], [2, 0], [2, 1], [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] };
-  interface Board { u: User; id: string; ids: string[]; kinds: State[]; cell: string; approve: number[]; state: State; old: [string, string][]; now: [string, string][]; between: number; grok?: string }
+  interface Board { u: User; id: string; ids: string[]; kinds: State[]; cell: string; approve: number[]; state: State; old: [string, string][]; now: [string, string][]; between: number; left: number[]; grok?: string }
   const boards: Board[] = [];
   let u = await signUp();
   for (const again of [false, true]) for (const from of STATES) for (const a of STATES) for (const b of STATES) {
@@ -446,7 +463,7 @@ test("undone, and put in again: no request from before goes on any more, what wa
     const threes = STATES.map((c, k) => [[a, b, c], orders[3][(i * 7 + k * 5 + (again ? 3 : 0)) % 16]] as const);
     for (const [kinds, approve] of [...pairs, ...threes]) {
       if (boards.length % 60 === 59) u = await signUp();
-      boards.push({ u, id: "", ids: [], kinds: [...kinds], approve, cell: `${again ? "in again" : "undone"}: ${from}: ${kinds}, approved ${approve.join() || "none"} before`, state: from, old: [], now: [], between: again ? boards.length % 4 : -1 });
+      boards.push({ u, id: "", ids: [], kinds: [...kinds], approve, cell: `${again ? "in again" : "undone"}: ${from}: ${kinds}, approved ${approve.join() || "none"} before`, state: from, old: [], now: [], left: [], between: again ? boards.length % 4 : -1 });
     }
   }
   const each = async (f: (b: Board, i: number) => Promise<void>, some = boards) => {
@@ -478,13 +495,16 @@ test("undone, and put in again: no request from before goes on any more, what wa
       assert.equal((await approve(b.u, b.ids[k])).status, late ? 409 : 200, b.cell);
       if (!late) { say(b, ACTORS[k % 2], b.kinds[k]); newest.push(k); }
     }
+    b.left = b.ids.map((_, k) => k).filter(k => !newest.includes(k));
   });
   /** What still waits, approved in an order that differs from board to board. Nothing moves. */
   const rest = async (b: Board, i: number, go: (e: any) => Promise<void>) => {
-    const left = (await waiting(b.id)).filter(e => e.id !== b.grok), turned = i % 2 ? left.reverse() : [...left.slice(1), ...left.slice(0, 1)];
-    for (const e of turned) {
+    const left = (await waiting(b.id)).filter(e => e.id !== b.grok).map((e, k) => [e, b.left[k]] as const);
+    assert.equal(left.length, b.left.length, b.cell);
+    for (const [e, k] of i % 2 ? left.reverse() : [...left.slice(1), ...left.slice(0, 1)]) {
+      assert.ok(!b.ids.includes(e.id), `${b.cell}: an id of its own`);
       assert.deepEqual([e.kind, e.n], ["note", null], b.cell);
-      assert.equal(e.text, ASKED()[KIND[b.kinds[b.ids.indexOf(e.id)]]], b.cell);
+      assert.equal(e.text, ASKED()[KIND[b.kinds[k]]], b.cell);
       await go(e);
       b.old.push([e.actor, `note: ${e.text}`]); b.now.push([e.actor, `note: ${e.text}`]);
     }
@@ -534,6 +554,176 @@ test("undone, and put in again: no request from before goes on any more, what wa
   } finally { psql(DONE_AGAIN); }
 });
 
+/** A way to the database that holds back every write to a board, an approval or a request until it is opened. */
+async function gate() {
+  let open = () => {}, held = 0;
+  const opened = new Promise<void>(r => { open = r; });
+  const server = createServer(async (req, res) => {
+    const body: Buffer[] = [];
+    for await (const part of req) body.push(part as Buffer);
+    if (/\/rpc\/(project_apply|review_bulk)/.test(req.url!) || (/\/project_log/.test(req.url!) && ["POST", "DELETE"].includes(req.method!))) { held++; await opened; }
+    const { host: _, connection: __, "content-length": ___, ...headers } = req.headers as Record<string, string>;
+    const r = await fetch(process.env.SUPABASE_URL + req.url!, { method: req.method, headers, body: body.length ? Buffer.concat(body) : undefined });
+    const { "content-encoding": ____, "content-length": _____, "transfer-encoding": ______, ...back } = Object.fromEntries(r.headers);
+    res.writeHead(r.status, back).end(Buffer.from(await r.arrayBuffer()));
+  });
+  await new Promise<void>(r => server.listen(0, "127.0.0.1", r));
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, open, held: () => held, stop: () => new Promise(r => server.close(r)) };
+}
+
+for (const again of [false, true]) test(`what either server had prepared before the undo and the database gets after it${again ? ", with the migration in again" : ""}: no request moves a step, and a step moves only with its line`, async () => {
+  const g = await gate(), slow = await startServer({ supabaseUrl: g.url });
+  const quiet = await signUp(), asks = await signUp({ review: "on" });
+  const [straight, staged] = await Promise.all([quiet, asks].map(async (u, i) => mcp(slow, (await personalToken(h, u, "write", i ? "Red" : "Blue")).token)));
+  interface Held { cell: string; u: User; id: string; from: State; go: () => Promise<number | string>; answer: number | RegExp | string; moved?: State; by?: string; asked?: State; before?: any; log?: any[]; wait?: any[] }
+  const cases: Held[] = [];
+  const add = async (u: User, from: State, cell: string, make: (id: string) => Promise<Pick<Held, "go" | "answer" | "moved" | "by" | "asked">>) => {
+    const id = await put(u, from);
+    cases.push({ cell: `${from}: ${cell}`, u, id, from, ...await make(id) });
+  };
+  /** A request that waits, and one in the same project that has nothing to do with a step. */
+  const ask = async (u: User, id: string, kind: State) => {
+    const { data, error } = await admin().from("project_log").insert([{ owner_id: u.id, project_id: id, actor: "Blue", kind: KIND[kind], n: 1, text: null, status: "staged" },
+      { owner_id: u.id, project_id: id, actor: "Blue", kind: "next_step", n: null, text: "Synthetic: paint it", status: "staged" }]).select("id");
+    assert.ifError(error);
+    return data!.map(e => e.id as string);
+  };
+  const change = (id: string) => ({ kind: "change", id });
+  for (const from of STATES) {
+    for (const to of STATES) {
+      await add(asks, from, `the newer server approves ${to}`, async id => { const [e] = await ask(asks, id, to); return { go: async () => (await web(slow, asks, `/projects/changes/${e}/approve`, { method: "POST" })).status, answer: 404 }; });
+      await add(asks, from, `the newer server approves a selection with ${to}`, async id => { const es = await ask(asks, id, to); return { go: async () => (await web(slow, asks, "/review/bulk", { body: { action: "approve", items: es.map(change) } })).status, answer: 404 }; });
+      // The older server works out the board first, and again when the board's version has changed.
+      for (const bumped of [false, true]) await add(asks, from, `the older server approves ${to}${bumped ? ", and the board changes too" : ""}`, async id => {
+        const [e] = await ask(asks, id, to), send = await older.prepare(asks, id, KIND[to], null, e, "Blue");
+        return { go: async () => { if (bumped) await admin().from("projects").update({ version: (await row(id)).version + 1 }).eq("id", id); return send(); }, answer: "P0002" };
+      });
+      await add(asks, from, `the older server approves a selection with ${to}`, async id => {
+        const es = await ask(asks, id, to), args = await older.fields(id, KIND[to], "Blue");
+        const items = [{ ...change(es[0]), version: args.version, fields: args.fields }, { ...change(es[1]), version: args.version + 1, fields: { next_step: "Synthetic: paint it" } }];
+        return { go: async () => (await admin().rpc("review_bulk_rules", { p_rules: false, p_owner: asks.id, p_action: "approve", p_items: items, p_max_per_memory: 20, p_max_links: 0 })).error?.code ?? "went on", answer: "P0002" };
+      });
+      await add(asks, from, `turning ${to} down`, async id => { const [e] = await ask(asks, id, to); return { go: async () => (await web(slow, asks, `/projects/changes/${e}/reject`, { method: "POST" })).status, answer: 404 }; });
+      await add(asks, from, `turning a selection with ${to} down`, async id => { const es = await ask(asks, id, to); return { go: async () => (await web(slow, asks, "/review/bulk", { body: { action: "reject", items: es.map(change) } })).status, answer: 404 }; });
+      if (from === to) continue;
+      // What the undone database can't hold is refused whole. A step that was in progress has moved meanwhile, so its tap is made on an older view.
+      const fits = again || to !== "in_progress", fresh = from !== "in_progress";
+      await add(quiet, from, `the owner taps to ${to}`, async id => ({ go: async () => (await web(slow, quiet, `/projects/${id}/update`, { body: { kind: KIND[to], text: null, n: 1, expect: from } })).status,
+        ...(!fresh ? { answer: to === "todo" ? 200 : 409 } : fits ? { answer: 200, moved: to, by: "web" } : { answer: 500 }) }));
+      await add(quiet, from, `an app sets ${to}`, async id => ({ go: async () => (await straight.call("brain_project_update", { id, change: KIND[to], step: 1 })).text,
+        ...(!fresh && to === "todo" ? { answer: /^nothing changed/ } : fits ? { answer: /^updated /, moved: to, by: "Blue" } : { answer: /error/i }) }));
+      await add(asks, from, `an app asks for ${to}`, async id => ({ go: async () => (await staged.call("brain_project_update", { id, change: KIND[to], step: 1 })).text,
+        ...(again || to === "done" ? { answer: /^staged for review/, asked: to } : { answer: /error/i }) }));
+      if (to !== "in_progress") await add(quiet, from, `the owner taps to ${to} on the older server`, async id => {
+        const send = await older.prepare(quiet, id, KIND[to], null, null, "web"), moves = (to === "done") !== (from === "done");
+        // That server sends nothing for a tap that changes nothing on its board.
+        return moves ? { go: send, answer: "went on", moved: to, by: "web" } : { go: async () => "went on", answer: "went on" };
+      });
+    }
+  }
+  try {
+    const sent = cases.map(c => /newer server|turning|taps to \w+$|an app/.test(c.cell) ? c.go().catch((e: Error) => e.message) : null);
+    for (let i = 0; g.held() < sent.filter(Boolean).length; i++) { assert.ok(i < 600, `${g.held()} held`); await new Promise(r => setTimeout(r, 25)); }
+    psql(DOWN);
+    if (again) psql(DONE_AGAIN);
+    await Promise.all(cases.map(async c => { c.before = await row(c.id); c.log = await applied(c.id); c.wait = await waiting(c.id); }));
+    for (const c of cases) assert.equal(stateOf(c.before.steps[0]), c.from === "in_progress" ? "todo" : c.from, c.cell);
+    g.open();
+    await Promise.all(cases.map(async (c, i) => {
+      const said = await (sent[i] ?? c.go()), after = await row(c.id), log = await applied(c.id), wait = await waiting(c.id);
+      if (c.answer instanceof RegExp) assert.match(String(said), c.answer, c.cell); else assert.equal(said, c.answer, c.cell);
+      assert.equal(stateOf(after.steps[0]), c.moved ?? stateOf(c.before.steps[0]), c.cell);
+      assert.deepEqual(log.slice(c.log!.length).map(e => [e.actor, e.kind, e.n, e.text]), c.moved ? [[c.by, KIND[c.moved], 1, null]] : [], `${c.cell}: the history`);
+      assert.deepEqual(log.slice(0, c.log!.length), c.log, c.cell);
+      assert.equal(after.next_step, null, `${c.cell}: the rest of a selection stays with it`);
+      assert.deepEqual(wait.filter(e => c.wait!.some(w => w.id === e.id)), c.wait, `${c.cell}: what waits still waits`);
+      assert.deepEqual(wait.slice(c.wait!.length).map(e => [e.actor, e.kind, e.n]), c.asked ? [["Red", KIND[c.asked], 1]] : [], c.cell);
+    }));
+  } finally {
+    g.open(); psql(DONE_AGAIN);
+    await Promise.all([straight.close(), staged.close()]);
+    await slow.stop(); await g.stop();
+  }
+});
+
+test("changes the database was in the middle of when the undo ran: it waits for them, they wait for it, and too long a wait undoes nothing", async () => {
+  const u = await signUp(), call = (a: Record<string, unknown>) => `select public.project_apply('${u.id}', '${a.p_id}', ${a.p_version}, '${JSON.stringify(a.p_fields)}'::jsonb, '${a.p_actor}', '${a.p_kind}', null, 1, ${a.p_log_id ? `'${a.p_log_id}'` : "null"});`;
+  const session = (sql: string) => new Promise<string>(done => {
+    const p = spawn("psql", [DB, "-X", "-qtA", "-v", "ON_ERROR_STOP=1"], { stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", d => { out += d; }); p.stderr.on("data", d => { out += d; }); p.on("close", code => done(code ? out : ""));
+    p.stdin.end(sql);
+  });
+  const nap = (ms: number) => new Promise(r => setTimeout(r, ms));
+  const sleeping = async (n: number) => { while (psql("select count(*) from pg_stat_activity where wait_event = 'PgSleep'") !== String(n)) await nap(20); };
+  try {
+    // Saved but not committed: an approval, a tap, and a request.
+    const approved = await queue(u, "todo", ["done", "todo"]), tapped = await put(u, "done"), asked = await put(u);
+    const args = { p_id: approved.id, p_actor: "Claude", p_kind: "step_done", p_version: 0, p_fields: (await older.fields(approved.id, "step_done", "Claude")).fields, p_log_id: approved.ids[0] };
+    const under = [session(`begin; ${call(args)} select pg_sleep(1); commit;`),
+      session(`begin; ${call({ p_id: tapped, p_actor: "web", p_kind: "reopen_step", p_version: 0, p_fields: (await older.fields(tapped, "reopen_step", "web")).fields })} select pg_sleep(1); commit;`),
+      session(`begin; insert into public.project_log (project_id, owner_id, actor, kind, n, status) values ('${asked}', '${u.id}', 'Red', 'step_in_progress', 1, 'staged'); select pg_sleep(1); commit;`)];
+    await sleeping(3);
+    assert.equal(await session(DOWN), "");
+    assert.deepEqual(await Promise.all(under), ["", "", ""]);
+    const lines = async (id: string) => (await logs(id)).map(e => [e.status, e.kind, e.text]);
+    assert.deepEqual([stateOf((await row(approved.id)).steps[0]), (await lines(approved.id)).sort()], ["done", [["applied", "step_done", null], ["staged", "note", ASKED().reopen_step]]]);
+    assert.deepEqual([stateOf((await row(tapped)).steps[0]), await lines(tapped)], ["todo", [["applied", "note", "put step 1 back to to do"]]], "its line of done is from before the log of this board");
+    assert.deepEqual([stateOf((await row(asked)).steps[0]), await lines(asked)], ["todo", [["staged", "note", ASKED().step_in_progress]]]);
+    psql(DONE_AGAIN);
+
+    // Requests that are saved but not committed, with nothing else under way: of each state.
+    const unseen = await Promise.all(STATES.map(async to => ({ to, id: await put(u) })));
+    const inserts = unseen.map(a => session(`begin; insert into public.project_log (project_id, owner_id, actor, kind, n, status) values ('${a.id}', '${u.id}', 'Red', '${KIND[a.to]}', 1, 'staged'); select pg_sleep(0.6); commit;`));
+    await sleeping(3);
+    assert.equal(await session(DOWN), "");
+    assert.deepEqual(await Promise.all(inserts), ["", "", ""]);
+    for (const a of unseen) assert.deepEqual(await lines(a.id), [["staged", "note", ASKED()[KIND[a.to]]]], a.to);
+    psql(DONE_AGAIN);
+
+    // Halfway: an approval holds the board and wants the log, one in a selection holds its line and wants the board.
+    for (const first of ["select 1 from public.projects where id = '$1' for update", "select 1 from public.project_log where id = '$2' for update"]) {
+      const half = await queue(u, "in_progress", ["done", "todo"]);
+      const rest = { ...args, p_id: half.id, p_log_id: half.ids[0], p_fields: (await older.fields(half.id, "step_done", "Claude")).fields };
+      const going = session(`begin; ${first.replace("$1", half.id).replace("$2", half.ids[0])}; select pg_sleep(0.6); ${call(rest)} commit;`);
+      await sleeping(1);
+      assert.deepEqual([await session(DOWN), await going], ["", ""], first);
+      assert.deepEqual([stateOf((await row(half.id)).steps[0]), (await lines(half.id)).sort()], ["done", [["applied", "step_done", null], ["staged", "note", ASKED().reopen_step]]], first);
+      psql(DONE_AGAIN);
+    }
+
+    // Called while the undo runs: an approval and a tap of each state.
+    const late = await queue(u, "todo", ["done"]), taps = await Promise.all(STATES.map(async from => ({ from, id: await put(u, from) })));
+    const one = { ...args, p_id: late.id, p_log_id: late.ids[0], p_fields: (await older.fields(late.id, "step_done", "Claude")).fields };
+    const undo = session(DOWN.replace(/commit;\s*$/, "select pg_sleep(1); commit;"));
+    await sleeping(1);
+    const answers = await Promise.all([session(call(one)), ...taps.map(async t => {
+      const kind = t.from === "done" ? "reopen_step" : "step_done";
+      return session(call({ p_id: t.id, p_actor: "web", p_kind: kind, p_version: 0, p_fields: { steps: [{ ...plain, done: kind === "step_done", done_by: kind === "step_done" ? "web" : null, done_at: kind === "step_done" ? AT : null }] } }));
+    })]);
+    assert.equal(await undo, "");
+    assert.match(answers[0], /no change waiting/);
+    assert.deepEqual([stateOf((await row(late.id)).steps[0]), await lines(late.id)], ["todo", [["staged", "note", ASKED().step_done]]]);
+    for (const [i, t] of taps.entries()) {
+      const was = t.from === "in_progress" ? "todo" : t.from, now = stateOf((await row(t.id)).steps[0]);
+      // It goes on with its line, or finds that the board or the function changed and does nothing.
+      if (now === was) { assert.deepEqual(await lines(t.id), [], t.from); assert.ok(t.from === "in_progress" || answers[i + 1], t.from); }
+      else assert.deepEqual([answers[i + 1], await lines(t.id)], ["", [["applied", KIND[now], null]]], t.from);
+    }
+    psql(DONE_AGAIN);
+
+    // Something holds a board for longer than the undo waits.
+    assert.match(DOWN, /for i in 1\.\.100 loop[\s\S]*pg_sleep\(0\.05\)/, "5 seconds");
+    const busy = await queue(u, "in_progress", ["done"]), was = [await row(busy.id), await logs(busy.id)];
+    const hold = session(`begin; select 1 from public.projects where id = '${busy.id}' for update; select pg_sleep(1); commit;`);
+    await sleeping(1);
+    assert.match(await session(DOWN.replace("1..100", "1..4")), /nothing was undone\. Run this again/);
+    await hold;
+    assert.deepEqual([await row(busy.id), await logs(busy.id)], was);
+    assert.equal((await approve(u, busy.ids[0])).status, 200, "and everything works as before");
+  } finally { psql(DONE_AGAIN); }
+});
+
 test("the migration: nothing on a board or in its log changes going forward, and going back keeps what the older server can hold", async () => {
   const u = await signUp();
   const ids = { todo: await put(u), in_progress: await put(u, "in_progress"), done: await put(u, "done") };
@@ -567,7 +757,12 @@ test("the migration: nothing on a board or in its log changes going forward, and
       : e.status === "staged" ? { ...e, kind: "note", n: null, text: ASKED(e.n)[e.kind] }
       : e.kind === "step_in_progress" ? { ...e, kind: "note", n: null, text: `marked step ${e.n} in progress` }
       : e.kind === "reopen_step" && e.n !== 1 ? { ...e, kind: "note", n: null, text: `put step ${e.n} back to to do` } : e;
-    assert.deepEqual(back.log, before.log.map(noted));
+    // The waiting ones get ids of their own; nothing else points at them.
+    const ids_ = (log: any[], staged: boolean) => log.filter(e => (e.status === "staged" && e.kind !== "note") === staged).map(e => e.id);
+    const plainly = (log: any[]) => log.map(({ id: _, ...e }) => JSON.stringify(e)).sort();
+    assert.deepEqual(plainly(back.log), plainly(before.log.map(noted)));
+    const kept = new Set(back.log.map(e => e.id));
+    assert.deepEqual([ids_(before.log, false).every(e => kept.has(e)), ids_(before.log, true).some(e => kept.has(e))], [true, false]);
     // A backup from before the undo doesn't fit a database without the migration.
     assert.match((await admin().from("project_log").insert(before.log.filter(e => e.kind === "step_in_progress").map(({ id: _, ...e }) => e))).error!.code, /23514/);
     // That server sends no fields for a note; the board stays, and the log says no more than was asked.
@@ -592,7 +787,7 @@ test("the migration: nothing on a board or in its log changes going forward, and
     assert.ifError((await admin().from("project_log").insert(before.log)).error);
     assert.ifError((await admin().from("projects").update({ steps: before.rows[1].steps }).eq("id", ids.in_progress)).error);
     psql(DOWN);
-    assert.deepEqual([(await row(ids.in_progress)).steps, await logs(ids.in_progress)], [back.rows[1].steps, back.log]);
+    assert.deepEqual([(await row(ids.in_progress)).steps, plainly(await logs(ids.in_progress))], [back.rows[1].steps, plainly(back.log)]);
   } finally {
     // Whatever failed above, the next file finds the database as the migrations leave it.
     psql(`begin;\n${UP}\n${RECORD}\ncommit;`);

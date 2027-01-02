@@ -420,9 +420,11 @@ already so. That server shows a step in progress as to do, and can't word the lo
 
 To undo it, put the server before this one back, then run `supabase/rollback/20270131000000_step_in_progress_down.sql`. Steps in
 progress go back to to do. Every request to change a step's state that still waits in Review, "done" too, becomes a note of what was
-asked, and approving it changes no step: mark those steps by hand on the board. Putting the migration in again later doesn't bring
-them back. Lines of the log that marked a step in progress, or put one back that wasn't done, become notes that say so. A backup made
-while this migration was in goes into a database that has it; then run the undo script there.
+asked, and approving it changes no step: mark those steps by hand on the board. The script tries for 5 seconds to find no change to a
+board under way, and stops with an error, changing nothing, if there always is one: run it again. An approval that was on its way when
+it ran finds its request gone and changes nothing. Putting the migration in again later doesn't bring them back. Lines of the log that
+marked a step in progress, or put one back that wasn't done, become notes that say so. A backup made while this migration was in goes
+into a database that has it; then run the undo script there.
 
 ## Limits for a shared server
 
