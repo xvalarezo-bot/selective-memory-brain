@@ -154,6 +154,49 @@ test("read to the end it says so, and a request answered elsewhere, run out or b
   }
 });
 
+test("in the browser itself: no word of a yes outlives it, and the keyboard keeps its place when the last request goes, however slow the list", { skip, timeout: 90_000 }, async () => {
+  for (const lang of ["en", "es"] as const) {
+    const t = STRINGS[lang].library, u = await person(1, 0), c = await app(u, "Claude"), first = await ask(c);
+    const { p, ctx, problems } = await review(u, lang);
+    const on = () => p.evaluate(() => { const e = document.activeElement as HTMLElement; return e.id || e.dataset.testid || e.tagName; });
+    try {
+      // Yes here, Stop in another tab, and back.
+      await p.getByTestId("library-approve").press("Enter");
+      await p.getByText(t.approved("Claude")).waitFor();
+      assert.equal(await on(), "library-asks");
+      await p.waitForLoadState("networkidle");
+      assert.equal((await web(h, u, `/library/${first}/stop`, { body: {} })).status, 204);
+      await p.getByTestId("review-toggle").focus();
+      await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await p.getByTestId("library-asks").waitFor({ state: "detached" });
+      assert.ok(!(await p.locator("main").innerText()).includes(t.approved("Claude")));
+      assert.equal(await on(), "review-toggle", "and the keyboard is left where it was");
+      // Stop on the only request, read to the end, while the list after it takes its time, fails, or comes at once.
+      for (const how of ["slow", "failed", "fast"] as const) {
+        const id = await ask(c);
+        await web(h, u, `/library/${id}/approve`, { body: {} });
+        await c.call("brain_library_list", { request_id: id, page: 1 });
+        await p.reload();
+        await p.getByTestId("library-done").waitFor();
+        await p.waitForLoadState("networkidle");
+        let go!: () => void;
+        const wait = new Promise<void>(r => { go = r; });
+        if (how !== "fast") await p.route("**/api/library", async r => { await wait; await (how === "failed" ? r.fulfill({ status: 500, json: { error: "down" } }) : r.continue()); });
+        await p.getByTestId("library-stop").press("Enter");
+        await p.getByText(t.stopped("Claude")).waitFor();
+        assert.equal(await on(), "library-asks", `${lang}, ${how}: meanwhile`);
+        go();
+        if (how === "failed") await p.getByTestId("error-retry").waitFor();
+        await p.waitForLoadState("networkidle");
+        assert.equal(await on(), "library-asks", `${lang}, ${how}`);
+        assert.equal(await text(p, "library-notice"), t.stopped("Claude"));
+        await p.unroute("**/api/library");
+      }
+      assert.deepEqual(problems, []);
+    } finally { await ctx.close(); await c.close(); }
+  }
+});
+
 test("on a 320 px phone and a desktop, light and dark, English and Spanish: it fits, 44 px buttons, and axe finds nothing", { skip, timeout: 120_000 }, async () => {
   const u = await person(3, 1), wrong: string[] = [];
   // The longest name a connection can have, with no space to break at.
