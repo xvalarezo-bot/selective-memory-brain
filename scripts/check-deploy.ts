@@ -50,6 +50,12 @@ async function main() {
   ok("sign-in server describes itself", asm.issuer === base && asm.code_challenge_methods_supported?.includes("S256"),
     `issuer ${asm.issuer ?? "missing"}`);
 
+  ok("sign-in documents name the guide, privacy policy and terms",
+    prm.resource_documentation === `${base}/docs` && prm.resource_policy_uri === `${base}/legal/privacy` && prm.resource_tos_uri === `${base}/legal/terms`
+    && asm.service_documentation === `${base}/docs` && asm.op_policy_uri === `${base}/legal/privacy` && asm.op_tos_uri === `${base}/legal/terms`);
+  const icon = await get("/icon-512.png");
+  ok("512 icon is served", icon.status === 200 && (icon.headers.get("content-type") ?? "").startsWith("image/png"), `status ${icon.status}`);
+
   const mcp = await get("/mcp", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
   ok("memory endpoint refuses strangers", mcp.status === 401, `status ${mcp.status}`);
@@ -59,6 +65,8 @@ async function main() {
     const [en, es] = [await get(`/legal/${p}?lang=en`), await get(`/legal/${p}?lang=es`)];
     ok(`legal page ${p}, English and Spanish`, en.status === 200 && es.status === 200, `status ${en.status}, ${es.status}`);
   }
+  const [guide, guia] = [await get("/docs?lang=en"), await get("/docs?lang=es")];
+  ok("guide and tools, English and Spanish", guide.status === 200 && guia.status === 200 && (await guide.text()).includes("brain_sweep"), `status ${guide.status}, ${guia.status}`);
   const map = await get("/sitemap.xml");
   ok("sitemap lists this address", map.status === 200 && (await map.text()).includes(`<loc>${base}/</loc>`), `status ${map.status}`);
   const deep = await get("/memories");

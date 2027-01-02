@@ -26,6 +26,10 @@ export function protectedResourceMetadata(cfg: AppConfig) {
     bearer_methods_supported: ["header"],
     scopes_supported: ["brain"],
     resource_name: "Selective Memory Brain",
+    // Where a person can read about it before they sign in (RFC 9728, 2).
+    resource_documentation: `${cfg.publicUrl}/docs`,
+    resource_policy_uri: `${cfg.publicUrl}/legal/privacy`,
+    resource_tos_uri: `${cfg.publicUrl}/legal/terms`,
   };
 }
 
@@ -42,6 +46,10 @@ export function authorizationServerMetadata(cfg: AppConfig) {
     token_endpoint_auth_methods_supported: ["none"],
     revocation_endpoint_auth_methods_supported: ["none"],
     scopes_supported: ["brain"],
+    // The same three pages, by the names this document has for them (RFC 8414, 2).
+    service_documentation: `${cfg.publicUrl}/docs`,
+    op_policy_uri: `${cfg.publicUrl}/legal/privacy`,
+    op_tos_uri: `${cfg.publicUrl}/legal/terms`,
   };
 }
 

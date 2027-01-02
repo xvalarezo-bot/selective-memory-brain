@@ -103,10 +103,10 @@ test("no page denies the nightly backups, and the details only the owner knows a
   }
 });
 
-test("the sitemap lists the front page and every legal page in both languages, and nothing private", () => {
+test("the sitemap lists the front page, and the guide and every legal page in both languages, and nothing private", () => {
   const xml = sitemapXml("https://brain.example.com/");
   const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]);
-  assert.deepEqual(locs, ["https://brain.example.com/", "https://brain.example.com/demo", ...ALL.flatMap(d => ["en", "es"].map(l => `https://brain.example.com/legal/${d}?lang=${l}`))]);
+  assert.deepEqual(locs, ["https://brain.example.com/", "https://brain.example.com/demo", ...["en", "es"].map(l => `https://brain.example.com/docs?lang=${l}`), ...ALL.flatMap(d => ["en", "es"].map(l => `https://brain.example.com/legal/${d}?lang=${l}`))]);
 });
 
 test("the instructions on the Connect page and in docs/CONNECT.md are the same, with their real length", () => {

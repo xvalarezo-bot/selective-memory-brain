@@ -6,11 +6,12 @@ import { z } from "zod";
 import { Rooms } from "./rooms.js";
 import { quoted, safeLine } from "./text.js";
 import { KEEP_OUT, actorField, type ToolKit } from "./mcp-fields.js";
+import { about } from "./mcp-hints.js";
 
 export function registerRoomTools(kit: ToolKit): void {
   const { server, ctx, guard, who, canWrite, readOnly, awake, REVIEW_REFUSES } = kit;
   if (canWrite) server.registerTool("brain_room_open", {
-    title: "Open or join the meeting room",
+    ...about("brain_room_open", "Open or join the meeting room"),
     description: "Open a meeting room on a topic so several AI apps can talk it through with the user as chair. " + KEEP_OUT + " Only one room is live at a time: if one is already open, this joins it and returns its id.",
     inputSchema: { topic: z.string().min(1).max(200), actor: actorField },
   }, guard(async ({ topic, actor }) => {
@@ -21,7 +22,7 @@ export function registerRoomTools(kit: ToolKit): void {
   }));
 
   if (canWrite) server.registerTool("brain_room_post", {
-    title: "Post in the meeting room",
+    ...about("brain_room_post", "Post in the meeting room"),
     description: "Post in the room and get every turn since your last visit. post_type TURN (default) is a substantive turn and its content must include the plain lines \"My turn\" and \"Input\", plus \"Ready: yes\" or \"Ready: no\" and \"Handoff: <actor or none>\". NOTE is for small corrections only. prompt = the user's exact ask, if any.",
     inputSchema: {
       room_id: z.string(),
@@ -37,7 +38,7 @@ export function registerRoomTools(kit: ToolKit): void {
   }));
 
   server.registerTool("brain_room_read", {
-    title: "Read the meeting room",
+    ...about("brain_room_read", "Read the meeting room", { readOnly }),
     description: "Read the whole room: header, who has read how far, whether everyone is ready, and every turn.",
     inputSchema: { room_id: z.string(), actor: actorField },
   }, guard(async ({ room_id, actor }) => {
@@ -52,7 +53,7 @@ export function registerRoomTools(kit: ToolKit): void {
   }));
 
   if (canWrite) server.registerTool("brain_room_close", {
-    title: "Close the meeting room",
+    ...about("brain_room_close", "Close the meeting room"),
     description: "Close the room with a summary that is saved as a memory; the turns are then deleted. " + KEEP_OUT + " Allowed only when the chair approved closing in the web app and every participant's latest TURN says \"Ready: yes\". You must have read every turn first." + REVIEW_REFUSES("close the meeting room"),
     inputSchema: {
       room_id: z.string(),

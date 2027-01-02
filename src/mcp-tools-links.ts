@@ -5,12 +5,13 @@
 import { z } from "zod";
 import { LINK_NOTE_MAX, LINK_TYPES, Links } from "./links.js";
 import { actorField, type ToolKit } from "./mcp-fields.js";
+import { about } from "./mcp-hints.js";
 
 export function registerLinkTools(kit: ToolKit): void {
   const { server, ctx, guard, who, canWrite, awake, notUnderReview, REVIEW_REFUSES } = kit;
   // -------------------------------------------------------------- links
   if (canWrite) server.registerTool("brain_link_add", {
-    title: "Link two memories",
+    ...about("brain_link_add", "Link two memories"),
     description: `Link two of the user's memories and say why they belong together. type is one of: related, supports, contradicts (these read the same both ways), caused (from caused to), part_of (from is part of to), replaced_by (from was replaced by to). Adding the same link again returns the one already there. A memory holds at most 50 links. While the owner has review on, the link waits for their approval before it is on the graph or in recall.`,
     inputSchema: {
       from: z.string().describe("A memory id."),
@@ -25,7 +26,7 @@ export function registerLinkTools(kit: ToolKit): void {
   }));
 
   server.registerTool("brain_link_list", {
-    title: "List a memory's links",
+    ...about("brain_link_list", "List a memory's links"),
     description: "Read-only. One memory's links in both directions: for each, the link id, its type and direction, the other memory's id and summary, and the note. A linked memory that is archived is shown and marked. Listing strengthens nothing.",
     inputSchema: { id: z.string().describe("A memory id."), actor: actorField },
   }, guard(async ({ id }) => {
@@ -34,7 +35,7 @@ export function registerLinkTools(kit: ToolKit): void {
   }));
 
   if (canWrite) server.registerTool("brain_link_remove", {
-    title: "Remove a link",
+    ...about("brain_link_remove", "Remove a link"),
     description: "Remove one link by its id (from brain_link_list). The two memories stay as they are. Removing it again changes nothing." +
       REVIEW_REFUSES("remove links"),
     inputSchema: { id: z.string().describe("The link's id."), actor: actorField },

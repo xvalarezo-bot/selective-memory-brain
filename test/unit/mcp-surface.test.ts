@@ -17,7 +17,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createMcpServer, INSTRUCTIONS, SERVER_NAME, SERVER_VERSION } from "../../src/mcp.js";
+import { createMcpServer, INSTRUCTIONS, instructionsFor, SERVER_NAME, SERVER_VERSION } from "../../src/mcp.js";
 import { BrainError } from "../../src/brain.js";
 
 const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "mcp-surface.json");
@@ -113,10 +113,14 @@ async function current() {
     server = client.getServerVersion();
     instructions = client.getInstructions();
   } finally { await client.close(); }
+  const shared = await connect(CONFIGS.write_sharing_admin);
+  let withSharing: string | undefined;
+  try { withSharing = shared.getInstructions(); } finally { await shared.close(); }
   return {
     server, constants: { SERVER_NAME, SERVER_VERSION },
     instructions_sha256: createHash("sha256").update(instructions ?? "").digest("hex"),
-    instructions_match_export: instructions === INSTRUCTIONS,
+    instructions_match_export: instructions === INSTRUCTIONS && withSharing === instructionsFor(true),
+    instructions_sharing_sha256: createHash("sha256").update(withSharing ?? "").digest("hex"),
     tools: await surface(),
     labels: await labels(),
   };

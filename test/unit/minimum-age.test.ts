@@ -41,6 +41,7 @@ test("18 is the only age stated anywhere, in exactly these places", () => {
   const stated = Object.fromEntries(PLACES.map(f => [f, ages(readFileSync(f, "utf8"))]).filter(([, a]) => a.length));
   assert.deepEqual(stated, {
     "docs/CONNECT.md": [18],                     // Google's own rule for custom apps
+    "docs/GUIDE.es.md": [18], "docs/GUIDE.md": [18], // the step that makes an account
     "docs/PRIVACY.es.md": [18, 18, 18], "docs/PRIVACY.md": [18, 18, 18],
     "docs/TERMS.es.md": [18], "docs/TERMS.md": [18],
     "web/src/i18n.ts": [18, 18, 18, 18],         // the box and the note, English then Spanish

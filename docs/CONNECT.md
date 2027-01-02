@@ -1,5 +1,8 @@
 # Connecting AI apps
 
+The web app has a shorter guide for people who just want to connect, with every tool listed, at
+`/docs` ([GUIDE.md](GUIDE.md)). This page has the details.
+
 Your brain speaks the [Model Context Protocol](https://modelcontextprotocol.io) over HTTP at:
 
 ```
@@ -36,7 +39,8 @@ you have before you save. Connect the apps you use again afterwards.
 
 Read-only connections only get `brain_wake`, `brain_sweep`, `brain_recall`, `brain_recall_deep`,
 `brain_timeline`, `brain_status`, `brain_memory_cue_audit`, `brain_todo_list`, `brain_project_list`,
-`brain_project_read`, `brain_link_list` and `brain_room_read`.
+`brain_project_read`, `brain_link_list` and `brain_room_read`. While the server has sharing on, they
+also get `brain_friends_list`, `brain_shares_list` and `brain_share_preview`.
 They change nothing: recalling doesn't strengthen a memory, reminders aren't used up, and reading a
 meeting room leaves no trace in it.
 

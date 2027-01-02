@@ -604,7 +604,7 @@ An accept the app then undid is still told ("added, then removed"). With review 
 for the owner's approval, and an app can't decline or undo either.
 
 **Outbound hold.** Nothing an app sends to another person goes on the app's word. Every friend
-request an app asks for (`brain_friend_request`) becomes a row in `friend_holds`, and every memory
+request an app asks for (`brain_friend_request`, offered only while sharing is on) becomes a row in `friend_holds`, and every memory
 share an app sends is a `held` row of `memory_shares`, whatever the review setting. The owner
 approves each one once, or denies it, in the web app (Friends and Shared screens); approving a
 friend request sends it through the same path as typing the username, with the same daily limit
@@ -883,6 +883,7 @@ test/e2e/         real server + real local Supabase, including the web pages; CI
 | `/api/*` | the web app | Supabase session (JWT) |
 | `/.well-known/oauth-*`, `/oauth/*` | AI apps during sign-in | OAuth |
 | `/.well-known/mcp-registry-auth` | the official MCP Registry | none; a 404 unless `MCP_REGISTRY_PUBLIC_KEY` is set |
+| `/docs`, `/legal/*` | anyone | none: the guide with every tool (docs/GUIDE.md), and the legal pages |
 | `/connect` | you, during sign-in | the consent page |
 | `/add` | someone opening a friend's QR code or link | none to look; a session to accept |
 | `/health` | your host | none |
