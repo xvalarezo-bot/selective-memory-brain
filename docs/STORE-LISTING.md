@@ -55,14 +55,14 @@ read on 2027-01-01. Read them again before sending: they change.
 | Only the conversation data the tool needs | `brain_sweep` takes the current message, matches it and doesn't store it |
 | Public documentation, troubleshooting, three examples | `/docs`, English and Spanish |
 | Sign-in discovery | `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`, both pointing at the guide, the policy and the terms |
+| A return address on `localhost` or `127.0.0.1` works on any port, for Claude Code | `isRegistered` in `src/oauth.ts`; `test/e2e/oauth-redirects.test.ts` |
 
 ## To settle before sending
 
 1. **Ask Anthropic about sweeping each message.** This is the one most likely to hold up the listing. Rule 1.E allows only the data a tool needs, and `brain_sweep` takes every message. The case to make: a cue can only wake on words the tool sees, and the message isn't kept. With the user's yes, its text also goes to OpenAI to be turned into numbers, as the privacy policy says. Write to mcp-review@anthropic.com first.
 2. **Memory as a category.** The policy (1.G) says software must not store conversation content to build user profiles, or change Claude's behavior across sessions. Nothing published says how that applies to a memory the user owns, but the directory lists several, seen on 2027-01-02: [Mem0](https://claude.com/connectors/mem0), [Vertiso Memory](https://claude.com/connectors/vertiso-memory) and [Configure Memory](https://claude.com/connectors/configure). That makes a refusal on this ground less likely, not impossible. Ask in the same message.
-3. **Return addresses on a changing port.** Claude Code signs in through `localhost` on any port, and Anthropic asks servers to ignore the port there. This server wants the exact address that was registered. It is a change to sign-in, so it needs a pull request of its own.
-4. **A test account with made-up memories**, for the verified review. Its password never goes in this repo or in the form.
-5. **The business name and postal address** on the legal pages still say "not published yet".
-6. **The address name in the directory** can't be changed once published. Choose it with care.
+3. **A test account with made-up memories**, for the verified review. Its password never goes in this repo or in the form.
+4. **The business name and postal address** on the legal pages still say "not published yet".
+5. **The address name in the directory** can't be changed once published. Choose it with care.
 
 Left out on purpose: an MCP server card. It is still in beta, and Claude doesn't ask for one.

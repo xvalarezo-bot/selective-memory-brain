@@ -88,6 +88,25 @@ export function keptRedirects(asked: unknown): { kept: string[] } | { error: str
   return { kept };
 }
 
+/** An http address on this computer, taken apart as written: host, port, the rest. */
+const LOOPBACK = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?((?:[/?].*)?)$/is;
+
+/** Whether an app registered this return address. It has to be written exactly
+ *  the same way, except for the port of an http address on the person's own
+ *  computer: a desktop or terminal app (Claude Code) listens on whichever port
+ *  is free, so it can't know it when it registers. RFC 8252 (7.3) asks for that
+ *  with 127.0.0.1 and [::1], and Claude Code needs it for localhost too. The
+ *  host and the rest must still match. The code stays bound to the address
+ *  asked for, port included, and to the app's PKCE verifier. */
+export function isRegistered(registered: string[], asked: string): boolean {
+  if (registered.includes(asked)) return true;
+  const a = LOOPBACK.exec(asked);
+  return !!a && validRedirectUri(asked) && registered.some(r => {
+    const b = LOOPBACK.exec(r);
+    return !!b && b[1].toLowerCase() === a[1].toLowerCase() && b[2] === a[2];
+  });
+}
+
 export function pkceChallenge(verifier: string): string {
   return createHash("sha256").update(verifier).digest("base64url");
 }
@@ -140,7 +159,7 @@ export async function checkAuthorize(db: SupabaseClient, cfg: AppConfig, p: Reco
   const client = await getClient(db, p.client_id);
   if (!client) return { error: "unknown client_id; the app must register first", redirectable: false };
   // Said on our own page, never sent to the address: it isn't one of the app's.
-  if (typeof p.redirect_uri !== "string" || !client.redirect_uris.includes(p.redirect_uri))
+  if (typeof p.redirect_uri !== "string" || !isRegistered(client.redirect_uris, p.redirect_uri))
     return { redirectable: false, error: typeof p.redirect_uri === "string" && unsupportedKind(p.redirect_uri)
       ? `this app asked to be sent back to a kind of address this server doesn't support; it must be ${LOOPBACK_OR_HTTPS} that the app registered`
       : "redirect_uri does not match what this app registered" };

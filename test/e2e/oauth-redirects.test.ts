@@ -236,6 +236,47 @@ test("the official MCP client signs in with the shorter list it gets back", asyn
   await c.close();
 });
 
+test("an app on this computer signs in on whichever port is free, and its code works only there", async () => {
+  // Claude Code's own two addresses, and an app that registered with the port it had that day.
+  for (const [what, sent, host, path] of [["no port", ["http://localhost/callback", "http://127.0.0.1/callback"], "localhost", "/callback"],
+    ["no port, by number", ["http://localhost/callback", "http://127.0.0.1/callback"], "127.0.0.1", "/callback"],
+    ["an earlier port", ["http://localhost:3118/callback?app=1"], "localhost", "/callback?app=1"]] as const) {
+    const reg = await register({ client_name: "Terminal app", redirect_uris: sent });
+    assert.deepEqual([reg.status, reg.body.redirect_uris], [201, sent], what);
+    const id = reg.body.client_id as string;
+    for (const port of [49152, 51234]) {
+      const redirect = `http://${host}:${port}${path}`, why = `${what}: ${redirect}`;
+      const verifier = randomBytes(32).toString("base64url"), q = query(id, redirect, verifier);
+      const consent = new URL((await open(q)).headers.get("location")!);
+      assert.equal(consent.searchParams.get("redirect_uri"), redirect, why);
+      // The consent page says which address, port included.
+      assert.equal((await web(h, u, `/oauth/client?${consent.searchParams}`)).body.redirect_host, `${host}:${port}`, why);
+      const no = new URL((await decide(consent.searchParams, false)).body.redirect_to);
+      assert.deepEqual([no.host, no.searchParams.get("error")], [`${host}:${port}`, "access_denied"], why);
+      const back = new URL((await decide(consent.searchParams, true)).body.redirect_to), code = back.searchParams.get("code")!;
+      assert.deepEqual([back.host, back.pathname], [`${host}:${port}`, "/callback"], why);
+      // Not under another port, nor the address as registered, nor without the app's own verifier.
+      for (const other of [`http://${host}:${port + 1}${path}`, ...sent]) {
+        const r = await token({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: id, redirect_uri: other });
+        assert.deepEqual([r.status, r.body], [400, { error: "invalid_grant", error_description: "redirect_uri does not match" }], `${why} as ${other}`);
+      }
+      assert.equal((await token({ grant_type: "authorization_code", code, code_verifier: randomBytes(32).toString("base64url"), client_id: id, redirect_uri: redirect })).status, 400, why);
+      assert.equal((await token({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: id, redirect_uri: redirect })).status, 200, why);
+    }
+    // Anything else about it that differs is refused on our own page, and no code is made.
+    const { count: codes } = await admin().from("oauth_codes").select("code_hash", { count: "exact", head: true }).eq("client_id", id);
+    for (const near of [`http://${host}:49152/other`, `http://[::1]:49152${path}`, `https://${host}:49152${path}`, `http://app.example.com:49152${path}`, `http://${host}:49152@app.example.com${path}`]) {
+      const res = await open(query(id, near));
+      assert.deepEqual([res.status, res.headers.get("location"), await res.text()], [400, null, `Cannot connect: ${NOT_REGISTERED}`], `${what}: ${near}`);
+      assert.deepEqual((await decide(query(id, near), true)).status, 400, `${what}: ${near}`);
+    }
+    assert.equal((await admin().from("oauth_codes").select("code_hash", { count: "exact", head: true }).eq("client_id", id)).count, codes);
+  }
+  // A web address keeps its port.
+  const reg = await register({ client_name: "Web app", redirect_uris: ["https://app.example.com:8443/cb"] });
+  for (const near of ["https://app.example.com/cb", "https://app.example.com:8444/cb"]) assert.equal((await open(query(reg.body.client_id, near))).status, 400, near);
+});
+
 test("nobody is ever sent to an address that was left out, whichever way it is asked for", async () => {
   const left = [CURSOR, "javascript:alert(document.domain)//", "data:text/html,<b>x</b>"];
   const reg = await register({ client_name: "Mixed app", redirect_uris: [...left, A] });
